@@ -109,7 +109,7 @@ object LinkParser {
      * (ip:port, ip:port:user:pass, CSV).
      */
     fun extract(content: String, defaultProtocol: Protocol? = null, limit: Int = 200_000): Sequence<String> = sequence {
-        var text = content.take(MAX_INPUT).removePrefix("﻿").trim()
+        var text = content.take(MAX_INPUT).removePrefix("\uFEFF").trim()
         if (!text.contains("://") && !text.contains('\n') && text.length > 40) decodeBase64(text)?.let { text = it }
         else if (!text.contains("://") && text.length > 120 && !text.contains(':') && !text.contains(',')) decodeBase64(text)?.let { text = it }
         var count = 0
