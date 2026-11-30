@@ -157,7 +157,7 @@ private fun VpnAppScope(enabled: Boolean) {
     }
 }
 
-private fun launchableApps(context: android.content.Context): List<Pair<String, String>> = runCatching {
+internal fun launchableApps(context: android.content.Context): List<Pair<String, String>> = runCatching {
     val pm = context.packageManager
     pm.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER), 0)
         .map { it.activityInfo.packageName to (it.loadLabel(pm)?.toString() ?: it.activityInfo.packageName) }

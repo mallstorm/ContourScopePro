@@ -1,0 +1,175 @@
+package pro.sitescope.app.uce
+
+import android.app.Activity
+import android.net.VpnService
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import pro.sitescope.app.ui.SoftCard
+import pro.sitescope.app.ui.tones
+import pro.sitescope.app.ui.toast
+
+/** Каждому приложению свой сервер: карточки внутри одного VPN. */
+@Composable
+internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
+    val context = LocalContext.current
+    val state by AppRouteService.state.collectAsStateWithLifecycle()
+    val scan by engine.scan.collectAsStateWithLifecycle()
+    var routes by remember { mutableStateOf(AppRoutes.load(engine.db)) }
+    var addApp by remember { mutableStateOf(false) }
+    var serverFor by remember { mutableStateOf<AppRoute?>(null) }
+    val apps by produceState(emptyList<Pair<String, String>>()) { value = withContext(Dispatchers.IO) { launchableApps(context) } }
+    val servers by engine.query(emptyMap<Long, ServerRecord>(), routes) {
+        routes.mapNotNull { server(it.serverId) }.associateBy { it.id }
+    }
+    fun save(next: List<AppRoute>) { routes = next; AppRoutes.save(engine.db, next) }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (it.resultCode == Activity.RESULT_OK) AppRouteService.start(context) else toast(context, "Разрешение VPN не предоставлено")
+    }
+    fun launch() {
+        if (engine.connectionActive && engine.connections.state.value.mode == UceMode.VPN) { toast(context, "Сначала отключите VPN на вкладке «Подключение»"); return }
+        val request = runCatching { VpnService.prepare(context) }.getOrNull()
+        if (request != null) permission.launch(request) else AppRouteService.start(context)
+    }
+
+    val t = tones
+    val on = state.phase == AppRoutesPhase.ON
+    val ready = routes.any { it.enabled && it.serverId > 0 }
+    val changed = on && state.applied != AppRoutes.encode(routes)
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SoftCard(color = if (on) t.infoSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("Каждому приложению свой сервер · ${state.phase.title}", style = MaterialTheme.typography.titleSmall)
+                    Text(when {
+                        Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
+                        state.phase == AppRoutesPhase.ERROR -> state.message
+                        changed -> "Изменения ещё не применены"
+                        on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
+                        state.message.isNotEmpty() -> state.message
+                        else -> "Пробная версия. Приложения без карточки идут напрямую"
+                    }, style = MaterialTheme.typography.bodySmall,
+                        color = if (state.phase == AppRoutesPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (on || state.phase == AppRoutesPhase.STARTING) {
+                    OutlinedButton(onClick = { AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Выключить") }
+                    if (changed) Button(onClick = { if (ready) launch() else AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Применить") }
+                } else Button(onClick = { launch() }, enabled = ready && Build.VERSION.SDK_INT >= 29, modifier = Modifier.weight(1f)) { Text("Включить") }
+                OutlinedButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX, modifier = Modifier.weight(1f)) { Text("+ Приложение") }
+            }
+        }
+        if (routes.isEmpty()) Text("Добавьте приложение и выберите для него сервер.", style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(routes, key = { it.pkg }) { route ->
+                val server = servers[route.serverId]
+                SoftCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(route.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Switch(route.enabled, { v -> save(routes.map { if (it.pkg == route.pkg) it.copy(enabled = v) else it }) })
+                        IconButton(onClick = { save(routes.filter { it.pkg != route.pkg }) }) { Icon(Icons.Rounded.DeleteOutline, "Удалить карточку", tint = MaterialTheme.colorScheme.error) }
+                    }
+                    if (server == null) Text(if (route.serverId > 0) "Сервер удалён из базы" else "Сервер не выбран", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                    else {
+                        Text("${flag(server.country)} ${server.protocol.title} · ${server.endpoint}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(serverLine(server), style = MaterialTheme.typography.bodySmall,
+                            color = if (server.status.working) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    state.traffic[route.pkg]?.let {
+                        Text("Через туннель: соединений ${it.connections} · получено ${size(it.down)} · отправлено ${size(it.up)}", style = MaterialTheme.typography.labelMedium)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        AssistChip(onClick = { serverFor = route }, label = { Text(if (server == null) "Выбрать сервер" else "Сменить сервер") })
+                        if (server != null) AssistChip(onClick = { if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") },
+                            enabled = !scan.running, label = { Text(if (scan.running) "Идёт проверка" else "Проверить") })
+                    }
+                }
+            }
+        }
+    }
+
+    if (addApp) ModalBottomSheet(onDismissRequest = { addApp = false }) {
+        var search by remember { mutableStateOf("") }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+            OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Поиск приложения") })
+            val shown = apps.filter { app -> routes.none { it.pkg == app.first } && (search.isBlank() || app.second.contains(search.trim(), true) || app.first.contains(search.trim(), true)) }
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                items(shown, key = { it.first }) { (pkg, label) ->
+                    Column(Modifier.fillMaxWidth().clickable {
+                        val added = AppRoute(pkg, label)
+                        save(routes + added); addApp = false; serverFor = added
+                    }.padding(vertical = 8.dp)) {
+                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+
+    serverFor?.let { target ->
+        ModalBottomSheet(onDismissRequest = { serverFor = null }) {
+            var search by remember { mutableStateOf("") }
+            var onlyWorking by remember { mutableStateOf(true) }
+            val found by engine.query(emptyList<ServerRecord>(), search, onlyWorking) {
+                db.page(if (onlyWorking) Category.WORKING else Category.ALL, search, SortOrder.SCORE, 150).filter { AppRoutes.supported(it.protocol) }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Сервер для «${target.label}»", style = MaterialTheme.typography.titleMedium)
+                OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Страна (US, DE…), адрес или имя") })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("Рабочие", onlyWorking) { onlyWorking = true }
+                    Chip("Все", !onlyWorking) { onlyWorking = false }
+                    AssistChip(onClick = { serverFor = null; onServers() }, label = { Text("Добавить свой") })
+                }
+                if (found.isEmpty()) Text("Подходящих серверов нет. Проверьте базу в сканере или выберите «Все».", style = MaterialTheme.typography.bodySmall)
+                LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
+                    items(found, key = { it.id }) { s ->
+                        Column(Modifier.fillMaxWidth().clickable {
+                            save(routes.map { if (it.pkg == target.pkg) it.copy(serverId = s.id) else it }); serverFor = null
+                        }.padding(vertical = 8.dp)) {
+                            Text("${flag(s.country)} ${s.protocol.title} · ${s.name.ifBlank { s.endpoint }}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(serverLine(s), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun serverLine(s: ServerRecord) = listOfNotNull(
+    s.status.title,
+    if (s.latencyMs >= 0) "${s.latencyMs} мс" else null,
+    s.country.ifBlank { null },
+    if (s.exitIp.isNotBlank()) "выход ${s.exitIp}" else null,
+    if (s.checkedAt > 0) "проверен ${stamp(s.checkedAt)}" else null,
+    if (s.protocol == Protocol.HTTP || s.protocol == Protocol.HTTPS) "без UDP" else null
+).joinToString(" · ")
+
+private fun size(bytes: Long) = when {
+    bytes < 1024 -> "$bytes Б"
+    bytes < 1_048_576 -> "${bytes / 1024} КБ"
+    else -> "%.1f МБ".format(bytes / 1_048_576.0)
+}

@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 import pro.sitescope.app.ui.AppHeader
 import pro.sitescope.app.ui.HeaderChips
 
-/** Центр подключений: шесть разделов; прокручиваются только списки внутри своих блоков. */
+/** Центр подключений: семь разделов; прокручиваются только списки внутри своих блоков. */
 @Composable
 fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit) {
     val context = LocalContext.current
@@ -35,18 +35,19 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Центр подключений", "Прокси и VPN: поиск, проверка, подключение", onBack = onBack) {
-            HeaderChips(listOf("Подключение", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки"), tab, { tab = it },
-                listOf(Icons.Rounded.PowerSettingsNew, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source, Icons.Rounded.MonitorHeart, Icons.Rounded.Tune))
+            HeaderChips(listOf("Подключение", "Приложения", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки"), tab, { tab = it },
+                listOf(Icons.Rounded.PowerSettingsNew, Icons.Rounded.Apps, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source, Icons.Rounded.MonitorHeart, Icons.Rounded.Tune))
         }
         if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
             if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
         } else Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> ConnectionTab(engine) { tab = 2 }
-                1 -> ScannerTab(engine, onLegacySearch)
-                2 -> ServersTab(engine)
-                3 -> SourcesTab(engine)
-                4 -> MonitorTab(engine)
+                0 -> ConnectionTab(engine) { tab = 3 }
+                1 -> AppRoutesTab(engine) { tab = 3 }
+                2 -> ScannerTab(engine, onLegacySearch)
+                3 -> ServersTab(engine)
+                4 -> SourcesTab(engine)
+                5 -> MonitorTab(engine)
                 else -> UceSettingsTab(engine)
             }
         }

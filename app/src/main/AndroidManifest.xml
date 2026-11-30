@@ -106,6 +106,17 @@
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started VPN that routes selected apps through a local DPI-bypass proxy" />
         </service>
+        <service
+            android:name=".uce.AppRouteService"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started VPN that routes each selected app through its own user-chosen server" />
+        </service>
         <receiver android:name=".dpi.DpiBootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

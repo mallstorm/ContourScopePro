@@ -164,6 +164,8 @@ public final class HostsVpnService extends VpnService {
         synchronized (startupLock) {
             try {
                 ensureStartCurrent(request);
+                // VPN в Android один: маршруты по приложениям освобождают слот.
+                pro.sitescope.app.uce.AppRouteService.stop(this);
                 if (running || tunnel != null || xrayRuntime != null || singBoxRuntime != null) {
                     // Защита поднимается до закрытия прежнего туннеля, поэтому промежутка с прямым выходом нет.
                     if (!MODE_BASIC.equals(requested) && !MODE_BASIC.equals(activeMode)) raiseBlocker();

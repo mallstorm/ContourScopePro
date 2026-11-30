@@ -17,6 +17,7 @@ class DpiVpnService : VpnService() {
         startForeground(DpiService.NOTIFICATION_ID, dpiNotification(this, "Запуск VPN…"))
         if (starting || tun != null) return START_STICKY
         starting = true
+        pro.sitescope.app.uce.AppRouteService.stop(this)
         Thread({
             try { start() } catch (e: Exception) {
                 DpiRuntime.stop()
