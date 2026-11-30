@@ -252,18 +252,87 @@ class UceAppRoutesTest {
         p[32] = 0x50; p[33] = flags.toByte()
     }
 
+    private fun AppPacketFilter.take(data: ByteArray, now: Long = 1000): List<Pair<ByteArray, Long>> =
+        mutableListOf<Pair<ByteArray, Long>>().also { out -> offer(data, data.size, now) { p, n, t -> out += p.copyOf(n) to t } }
+
+    private fun AppPacketFilter.writes(data: ByteArray, now: Long = 1000) = take(data, now).isNotEmpty()
+
+    /** DNS по IPv4/UDP: запрос имени, а с адресом в [answer] — ответ на него. */
+    private fun dns(id: Int, name: String, port: Int, response: Boolean, answer: ByteArray? = null): ByteArray {
+        val message = java.io.ByteArrayOutputStream()
+        fun u16(v: Int) { message.write(v shr 8); message.write(v and 255) }
+        u16(id); u16(if (response) 0x8180 else 0x0100); u16(1); u16(if (answer != null) 1 else 0); u16(0); u16(0)
+        name.split('.').forEach { message.write(it.length); message.write(it.toByteArray()) }
+        message.write(0); u16(1); u16(1)
+        if (answer != null) { u16(0xC00C); u16(1); u16(1); u16(0); u16(60); u16(4); message.write(answer) }
+        val body = message.toByteArray()
+        return ByteArray(28 + body.size).also { p ->
+            p[0] = 0x45; p[9] = 17
+            byteArrayOf(10, 10, 16, 1).copyInto(p, if (!response) 12 else 16)
+            byteArrayOf(10, 10, 16, 2).copyInto(p, if (!response) 16 else 12)
+            val src = if (response) 53 else port; val dst = if (response) port else 53
+            p[20] = (src shr 8).toByte(); p[21] = src.toByte(); p[22] = (dst shr 8).toByte(); p[23] = dst.toByte()
+            body.copyInto(p, 28)
+        }
+    }
+
+    private val site = byteArrayOf(11, 2, 3, 4)
+
     @Test fun onlyAppsWithRecordingAreWritten() {
         val asked = mutableListOf<String>()
-        val filter = AppPacketFilter(setOf(10101), false) { _, local, localPort, remote, remotePort ->
+        val filter = AppPacketFilter(setOf(10101), setOf(10101, 10202)) { _, local, localPort, remote, remotePort ->
             asked += "$local:$localPort>$remote:$remotePort"
             if (localPort == 50000) 10101 else 10202
         }
-        assertTrue(filter.accepts(packet(0, 50000, 443, 0x02), 40))
-        assertTrue("ответ того же соединения", filter.accepts(packet(1, 443, 50000), 40))
-        assertFalse(filter.accepts(packet(0, 50001, 443, 0x02), 40))
-        assertTrue("DNS не делится по приложениям", filter.accepts(packet(0, 50002, 53), 40))
+        assertTrue(filter.writes(packet(0, 50000, 443, 0x02)))
+        assertTrue("ответ того же соединения", filter.writes(packet(1, 443, 50000)))
+        assertFalse(filter.writes(packet(0, 50001, 443, 0x02)))
         assertEquals(listOf("10.10.16.1:50000>11.2.3.4:443", "10.10.16.1:50001>11.2.3.4:443"), asked)
-        assertFalse(AppPacketFilter(emptySet(), false) { _, _, _, _, _ -> 10101 }.accepts(packet(0, 50000, 443), 40))
+        assertFalse(AppPacketFilter(emptySet(), setOf(10101)) { _, _, _, _, _ -> 10101 }.writes(packet(0, 50000, 443)))
+    }
+
+    @Test fun systemDnsIsWrittenOnlyBeforeConnectionOfRecordedApp() {
+        val filter = AppPacketFilter(setOf(10101), setOf(10101, 10202)) { udp, _, localPort, _, _ ->
+            if (udp) -1 else if (localPort == 50000) 10101 else 10202
+        }
+        val query = dns(7, "mine.example", 40000, false)
+        val reply = dns(7, "mine.example", 40000, true, site)
+        assertFalse(filter.writes(query, 100)); assertFalse(filter.writes(reply, 120))
+        assertFalse(filter.writes(dns(8, "other.example", 40001, false), 130))
+        assertFalse(filter.writes(dns(8, "other.example", 40001, true, byteArrayOf(11, 9, 9, 9)), 140))
+        assertFalse("соединение приложения без записи ничего не освобождает", filter.writes(packet(0, 50001, 443, 0x02), 150))
+        val written = filter.take(packet(0, 50000, 443, 0x02), 200)
+        assertEquals("запрос, ответ и сам SYN", listOf(100L, 120L, 200L), written.map { it.second })
+        assertArrayEquals(query, written[0].first); assertArrayEquals(reply, written[1].first)
+        assertEquals("повторно не пишется", 1, filter.take(packet(0, 50000, 443), 210).size)
+    }
+
+    @Test fun pairedLookupOfSameNameGoesTogetherAndOldOrForgottenOnesDoNot() {
+        fun filter() = AppPacketFilter(setOf(10101), setOf(10101, 10202)) { udp, _, _, _, _ -> if (udp) -1 else 10101 }
+        val paired = filter()
+        paired.take(dns(1, "mine.example", 40000, false), 100); paired.take(dns(2, "mine.example", 40001, false), 101)
+        paired.take(dns(2, "mine.example", 40001, true), 110); paired.take(dns(1, "mine.example", 40000, true, site), 120)
+        assertEquals(5, paired.take(packet(0, 50000, 443, 0x02), 200).size)
+        val old = filter()
+        old.take(dns(1, "mine.example", 40000, false), 100); old.take(dns(1, "mine.example", 40000, true, site), 120)
+        assertEquals(1, old.take(packet(0, 50000, 443, 0x02), 100 + 6 * 60_000L).size)
+        val cleared = filter()
+        cleared.take(dns(1, "mine.example", 40000, false), 100); cleared.take(dns(1, "mine.example", 40000, true, site), 120)
+        cleared.forget()
+        assertEquals(1, cleared.take(packet(0, 50000, 443, 0x02), 200).size)
+    }
+
+    @Test fun dnsWithKnownOwnerIsDecidedAtOnce() {
+        val filter = AppPacketFilter(setOf(10101), setOf(10101, 10202)) { udp, _, localPort, _, _ ->
+            if (!udp) 10101 else if (localPort == 40000) 10101 else 10202
+        }
+        assertTrue(filter.writes(dns(1, "mine.example", 40000, false)))
+        assertTrue(filter.writes(dns(1, "mine.example", 40000, true, site)))
+        assertFalse(filter.writes(dns(2, "theirs.example", 40002, false)))
+        assertFalse(filter.writes(dns(2, "theirs.example", 40002, true, site)))
+        assertEquals("чужой запрос не всплывает", 1, filter.take(packet(0, 50000, 443, 0x02)).size)
+        val all = AppPacketFilter(setOf(10101), setOf(10101)) { _, _, _, _, _ -> -1 }
+        assertTrue("записываются все приложения туннеля", all.writes(dns(3, "any.example", 40003, false)))
     }
 
     @Test fun cardsSurviveStorage() {

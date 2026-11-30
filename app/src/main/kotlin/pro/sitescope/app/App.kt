@@ -16,6 +16,8 @@ class App : Application() {
         // Процесс :i2pcore держит только встроенный I2P: остальная инициализация приложения ему не нужна.
         if (Application.getProcessName().endsWith(":i2pcore")) return
         pro.sitescope.app.vpn.CrashLog.install(this)
+        // Раздача по локальной сети удалена: сохранённые для неё устройства с паролями стираются.
+        deleteSharedPreferences("vpn_share")
         registerActivityLifecycleCallbacks(LegacyInsets)
         pro.sitescope.app.ui.ThemePrefs.load(this)
         pro.sitescope.app.ui.UiPrefs.load(this)

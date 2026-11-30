@@ -36,13 +36,13 @@ fun ProtectScreen(section: Int, vpnTab: Int, state: AppState? = null, requestedS
     var current by remember(section) { mutableIntStateOf((section + 1).coerceIn(0, 4)) }
     var vpnStart by remember(vpnTab) { mutableIntStateOf(if (vpnTab == 0) 8 else vpnTab.coerceIn(0, 9)) }
     // Порядок вкладок как в макете; число — индекс вкладки внутри VpnScreen.
-    val chips = listOf("Главное" to 8, "Серверы" to 1, "Ротация" to 6, "Раздача" to 7, "Ещё" to 9)
+    val chips = listOf("Главное" to 8, "Серверы" to 1, "Ротация" to 6, "Ещё" to 9)
     BackHandler(enabled = current != 0) { current = 0 }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Защита и доступ", "VPN, Hosts/Xray, DPI, Tor / I2P", onBack = if (current != 0) ({ current = 0 }) else null) {
             if (state != null) { StatusPills(state); Spacer(Modifier.height(8.dp)) }
-            HeaderChips(chips.map { it.first }, if (current == 1) (chips.indexOfFirst { it.second == vpnStart }.takeIf { it >= 0 } ?: 4) else -1, { i -> vpnStart = chips[i].second; current = 1 },
-                listOf(Icons.Rounded.Shield, Icons.Rounded.Storage, Icons.Rounded.Autorenew, Icons.Rounded.WifiTethering, Icons.Rounded.MoreHoriz))
+            HeaderChips(chips.map { it.first }, if (current == 1) (chips.indexOfFirst { it.second == vpnStart }.takeIf { it >= 0 } ?: 3) else -1, { i -> vpnStart = chips[i].second; current = 1 },
+                listOf(Icons.Rounded.Shield, Icons.Rounded.Storage, Icons.Rounded.Autorenew, Icons.Rounded.MoreHoriz))
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (current) {

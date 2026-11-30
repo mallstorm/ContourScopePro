@@ -173,7 +173,7 @@ class AppRouteService : VpnService() {
         if (tee != null && (!needed || teeSource !== descriptor)) dropTee()
         if (needed && tee == null) {
             val next = TunTee(descriptor, this) { packet, length ->
-                if (recordFilter?.accepts(packet, length) == true) CaptureHub.record(packet, length)
+                if (ownCapture) recordFilter?.offer(packet, length, System.currentTimeMillis()) { data, size, time -> CaptureHub.record(data, size, time) }
                 CaptureHub.inspect(packet, length)
             }
             next.start()
@@ -193,6 +193,7 @@ class AppRouteService : VpnService() {
         if (tee == null || cards.none { it.record }) { note("Запись: включите «Записывать» хотя бы у одной карточки и примените"); return }
         if (CaptureHub.active()) { note("Запись уже идёт в другом режиме"); return }
         try {
+            recordFilter?.forget()
             CaptureHub.start(File(filesDir, "captures"), "")
             ownCapture = true
             _state.update { it.copy(recording = AppRecording(active = true)) }
@@ -318,7 +319,7 @@ class AppRouteService : VpnService() {
         // Пишутся только приложения с включённой записью; у общего UID — все вместе.
         val recorded = cards.filter { it.record }.map { uidOf.getValue(it.pkg) }.toSet()
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        recordFilter = AppPacketFilter(recorded, recorded.containsAll(uidOf.values)) { udp, localIp, localPort, remoteIp, remotePort ->
+        recordFilter = AppPacketFilter(recorded, uidOf.values.toSet()) { udp, localIp, localPort, remoteIp, remotePort ->
             owner(connectivity, udp, localIp, localPort, remoteIp, remotePort)
         }
 

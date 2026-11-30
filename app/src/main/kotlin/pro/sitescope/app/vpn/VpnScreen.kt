@@ -466,7 +466,7 @@ fun VpnScreen(initialTab: Int = 0, importLink: String? = null, onImportDone: () 
             }
         }
         if (showTabs) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Адреса", "Серверы", "DNS", "Маршруты", "Запись", "Журнал", "Ротация", "Раздача").forEachIndexed { i, title -> FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(title) }) }
+            listOf("Адреса", "Серверы", "DNS", "Маршруты", "Запись", "Журнал", "Ротация").forEachIndexed { i, title -> FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(title) }) }
         }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
             when (tab) {
@@ -476,7 +476,6 @@ fun VpnScreen(initialTab: Int = 0, importLink: String? = null, onImportDone: () 
                 3 -> RoutesTab(vm)
                 4 -> CaptureTab(vm)
                 6 -> RotationTab(vm)
-                7 -> ShareTab(vm)
                 8 -> VpnMainTab(vm, onTab = { tab = it }, onKeys = onKeys)
                 9 -> MoreTab(onTab = { tab = it })
                 else -> LogTab(vm)

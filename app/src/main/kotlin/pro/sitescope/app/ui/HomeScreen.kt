@@ -65,7 +65,6 @@ fun HomeScreen(state: AppState) {
             else AppRoutesHero(appRoutes, onOpen = { state.openRoute("keys") }, onStop = { pro.sitescope.app.uce.AppRouteService.stop(context) })
 
             val tiles = listOf(
-                Scenario(Icons.Rounded.WifiTethering, "Раздать VPN", "Телефоны и ноутбук по QR-коду") { state.openRoute("vpn", 7) },
                 Scenario(Icons.Rounded.AltRoute, "Маршрутизация", "Приложения, VPN и серверы") { state.openRoute("keys") },
                 Scenario(Icons.Rounded.Language, "Проверить сайт", "SEO, скорость, безопасность") { state.openRoute("site") },
                 Scenario(Icons.Rounded.Lan, "Моя сеть", "Кто подключён и что открыто") { state.openRoute("network") },
@@ -73,7 +72,8 @@ fun HomeScreen(state: AppState) {
                 Scenario(Icons.Rounded.Public, "Узнать IP", "Страна, провайдер, подсети") { state.openRoute("ip") }
             )
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                tiles.chunked(2).forEach { pair ->
+                // «Маршрутизация» — во всю ширину, остальные по две в ряд.
+                (listOf(tiles.take(1)) + tiles.drop(1).chunked(2)).forEach { pair ->
                     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         pair.forEach { ScenarioTile(it, Modifier.weight(1f).fillMaxHeight()) }
                     }

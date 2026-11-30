@@ -163,11 +163,4 @@ class UcePolicyTest {
         assertNull((RouteResolver.resolve(NetworkRoute.SYSTEM_DEFAULT, Traffic.TCP, RouteContext()) as RouteDecision.Allowed).proxy)
     }
 
-    @Test fun subscriptionServerNeedsExactPath() {
-        val accepts = pro.sitescope.app.keys.KeySubServer
-        assertTrue(accepts.accepts("GET /sub/abc HTTP/1.1", "abc"))
-        for (line in listOf("GET /sub/abcd HTTP/1.1", "GET /sub/abc/x HTTP/1.1", "POST /sub/abc HTTP/1.1", "GET /sub/ HTTP/1.1", ""))
-            assertFalse(line, accepts.accepts(line, "abc"))
-        assertFalse(accepts.accepts("GET /sub/ HTTP/1.1", ""))
-    }
 }

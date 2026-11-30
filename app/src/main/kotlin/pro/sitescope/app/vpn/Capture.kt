@@ -198,8 +198,8 @@ object CaptureHub {
         record(packet, length)
         inspect(packet, length)
     }
-    fun record(packet: ByteArray, length: Int) {
-        try { session?.onPacket(packet, length) } catch (_: Throwable) { }
+    fun record(packet: ByteArray, length: Int, time: Long = System.currentTimeMillis()) {
+        try { session?.onPacket(packet, length, time) } catch (_: Throwable) { }
     }
     fun inspect(packet: ByteArray, length: Int) {
         try { if (TlsInspectorHub.isEnabled()) TlsInspectorHub.observe(packet, length) } catch (_: Throwable) { }

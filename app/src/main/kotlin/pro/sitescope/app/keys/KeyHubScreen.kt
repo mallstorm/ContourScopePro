@@ -8,14 +8,12 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -23,8 +21,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
@@ -47,7 +43,6 @@ import pro.sitescope.app.HostsVpnService
 import kotlin.coroutines.coroutineContext
 import pro.sitescope.app.ui.*
 import pro.sitescope.app.vpn.Countries
-import pro.sitescope.app.vpn.VpnShare
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -890,13 +885,8 @@ private fun ExportSheet(vm: KeyHubViewModel, chosen: List<KeyItem>, onClose: () 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
         if (uri != null) try { context.contentResolver.openOutputStream(uri)?.use { it.write(pending.toByteArray()) }; toast(context, "Файл сохранён") } catch (e: Exception) { toast(context, "Не удалось сохранить") }
     }
-    var serving by remember { mutableStateOf(KeySubServer.running) }
-    val addr = remember(serving) { VpnShare.addresses().firstOrNull()?.ip }
-    val url = if (serving && addr != null) "http://$addr:${KeySubServer.port}/sub/${KeySubServer.token}" else ""
     val text = remember(chosen) { KeyExport.text(chosen) }
     val sub = remember(chosen) { KeyExport.subscription(chosen) }
-    // Импортированные пользователем профили не раздаются по локальной сети.
-    val shared = remember(chosen) { KeyExport.subscription(chosen.filter { it.source != "Локальный файл" }) }
     ModalBottomSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Экспорт · ${chosen.size} ключей", style = MaterialTheme.typography.titleLarge)
@@ -910,25 +900,6 @@ private fun ExportSheet(vm: KeyHubViewModel, chosen: List<KeyItem>, onClose: () 
                 vm.addToServers(chosen) { result ->
                     toast(context, "Добавлено ${result.added} · уже есть ${result.existing} · пропущено ${result.skipped}")
                     onClose()
-                }
-            }
-            ExportRow(Icons.Rounded.Wifi, if (serving) "Подписка по Wi-Fi: выключить" else "Подписка по Wi-Fi: включить", "Осторожно: ключи увидит любой, у кого есть ссылка. Только локальная сеть, выключится через 10 минут") {
-                if (serving) { KeySubServer.stop(); serving = false }
-                else {
-                    val host = VpnShare.addresses().firstOrNull()?.ip
-                    if (host == null) toast(context, "Подключитесь к Wi-Fi или включите точку доступа")
-                    else serving = KeySubServer.start(shared, host)
-                }
-            }
-            if (serving) {
-                if (url.isEmpty()) Text("Подключитесь к Wi-Fi или включите точку доступа, чтобы получить адрес", style = MaterialTheme.typography.bodySmall, color = tones.warn)
-                else {
-                    KeySubServer.body = shared
-                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Image(remember(url) { VpnShare.qr(url) }.asImageBitmap(), "QR", Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
-                        Text(url, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 6.dp))
-                        OutlinedButton(onClick = { copyText(context, url, "Ссылка скопирована") }) { Text("Скопировать ссылку подписки") }
-                    }
                 }
             }
         }

@@ -93,7 +93,7 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
                     recorded.isEmpty() -> "Включите «Запись» в карточках нужных приложений и нажмите «Применить»"
                     !on -> "Будут записаны: ${recorded.joinToString { it.label }}. Сначала включите маршруты"
                     !state.tapped -> "Нажмите «Применить», чтобы подключить запись"
-                    else -> "Записываются: ${recorded.joinToString { it.label }}. DNS-запросы Android не делит по приложениям: в файл попадут DNS всех приложений туннеля"
+                    else -> "Записываются: ${recorded.joinToString { it.label }}. DNS — только их: запрос попадает в файл, если приложение затем подключилось по полученному адресу или Android показывает, что запрос его"
                 }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (on && state.tapped && (recorded.isNotEmpty() || state.recording.active)) RecordButton(context, state.recording)
                 if (CaptureHub.converting) LinearProgressIndicator(Modifier.fillMaxWidth())
