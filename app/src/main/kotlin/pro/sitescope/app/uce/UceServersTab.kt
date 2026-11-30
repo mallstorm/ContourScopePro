@@ -60,6 +60,7 @@ internal fun ServersTab(engine: UceEngine) {
         Snapshot.withoutReadObservation {
             if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 && !list.isScrollInProgress) list.requestScrollToItem(0)
         }
+        servers.size
     }
     fun reset() { page = 0; selected = emptySet() }
 
