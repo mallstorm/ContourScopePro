@@ -224,6 +224,38 @@ class UceStorageTest {
         assertEquals(listOf(1L, 10L, 20L, 2L, 11L, 3L), generateSequence { ids.next() }.toList())
     }
 
+    /** Отсеянные на TCP-этапе не доходят до полной проверки, а прошедшие не подключаются по TCP повторно. */
+    @Test fun tcpQueueSiftsBeforeFullCheck() = runBlocking {
+        val full = AtomicInteger(); val repeated = AtomicInteger()
+        val sieving = AtomicInteger(); val sievePeak = AtomicInteger()
+        val validator = object : ServerValidator {
+            override suspend fun precheck(server: ServerRecord): CheckResult? {
+                sievePeak.accumulateAndGet(sieving.incrementAndGet(), ::maxOf); delay(5); sieving.decrementAndGet()
+                return if (server.host.substringAfterLast('.').toInt() % 2 == 0) null else CheckResult(Outcome.FAILURE, reason = "TCP-порт недоступен")
+            }
+            override suspend fun check(server: ServerRecord): CheckResult { repeated.incrementAndGet(); return CheckResult(Outcome.SUCCESS, 1) }
+            override suspend fun checkPrechecked(server: ServerRecord): CheckResult { full.incrementAndGet(); return CheckResult(Outcome.SUCCESS, 10, https = true) }
+        }
+        val scanner = scanner(validator, ScanLimits(1, 2, 1, 1, queue = 4, batch = 5, tcp = 6), 100)
+        kotlinx.coroutines.withTimeout(60_000) { scanner.run(listOf(Source("s", "s", "https://example.com/1"))) }
+        assertEquals(100, scanner.snapshot().checked); assertEquals(50, scanner.snapshot().working)
+        assertEquals(50, full.get()); assertEquals(0, repeated.get())
+        assertTrue("tcp peak ${sievePeak.get()}", sievePeak.get() in 3..6)
+        assertEquals(0, scanner.snapshot(false).queued)
+    }
+
+    @Test fun legacySettingsMigrateOnceWithoutOverridingUserValues() {
+        db.putSetting("scan.custom.xray", "3")
+        val legacy = mapOf<String, Any?>("timeout" to 1000, "pthreads" to 40, "xthreads" to 12, "tls" to false, "sources" to "https://example.com/?token=secret", "query" to "q")
+        assertEquals(4, Migration.migrateSettings(db, legacy))
+        assertEquals("4000", db.setting("scan.timeout")); assertEquals("40", db.setting("scan.custom.proxy"))
+        assertEquals("3", db.setting("scan.custom.xray")); assertEquals("false", db.setting("legacy.keyhub.tls"))
+        assertEquals("1000", db.setting("legacy.keyhub.timeout"))
+        assertNull(db.setting("legacy.keyhub.sources")); assertNull(db.setting("legacy.keyhub.query"))
+        assertEquals(0, Migration.migrateSettings(db, mapOf("timeout" to 8000)))
+        assertEquals("4000", db.setting("scan.timeout"))
+    }
+
     @Test fun validatorErrorsBecomeInconclusive() = runBlocking {
         val scanner = scanner({ error("движок упал") }, ScanLimits(1, 2, 1, 1), 5)
         scanner.run(listOf(Source("s", "s", "https://example.com/1")))

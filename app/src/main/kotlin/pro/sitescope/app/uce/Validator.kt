@@ -12,6 +12,12 @@ import javax.net.ssl.SSLException
 
 fun interface ServerValidator {
     suspend fun check(server: ServerRecord): CheckResult
+
+    /** Дешёвый отсев до полной проверки. Возвращает отказ или null, если проверять дальше. */
+    suspend fun precheck(server: ServerRecord): CheckResult? = null
+
+    /** Полная проверка сервера, уже прошедшего [precheck]. */
+    suspend fun checkPrechecked(server: ServerRecord): CheckResult = check(server)
 }
 
 /** Результат работы транспортного движка для VPN-профиля. */
@@ -31,20 +37,37 @@ class ProxyValidator(
     private val deepAnonymity: Boolean = true
 ) : ServerValidator {
 
-    override suspend fun check(server: ServerRecord): CheckResult {
+    private suspend fun resolveGuarded(server: ServerRecord): Pair<InetAddress?, CheckResult?> = try {
+        runInterruptible(Dispatchers.IO) { AddressGuard.resolve(server.host, server.userProvided, resolver) } to null
+    } catch (e: AddressGuard.BlockedAddress) {
+        null to CheckResult(Outcome.FAILURE, reason = e.message.orEmpty())
+    } catch (e: UnknownHostException) {
+        null to CheckResult(Outcome.FAILURE, reason = "DNS: имя не разрешается")
+    }
+
+    private suspend fun connectTcp(address: InetAddress, port: Int, timeout: Int): CheckResult? = try {
+        runInterruptible(Dispatchers.IO) { Socket().use { it.connect(InetSocketAddress(address, port), timeout) } }
+        null
+    } catch (e: IOException) {
+        CheckResult(Outcome.FAILURE, reason = "TCP-порт недоступен")
+    }
+
+    override suspend fun precheck(server: ServerRecord): CheckResult? {
+        val (address, refused) = resolveGuarded(server)
+        return refused ?: connectTcp(address!!, server.port, timeoutMs())
+    }
+
+    override suspend fun check(server: ServerRecord) = verify(server, tcpDone = false)
+
+    override suspend fun checkPrechecked(server: ServerRecord) = verify(server, tcpDone = true)
+
+    private suspend fun verify(server: ServerRecord, tcpDone: Boolean): CheckResult {
         val timeout = timeoutMs()
-        val address = try {
-            runInterruptible(Dispatchers.IO) { AddressGuard.resolve(server.host, server.userProvided, resolver) }
-        } catch (e: AddressGuard.BlockedAddress) {
-            return CheckResult(Outcome.FAILURE, reason = e.message.orEmpty())
-        } catch (e: UnknownHostException) {
-            return CheckResult(Outcome.FAILURE, reason = "DNS: имя не разрешается")
-        }
-        try {
-            runInterruptible(Dispatchers.IO) { Socket().use { it.connect(InetSocketAddress(address, server.port), timeout) } }
-        } catch (e: IOException) {
-            return CheckResult(Outcome.FAILURE, reason = "TCP-порт недоступен")
-        }
+        // Адрес разрешается и проверяется заново: между очередями он мог измениться.
+        val (resolved, refused) = resolveGuarded(server)
+        if (refused != null) return refused
+        val address = resolved!!
+        if (!tcpDone) connectTcp(address, server.port, timeout)?.let { return it }
         val upstream = try { Upstream.fromLink(server.link, address) } catch (e: IllegalArgumentException) {
             return CheckResult(Outcome.INCONCLUSIVE, reason = "Не удалось прочитать параметры прокси")
         }

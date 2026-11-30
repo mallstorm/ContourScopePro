@@ -249,7 +249,7 @@ object StreamChecker {
         var redirects = 0
         val t0 = System.currentTimeMillis()
         while (true) {
-            val c = URL(url).openConnection() as HttpURLConnection
+            val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, URL(url)) as HttpURLConnection
             try {
                 c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
                 c.instanceFollowRedirects = false

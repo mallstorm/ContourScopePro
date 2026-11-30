@@ -14,18 +14,24 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class Performance(val title: String, val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int) {
-    GENTLE("Щадящий", 2, 8, 2, 1), BALANCED("Сбалансированный", 4, 24, 4, 2), MAXIMUM("Максимальный", 6, 48, 8, 4),
-    CUSTOM("Пользовательский", 4, 24, 4, 2)
+enum class Performance(val title: String, val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int, val tcp: Int) {
+    GENTLE("Щадящий", 2, 8, 2, 1, 16), BALANCED("Сбалансированный", 4, 24, 4, 2, 32), MAXIMUM("Максимальный", 6, 48, 8, 4, 64),
+    CUSTOM("Пользовательский", 4, 24, 4, 2, 32)
 }
 
-data class ScanLimits(val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int, val queue: Int = 256, val batch: Int = 200) {
+data class ScanLimits(val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int, val queue: Int = 256, val batch: Int = 200, val tcp: Int = 32) {
     companion object {
-        fun of(p: Performance) = ScanLimits(p.fetch, p.proxy, p.xray, p.singbox)
+        fun of(p: Performance) = ScanLimits(p.fetch, p.proxy, p.xray, p.singbox, tcp = p.tcp)
     }
 }
 
-data class ResourceSample(val freeHeapBytes: Long, val batteryPercent: Int, val charging: Boolean, val thermalStatus: Int, val online: Boolean)
+data class ResourceSample(
+    val freeHeapBytes: Long, val batteryPercent: Int, val charging: Boolean, val thermalStatus: Int, val online: Boolean,
+    /** Открытые файловые дескрипторы процесса, включая сокеты. */
+    val openFiles: Int = 0,
+    /** Доля времени всех ядер, занятая процессом приложения, 0..1. */
+    val cpuLoad: Double = 0.0
+)
 
 /** Доля разрешённой интенсивности: 0 — пауза до восстановления. */
 object ResourceGovernor {
@@ -33,9 +39,9 @@ object ResourceGovernor {
         !s.online -> 0.0
         s.thermalStatus >= 4 -> 0.0
         s.freeHeapBytes < 24L * 1024 * 1024 -> 0.0
-        s.thermalStatus == 3 || s.freeHeapBytes < 48L * 1024 * 1024 -> 0.25
+        s.thermalStatus == 3 || s.freeHeapBytes < 48L * 1024 * 1024 || s.openFiles > 900 -> 0.25
         !s.charging && s.batteryPercent in 0..15 -> 0.25
-        s.thermalStatus == 2 || s.freeHeapBytes < 96L * 1024 * 1024 || (!s.charging && s.batteryPercent in 16..30) -> 0.5
+        s.thermalStatus == 2 || s.freeHeapBytes < 96L * 1024 * 1024 || s.openFiles > 600 || s.cpuLoad > 0.8 || (!s.charging && s.batteryPercent in 16..30) -> 0.5
         else -> 1.0
     }
 }
@@ -164,9 +170,14 @@ class Scanner(
                         lane.fed = true; lane.queue.close()
                     }
                 }
+                // Классические прокси сначала проходят широкую TCP-очередь, и только ответившие — полную проверку.
+                val reachable = Lane(limits.queue)
+                val sieve = List(limits.tcp) { index -> launch { sift(lanes.getValue(Engine.NATIVE), reachable, index, limits.tcp) } }
+                val sieveEnd = launch { sieve.joinAll(); reachable.fed = true; reachable.queue.close() }
                 val workers = lanes.flatMap { (engine, lane) ->
                     val count = when (engine) { Engine.NATIVE -> limits.proxy; Engine.XRAY -> limits.xray; Engine.SINGBOX -> limits.singbox }
-                    List(count) { index -> launch { work(lane, index, count, engine) } }
+                    val native = engine == Engine.NATIVE
+                    List(count) { index -> launch { work(if (native) reachable else lane, index, count, engine, native) } }
                 }
                 val producers = ArrayList<kotlinx.coroutines.Job>()
                 val fetchGate = Semaphore(limits.fetch)
@@ -201,6 +212,7 @@ class Scanner(
                 lanes.values.forEach { it.wake.trySend(Unit) }
                 stage = "Проверка очереди"; publish(true)
                 feeders.joinAll()
+                sieveEnd.join()
                 workers.joinAll()
             }
             stage = "Готово"
@@ -213,29 +225,58 @@ class Scanner(
         }
     }
 
-    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine) {
+    private suspend fun sift(input: Lane, output: Lane, index: Int, count: Int) {
         while (true) {
-            gate(index, count) { lane.fed && lane.inQueue.get() == 0 }
-            val id = lane.queue.receiveCatching().getOrNull() ?: break
-            lane.inQueue.decrementAndGet()
+            gate(index, count) { input.fed && input.inQueue.get() == 0 }
+            val id = input.queue.receiveCatching().getOrNull() ?: break
+            input.inQueue.decrementAndGet()
             taken.incrementAndGet()
             val server = byId(id)
             if (server == null || server.blocked) continue
             active.incrementAndGet()
+            var passed = false
             try {
-                val result = try {
-                    withTimeoutOrNull(90_000) { validator(engine).check(server) }
-                        ?: CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки")
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) {
-                    if (engine != Engine.NATIVE) engineErrors.incrementAndGet()
-                    CheckResult(Outcome.INCONCLUSIVE, reason = "Ошибка проверки: " + e.javaClass.simpleName)
-                }
-                val stored = record(server, result)
-                checked.incrementAndGet()
-                if (stored?.status?.working == true && result.outcome == Outcome.SUCCESS) working.incrementAndGet()
-                if (result.outcome == Outcome.INCONCLUSIVE) inconclusive.incrementAndGet()
+                val refused = guarded(Engine.NATIVE) { validator(Engine.NATIVE).precheck(server) }
+                if (refused == null) passed = true else account(server, refused)
+            } finally { active.decrementAndGet(); publish() }
+            if (passed) {
+                output.inQueue.incrementAndGet()
+                output.queue.send(id)
+            }
+        }
+    }
+
+    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine, prechecked: Boolean) {
+        while (true) {
+            gate(index, count) { lane.fed && lane.inQueue.get() == 0 }
+            val id = lane.queue.receiveCatching().getOrNull() ?: break
+            lane.inQueue.decrementAndGet()
+            if (!prechecked) taken.incrementAndGet()
+            val server = byId(id)
+            if (server == null || server.blocked) continue
+            active.incrementAndGet()
+            try {
+                val result = guarded(engine) { if (prechecked) validator(engine).checkPrechecked(server) else validator(engine).check(server) }
+                account(server, result ?: CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки"))
             } finally { active.decrementAndGet(); publish() }
         }
+    }
+
+    /** Ограничивает шаг по времени и превращает сбой проверяющего в неопределённый результат. */
+    private suspend fun guarded(engine: Engine, step: suspend () -> CheckResult?): CheckResult? = try {
+        var finished = false; var value: CheckResult? = null
+        withTimeoutOrNull(90_000) { value = step(); finished = true }
+        if (finished) value else CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки")
+    } catch (e: CancellationException) { throw e }
+    catch (e: Exception) {
+        if (engine != Engine.NATIVE) engineErrors.incrementAndGet()
+        CheckResult(Outcome.INCONCLUSIVE, reason = "Ошибка проверки: " + e.javaClass.simpleName)
+    }
+
+    private fun account(server: ServerRecord, result: CheckResult) {
+        val stored = record(server, result)
+        checked.incrementAndGet()
+        if (stored?.status?.working == true && result.outcome == Outcome.SUCCESS) working.incrementAndGet()
+        if (result.outcome == Outcome.INCONCLUSIVE) inconclusive.incrementAndGet()
     }
 }

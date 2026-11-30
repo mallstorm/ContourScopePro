@@ -59,8 +59,8 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "tls-inspector" -> ProtectScreen(3, 0, state)
             "https-content" -> { BackHeader("HTTPS · содержимое", onBack); HttpsContentScreen() }
             "settings" -> { BackHeader("Настройки", onBack); SettingsScreen() }
-            "ipdb" -> { BackHeader("База адресов", onBack); IpDbScreen(tab) }
-            "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); MaskSearchScreen() }
+            "ipdb" -> { BackHeader("База адресов", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.IP); IpDbScreen(tab) }
+            "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.TV); MaskSearchScreen() }
             "dpi" -> ProtectScreen(1, 0, state)
             "anon" -> ProtectScreen(2, 0, state)
             "keys" -> {
@@ -78,8 +78,8 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
                 } else pro.sitescope.app.uce.UceScreen(onBack) { legacy = true }
             }
             "tvlan" -> { BackHeader("ТВ в локальной сети", onBack); TvLanScreen() }
-            "metrics" -> { BackHeader("Метрики поиска", onBack); MetricsScreen(targets) }
-            "batch" -> { BackHeader("Проверка списка сайтов", onBack); BatchScreen() }
+            "metrics" -> { BackHeader("Метрики поиска", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE); MetricsScreen(targets) }
+            "batch" -> { BackHeader("Проверка списка сайтов", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE); BatchScreen() }
             "satellite" -> {
                 var fullscreen by rememberSaveable { mutableStateOf(false) }
                 if (!fullscreen) BackHeader("Спутниковая антенна", onBack)

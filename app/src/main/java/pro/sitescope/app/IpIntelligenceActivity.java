@@ -833,7 +833,7 @@ public final class IpIntelligenceActivity extends Activity {
             String name = "dbip-" + (city ? "city" : "asn") + "-lite-" + month + ".csv.gz";
             HttpURLConnection connection = null;
             try {
-                connection = (HttpURLConnection) new URL("https://download.db-ip.com/free/" + name).openConnection();
+                connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.IP, new java.net.URL("https://download.db-ip.com/free/" + name));
                 connection.setRequestMethod("HEAD");
                 connection.setConnectTimeout(12000);
                 connection.setReadTimeout(12000);
@@ -841,7 +841,7 @@ public final class IpIntelligenceActivity extends Activity {
                 int code = connection.getResponseCode();
                 if (code == 405 || code == 403) {
                     connection.disconnect();
-                    connection = (HttpURLConnection) new URL("https://download.db-ip.com/free/" + name).openConnection();
+                    connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.IP, new java.net.URL("https://download.db-ip.com/free/" + name));
                     connection.setConnectTimeout(12000);
                     connection.setReadTimeout(12000);
                     connection.setRequestProperty("User-Agent", "SiteScopePro/0.26 IP-Intelligence");
@@ -869,7 +869,7 @@ public final class IpIntelligenceActivity extends Activity {
             File output = new File(directory, name + ".part");
             HttpURLConnection connection = null;
             try {
-                connection = (HttpURLConnection) new URL(address).openConnection();
+                connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.IP, new java.net.URL(address));
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(30000);
                 connection.setRequestProperty("User-Agent", "SiteScopePro/0.26 IP-Intelligence");

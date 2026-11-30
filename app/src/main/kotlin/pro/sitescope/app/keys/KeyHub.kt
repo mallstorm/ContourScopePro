@@ -1,6 +1,5 @@
 package pro.sitescope.app.keys
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -24,11 +23,9 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.SecureRandom
-import java.security.cert.X509Certificate
 import javax.net.ssl.SNIHostName
-import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.SSLSocketFactory
 import kotlin.coroutines.coroutineContext
 
 /** Найденный ключ и результат его проверки. ms: -1 не проверен, -2 не отвечает, -3 UDP-протокол (отклик не проверяется). */
@@ -329,17 +326,15 @@ object KeyCrawler {
 
 /** Проверка отклика: TCP-подключение (медиана трёх замеров) и TLS-рукопожатие для ключей с TLS/Reality. */
 object KeyChecker {
-    @SuppressLint("CustomX509TrustManager", "TrustAllX509TrustManager")
-    private val trustAll = object : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-        override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {}
-        override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
-    }
-
     private fun param(link: String, key: String): String = Regex("[?&]$key=([^&#]*)").find(link)?.groupValues?.get(1)?.let { try { URLDecoder.decode(it, "UTF-8") } catch (e: Exception) { it } }.orEmpty()
 
-    private fun tlsInfo(item: KeyItem): String? {   // имя для SNI или null, если TLS не используется
+    /** Ключ сам разрешает недействительный сертификат: предварительная проверка для него не показательна. */
+    internal fun allowsInsecure(link: String): Boolean =
+        listOf("allowInsecure", "insecure", "allow_insecure").any { param(link, it).let { v -> v == "1" || v.equals("true", true) } }
+
+    private fun tlsInfo(item: KeyItem): String? {   // имя для SNI или null, если TLS не проверяется
         val l = item.link
+        if (allowsInsecure(l)) return null
         return when (item.type) {
             "vless" -> if (param(l, "security").let { it == "tls" || it == "reality" }) param(l, "sni").ifEmpty { param(l, "host") }.ifEmpty { item.host } else null
             "trojan" -> if (param(l, "security") != "none") param(l, "sni").ifEmpty { param(l, "peer") }.ifEmpty { item.host } else null
@@ -495,11 +490,17 @@ object KeyChecker {
         if (tls && item.ms >= 0) {
             val sni = tlsInfo(item)
             if (sni != null) item.tls = try {
-                val ctx = SSLContext.getInstance("TLS"); ctx.init(null, arrayOf(trustAll), SecureRandom())
-                val raw = Socket(); raw.connect(InetSocketAddress(addr, item.port), timeout); raw.soTimeout = timeout
-                (ctx.socketFactory.createSocket(raw, sni, item.port, true) as SSLSocket).use { s ->
-                    if (!Regex("^[0-9.]+$|:").containsMatchIn(sni)) { val prm = s.sslParameters; prm.serverNames = listOf(SNIHostName(sni)); s.sslParameters = prm }
-                    s.startHandshake()
+                Socket().use { raw ->
+                    raw.connect(InetSocketAddress(addr, item.port), timeout); raw.soTimeout = timeout
+                    val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                    (factory.createSocket(raw, sni, item.port, true) as SSLSocket).use { s ->
+                        val prm = s.sslParameters
+                        // Проверяются и цепочка сертификатов, и соответствие имени.
+                        prm.endpointIdentificationAlgorithm = "HTTPS"
+                        if (!Regex("^[0-9.]+$|:").containsMatchIn(sni)) prm.serverNames = listOf(SNIHostName(sni))
+                        s.sslParameters = prm
+                        s.startHandshake()
+                    }
                 }
                 1
             } catch (e: Exception) { 2 }

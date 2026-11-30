@@ -18,7 +18,7 @@ class UceConfig(private val db: UceDatabase, private val cipher: SecretCipher) {
         set(v) = put("scan.protocols", v.joinToString(",") { it.name })
 
     val limits: ScanLimits get() = performance.let {
-        if (it == Performance.CUSTOM) ScanLimits(4, customProxy, customXray, maxOf(1, customXray / 2)) else ScanLimits.of(it)
+        if (it == Performance.CUSTOM) ScanLimits(4, customProxy, customXray, maxOf(1, customXray / 2), tcp = maxOf(32, customProxy).coerceAtMost(64)) else ScanLimits.of(it)
     }
 
     var mode: UceMode

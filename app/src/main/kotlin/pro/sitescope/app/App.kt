@@ -19,6 +19,12 @@ class App : Application() {
         registerActivityLifecycleCallbacks(LegacyInsets)
         pro.sitescope.app.ui.ThemePrefs.load(this)
         pro.sitescope.app.ui.UiPrefs.load(this)
+        pro.sitescope.app.uce.ToolRoutes.init(this) {
+            val tor = pro.sitescope.app.anon.AnonNet.state.value.tor
+            val i2p = pro.sitescope.app.anon.AnonNet.state.value.i2p
+            pro.sitescope.app.uce.UceEngine.get(this).routeContext().copy(
+                torPort = if (tor.ready) tor.port else 0, i2pPort = if (i2p.ready) i2p.httpPort else 0)
+        }
         val manager = getSystemService(NotificationManager::class.java)
         manager?.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, "Оповещения SiteScope", NotificationManager.IMPORTANCE_DEFAULT).apply {
             description = "Результаты проверок сайтов и каналов"

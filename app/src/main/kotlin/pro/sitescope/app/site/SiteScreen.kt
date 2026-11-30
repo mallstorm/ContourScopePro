@@ -68,6 +68,7 @@ fun SiteScreen(state: AppState, vm: SiteViewModel = viewModel()) {
     BackHandler(enabled = vm.report != null || vm.running) { if (vm.running) vm.cancel() else vm.clear() }
     val report = vm.report
     Column(Modifier.fillMaxSize()) {
+        if (report == null && !vm.running) pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE)
         if (report == null) Start(vm, state) else ReportView(vm, report, state)
     }
 }

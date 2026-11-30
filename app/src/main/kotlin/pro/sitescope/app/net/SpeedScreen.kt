@@ -192,6 +192,7 @@ fun SpeedScreen(vm: SpeedViewModel = viewModel()) {
     val s = vm.settings
     val server = if (s.automatic) vm.activeServer else s.server()
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
+        pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SPEED)
         // Сервер и тип сети
         SoftCard(Modifier.clickable(enabled = !vm.running) { showSettings = true }) {
             Row(verticalAlignment = Alignment.CenterVertically) {

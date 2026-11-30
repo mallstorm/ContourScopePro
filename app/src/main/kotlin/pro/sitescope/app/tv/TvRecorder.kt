@@ -93,7 +93,7 @@ object TvRecorder {
 
     private fun recordDirect(url: String, ua: String, ref: String, out: FileOutputStream, deadline: Long, stop: AtomicBoolean, already: ByteArray) {
         out.write(already); bytesWritten += already.size
-        val conn = URL(url).openConnection() as HttpURLConnection
+        val conn = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, URL(url)) as HttpURLConnection
         try {
             conn.connectTimeout = 10000; conn.readTimeout = 15000
             conn.setRequestProperty("User-Agent", ua.ifBlank { StreamChecker.DEFAULT_UA })
@@ -151,7 +151,7 @@ object TvRecorder {
     private fun fetchBody(url: String, ua: String, ref: String, timeoutMs: Int, maxBytes: Int): Pair<Int, ByteArray> {
         var current = url
         for (i in 0 until 5) {
-            val c = URL(current).openConnection() as HttpURLConnection
+            val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, URL(current)) as HttpURLConnection
             try {
                 c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs; c.instanceFollowRedirects = false
                 c.setRequestProperty("User-Agent", ua.ifBlank { StreamChecker.DEFAULT_UA })

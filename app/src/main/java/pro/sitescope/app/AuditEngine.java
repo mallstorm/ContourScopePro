@@ -34,7 +34,7 @@ public final class AuditEngine {
             URL url = new URL(result.target);
             result.host = url.getHost();
             result.ipAddresses = resolveAddresses(result.host);
-            connection = (HttpURLConnection) url.openConnection();
+            connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, url);
             connection.setConnectTimeout(9000);
             connection.setReadTimeout(12000);
             connection.setInstanceFollowRedirects(true);
@@ -274,7 +274,7 @@ public final class AuditEngine {
         HttpURLConnection connection = null;
         try {
             URL url = new URI(base.getProtocol(), null, base.getHost(), base.getPort(), path, null, null).toURL();
-            connection = (HttpURLConnection) url.openConnection();
+            connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, url);
             connection.setConnectTimeout(3500);
             connection.setReadTimeout(3500);
             connection.setInstanceFollowRedirects(true);

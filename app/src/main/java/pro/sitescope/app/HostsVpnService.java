@@ -654,6 +654,17 @@ public final class HostsVpnService extends VpnService {
     /** Full-tunnel scope: all apps except SiteScope itself, or a non-empty Android allowlist. */
     private void applyAppScope(Builder builder) {
         java.util.Set<String> targets = pro.sitescope.app.vpn.VpnSettings.targetApps(this);
+        if (!targets.isEmpty() && pro.sitescope.app.vpn.VpnSettings.targetsExcluded(this)) {
+            // SiteScope всегда исключён, чтобы туннель не замкнулся сам на себя.
+            try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
+            int excluded = 0;
+            for (String app : targets) {
+                if (app == null || app.length() == 0 || app.equals(getPackageName())) continue;
+                try { builder.addDisallowedApplication(app); excluded++; } catch (Exception ignored) { }
+            }
+            VpnDiagnostics.log(this, "VPN_APP_SCOPE", "all except: " + excluded);
+            return;
+        }
         int allowed = 0;
         for (String app : targets) {
             if (app == null || app.length() == 0 || app.equals(getPackageName())) continue;

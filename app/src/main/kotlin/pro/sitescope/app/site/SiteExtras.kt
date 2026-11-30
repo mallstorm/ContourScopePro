@@ -83,7 +83,7 @@ object SiteExtras {
         var hops = 0
         while (true) {
             val t0 = System.currentTimeMillis()
-            val c = URL(url).openConnection() as HttpURLConnection
+            val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
             try {
                 c.connectTimeout = 9000; c.readTimeout = 12000
                 c.instanceFollowRedirects = false
@@ -139,7 +139,7 @@ object SiteExtras {
     private fun checkHttpUpgrade(host: String): Boolean? = try {
         var url = "http://$host/"; var result: Boolean? = false
         for (i in 0 until 5) {
-            val c = URL(url).openConnection() as HttpURLConnection
+            val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
             try {
                 c.connectTimeout = 6000; c.readTimeout = 6000; c.instanceFollowRedirects = false
                 c.requestMethod = "GET"; c.setRequestProperty("User-Agent", UA)
@@ -286,7 +286,7 @@ object SiteExtras {
     }
 
     private fun headSize(url: String): Pair<Long, String> = try {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
         try {
             c.connectTimeout = 5000; c.readTimeout = 5000; c.requestMethod = "HEAD"; c.setRequestProperty("User-Agent", UA)
             if (c.responseCode in 200..299) c.contentLengthLong to (c.contentType ?: "").lowercase() else 0L to ""
@@ -297,7 +297,7 @@ object SiteExtras {
     fun status(url: String): Int {
         for (method in listOf("HEAD", "GET")) {
             try {
-                val c = URL(url).openConnection() as HttpURLConnection
+                val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
                 try {
                     c.connectTimeout = 6000; c.readTimeout = 6000; c.requestMethod = method
                     c.instanceFollowRedirects = true; c.setRequestProperty("User-Agent", UA)
@@ -311,7 +311,7 @@ object SiteExtras {
     }
 
     private fun exists(url: String, mustContain: String): Boolean = try {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
         try {
             c.connectTimeout = 5000; c.readTimeout = 5000; c.setRequestProperty("User-Agent", UA)
             c.responseCode == 200 && String(readAll(c.inputStream, 20000)).contains(mustContain, true)

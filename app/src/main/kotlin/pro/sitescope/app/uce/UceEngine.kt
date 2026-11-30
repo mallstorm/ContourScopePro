@@ -66,6 +66,9 @@ class UceEngine private constructor(internal val context: Context) {
             } catch (e: Exception) { log("Перенос данных не выполнен и будет повторён: ${e.javaClass.simpleName}") }
         }
         else runCatching { syncLegacyKeys() }.onFailure { log("Находки комбайна ключей не перенесены: ${it.javaClass.simpleName}") }
+        runCatching { Migration.migrateSettings(db, Migration.readLegacySettings(context)) }
+            .onSuccess { if (it > 0) log("Перенесено настроек комбайна: $it") }
+            .onFailure { log("Настройки комбайна не перенесены и будут перенесены при следующем запуске") }
         db.prune(); changed()
     }
 
@@ -133,8 +136,15 @@ class UceEngine private constructor(internal val context: Context) {
         val free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
         val battery = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) (context.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus else 0
-        return ResourceSample(free, battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY), battery.isCharging, thermal, online())
+        val openFiles = java.io.File("/proc/self/fd").list()?.size ?: 0
+        val wall = android.os.SystemClock.elapsedRealtime(); val cpu = android.os.Process.getElapsedCpuTime()
+        val load = if (cpuAt == 0L || wall <= cpuAt) 0.0 else (cpu - cpuTime).toDouble() / (wall - cpuAt) / runtime.availableProcessors()
+        cpuAt = wall; cpuTime = cpu
+        return ResourceSample(free, battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY), battery.isCharging, thermal, online(), openFiles, load)
     }
+
+    private var cpuAt = 0L
+    private var cpuTime = 0L
 
     // ---------- сканирование ----------
     val scanning: Boolean get() = scanJob?.isActive == true
@@ -345,7 +355,8 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     fun routeContext(): RouteContext = RouteContext(
-        gatewaySocksPort = gateway?.takeIf { it.running }?.socksPort ?: 0, gatewayAuth = config.gateway.user.isNotEmpty(), vpnActive = vpnPresent())
+        gatewaySocksPort = gateway?.takeIf { it.running }?.socksPort ?: 0, gatewayAuth = config.gateway.user.isNotEmpty(), vpnActive = vpnPresent(),
+        gatewayHttpPort = gateway?.takeIf { it.running }?.httpPort ?: 0)
 
     companion object {
         @Volatile private var instance: UceEngine? = null

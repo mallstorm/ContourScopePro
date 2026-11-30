@@ -168,7 +168,7 @@ public final class RipeStatClient {
     private static JSONObject getJson(String address) throws Exception {
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(address).openConnection();
+            connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.IP, new java.net.URL(address));
             connection.setConnectTimeout(12000);
             connection.setReadTimeout(18000);
             connection.setRequestProperty("Accept", "application/json");

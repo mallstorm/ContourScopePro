@@ -102,6 +102,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     var mitm by mutableStateOf(false); private set
     var blockQuic by mutableStateOf(true); private set
     var targets by mutableStateOf<Set<String>>(emptySet()); private set
+    var targetsExcluded by mutableStateOf(false); private set
     var caInstalled by mutableStateOf(false); private set
     var caNote by mutableStateOf(""); private set
     var caFingerprint by mutableStateOf(""); private set
@@ -118,7 +119,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             try { VpnStateRecovery.recoverIfStale(context) } catch (e: Throwable) { }
             dnsServers = VpnSettings.dnsServers(context).joinToString(", "); basicUpstream = VpnSettings.basicUpstream(context)
             appThroughTunnel = VpnSettings.appThroughTunnel(context)
-            mitm = VpnSettings.mitm(context); blockQuic = VpnSettings.blockQuic(context); targets = VpnSettings.targetApps(context)
+            mitm = VpnSettings.mitm(context); blockQuic = VpnSettings.blockQuic(context); targets = VpnSettings.targetApps(context); targetsExcluded = VpnSettings.targetsExcluded(context)
             if (mitm) caInstalled = Mitm.caInstalled(context)
             val desired = state.getString("desiredMode", HostsVpnService.MODE_BASIC)
             mode = when (desired) {
@@ -281,8 +282,9 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         } catch (e: Exception) { emptyList() }
     }
     /** Список приложений действует на уровне VPN, поэтому при включённом VPN он переподключается. */
-    fun chooseTargets(value: Set<String>) {
+    fun chooseTargets(value: Set<String>, excluded: Boolean = targetsExcluded) {
         VpnSettings.setTargetApps(context, value); targets = value
+        VpnSettings.setTargetsExcluded(context, excluded); targetsExcluded = excluded
         if (active && runningMode == HostsVpnService.MODE_XRAY) {
             mode = if (runningProfileId.isBlank()) VpnMode.LOCAL else VpnMode.SERVER
             appliedNote = "VPN переподключается для выбранных приложений."
@@ -623,11 +625,11 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, preparing: Bo
     OutlinedButton(onClick = { vm.loadApps(); pickingApps = true }, enabled = !vm.busy && !preparing,
         modifier = Modifier.fillMaxWidth()) {
         Icon(Icons.Rounded.Apps, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-        Text(if (vm.targets.isEmpty()) "Приложения VPN · все" else "Приложения VPN · ${vm.targets.size}")
+        Text(if (vm.targets.isEmpty()) "Приложения VPN · все" else if (vm.targetsExcluded) "Приложения VPN · все, кроме ${vm.targets.size}" else "Приложения VPN · ${vm.targets.size}")
     }
-    if (pickingApps) AppPicker(vm.apps, vm.targets, onClose = { pickingApps = false }) { chosen ->
+    if (pickingApps) AppPicker(vm.apps, vm.targets, vm.targetsExcluded, onClose = { pickingApps = false }) { chosen, excluded ->
         pickingApps = false
-        if (chosen != vm.targets) vm.chooseTargets(chosen)
+        if (chosen != vm.targets || excluded != vm.targetsExcluded) vm.chooseTargets(chosen, excluded)
     }
     vm.serverList.firstOrNull { it.id == requestedServer }?.let { profile ->
         val connected = vm.serverActive && vm.runningProfileId == profile.id
@@ -899,12 +901,12 @@ private fun CaptureTab(vm: VpnViewModel) {
             Icon(Icons.Rounded.Apps, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text("Приложения", style = MaterialTheme.typography.titleSmall)
-                Text(if (vm.targets.isEmpty()) "Все приложения телефона" else vm.targets.take(3).joinToString(", ") { vm.appLabel(it) } + (if (vm.targets.size > 3) " и ещё ${vm.targets.size - 3}" else ""),
+                Text(if (vm.targets.isEmpty()) "Все приложения телефона" else (if (vm.targetsExcluded) "Все, кроме: " else "") + vm.targets.take(3).joinToString(", ") { vm.appLabel(it) } + (if (vm.targets.size > 3) " и ещё ${vm.targets.size - 3}" else ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
             Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
         }
-        if (vm.targets.isNotEmpty()) Text("VPN и запись действуют только для выбранных приложений. Остальные идут в сеть как обычно.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+        if (vm.targets.isNotEmpty()) Text(if (vm.targetsExcluded) "Выбранные приложения идут в сеть мимо VPN и не записываются." else "VPN и запись действуют только для выбранных приложений. Остальные идут в сеть как обычно.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
         HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.LockOpen, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
@@ -940,7 +942,9 @@ private fun CaptureTab(vm: VpnViewModel) {
         }
         if (!full) Text("Выбор приложений и расшифровка работают в режимах «Через сервер» и «Без сервера».", style = MaterialTheme.typography.labelSmall, color = t.warn, modifier = Modifier.padding(top = 6.dp))
     }
-    if (picking) AppPicker(vm.apps, vm.targets, onClose = { picking = false }) { chosen -> picking = false; if (chosen != vm.targets) vm.chooseTargets(chosen) }
+    if (picking) AppPicker(vm.apps, vm.targets, vm.targetsExcluded, onClose = { picking = false }) { chosen, excluded ->
+        picking = false; if (chosen != vm.targets || excluded != vm.targetsExcluded) vm.chooseTargets(chosen, excluded)
+    }
 
     SectionTitle("Запись трафика")
     SoftCard(color = if (vm.capturing) t.badSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
@@ -1039,15 +1043,20 @@ private fun LogTab(vm: VpnViewModel) {
 
 
 @Composable
-private fun AppPicker(apps: List<Pair<String, String>>, selected: Set<String>, onClose: () -> Unit, onDone: (Set<String>) -> Unit) {
+internal fun AppPicker(apps: List<Pair<String, String>>, selected: Set<String>, excluded: Boolean, onClose: () -> Unit, onDone: (Set<String>, Boolean) -> Unit) {
     var chosen by remember { mutableStateOf(selected) }
+    var except by remember { mutableStateOf(excluded) }
     var query by remember { mutableStateOf("") }
     val shown = apps.filter { query.isBlank() || it.second.contains(query.trim(), true) || it.first.contains(query.trim(), true) }
         .sortedByDescending { it.first in selected }
     ModalBottomSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
             Text("Для каких приложений", style = MaterialTheme.typography.titleLarge)
-            Text(if (chosen.isEmpty()) "Сейчас: все приложения" else "Выбрано: ${chosen.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (chosen.isEmpty()) "Сейчас: все приложения" else if (except) "Все приложения, кроме выбранных: ${chosen.size}" else "Только выбранные: ${chosen.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(!except, { except = false }, { Text("VPN только для них") })
+                FilterChip(except, { except = true }, { Text("VPN для всех, кроме них") })
+            }
             Spacer(Modifier.height(8.dp))
             BigField(query, { query = it }, "Поиск приложения", keyboard = KeyboardType.Text)
             androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
@@ -1064,7 +1073,7 @@ private fun AppPicker(apps: List<Pair<String, String>>, selected: Set<String>, o
             }
             Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { chosen = emptySet() }, modifier = Modifier.weight(1f)) { Text("Все приложения") }
-                Button(onClick = { onDone(chosen) }, modifier = Modifier.weight(1f)) { Text("Готово") }
+                Button(onClick = { onDone(chosen, except) }, modifier = Modifier.weight(1f)) { Text("Готово") }
             }
         }
     }

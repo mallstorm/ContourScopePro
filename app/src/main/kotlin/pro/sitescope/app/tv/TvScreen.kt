@@ -98,6 +98,7 @@ fun TvScreen(state: AppState, vm: TvViewModel = viewModel()) {
             }
         ) {
         }
+        pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.TV)
         if (vm.busy.isNotEmpty()) Box(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) { LoadingCard(vm.busy) }
 
         if (vm.loaded && vm.channels.isEmpty()) {

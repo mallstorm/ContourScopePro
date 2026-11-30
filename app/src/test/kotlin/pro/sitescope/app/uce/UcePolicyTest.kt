@@ -133,6 +133,16 @@ class UcePolicyTest {
         manager.disconnect(); assertEquals(ConnectionState.DISCONNECTED, manager.state.value.state); assertEquals(0, transport.running)
     }
 
+    @Test fun allReserveFailingEndsWithoutFalseSuccess() = runBlocking {
+        val transport = FakeTransport(); val host = Host(listOf(server(1, score = 90), server(2, score = 80), server(3, score = 70)))
+        val manager = ConnectionManager(host, { transport }, { ConnectionSettings() })
+        assertTrue(manager.connect(UceMode.PROXY))
+        transport.broken += listOf(1L, 2L, 3L)
+        repeat(3) { manager.healthTick() }
+        assertNotEquals(ConnectionState.CONNECTED, manager.state.value.state)
+        manager.disconnect(); assertEquals(0, transport.running)
+    }
+
     @Test fun timedRotationAndConcurrentConnect() = runBlocking {
         var now = 0L
         val transport = FakeTransport()

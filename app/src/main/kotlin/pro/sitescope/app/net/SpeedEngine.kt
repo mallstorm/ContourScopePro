@@ -113,7 +113,7 @@ object SpeedEngine {
         val t0 = System.nanoTime()
         var c: HttpURLConnection? = null
         return try {
-            c = URL(server.pingUrl).openConnection() as HttpURLConnection
+            c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SPEED, URL(server.pingUrl)) as HttpURLConnection
             c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs
             c.setRequestProperty("User-Agent", UA)
             c.setRequestProperty("Accept-Encoding", "identity")
@@ -220,7 +220,7 @@ object SpeedEngine {
                     var c: HttpURLConnection? = null
                     try {
                         if (down) {
-                            c = URL(server.down(chunk)).openConnection() as HttpURLConnection
+                            c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SPEED, URL(server.down(chunk))) as HttpURLConnection
                             c.connectTimeout = 6000; c.readTimeout = 5000; c.setRequestProperty("User-Agent", UA); c.useCaches = false
                             if (c.responseCode !in 200..299) { firstError.compareAndSet(null, "Сервер ответил ${c.responseCode}"); stop.set(true); break }
                             if (server.binaryDownload && c.contentType?.startsWith("text/html", ignoreCase = true) == true) {
@@ -236,7 +236,7 @@ object SpeedEngine {
                             val remaining = uploadBudget.getAndUpdate { (it - nextUpload).coerceAtLeast(0) }
                             val body = minOf(remaining, nextUpload.toLong()).toInt()
                             if (body == 0) break
-                            c = URL(url).openConnection() as HttpURLConnection
+                            c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SPEED, URL(url)) as HttpURLConnection
                             c.connectTimeout = 6000; c.readTimeout = 8000; c.doOutput = true; c.requestMethod = "POST"
                             c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Content-Type", "application/octet-stream")
                             c.setFixedLengthStreamingMode(body)

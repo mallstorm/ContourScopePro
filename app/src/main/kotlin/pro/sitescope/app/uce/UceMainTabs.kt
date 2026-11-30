@@ -68,11 +68,12 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
                 Line(if (snapshot.mode == UceMode.PROXY && gateway != null) {
                     val host = if (engine.config.gateway.lan) "адрес телефона в сети" else "127.0.0.1"
                     "Маршрут: локальный шлюз $host · HTTP ${gateway.httpPort} · SOCKS5 ${gateway.socksPort}. Остальные приложения идут напрямую, пока не настроены на шлюз."
-                } else "Маршрут: Android VPN (список приложений — в разделе VPN приложения).")
+                } else "Маршрут: Android VPN. Список приложений меняется после отключения.")
                 OutlinedButton(onClick = { engine.nextServer() }) { Text("Сменить сервер") }
             }
         }
         ChipRow { listOf(UceMode.PROXY, UceMode.VPN).forEach { m -> Chip(m.title, mode == m, !active) { mode = m; engine.config.mode = m } } }
+        if (mode == UceMode.VPN) VpnAppScope(enabled = !active)
         ChipRow { RotationMode.entries.forEach { r -> Chip(r.title, settings.rotation == r) { apply(settings.copy(rotation = r)) } } }
         if (settings.rotation == RotationMode.TIMED) ChipRow { listOf(5, 10, 15, 30, 60).forEach { m -> Chip("$m мин", settings.rotationMinutes == m) { apply(settings.copy(rotationMinutes = m)) } } }
         ChipRow {
@@ -97,6 +98,37 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
         Line("Бесплатные публичные серверы не заслуживают доверия: не передавайте через них пароли и платежи. При смене сервера соединение ненадолго прерывается, защиты от утечек (kill switch) нет.")
     }
 }
+
+/** Для каких приложений действует VPN. Список общий с разделом VPN приложения. */
+@Composable
+private fun VpnAppScope(enabled: Boolean) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var targets by remember { mutableStateOf(pro.sitescope.app.vpn.VpnSettings.targetApps(context)) }
+    var excluded by remember { mutableStateOf(pro.sitescope.app.vpn.VpnSettings.targetsExcluded(context)) }
+    var open by remember { mutableStateOf(false) }
+    val apps by produceState(emptyList<Pair<String, String>>(), open) {
+        if (open && value.isEmpty()) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { launchableApps(context) }
+    }
+    AssistChip(onClick = { open = true }, enabled = enabled, label = {
+        Text(when {
+            targets.isEmpty() -> "VPN: все приложения"
+            excluded -> "VPN: все, кроме ${targets.size}"
+            else -> "VPN: только выбранные (${targets.size})"
+        })
+    }, leadingIcon = { Icon(Icons.Rounded.Apps, null, Modifier.size(18.dp)) })
+    if (open) pro.sitescope.app.vpn.AppPicker(apps, targets, excluded, onClose = { open = false }) { chosen, except ->
+        pro.sitescope.app.vpn.VpnSettings.setTargetApps(context, chosen)
+        pro.sitescope.app.vpn.VpnSettings.setTargetsExcluded(context, except)
+        targets = chosen; excluded = except; open = false
+    }
+}
+
+private fun launchableApps(context: android.content.Context): List<Pair<String, String>> = runCatching {
+    val pm = context.packageManager
+    pm.queryIntentActivities(android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER), 0)
+        .map { it.activityInfo.packageName to (it.loadLabel(pm)?.toString() ?: it.activityInfo.packageName) }
+        .filter { it.first != context.packageName }.distinctBy { it.first }.sortedBy { it.second.lowercase() }
+}.getOrDefault(emptyList())
 
 @Composable
 internal fun <T> Picker(label: String, options: List<T>, title: (T) -> String, onPick: (T) -> Unit) {

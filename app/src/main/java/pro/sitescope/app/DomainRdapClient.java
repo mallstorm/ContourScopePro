@@ -36,7 +36,7 @@ public final class DomainRdapClient {
         HttpURLConnection connection = null;
         try {
             String encoded = URLEncoder.encode(result.queryDomain, "UTF-8").replace("+", "%20");
-            connection = (HttpURLConnection) new URL("https://rdap.org/domain/" + encoded).openConnection();
+            connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, new java.net.URL("https://rdap.org/domain/" + encoded));
             connection.setConnectTimeout(9000);
             connection.setReadTimeout(12000);
             connection.setRequestProperty("Accept", "application/rdap+json, application/json");

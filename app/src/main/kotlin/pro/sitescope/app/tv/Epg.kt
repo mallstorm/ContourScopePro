@@ -85,7 +85,7 @@ object Epg {
     }
 
     private fun open(url: String): InputStream {
-        val c = URL(url).openConnection() as HttpURLConnection
+        val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, URL(url)) as HttpURLConnection
         c.connectTimeout = 15000; c.readTimeout = 40000; c.instanceFollowRedirects = true
         c.setRequestProperty("User-Agent", StreamChecker.DEFAULT_UA)
         if (c.responseCode !in 200..299) throw java.io.IOException("Телепрограмма недоступна (${c.responseCode})")

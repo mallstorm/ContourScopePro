@@ -151,7 +151,7 @@ public final class IptvEngine {
         if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) throw new Exception("Поддерживаются только HTTP/HTTPS URL плейлистов");
         HttpURLConnection connection = null;
         try {
-            connection = (HttpURLConnection) new URL(url).openConnection();
+            connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, new java.net.URL(url));
             connection.setConnectTimeout(timeoutMs);
             connection.setReadTimeout(timeoutMs * 2);
             connection.setInstanceFollowRedirects(true);
@@ -359,7 +359,7 @@ public final class IptvEngine {
             long started = System.currentTimeMillis();
             try {
                 URL url = new URL(scheme, host, port, path);
-                connection = (HttpURLConnection) url.openConnection();
+                connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, url);
                 connection.setConnectTimeout(timeoutMs);
                 connection.setReadTimeout(timeoutMs);
                 connection.setInstanceFollowRedirects(false);
@@ -416,7 +416,7 @@ public final class IptvEngine {
             if (playbackUrl == null || !(playbackUrl.startsWith("http://") || playbackUrl.startsWith("https://"))) {
                 throw new Exception("Для проверки требуется HTTP/HTTPS URL");
             }
-            connection = (HttpURLConnection) new URL(playbackUrl).openConnection();
+            connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, new java.net.URL(playbackUrl));
             connection.setConnectTimeout(timeoutMs);
             connection.setReadTimeout(Math.max(timeoutMs, 2500));
             connection.setInstanceFollowRedirects(true);

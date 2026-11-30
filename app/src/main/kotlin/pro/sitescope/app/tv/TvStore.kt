@@ -223,7 +223,7 @@ object TvStore {
     fun download(url: String, maxBytes: Int = 40_000_000): String {
         var current = url
         for (i in 0 until 6) {
-            val c = java.net.URL(current).openConnection() as java.net.HttpURLConnection
+            val c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.TV, java.net.URL(current)) as java.net.HttpURLConnection
             try {
                 c.connectTimeout = 12000; c.readTimeout = 25000; c.instanceFollowRedirects = false
                 c.setRequestProperty("User-Agent", StreamChecker.DEFAULT_UA)

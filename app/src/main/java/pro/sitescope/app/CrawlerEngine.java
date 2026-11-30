@@ -459,7 +459,7 @@ public final class CrawlerEngine {
 
     private static Fetch fetch(String url, Config config, int limit) throws Exception {
         long started = System.currentTimeMillis();
-        HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, new java.net.URL(url));
         connection.setConnectTimeout(config.connectTimeoutMs);
         connection.setReadTimeout(config.readTimeoutMs);
         connection.setInstanceFollowRedirects(true);

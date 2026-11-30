@@ -10,7 +10,10 @@ enum class NetworkRoute(val title: String) {
 
 enum class Traffic { HTTP, HTTPS, TCP, UDP, MULTICAST, DNS }
 
-data class RouteContext(val gatewaySocksPort: Int = 0, val gatewayAuth: Boolean = false, val vpnActive: Boolean = false, val torPort: Int = 0, val i2pPort: Int = 0)
+data class RouteContext(
+    val gatewaySocksPort: Int = 0, val gatewayAuth: Boolean = false, val vpnActive: Boolean = false, val torPort: Int = 0, val i2pPort: Int = 0,
+    val gatewayHttpPort: Int = 0
+)
 
 sealed class RouteDecision {
     /** [proxy] == null — системное поведение приложения. */
@@ -31,6 +34,9 @@ object RouteResolver {
                 !stream -> RouteDecision.Refused("Прокси UCE передаёт только TCP/HTTP/HTTPS")
                 c.gatewaySocksPort == 0 -> RouteDecision.Refused("Локальный шлюз UCE не запущен")
                 c.gatewayAuth -> RouteDecision.Refused("Шлюз требует пароль: внутренние инструменты используют его только без авторизации")
+                // Веб-запросы идут через HTTP-вход шлюза: имя узла разрешает внешний сервер, а не телефон.
+                (traffic == Traffic.HTTP || traffic == Traffic.HTTPS) && c.gatewayHttpPort > 0 ->
+                    RouteDecision.Allowed(local(Proxy.Type.HTTP, c.gatewayHttpPort), "Прокси UCE")
                 else -> RouteDecision.Allowed(local(Proxy.Type.SOCKS, c.gatewaySocksPort), "Прокси UCE")
             }
             NetworkRoute.UCE_VPN -> if (c.vpnActive) RouteDecision.Allowed(null, "Через VPN") else RouteDecision.Refused("VPN не активен")

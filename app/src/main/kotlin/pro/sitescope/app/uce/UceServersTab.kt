@@ -247,10 +247,14 @@ private fun ImportDialog(engine: UceEngine, close: () -> Unit) {
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) run { context.contentResolver.openInputStream(uri)?.use(::readLimited) ?: "" }
     }
+    var qr by remember { mutableStateOf(false) }
+    if (qr) pro.sitescope.app.scan.QrScannerDialog(onResult = { value ->
+        qr = false; text = (if (text.isBlank()) value else "$text\n$value").take(LinkParser.MAX_INPUT)
+    }, onClose = { qr = false })
     AlertDialog(onDismissRequest = close, title = { Text("Импорт серверов") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Ссылки, ip:port, CSV, JSON, Clash YAML, Base64. QR-код отсканируйте сканером приложения и вставьте текст.", style = MaterialTheme.typography.bodySmall)
+                Text("Ссылки, ip:port, CSV, JSON, Clash YAML, Base64. QR-код можно считать камерой или из картинки.", style = MaterialTheme.typography.bodySmall)
                 OutlinedTextField(text, { if (it.length <= LinkParser.MAX_INPUT) text = it }, Modifier.fillMaxWidth().height(160.dp), placeholder = { Text("Вставьте список") })
                 Picker("Строки без схемы: ${protocol?.title ?: "пропускать"}", listOf(null, Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5), { it?.title ?: "пропускать" }) { protocol = it }
                 Row {
@@ -260,6 +264,7 @@ private fun ImportDialog(engine: UceEngine, close: () -> Unit) {
                         if (value.isEmpty()) toast(context, "Буфер пуст") else text = value.take(LinkParser.MAX_INPUT)
                     }) { Text("Из буфера") }
                     TextButton(onClick = { file.launch(arrayOf("*/*")) }) { Text("Из файла") }
+                    TextButton(onClick = { qr = true }) { Text("QR") }
                 }
             }
         },

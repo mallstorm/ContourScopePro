@@ -51,9 +51,13 @@ object VpnSettings {
     @JvmStatic fun blockQuic(context: Context): Boolean = prefs(context).getBoolean("block_quic", true)
     @JvmStatic fun setBlockQuic(context: Context, value: Boolean) = prefs(context).edit().putBoolean("block_quic", value).apply()
 
-    /** Приложения, для которых действует VPN и снимается дамп (пусто — все). */
+    /** Список приложений VPN и записи (пусто — все приложения). Смысл списка задаёт [targetsExcluded]. */
     @JvmStatic fun targetApps(context: Context): Set<String> = prefs(context).getStringSet("target_apps", emptySet())?.toSet() ?: emptySet()
     @JvmStatic fun setTargetApps(context: Context, value: Set<String>) = prefs(context).edit().putStringSet("target_apps", HashSet(value)).apply()
+
+    /** true — выбранные приложения, наоборот, идут мимо VPN. Без выбранных приложений не действует. */
+    @JvmStatic fun targetsExcluded(context: Context): Boolean = prefs(context).getBoolean("target_apps_excluded", false)
+    @JvmStatic fun setTargetsExcluded(context: Context, value: Boolean) = prefs(context).edit().putBoolean("target_apps_excluded", value).apply()
 
     /** Правила «домен → напрямую / через тоннель», которые действуют в режиме «Через сервер». Пара: домен, isDirect. */
     @JvmStatic fun splitRules(context: Context): List<Pair<String, Boolean>> =

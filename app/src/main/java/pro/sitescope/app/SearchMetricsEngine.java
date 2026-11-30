@@ -252,7 +252,7 @@ public final class SearchMetricsEngine {
     }
 
     private static JSONObject requestJson(String method, String endpoint, String body, String authorization) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new java.net.URL(endpoint).openConnection();
+        HttpURLConnection connection = (HttpURLConnection) pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.SITE, new java.net.URL(endpoint));
         connection.setRequestMethod(method);
         connection.setConnectTimeout(TIMEOUT);
         connection.setReadTimeout(TIMEOUT);

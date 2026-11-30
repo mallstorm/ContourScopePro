@@ -141,7 +141,7 @@ object IpDbWork {
             val name = fileName(city, month)
             var c: HttpURLConnection? = null
             try {
-                c = URL(BASE + name).openConnection() as HttpURLConnection
+                c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.IP, URL(BASE + name)) as HttpURLConnection
                 c.connectTimeout = 12000; c.readTimeout = 12000
                 c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Range", "bytes=0-0")
                 if (c.responseCode in 200..399) return name
@@ -157,7 +157,7 @@ object IpDbWork {
             val part = File(dir, "$name.part")
             var c: HttpURLConnection? = null
             try {
-                c = URL(BASE + name).openConnection() as HttpURLConnection
+                c = pro.sitescope.app.uce.ToolRoutes.open(pro.sitescope.app.uce.RoutedArea.IP, URL(BASE + name)) as HttpURLConnection
                 c.connectTimeout = 15000; c.readTimeout = 30000; c.setRequestProperty("User-Agent", UA)
                 val code = c.responseCode
                 if (code == 404) continue
