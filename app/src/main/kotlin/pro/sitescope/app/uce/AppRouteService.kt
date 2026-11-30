@@ -92,10 +92,10 @@ class AppRouteService : VpnService() {
             val address = AddressGuard.resolve(server.host, server.userProvided)
             val tag = "app-exit-$index"
             exitPackages[tag] = members.map { it.first.pkg }
-            AppExit(tag, AppRouteConfig.outbound(server, if (server.engine == Engine.NATIVE) address else null), members.map { it.second }.distinct())
+            AppExit(tag, AppRouteConfig.outbound(server, if (server.engine == Engine.NATIVE) address else null), members.map { it.second }.distinct(), server.latencyMs.toLong())
         }
         val probes = exits.map { AppProbe(freePort(), "probe", UUID.randomUUID().toString()) }
-        val config = AppRouteConfig.build(exits, probes, "info")
+        val config = AppRouteConfig.build(exits, probes, "warning")
         synchronized(events) { events.clear() }
         note("Запуск: " + exits.indices.joinToString { i -> exitPackages["app-exit-$i"].orEmpty().joinToString("+") + " → " + exits[i].outbound.optString("protocol") })
 
@@ -198,11 +198,13 @@ class AppRouteService : VpnService() {
         probes.forEachIndexed { i, probe ->
             if (current.isInterrupted) return
             val via = Upstream(Protocol.SOCKS5, "127.0.0.1", probe.port, probe.user, probe.password)
+            val started = System.nanoTime()
             val (found, reason) = exitIp(via)
+            val took = (System.nanoTime() - started) / 1_000_000
             // Достаточно любого HTTP-ответа: проверяется, пропускает ли сервер соединение с DNS.
             val dns = try { ProxyClient.fetch(via, AppRouteConfig.dnsUrl(i), 8000); "DNS доступен" }
                 catch (e: Exception) { "DNS через сервер недоступен: ${e.message ?: e.javaClass.simpleName}" }
-            val text = (if (found != null) "Сервер в туннеле отвечает: выход ${found.first} ${found.second}".trim()
+            val text = (if (found != null) "Сервер в туннеле отвечает за $took мс: выход ${found.first} ${found.second}".trim()
                 else "Сервер в туннеле не отвечает: $reason") + " · " + dns
             publish(packages.getOrElse(i) { emptyList() }, text)
             note("Выход $i (${packages.getOrElse(i) { emptyList() }.joinToString("+")}): $text")

@@ -47,6 +47,23 @@ class UceAppRoutesTest {
         assertEquals("AsIs", root.getJSONObject("routing").getString("domainStrategy"))
     }
 
+    @Test fun quicIsBlockedBeforeAppRules() {
+        val rules = rules(AppRouteConfig.build(twoExits()))
+        val quic = rules.indexOfFirst { it.optString("network") == "udp" && it.optString("port") == "443" }
+        assertTrue(quic >= 0)
+        assertEquals(AppRouteConfig.BLOCK, rules[quic].getString("outboundTag"))
+        assertTrue(quic < rules.indexOfFirst { it.has("process") })
+    }
+
+    @Test fun dnsStartsWithTheFastestExitAndKeepsStaleAnswers() {
+        val exits = twoExits().mapIndexed { i, e -> e.copy(latencyMs = if (i == 0) 1300L else 300L) }
+        val dns = JSONObject(AppRouteConfig.build(exits)).getJSONObject("dns")
+        assertEquals("app-dns-1", dns.getJSONArray("servers").getJSONObject(0).getString("tag"))
+        assertEquals(AppRouteConfig.dnsUrl(1), dns.getJSONArray("servers").getJSONObject(0).getString("address"))
+        assertTrue(dns.getBoolean("serveStale"))
+        assertEquals(3600, dns.getInt("serveExpiredTTL"))
+    }
+
     @Test fun classicProxiesUseTheCheckedAddress() {
         val socks = AppRouteConfig.outbound(server("socks5://u:p@proxy.example.com:1080"), ip)
         val entry = socks.getJSONObject("settings").getJSONArray("servers").getJSONObject(0)

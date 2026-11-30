@@ -42,7 +42,7 @@ object AppRoutes {
 }
 
 /** Один выход Xray и приложения (UID), которые идут через него. */
-data class AppExit(val tag: String, val outbound: JSONObject, val uids: List<Int>)
+data class AppExit(val tag: String, val outbound: JSONObject, val uids: List<Int>, val latencyMs: Long = -1)
 
 /** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
 data class AppProbe(val port: Int, val user: String, val password: String)
@@ -97,9 +97,13 @@ object AppRouteConfig {
         fun tags(tag: String) = JSONArray().put(tag)
         // DNS приложений запрашивает система, поэтому он обрабатывается встроенным DNS Xray через DoH.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "53").put("outboundTag", DNS_OUT))
+        // QUIC (UDP 443) блокируется: многие прокси не передают UDP, а браузеры и так умеют работать по TCP.
+        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("network", "udp").put("port", "443").put("outboundTag", BLOCK))
         val servers = JSONArray()
         // DNS-сервер на каждый выход: отказ одного прокси не оставляет остальные приложения без DNS.
-        for (i in 0 until maxOf(2, exits.size)) {
+        // Xray опрашивает их по порядку, поэтому первым стоит выход с наименьшей измеренной задержкой.
+        val dnsOrder = (0 until maxOf(2, exits.size)).sortedBy { i -> exits[i % exits.size].latencyMs.let { if (it < 0) Long.MAX_VALUE else it } }
+        for (i in dnsOrder) {
             servers.put(JSONObject().put("address", dnsUrl(i)).put("tag", "app-dns-$i"))
             rules.put(rule().put("inboundTag", tags("app-dns-$i")).put("outboundTag", exits[i % exits.size].tag))
         }
@@ -125,7 +129,9 @@ object AppRouteConfig {
             .put("log", JSONObject().put("loglevel", logLevel))
             .put("stats", JSONObject())
             .put("policy", JSONObject().put("system", JSONObject().put("statsOutboundUplink", true).put("statsOutboundDownlink", true)))
-            .put("dns", JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4"))
+            // Устаревший не более часа ответ DNS отдаётся сразу и обновляется в фоне.
+            .put("dns", JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4")
+                .put("serveStale", true).put("serveExpiredTTL", 3600))
             // Перехват домена отключён: определение приложения требует исходного IP назначения.
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)

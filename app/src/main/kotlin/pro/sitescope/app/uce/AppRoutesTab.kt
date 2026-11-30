@@ -60,6 +60,7 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
     val on = state.phase == AppRoutesPhase.ON
     val ready = routes.any { it.enabled && it.serverId > 0 }
     val changed = on && state.applied != AppRoutes.encode(routes)
+    val appliedRoutes = remember(state.applied) { AppRoutes.decode(state.applied) }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SoftCard(color = if (on) t.infoSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
@@ -79,6 +80,7 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
             }
             if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
                 style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
             if (state.phase != AppRoutesPhase.OFF) TextButton(onClick = {
                 scope.launch {
                     val report = withContext(Dispatchers.IO) { appRoutesReport(engine, routes) }
@@ -86,12 +88,14 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                     toast(context, "Отчёт скопирован. Вставьте его в чат")
                 }
             }) { Text("Скопировать отчёт") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX) { Text("+ Приложение") }
+            }
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (on || state.phase == AppRoutesPhase.STARTING) {
                     OutlinedButton(onClick = { AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Выключить") }
                     if (changed) Button(onClick = { if (ready) launch() else AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Применить") }
                 } else Button(onClick = { launch() }, enabled = ready && Build.VERSION.SDK_INT >= 29, modifier = Modifier.weight(1f)) { Text("Включить") }
-                OutlinedButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX, modifier = Modifier.weight(1f)) { Text("+ Приложение") }
             }
         }
         if (routes.isEmpty()) Text("Добавьте приложение и выберите для него сервер.", style = MaterialTheme.typography.bodyMedium,
@@ -112,7 +116,11 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                         Text(serverLine(server), style = MaterialTheme.typography.bodySmall,
                             color = if (server.status.working) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (on && route.enabled && route.serverId > 0) {
+                    // Результаты и счётчики относятся только к серверу, с которым запущен туннель.
+                    val appliedServer = appliedRoutes.firstOrNull { it.pkg == route.pkg && it.enabled }?.serverId
+                    if (on && route.enabled && route.serverId > 0 && appliedServer != route.serverId)
+                        Text("Ещё не применено. Нажмите «Применить»", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    else if (on && route.enabled && route.serverId > 0) {
                         state.checks[route.pkg]?.let { Text(it, style = MaterialTheme.typography.bodySmall,
                             color = if (it.contains("не отвечает") || it.contains("недоступен")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
                         val used = state.traffic[route.pkg] ?: AppTraffic()
@@ -152,8 +160,9 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
         ModalBottomSheet(onDismissRequest = { serverFor = null }) {
             var search by remember { mutableStateOf("") }
             var onlyWorking by remember { mutableStateOf(true) }
-            val found by engine.query(emptyList<ServerRecord>(), search, onlyWorking) {
-                db.page(if (onlyWorking) Category.WORKING else Category.ALL, search, SortOrder.SCORE, 150).filter { AppRoutes.supported(it.protocol) }
+            var fastest by remember { mutableStateOf(true) }
+            val found by engine.query(emptyList<ServerRecord>(), search, onlyWorking, fastest) {
+                db.page(if (onlyWorking) Category.WORKING else Category.ALL, search, if (fastest) SortOrder.LATENCY else SortOrder.SCORE, 150).filter { AppRoutes.supported(it.protocol) }
             }
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Сервер для «${target.label}»", style = MaterialTheme.typography.titleMedium)
@@ -162,6 +171,10 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                     Chip("Рабочие", onlyWorking) { onlyWorking = true }
                     Chip("Все", !onlyWorking) { onlyWorking = false }
                     AssistChip(onClick = { serverFor = null; onServers() }, label = { Text("Добавить свой") })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Chip("Быстрые сначала", fastest) { fastest = true }
+                    Chip("По рейтингу", !fastest) { fastest = false }
                 }
                 if (found.isEmpty()) Text("Подходящих серверов нет. Проверьте базу в сканере или выберите «Все».", style = MaterialTheme.typography.bodySmall)
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
