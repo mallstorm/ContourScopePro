@@ -994,7 +994,22 @@ public final class WebClientActivity extends Activity {
         return true;
     }
 
-    private void startDownload(String url, String agent, String disposition, String mime) {
+    private void startDownload(final String url, final String agent, final String disposition, final String mime) {
+        // Системный загрузчик не знает о выбранном маршруте: без согласия пользователя напрямую ничего не уходит.
+        pro.sitescope.app.uce.NetworkRoute route = pro.sitescope.app.uce.ToolRoutes.INSTANCE.route(pro.sitescope.app.uce.RoutedArea.BROWSER);
+        if (route != pro.sitescope.app.uce.NetworkRoute.SYSTEM_DEFAULT && route != pro.sitescope.app.uce.NetworkRoute.DIRECT) {
+            new AlertDialog.Builder(this).setTitle("Скачивание мимо маршрута")
+                .setMessage("Файл загрузит системный загрузчик Android по обычному соединению, а не по маршруту браузера. Сайт увидит этот адрес.")
+                .setPositiveButton("Скачать напрямую", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) { enqueueDownload(url, agent, disposition, mime); }
+                })
+                .setNegativeButton("Отмена", null).show();
+            return;
+        }
+        enqueueDownload(url, agent, disposition, mime);
+    }
+
+    private void enqueueDownload(String url, String agent, String disposition, String mime) {
         try {
             DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
             String name = URLUtil.guessFileName(url, disposition, mime);

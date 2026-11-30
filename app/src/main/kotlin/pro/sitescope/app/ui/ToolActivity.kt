@@ -55,7 +55,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
         when (screen) {
             "data" -> { BackHeader("Мои данные", onBack); DataScreen(tab) }
             "protect" -> ProtectScreen(-1, 0, state)
-            "vpn" -> ProtectScreen(0, tab, state, requestedServer = targets)
+            "vpn" -> RoutingContent(pro.sitescope.app.uce.RoutingTab.VPN, tab, targets, state, onBack)
             "tls-inspector" -> ProtectScreen(3, 0, state)
             "https-content" -> { BackHeader("HTTPS · содержимое", onBack); HttpsContentScreen() }
             "settings" -> { BackHeader("Настройки", onBack); SettingsScreen() }
@@ -63,20 +63,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.TV); MaskSearchScreen() }
             "dpi" -> ProtectScreen(1, 0, state)
             "anon" -> ProtectScreen(2, 0, state)
-            "keys" -> {
-                var legacy by rememberSaveable { mutableStateOf(false) }
-                if (legacy) {
-                    androidx.activity.compose.BackHandler { legacy = false }
-                    pro.sitescope.app.keys.KeyHubScreen({ legacy = false }, onVpnServer = { id ->
-                        if (state != null) state.openRoute("vpn", 1, id)
-                        else open(context, ToolActivity::class.java) {
-                            putExtra("screen", "vpn")
-                            putExtra("tab", 1)
-                            putExtra("targets", id)
-                        }
-                    })
-                } else pro.sitescope.app.uce.UceScreen(onBack) { legacy = true }
-            }
+            "keys" -> RoutingContent(pro.sitescope.app.uce.RoutingTab.APPS, 0, targets, state, onBack)
             "tvlan" -> { BackHeader("ТВ в локальной сети", onBack); TvLanScreen() }
             "metrics" -> { BackHeader("Метрики поиска", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE); MetricsScreen(targets) }
             "batch" -> { BackHeader("Проверка списка сайтов", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE); BatchScreen() }
@@ -98,4 +85,25 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             else -> NetworkScreen(tab, targets)
         }
     } }
+}
+
+/** «Маршрутизация»: прежние разделы «VPN» и «Центр подключений» в одном экране; [vpnTab] — вкладка VPN, 0 — главная. */
+@Composable
+private fun RoutingContent(start: Int, vpnTab: Int, requestedServer: String?, state: AppState?, onBack: () -> Unit) {
+    val context = LocalContext.current
+    var legacy by rememberSaveable { mutableStateOf(false) }
+    if (legacy) {
+        androidx.activity.compose.BackHandler { legacy = false }
+        pro.sitescope.app.keys.KeyHubScreen({ legacy = false }, onVpnServer = { id ->
+            if (state != null) state.openRoute("vpn", 1, id)
+            else open(context, ToolActivity::class.java) {
+                putExtra("screen", "vpn")
+                putExtra("tab", 1)
+                putExtra("targets", id)
+            }
+        })
+    } else pro.sitescope.app.uce.UceScreen(onBack, { legacy = true }, start, if (vpnTab == 0) 8 else vpnTab.coerceIn(0, 9)) { page ->
+        pro.sitescope.app.vpn.VpnScreen(initialTab = page, importLink = state?.serverRequest, onImportDone = { state?.serverRequest = null },
+            showTabs = false, requestedServer = requestedServer, onKeys = { state?.openRoute("keys") })
+    }
 }

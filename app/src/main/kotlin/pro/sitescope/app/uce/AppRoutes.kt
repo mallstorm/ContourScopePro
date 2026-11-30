@@ -6,14 +6,24 @@ import pro.sitescope.app.XrayProfileParser
 import java.net.InetAddress
 
 /** Карточка приложения: через какой сервер идёт именно его трафик. */
-data class AppRoute(val pkg: String, val label: String, val serverId: Long = 0, val enabled: Boolean = true)
+data class AppRoute(
+    val pkg: String, val label: String, val serverId: Long = 0, val enabled: Boolean = true,
+    /** Запасные серверы карточки по порядку. */
+    val reserve: List<Long> = emptyList(),
+    /** Когда свои серверы не отвечают, брать замену из общего резерва UCE. */
+    val autoReserve: Boolean = true,
+    val anyCountry: Boolean = false
+) {
+    fun chain(): List<Long> = (listOf(serverId) + reserve).filter { it > 0 }.distinct().take(1 + AppReserve.BACKUPS)
+}
 
 object AppRoutes {
     const val MAX = 12
     private const val KEY = "approutes.v1"
 
     fun encode(routes: List<AppRoute>): String = JSONArray().also { a ->
-        routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)) }
+        routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
+            .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)) }
     }.toString()
 
     fun decode(text: String?): List<AppRoute> = runCatching {
@@ -21,9 +31,17 @@ object AppRoutes {
         (0 until a.length()).mapNotNull { i ->
             val o = a.getJSONObject(i)
             val pkg = o.optString("pkg")
-            if (pkg.isEmpty()) null else AppRoute(pkg, o.optString("label", pkg), o.optLong("server"), o.optBoolean("enabled", true))
+            val backups = o.optJSONArray("reserve")
+            if (pkg.isEmpty()) null else AppRoute(pkg, o.optString("label", pkg), o.optLong("server"), o.optBoolean("enabled", true),
+                if (backups == null) emptyList() else (0 until backups.length()).map { backups.getLong(it) }.take(AppReserve.BACKUPS),
+                o.optBoolean("auto", true), o.optBoolean("anyCountry", false))
         }.distinctBy { it.pkg }.take(MAX)
     }.getOrDefault(emptyList())
+
+    private const val PROTECT = "approutes.protect"
+    /** Защита от прямого выхода: при сбое туннель остаётся поднятым и приложения карточек без сети. */
+    fun protect(db: UceDatabase) = db.setting(PROTECT) != "0"
+    fun setProtect(db: UceDatabase, value: Boolean) = db.putSetting(PROTECT, if (value) "1" else "0")
 
     fun load(db: UceDatabase) = decode(db.setting(KEY))
     fun save(db: UceDatabase, routes: List<AppRoute>) = db.putSetting(KEY, encode(routes.distinctBy { it.pkg }.take(MAX)))
@@ -42,7 +60,14 @@ object AppRoutes {
 }
 
 /** Один выход Xray и приложения (UID), которые идут через него. */
-data class AppExit(val tag: String, val outbound: JSONObject, val uids: List<Int>, val latencyMs: Long = -1)
+data class AppExit(val tag: String, val outbound: JSONObject, val uids: List<Int>, val latencyMs: Long = -1) {
+    /** Выход без пригодного сервера: приложения остаются в туннеле и не получают сеть. */
+    val dead: Boolean get() = outbound.optString("protocol") == "blackhole"
+
+    companion object {
+        fun blocked(tag: String, uids: List<Int>) = AppExit(tag, JSONObject().put("protocol", "blackhole"), uids)
+    }
+}
 
 /** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
 data class AppProbe(val port: Int, val user: String, val password: String)
@@ -102,10 +127,13 @@ object AppRouteConfig {
         val servers = JSONArray()
         // DNS-сервер на каждый выход: отказ одного прокси не оставляет остальные приложения без DNS.
         // Xray опрашивает их по порядку, поэтому первым стоит выход с наименьшей измеренной задержкой.
-        val dnsOrder = (0 until maxOf(2, exits.size)).sortedBy { i -> exits[i % exits.size].latencyMs.let { if (it < 0) Long.MAX_VALUE else it } }
+        val live = exits.indices.filter { !exits[it].dead }
+        require(live.isNotEmpty()) { "Ни у одной карточки нет пригодного сервера" }
+        fun dnsExit(i: Int) = exits[if (i < exits.size && !exits[i].dead) i else live[i % live.size]]
+        val dnsOrder = (0 until maxOf(2, exits.size)).sortedBy { i -> dnsExit(i).latencyMs.let { if (it < 0) Long.MAX_VALUE else it } }
         for (i in dnsOrder) {
             servers.put(JSONObject().put("address", dnsUrl(i)).put("tag", "app-dns-$i"))
-            rules.put(rule().put("inboundTag", tags("app-dns-$i")).put("outboundTag", exits[i % exits.size].tag))
+            rules.put(rule().put("inboundTag", tags("app-dns-$i")).put("outboundTag", dnsExit(i).tag))
         }
         val inbounds = JSONArray().put(JSONObject().put("tag", TUN_TAG).put("port", 0).put("protocol", "tun")
             .put("settings", JSONObject().put("name", "tun0").put("MTU", MTU)))
@@ -121,7 +149,7 @@ object AppRouteConfig {
         }
         // «Частный DNS»: проверка встроенного адреса отклоняется (Android перейдёт на порт 53), заданный сервер идёт через первый выход.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("ip", tags(VPN_DNS)).put("outboundTag", BLOCK))
-        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", exits.first().tag))
+        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", exits[live.first()].tag))
         // Всё, что не удалось отнести к приложению, не выходит наружу.
         rules.put(rule().put("network", "tcp,udp").put("outboundTag", BLOCK))
 

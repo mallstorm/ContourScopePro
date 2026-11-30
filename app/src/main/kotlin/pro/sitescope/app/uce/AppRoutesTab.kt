@@ -38,10 +38,13 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
     val scan by engine.scan.collectAsStateWithLifecycle()
     var routes by remember { mutableStateOf(AppRoutes.load(engine.db)) }
     var addApp by remember { mutableStateOf(false) }
-    var serverFor by remember { mutableStateOf<AppRoute?>(null) }
+    var serverFor by remember { mutableStateOf<Slot?>(null) }
+    var serversOf by remember { mutableStateOf<String?>(null) }
+    var protect by remember { mutableStateOf(AppRoutes.protect(engine.db)) }
     val apps by produceState(emptyList<Pair<String, String>>()) { value = withContext(Dispatchers.IO) { launchableApps(context) } }
-    val servers by engine.query(emptyMap<Long, ServerRecord>(), routes) {
-        routes.mapNotNull { server(it.serverId) }.associateBy { it.id }
+    val activeIds = state.health.values.map { it.serverId }.distinct()
+    val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
+        (routes.flatMap { it.chain() } + activeIds).distinct().mapNotNull { server(it) }.associateBy { it.id }
     }
     fun save(next: List<AppRoute>) { routes = next; AppRoutes.save(engine.db, next) }
 
@@ -57,7 +60,8 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
 
     val scope = rememberCoroutineScope()
     val t = tones
-    val on = state.phase == AppRoutesPhase.ON
+    val blockedNow = state.phase == AppRoutesPhase.BLOCKED
+    val on = state.phase == AppRoutesPhase.ON || blockedNow
     val ready = routes.any { it.enabled && it.serverId > 0 }
     val changed = on && state.applied != AppRoutes.encode(routes)
     val appliedRoutes = remember(state.applied) { AppRoutes.decode(state.applied) }
@@ -69,13 +73,13 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                     Text("Каждому приложению свой сервер · ${state.phase.title}", style = MaterialTheme.typography.titleSmall)
                     Text(when {
                         Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
-                        state.phase == AppRoutesPhase.ERROR -> state.message
+                        state.phase == AppRoutesPhase.ERROR || blockedNow -> state.message
                         changed -> "Изменения ещё не применены"
                         on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
                         state.message.isNotEmpty() -> state.message
                         else -> "Адреса и порты в приложениях не нужны. Приложения без карточки идут напрямую"
                     }, style = MaterialTheme.typography.bodySmall,
-                        color = if (state.phase == AppRoutesPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = if (state.phase == AppRoutesPhase.ERROR || blockedNow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
@@ -91,10 +95,14 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX) { Text("+ Приложение") }
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Не выпускать напрямую при сбое", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                Switch(protect, { protect = it; AppRoutes.setProtect(engine.db, it) })
+            }
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (on || state.phase == AppRoutesPhase.STARTING) {
                     OutlinedButton(onClick = { AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Выключить") }
-                    if (changed) Button(onClick = { if (ready) launch() else AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Применить") }
+                    if (changed || blockedNow) Button(onClick = { if (ready) launch() else AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Применить") }
                 } else Button(onClick = { launch() }, enabled = ready && Build.VERSION.SDK_INT >= 29, modifier = Modifier.weight(1f)) { Text("Включить") }
             }
         }
@@ -102,13 +110,19 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(routes, key = { it.pkg }) { route ->
-                val server = servers[route.serverId]
+                // Результаты и счётчики относятся только к набору серверов, с которым запущен туннель.
+                val appliedCard = appliedRoutes.firstOrNull { it.pkg == route.pkg && it.enabled }
+                val live = on && route.enabled && appliedCard != null && appliedCard.chain() == route.chain()
+                val health = if (live) state.health[route.pkg] else null
+                val server = servers[health?.serverId ?: route.serverId]
+                val spare = health != null && health.serverId != route.serverId
                 SoftCard {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(route.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Switch(route.enabled, { v -> save(routes.map { if (it.pkg == route.pkg) it.copy(enabled = v) else it }) })
                         IconButton(onClick = { save(routes.filter { it.pkg != route.pkg }) }) { Icon(Icons.Rounded.DeleteOutline, "Удалить карточку", tint = MaterialTheme.colorScheme.error) }
                     }
+                    if (spare) Text("Сейчас работает запасной сервер", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
                     if (server == null) Text(if (route.serverId > 0) "Сервер удалён из базы" else "Сервер не выбран", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error)
                     else {
@@ -116,21 +130,29 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                         Text(serverLine(server), style = MaterialTheme.typography.bodySmall,
                             color = if (server.status.working) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    // Результаты и счётчики относятся только к серверу, с которым запущен туннель.
-                    val appliedServer = appliedRoutes.firstOrNull { it.pkg == route.pkg && it.enabled }?.serverId
-                    if (on && route.enabled && route.serverId > 0 && appliedServer != route.serverId)
+                    Text("Запасных: ${route.chain().size.minus(1).coerceAtLeast(0)}" + when {
+                        !route.autoReserve -> " · общий резерв выключен"
+                        route.anyCountry -> " · общий резерв, любая страна"
+                        else -> " · общий резерв той же страны"
+                    }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                    if (on && route.enabled && route.serverId > 0 && !live)
                         Text("Ещё не применено. Нажмите «Применить»", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    else if (on && route.enabled && route.serverId > 0) {
-                        state.checks[route.pkg]?.let { Text(it, style = MaterialTheme.typography.bodySmall,
-                            color = if (it.contains("не отвечает") || it.contains("недоступен")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
+                    if (live) {
+                        health?.let {
+                            Text(it.text + if (it.checkedAt > 0) " · ${stamp(it.checkedAt)}" else "", style = MaterialTheme.typography.bodySmall,
+                                color = if (it.ok == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+                        }
                         val used = state.traffic[route.pkg] ?: AppTraffic()
                         Text("Через туннель: соединений ${used.connections} · получено ${size(used.down)} · отправлено ${size(used.up)}" +
                             if (used.connections == 0) ". Закройте приложение полностью и откройте снова" else "", style = MaterialTheme.typography.labelMedium)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AssistChip(onClick = { serverFor = route }, label = { Text(if (server == null) "Выбрать сервер" else "Сменить сервер") })
-                        if (server != null) AssistChip(onClick = { if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") },
+                        AssistChip(onClick = { if (route.serverId > 0) serversOf = route.pkg else serverFor = Slot(route.pkg, 0) },
+                            label = { Text(if (route.serverId > 0) "Серверы" else "Выбрать сервер") })
+                        if (live) AssistChip(onClick = { AppRouteService.checkNow(context) }, label = { Text("Проверить") })
+                        else if (server != null) AssistChip(onClick = { if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") },
                             enabled = !scan.running, label = { Text(if (scan.running) "Идёт проверка" else "Проверить") })
+                        if (spare) AssistChip(onClick = { launch() }, label = { Text("Вернуть основной") })
                     }
                 }
             }
@@ -146,7 +168,7 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                 items(shown, key = { it.first }) { (pkg, label) ->
                     Column(Modifier.fillMaxWidth().clickable {
                         val added = AppRoute(pkg, label)
-                        save(routes + added); addApp = false; serverFor = added
+                        save(routes + added); addApp = false; serverFor = Slot(added.pkg, 0)
                     }.padding(vertical = 8.dp)) {
                         Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -156,7 +178,43 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
         }
     }
 
-    serverFor?.let { target ->
+    routes.firstOrNull { it.pkg == serversOf }?.let { card ->
+        ModalBottomSheet(onDismissRequest = { serversOf = null }) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Серверы «${card.label}»", style = MaterialTheme.typography.titleMedium)
+                val chain = card.chain()
+                for (index in 0..minOf(chain.size, AppReserve.BACKUPS)) {
+                    val s = chain.getOrNull(index)?.let { servers[it] }
+                    Row(Modifier.fillMaxWidth().clickable { serversOf = null; serverFor = Slot(card.pkg, index) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(if (index == 0) "Основной" else "Запасной $index", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                            Text(when {
+                                s != null -> "${flag(s.country)} ${s.protocol.title} · ${s.name.ifBlank { s.endpoint }}"
+                                index < chain.size -> "Сервер удалён из базы"
+                                else -> "+ Добавить"
+                            }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (index > 0 && index < chain.size) IconButton(onClick = {
+                            save(routes.map { if (it.pkg == card.pkg) it.withChain(chain.filterIndexed { i, _ -> i != index }) else it })
+                        }) { Icon(Icons.Rounded.DeleteOutline, "Убрать запасной", tint = MaterialTheme.colorScheme.error) }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Если свои не отвечают, брать из общего резерва", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Switch(card.autoReserve, { v -> save(routes.map { if (it.pkg == card.pkg) it.copy(autoReserve = v) else it }) })
+                }
+                if (card.autoReserve) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Разрешить замену из другой страны", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    Switch(card.anyCountry, { v -> save(routes.map { if (it.pkg == card.pkg) it.copy(anyCountry = v) else it }) })
+                }
+            }
+        }
+    }
+
+    val slot = serverFor
+    val target = routes.firstOrNull { it.pkg == slot?.pkg }
+    if (slot != null && target != null) {
         ModalBottomSheet(onDismissRequest = { serverFor = null }) {
             var search by remember { mutableStateOf("") }
             var onlyWorking by remember { mutableStateOf(true) }
@@ -180,7 +238,9 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                 LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
                     items(found, key = { it.id }) { s ->
                         Column(Modifier.fillMaxWidth().clickable {
-                            save(routes.map { if (it.pkg == target.pkg) it.copy(serverId = s.id) else it }); serverFor = null
+                            val next = target.chain().toMutableList()
+                            if (slot.index < next.size) next[slot.index] = s.id else next += s.id
+                            save(routes.map { if (it.pkg == target.pkg) it.withChain(next) else it }); serverFor = null
                         }.padding(vertical = 8.dp)) {
                             Text("${flag(s.country)} ${s.protocol.title} · ${s.name.ifBlank { s.endpoint }}", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(serverLine(s), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -190,6 +250,14 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
             }
         }
     }
+}
+
+/** Место сервера в карточке: 0 — основной, дальше запасные. */
+private data class Slot(val pkg: String, val index: Int)
+
+private fun AppRoute.withChain(ids: List<Long>): AppRoute {
+    val unique = ids.distinct()
+    return copy(serverId = unique.firstOrNull() ?: 0, reserve = unique.drop(1).take(AppReserve.BACKUPS))
 }
 
 /** Отчёт для разбора сбоев. Ссылки профилей, пароли и идентификаторы в него не попадают. */
@@ -209,7 +277,7 @@ private fun appRoutesReport(engine: UceEngine, routes: List<AppRoute>): String {
         "SiteScope маршруты по приложениям · Android ${Build.VERSION.SDK_INT} · ${Build.MANUFACTURER} ${Build.MODEL}",
         "Состояние: ${state.phase.name} ${state.message} · не опознано ${state.unknown}",
         cards,
-        "Проверки:", state.checks.entries.joinToString("\n") { "${it.key}: ${it.value}" },
+        "Проверки:", state.health.entries.joinToString("\n") { "${it.key}: сервер ${it.value.serverId} ${it.value.text}" },
         "Счётчики:", state.traffic.entries.joinToString("\n") { "${it.key}: ${it.value.connections} соед., ${it.value.down}/${it.value.up} байт" },
         "События:", AppRouteService.journal().takeLast(80).joinToString("\n"),
         "Ядро Xray:", core

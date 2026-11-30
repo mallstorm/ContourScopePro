@@ -132,6 +132,10 @@ class UceEngine private constructor(internal val context: Context) {
         return { if (it == Engine.NATIVE) proxy else engine }
     }
 
+    /** Прямая проверка классического прокси (SiteScope в туннель приложений не входит). null — нужен движок. */
+    suspend fun checkClassic(server: ServerRecord): CheckResult? =
+        if (server.engine == Engine.NATIVE) validators()(Engine.NATIVE).check(server) else null
+
     private fun resources(): ResourceSample {
         val runtime = Runtime.getRuntime()
         val free = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())

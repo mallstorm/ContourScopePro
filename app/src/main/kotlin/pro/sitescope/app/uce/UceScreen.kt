@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -21,34 +22,53 @@ import kotlinx.coroutines.withContext
 import pro.sitescope.app.ui.AppHeader
 import pro.sitescope.app.ui.HeaderChips
 
-/** Центр подключений: семь разделов; прокручиваются только списки внутри своих блоков. */
+/** Разделы «Маршрутизации». Порядок совпадает с порядком кнопок в шапке. */
+object RoutingTab {
+    const val APPS = 0; const val VPN = 1; const val SCANNER = 2; const val SERVERS = 3
+    const val SOURCES = 4; const val MONITOR = 5; const val SETTINGS = 6; const val SINGLE = 7
+}
+
+/** Кнопки внутри раздела VPN; число — индекс вкладки VpnScreen. */
+private val VPN_PAGES = listOf("Главное" to 8, "Серверы" to 1, "Ротация" to 6, "Раздача" to 7, "Ещё" to 9)
+
+/** «Маршрутизация»: единый центр VPN, приложений и серверов. Прокручиваются только списки внутри своих блоков. */
 @Composable
-fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit) {
+fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = RoutingTab.APPS, initialVpnPage: Int = 8,
+              vpnContent: @Composable (Int) -> Unit) {
     val context = LocalContext.current
     val engine = remember { UceEngine.get(context) }
     var ready by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var vpnPage by rememberSaveable { mutableIntStateOf(initialVpnPage) }
     LaunchedEffect(Unit) {
         try { withContext(Dispatchers.IO) { engine.prepare() }; ready = true }
         catch (e: Exception) { failure = "Не удалось открыть базу подключений: ${e.javaClass.simpleName}" }
     }
     Column(Modifier.fillMaxSize()) {
-        AppHeader("Центр подключений", "Прокси и VPN: поиск, проверка, подключение", onBack = onBack) {
-            HeaderChips(listOf("Приложения", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Один сервер"), tab, { tab = it },
-                listOf(Icons.Rounded.Apps, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source, Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew))
+        AppHeader("Маршрутизация", "Приложения, VPN, прокси и серверы", onBack = onBack) {
+            HeaderChips(listOf("Приложения", "VPN", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Один сервер"), tab, { tab = it },
+                listOf(Icons.Rounded.Apps, Icons.Rounded.Shield, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source,
+                    Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew))
+            if (tab == RoutingTab.VPN) {
+                Spacer(Modifier.height(6.dp))
+                HeaderChips(VPN_PAGES.map { it.first }, VPN_PAGES.indexOfFirst { it.second == vpnPage }.takeIf { it >= 0 } ?: VPN_PAGES.lastIndex,
+                    { vpnPage = VPN_PAGES[it].second })
+            }
         }
-        if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
-            if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
-        } else Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                0 -> AppRoutesTab(engine) { tab = 2 }
-                1 -> ScannerTab(engine, onLegacySearch)
-                2 -> ServersTab(engine)
-                3 -> SourcesTab(engine)
-                4 -> MonitorTab(engine)
-                5 -> UceSettingsTab(engine)
-                else -> ConnectionTab(engine) { tab = 2 }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            // Разделы VPN не зависят от базы подключений и открываются, даже если она недоступна.
+            if (tab == RoutingTab.VPN) key(vpnPage) { vpnContent(vpnPage) }
+            else if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
+                if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
+            } else when (tab) {
+                RoutingTab.APPS -> AppRoutesTab(engine) { tab = RoutingTab.SERVERS }
+                RoutingTab.SCANNER -> ScannerTab(engine, onLegacySearch)
+                RoutingTab.SERVERS -> ServersTab(engine)
+                RoutingTab.SOURCES -> SourcesTab(engine)
+                RoutingTab.MONITOR -> MonitorTab(engine)
+                RoutingTab.SETTINGS -> UceSettingsTab(engine)
+                else -> ConnectionTab(engine) { tab = RoutingTab.SERVERS }
             }
         }
     }

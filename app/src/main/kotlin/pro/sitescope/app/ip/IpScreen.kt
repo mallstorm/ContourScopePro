@@ -61,7 +61,8 @@ fun IpScreen(state: AppState, vm: IpViewModel = viewModel()) {
                 if (index == 3) state.openRoute("ipdb") else { vm.page = index; if (index == 2) vm.loadMine() }
             }, listOf(Icons.Rounded.Search, Icons.Rounded.Calculate, Icons.Rounded.MyLocation, Icons.Rounded.Storage))
         }
-        if (vm.page != 1) pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.IP)
+        // На «Мой адрес» измеряется сеть самого телефона: выбор маршрута инструментов там вводил бы в заблуждение.
+        if (vm.page == 0) pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.IP)
         Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).padding(top = 8.dp)) {
             if (vm.page == 0) { SmartSearchBar(vm.query, { vm.query = it }, "IP, сайт, AS15169 или название провайдера", onGo = { vm.search() }, scan = true); Spacer(Modifier.height(8.dp)) }
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
@@ -253,6 +254,10 @@ private fun MinePage(vm: IpViewModel) {
     if (vm.mineLoading && m == null) { LoadingCard("Определяем адреса"); return }
     if (m == null) return
     if (m.error.isNotEmpty()) { ErrorCard(m.error); Spacer(Modifier.height(6.dp)) }
+    Text(if (pro.sitescope.app.uce.AppRouteService.active) "Включены маршруты по приложениям. SiteScope в их туннель не входит, поэтому здесь не виден IP, под которым выходят приложения из карточек."
+        else "Здесь адрес самого телефона и SiteScope. Маршрут инструментов на этот замер не влияет.",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Spacer(Modifier.height(6.dp))
     SoftCard {
         val direct = m.ipv4.ifBlank { m.ipv6 }
         val tunnel = m.vpn4.ifBlank { m.vpn6 }

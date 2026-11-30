@@ -109,6 +109,45 @@ class UceAppRoutesTest {
         assertFalse(safe.contains("user:pw"))
     }
 
+    private fun record(id: Long, country: String, score: Int, reserve: Boolean = false, status: ServerStatus = ServerStatus.VERIFIED) =
+        server("socks5://11.0.0.$id:1080").copy(id = id, country = country, score = score, reserve = reserve, status = status)
+
+    @Test fun replacementKeepsOwnBackupsFirstAndStaysInTheSameCountry() {
+        val card = AppRoute("a", "A", 1, reserve = listOf(2))
+        val pool = listOf(record(3, "US", 90), record(4, "DE", 99), record(5, "US", 40, reserve = true), record(6, "US", 95, status = ServerStatus.DEAD))
+        assertEquals(listOf(2L, 5L, 3L), AppReserve.candidates(card, record(1, "US", 50), pool, setOf(1L)))
+        assertEquals(listOf(2L, 5L, 4L, 3L), AppReserve.candidates(card.copy(anyCountry = true), record(1, "US", 50), pool, setOf(1L)))
+        assertEquals(listOf(2L), AppReserve.candidates(card.copy(autoReserve = false), record(1, "US", 50), pool, setOf(1L)))
+        assertEquals("страна неизвестна: чужую не подставляем", listOf(2L), AppReserve.candidates(card, record(1, "", 50), pool, setOf(1L)))
+    }
+
+    @Test fun oneLostCheckDoesNotSwitchTheServer() {
+        val watch = FailureWatch()
+        assertFalse(watch.report(1, false))
+        assertFalse(watch.report(1, true))
+        assertFalse(watch.report(1, false))
+        assertTrue(watch.report(1, false))
+    }
+
+    @Test fun deadExitStaysInsideTheTunnelAndServesNoDns() {
+        val exits = listOf(AppExit.blocked("app-exit-0", listOf(10101)), twoExits()[1])
+        val json = AppRouteConfig.build(exits)
+        val rules = rules(json)
+        assertEquals("app-exit-0", rules.first { it.optJSONArray("process")?.optString(0) == "10101" }.getString("outboundTag"))
+        assertTrue(rules.filter { it.optJSONArray("inboundTag")?.optString(0)?.startsWith("app-dns-") == true && it.has("outboundTag") && !it.has("port") }
+            .all { it.getString("outboundTag") == "app-exit-1" })
+        val outbounds = JSONObject(json).getJSONArray("outbounds")
+        assertEquals("blackhole", outbounds.getJSONObject(0).getString("protocol"))
+        for (i in 0 until outbounds.length()) assertNotEquals("freedom", outbounds.getJSONObject(i).getString("protocol"))
+        assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.build(listOf(AppExit.blocked("x", listOf(1)))) }
+    }
+
+    @Test fun backupsSurviveStorageAndOldCardsStillLoad() {
+        val card = AppRoute("a", "A", 1, reserve = listOf(2, 3), autoReserve = false, anyCountry = true)
+        assertEquals(listOf(card), AppRoutes.decode(AppRoutes.encode(listOf(card))))
+        assertEquals(listOf(AppRoute("a", "A", 7)), AppRoutes.decode("""[{"pkg":"a","label":"A","server":7,"enabled":true}]"""))
+    }
+
     @Test fun cardsSurviveStorage() {
         val cards = listOf(AppRoute("org.telegram.messenger", "Telegram", 5), AppRoute("com.google.android.youtube", "YouTube", 7, false))
         assertEquals(cards, AppRoutes.decode(AppRoutes.encode(cards)))

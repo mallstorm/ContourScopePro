@@ -46,7 +46,11 @@ fun ProtectScreen(section: Int, vpnTab: Int, state: AppState? = null, requestedS
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (current) {
-                0 -> ProtectSummary { target, tab -> vpnStart = if (target == 1 && tab == 0) 8 else tab; current = target }
+                0 -> ProtectSummary { target, tab ->
+                    // VPN открывается в «Маршрутизации»; отдельным разделом здесь он остаётся только вне основной оболочки.
+                    if (target == 1 && state != null) state.openRoute("vpn", tab)
+                    else { vpnStart = if (target == 1 && tab == 0) 8 else tab; current = target }
+                }
                 1 -> key(vpnStart) { VpnScreen(initialTab = vpnStart, importLink = state?.serverRequest, onImportDone = { state?.serverRequest = null }, showTabs = false, requestedServer = requestedServer, onKeys = { state?.openRoute("keys") }) }
                 2 -> DpiScreen()
                 3 -> AnonScreen()

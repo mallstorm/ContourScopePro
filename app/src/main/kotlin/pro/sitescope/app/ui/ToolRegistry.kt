@@ -85,7 +85,7 @@ object ToolRegistry {
             Tool("vpn", "VPN и свои адреса", "Туннель, Hosts, DNS", Icons.Rounded.Shield, "vpn", 0),
             Tool("dpi", "DPI byedpi", "Обход блокировок", Icons.Rounded.LockOpen, "dpi"),
             Tool("anon", "Onion и I2P", "Tor и I2P в браузере", Icons.Rounded.Language, "anon", isNew = true),
-            Tool("keys", "Центр подключений", "Прокси и ключи: поиск, проверка, подключение", Icons.Rounded.VpnKey, "keys", isNew = true),
+            Tool("keys", "Маршрутизация", "Приложения, прокси и ключи: поиск, проверка, подключение", Icons.Rounded.VpnKey, "keys", isNew = true),
             Tool("tls", "TLS Inspector", "Рукопожатия, JA3, QUIC", Icons.Rounded.Security, "tls-inspector", isNew = true),
             Tool("journal", "Журнал", "События и действия", Icons.Rounded.Dns, "vpn", 5)
         ))

@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import pro.sitescope.app.vpn.VpnMode
 import pro.sitescope.app.vpn.VpnViewModel
@@ -58,11 +59,14 @@ fun HomeScreen(state: AppState) {
             SmartSearchBar(input, { input = it }, "Сайт, IP, сеть или ссылка", onGo = { go() }, scan = true,
                 onPaste = { clipboard.getText()?.text?.let { input = it.trim().take(500) } })
 
-            VpnHero(vm, onOpen = { state.openRoute("vpn") }, onToggle = { if (vm.active || vm.busy) vm.stop() else connect() })
+            val appRoutes by pro.sitescope.app.uce.AppRouteService.state.collectAsStateWithLifecycle()
+            if (appRoutes.phase == pro.sitescope.app.uce.AppRoutesPhase.OFF || appRoutes.phase == pro.sitescope.app.uce.AppRoutesPhase.ERROR)
+                VpnHero(vm, onOpen = { state.openRoute("vpn") }, onToggle = { if (vm.active || vm.busy) vm.stop() else connect() })
+            else AppRoutesHero(appRoutes, onOpen = { state.openRoute("keys") }, onStop = { pro.sitescope.app.uce.AppRouteService.stop(context) })
 
             val tiles = listOf(
                 Scenario(Icons.Rounded.WifiTethering, "Раздать VPN", "Телефоны и ноутбук по QR-коду") { state.openRoute("vpn", 7) },
-                Scenario(Icons.Rounded.VpnKey, "Центр подключений", "Прокси и VPN: проверка и подключение") { state.openRoute("keys") },
+                Scenario(Icons.Rounded.AltRoute, "Маршрутизация", "Приложения, VPN и серверы") { state.openRoute("keys") },
                 Scenario(Icons.Rounded.Language, "Проверить сайт", "SEO, скорость, безопасность") { state.openRoute("site") },
                 Scenario(Icons.Rounded.Lan, "Моя сеть", "Кто подключён и что открыто") { state.openRoute("network") },
                 Scenario(Icons.Rounded.LiveTv, "Телевидение", "Каналы и плейлисты") { state.openRoute("tv") },
@@ -81,6 +85,27 @@ fun HomeScreen(state: AppState) {
                 else OutlinedButton(onClick = { state.openRoute("data", 1) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Icon(Icons.Rounded.History, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("История") }
             }
         }
+    }
+}
+
+/** Пока работают маршруты по приложениям, главная кнопка управляет ими, а не запускает поверх другой VPN. */
+@Composable
+private fun AppRoutesHero(routes: pro.sitescope.app.uce.AppRoutesState, onOpen: () -> Unit, onStop: () -> Unit) {
+    val t = tones
+    val blocked = routes.phase == pro.sitescope.app.uce.AppRoutesPhase.BLOCKED
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 84.dp).shadow(2.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
+            .background(if (blocked) t.badSoft else t.goodSoft).clickable(onClick = onOpen).padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconBadge(Icons.Rounded.Shield, if (blocked) t.bad else t.good, MaterialTheme.colorScheme.surfaceContainerLow, 48.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Маршруты приложений", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(routes.phase.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = onStop, modifier = Modifier.height(46.dp), colors = ButtonDefaults.buttonColors(containerColor = t.bad)) { Text("Выключить") }
     }
 }
 

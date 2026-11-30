@@ -1,0 +1,42 @@
+package pro.sitescope.app.uce
+
+/** Выбор сервера карточки: основной, затем её запасные, затем общий резерв UCE. */
+object AppReserve {
+    const val BACKUPS = 2
+    /** Сколько отказавший сервер не предлагается повторно. */
+    const val RETRY_MS = 10 * 60_000L
+    private const val FROM_POOL = 5
+
+    /**
+     * Замены по порядку. Из общего резерва берутся только рабочие серверы той же страны, что и основной,
+     * пока пользователь сам не разрешил любую: карточка «через US» не должна молча уйти в другую страну.
+     */
+    fun candidates(route: AppRoute, primary: ServerRecord?, pool: List<ServerRecord>, failed: Set<Long>): List<Long> {
+        val own = route.chain().filter { it !in failed }
+        if (!route.autoReserve) return own
+        val country = primary?.country.orEmpty()
+        if (!route.anyCountry && country.isEmpty()) return own
+        val known = route.chain().toSet()
+        val extra = pool.asSequence()
+            .filter { it.id !in known && it.id !in failed && !it.blocked && it.status.working && AppRoutes.supported(it.protocol) }
+            .filter { route.anyCountry || it.country.equals(country, true) }
+            .sortedWith(compareByDescending<ServerRecord> { it.reserve }.thenByDescending { it.favorite }.thenByDescending { it.score }
+                .thenBy { if (it.latencyMs < 0) Long.MAX_VALUE else it.latencyMs }.thenBy { it.id })
+            .take(FROM_POOL).map { it.id }.toList()
+        return own + extra
+    }
+}
+
+/** Отказ засчитывается только после нескольких неудач подряд: одна потерянная проверка сервер не меняет. */
+class FailureWatch(private val threshold: Int = 2) {
+    private val misses = HashMap<Long, Int>()
+    @Synchronized fun report(id: Long, ok: Boolean): Boolean {
+        if (ok) { misses.remove(id); return false }
+        val count = (misses[id] ?: 0) + 1
+        misses[id] = count
+        return count >= threshold
+    }
+    @Synchronized fun suspicious(): Boolean = misses.isNotEmpty()
+    @Synchronized fun forget(id: Long) { misses.remove(id) }
+    @Synchronized fun clear() = misses.clear()
+}

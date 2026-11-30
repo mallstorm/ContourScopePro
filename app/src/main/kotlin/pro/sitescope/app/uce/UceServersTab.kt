@@ -197,6 +197,7 @@ private fun ServerRow(s: ServerRecord, checked: Boolean, onCheck: () -> Unit, on
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
     val context = LocalContext.current
@@ -249,12 +250,13 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                         }
                     }
                 }
-                ChipRow {
+                // Кнопки переносятся на новые строки: за краем экрана не остаётся ни одной, включая «Удалить».
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistChip(onClick = { close(); connect(UceMode.PROXY, s.id) }, enabled = !s.blocked, label = { Text("Через прокси") })
                     AssistChip(onClick = { close(); connect(UceMode.VPN, s.id) }, enabled = !s.blocked && SelectionRules.vpnCapable(s), label = { Text("Через VPN") })
                     AssistChip(onClick = { engine.recheck(longArrayOf(s.id)) }, label = { Text("Проверить") })
                 }
-                ChipRow {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistChip(onClick = { io { engine.db.setFavorite(s, !s.favorite); engine.changed(); null } }, label = { Text(if (s.favorite) "Убрать из избранного" else "В избранное") })
                     AssistChip(onClick = { io { engine.db.setReserve(s.id, !s.reserve); engine.changed(); null } }, label = { Text(if (s.reserve) "Из резерва" else "В резерв") })
                     AssistChip(onClick = { copyText(context, s.endpoint) }, label = { Text("Копировать адрес") })
