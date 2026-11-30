@@ -19,7 +19,9 @@ data class AppRoute(
     val decrypt: Boolean = false,
     /** Сайты, которые идут не так, как всё приложение, а через [siteServer]. */
     val sites: List<String> = emptyList(),
-    val siteServer: Long = 0
+    val siteServer: Long = 0,
+    /** Менять отмеченные серверы по очереди каждые столько минут; 0 — только при сбое. */
+    val rotateMinutes: Int = 0
 ) {
     val direct: Boolean get() = serverId == AppRoutes.DIRECT
     val assigned: Boolean get() = serverId > 0 || direct
@@ -34,6 +36,7 @@ object AppRoutes {
     /** Выход без внешнего сервера: трафик приложения идёт обычной сетью телефона. */
     const val DIRECT = -1L
     const val MAX_SITES = 100
+    val ROTATE_CHOICES = listOf(0, 10, 30, 60, 180)
 
     /** Домены из свободного текста: без схемы, пути и «*.». IP-адреса и мусор отбрасываются. */
     fun parseSites(text: String): List<String> = text.split(',', ' ', '\n', '\r', '\t', ';').mapNotNull { token ->
@@ -48,7 +51,7 @@ object AppRoutes {
     fun encode(routes: List<AppRoute>): String = JSONArray().also { a ->
         routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
             .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)
-            .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer)) }
+            .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes)) }
     }.toString()
 
     fun decode(text: String?): List<AppRoute> = runCatching {
@@ -62,7 +65,7 @@ object AppRoutes {
                 if (backups == null) emptyList() else (0 until backups.length()).map { backups.getLong(it) }.take(AppReserve.BACKUPS),
                 o.optBoolean("auto", true), o.optBoolean("anyCountry", false), o.optBoolean("record"), o.optBoolean("decrypt"),
                 if (sites == null) emptyList() else parseSites((0 until sites.length()).joinToString(" ") { sites.getString(it) }),
-                o.optLong("siteServer"))
+                o.optLong("siteServer"), o.optInt("rotate").takeIf { it in ROTATE_CHOICES } ?: 0)
         }.distinctBy { it.pkg }.take(MAX)
     }.getOrDefault(emptyList())
 
@@ -85,6 +88,13 @@ object AppRoutes {
     /** Протоколы, из которых Xray строит выход напрямую. Остальным нужен отдельный движок. */
     fun supported(protocol: Protocol) = protocol.engine == Engine.XRAY ||
         protocol == Protocol.HTTP || protocol == Protocol.HTTPS || protocol == Protocol.SOCKS5
+
+    /**
+     * Годится ли сервер приложению. Приложениям нужен HTTPS, поэтому прокси должен пройти проверку HTTPS:
+     * ответа на обычный HTTP мало. Свой ещё не проверенный прокси не отсеивается.
+     */
+    fun usable(server: ServerRecord) = supported(server.protocol) &&
+        (server.protocol.engine == Engine.XRAY || server.https == true || server.userProvided && server.https == null)
 }
 
 /** Один выход Xray и приложения (UID), которые идут через него. */

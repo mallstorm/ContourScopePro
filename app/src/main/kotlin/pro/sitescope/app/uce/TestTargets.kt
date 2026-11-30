@@ -61,7 +61,8 @@ class TargetManager(
             TestTarget("s-gstatic", TargetCategory.HTTPS, "https://www.gstatic.com/generate_204", 204),
             TestTarget("s-cloudflare", TargetCategory.HTTPS, "https://cp.cloudflare.com/generate_204", 204),
             TestTarget("h-gstatic", TargetCategory.HTTP, "http://connectivitycheck.gstatic.com/generate_204", 204),
-            TestTarget("h-cloudflare", TargetCategory.HTTP, "http://cp.cloudflare.com/generate_204", 204),
+            // Адрес Cloudflare здесь не годится: сервер Cloudflare на порту 80 сам отвечает на такой запрос и выдал бы себя за прокси.
+            TestTarget("h-google", TargetCategory.HTTP, "http://www.google.com/generate_204", 204),
             TestTarget("ip-countryis", TargetCategory.EXIT_IP, "https://api.country.is/", minIntervalMs = 150),
             TestTarget("ip-ipify", TargetCategory.EXIT_IP, "https://api.ipify.org/?format=json", minIntervalMs = 150),
             TestTarget("ip-cftrace", TargetCategory.EXIT_IP, "https://www.cloudflare.com/cdn-cgi/trace", minIntervalMs = 150),

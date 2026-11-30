@@ -2,6 +2,7 @@ package pro.sitescope.app.uce
 
 import android.app.Activity
 import android.net.VpnService
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
@@ -41,13 +42,18 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
     var failure by remember { mutableStateOf("") }
     var tab by rememberSaveable { mutableIntStateOf(initialTab) }
     var vpnPage by rememberSaveable { mutableIntStateOf(initialVpnPage) }
+    // Выбор серверов для карточки приложения: пока он открыт, «Серверы» показывают отметки.
+    var pickPkg by rememberSaveable { mutableStateOf("") }
+    var pickSites by rememberSaveable { mutableStateOf(false) }
+    fun closePicker() { pickPkg = ""; tab = RoutingTab.APPS }
+    BackHandler(enabled = pickPkg.isNotEmpty() && tab == RoutingTab.SERVERS) { closePicker() }
     LaunchedEffect(Unit) {
         try { withContext(Dispatchers.IO) { engine.prepare() }; ready = true }
         catch (e: Exception) { failure = "Не удалось открыть базу подключений: ${e.javaClass.simpleName}" }
     }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Маршрутизация", "Приложения, VPN, прокси и серверы", onBack = onBack) {
-            HeaderChips(listOf("Приложения", "VPN", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Один сервер"), tab, { tab = it },
+            HeaderChips(listOf("Приложения", "VPN", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Один сервер"), tab, { tab = it; if (it == RoutingTab.APPS) pickPkg = "" },
                 listOf(Icons.Rounded.Apps, Icons.Rounded.Shield, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source,
                     Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew))
             if (tab == RoutingTab.VPN) {
@@ -62,9 +68,10 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
             else if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
                 if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
             } else when (tab) {
-                RoutingTab.APPS -> AppRoutesTab(engine) { tab = RoutingTab.SERVERS }
+                RoutingTab.APPS -> AppRoutesTab(engine) { pkg, forSites -> pickPkg = pkg; pickSites = forSites; tab = RoutingTab.SERVERS }
                 RoutingTab.SCANNER -> ScannerTab(engine, onLegacySearch)
-                RoutingTab.SERVERS -> ServersTab(engine)
+                RoutingTab.SERVERS -> if (pickPkg.isEmpty()) ServersTab(engine)
+                    else key(pickPkg, pickSites) { ServerPicker(engine, pickPkg, pickSites) { closePicker() } }
                 RoutingTab.SOURCES -> SourcesTab(engine)
                 RoutingTab.MONITOR -> MonitorTab(engine)
                 RoutingTab.SETTINGS -> UceSettingsTab(engine)

@@ -146,7 +146,7 @@ private fun ClearDialog(engine: UceEngine, onDone: () -> Unit, close: () -> Unit
 }
 
 @Composable
-private fun SortButton(sort: SortOrder, onPick: (SortOrder) -> Unit) {
+internal fun SortButton(sort: SortOrder, onPick: (SortOrder) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box {
         IconButton(onClick = { open = true }) { Icon(Icons.Rounded.Sort, "Сортировка") }
@@ -166,14 +166,14 @@ private fun Action(icon: ImageVector, title: String, modifier: Modifier, onClick
 
 /** Плотная строка: отметка слева, остальная часть открывает карточку. Для неработающих сразу видна причина. */
 @Composable
-private fun ServerRow(s: ServerRecord, checked: Boolean, onCheck: () -> Unit, onOpen: () -> Unit) {
+internal fun ServerRow(s: ServerRecord, checked: Boolean, onCheck: () -> Unit, onOpen: () -> Unit) {
     val t = tones
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(48.dp).fillMaxHeight().clickable(onClick = onCheck), contentAlignment = Alignment.Center) { Checkbox(checked, null) }
         Row(Modifier.weight(1f).clickable(onClick = onOpen).padding(top = 7.dp, bottom = 7.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text((if (s.favorite) "★ " else "") + s.endpoint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val details = if (s.status.working) listOf(flag(s.country), if (s.https == true) "HTTPS" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}")
+                val details = if (s.status.working) listOf(flag(s.country), if (s.https == true) "HTTPS" else if (s.https == false && s.engine == Engine.NATIVE) "только HTTP" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}")
                     else listOf(s.lastError)
                 Text((listOf(s.protocol.wire) + details + (if (s.userProvided) "свой" else "")).filter { it.isNotEmpty() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -292,7 +292,7 @@ private fun readLimited(stream: java.io.InputStream): String {
 }
 
 @Composable
-private fun ImportDialog(engine: UceEngine, close: () -> Unit) {
+internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
     val context = LocalContext.current
     val io = rememberIo()
     var text by remember { mutableStateOf("") }

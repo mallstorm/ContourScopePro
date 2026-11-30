@@ -2,7 +2,7 @@ package pro.sitescope.app.uce
 
 /** Выбор сервера карточки: основной, затем её запасные, затем общий резерв UCE. */
 object AppReserve {
-    const val BACKUPS = 2
+    const val BACKUPS = 9
     /** Сколько отказавший сервер не предлагается повторно. */
     const val RETRY_MS = 10 * 60_000L
     private const val FROM_POOL = 5
@@ -18,12 +18,19 @@ object AppReserve {
         if (!route.anyCountry && country.isEmpty()) return own
         val known = route.chain().toSet()
         val extra = pool.asSequence()
-            .filter { it.id !in known && it.id !in failed && !it.blocked && it.status.working && AppRoutes.supported(it.protocol) }
+            .filter { it.id !in known && it.id !in failed && !it.blocked && it.status.working && AppRoutes.usable(it) }
             .filter { route.anyCountry || it.country.equals(country, true) }
             .sortedWith(compareByDescending<ServerRecord> { it.reserve }.thenByDescending { it.favorite }.thenByDescending { it.score }
                 .thenBy { if (it.latencyMs < 0) Long.MAX_VALUE else it.latencyMs }.thenBy { it.id })
             .take(FROM_POOL).map { it.id }.toList()
         return own + extra
+    }
+
+    /** Очередь для смены по расписанию: отмеченные серверы по кругу после работающего, без отказавших. */
+    fun rotation(chain: List<Long>, active: Long, failed: Set<Long>): List<Long> {
+        val at = chain.indexOf(active)
+        val order = if (at < 0) chain else chain.drop(at + 1) + chain.take(at)
+        return order.filter { it > 0 && it != active && it !in failed }
     }
 }
 

@@ -110,7 +110,7 @@ class UceAppRoutesTest {
     }
 
     private fun record(id: Long, country: String, score: Int, reserve: Boolean = false, status: ServerStatus = ServerStatus.VERIFIED) =
-        server("socks5://11.0.0.$id:1080").copy(id = id, country = country, score = score, reserve = reserve, status = status)
+        server("socks5://11.0.0.$id:1080").copy(id = id, country = country, score = score, reserve = reserve, status = status, https = true)
 
     @Test fun replacementKeepsOwnBackupsFirstAndStaysInTheSameCountry() {
         val card = AppRoute("a", "A", 1, reserve = listOf(2))
@@ -119,6 +119,48 @@ class UceAppRoutesTest {
         assertEquals(listOf(2L, 5L, 4L, 3L), AppReserve.candidates(card.copy(anyCountry = true), record(1, "US", 50), pool, setOf(1L)))
         assertEquals(listOf(2L), AppReserve.candidates(card.copy(autoReserve = false), record(1, "US", 50), pool, setOf(1L)))
         assertEquals("страна неизвестна: чужую не подставляем", listOf(2L), AppReserve.candidates(card, record(1, "", 50), pool, setOf(1L)))
+    }
+
+    @Test fun appsAreNotOfferedProxiesThatOnlyAnswerPlainHttp() {
+        val db = UceDatabase(androidx.test.core.app.ApplicationProvider.getApplicationContext(), AesCipher(ByteArray(32) { it.toByte() }), null)
+        fun add(link: String, userProvided: Boolean, https: Boolean?) {
+            val parsed = LinkParser.parse(link, "t", userProvided)!!
+            db.insert(listOf(parsed))
+            val saved = db.page(Category.ALL, limit = 20).first { it.host == parsed.host }
+            if (https != null) db.record(saved.id, CheckResult(Outcome.SUCCESS, 100, https = https))
+        }
+        add("http://11.0.0.1:80", false, false)
+        add("http://11.0.0.2:80", false, true)
+        add("socks5://11.0.0.3:1080", false, null)
+        add("socks5://11.0.0.4:1080", true, null)
+        add("socks4://11.0.0.5:1080", false, true)
+        add("vless://11111111-2222-3333-4444-555555555555@11.0.0.6:443?security=tls&sni=vpn.example.com&type=tcp", false, null)
+        add("http://11.0.0.7:80", true, false)
+        val all = db.page(Category.ALL, limit = 20)
+        val offered = db.page(Category.ALL, limit = 20, forApps = true)
+        assertEquals(setOf("11.0.0.2", "11.0.0.4", "11.0.0.6"), offered.map { it.host }.toSet())
+        assertEquals("запрос и правило карточки совпадают", all.filter { AppRoutes.usable(it) }.map { it.id }.toSet(), offered.map { it.id }.toSet())
+        assertEquals(3, db.count(Category.ALL, forApps = true))
+        assertEquals(setOf("11.0.0.2"), db.candidates(forApps = true).map { it.host }.toSet())
+        db.close()
+    }
+
+    @Test fun severalMarkedServersAndRotationPeriodSurviveStorage() {
+        val card = AppRoute("a", "A", 1, reserve = (2L..10L).toList(), rotateMinutes = 30)
+        assertEquals((1L..10L).toList(), card.chain())
+        assertEquals(listOf(card), AppRoutes.decode(AppRoutes.encode(listOf(card))))
+        val picked = AppRoute("a", "A").withChain((1L..14L).toList() + 1L)
+        assertEquals((1L..10L).toList(), picked.chain())
+        assertEquals(0, AppRoutes.decode("""[{"pkg":"a","server":1,"rotate":7}]""").single().rotateMinutes)
+    }
+
+    @Test fun scheduledChangeGoesRoundTheMarkedServers() {
+        val chain = listOf(1L, 2L, 3L, 4L)
+        assertEquals(listOf(2L, 3L, 4L), AppReserve.rotation(chain, 1, emptySet()))
+        assertEquals(listOf(4L, 1L, 2L), AppReserve.rotation(chain, 3, emptySet()))
+        assertEquals(listOf(1L, 3L), AppReserve.rotation(chain, 4, setOf(2L)))
+        assertEquals("работает сервер из общего резерва: начинаем сначала", chain, AppReserve.rotation(chain, 99, emptySet()))
+        assertEquals(emptyList<Long>(), AppReserve.rotation(listOf(1L), 1, emptySet()))
     }
 
     @Test fun oneLostCheckDoesNotSwitchTheServer() {

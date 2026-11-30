@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.VpnService
 import android.os.Build
+import android.os.SystemClock
 import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,6 +85,8 @@ class AppRouteService : VpnService() {
 
     private var cards: List<AppRoute> = emptyList()
     private val current = HashMap<String, Long>()
+    /** Когда карточка перешла на нынешний сервер: отсчёт смены по расписанию. */
+    private val since = ConcurrentHashMap<String, Long>()
     private val failed = ConcurrentHashMap<Long, Long>()
     private val watch = FailureWatch()
     private val limiter = SwitchLimiter()
@@ -150,7 +153,8 @@ class AppRouteService : VpnService() {
         cards = applied.filter { it.enabled && it.assigned }
         check(cards.isNotEmpty()) { "Нет ни одной включённой карточки с сервером" }
         current.clear(); failed.clear(); watch.clear(); limiter.reset()
-        cards.forEach { current[it.pkg] = it.serverId }
+        since.clear()
+        cards.forEach { current[it.pkg] = it.serverId; since[it.pkg] = SystemClock.elapsedRealtime() }
         synchronized(events) { events.clear() }
         _state.update { AppRoutesState(AppRoutesPhase.STARTING, applied = AppRoutes.encode(applied), directIp = it.directIp, recording = it.recording) }
 
@@ -472,6 +476,7 @@ class AppRouteService : VpnService() {
                             CardHealth(s.siteHealth[card]?.serverId ?: 0, result.ok, result.text, System.currentTimeMillis()) }) }
                     }
                     if (down.isNotEmpty() && number == generation && failover(number, down, snapshot)) return@Thread
+                    if (number == generation && rotate(number, snapshot, down.toSet())) return@Thread
                     wake.tryAcquire(if (watch.suspicious()) 10L else 45L, TimeUnit.SECONDS)
                     wake.drainPermits()
                 }
@@ -489,7 +494,7 @@ class AppRouteService : VpnService() {
         val now = System.currentTimeMillis()
         val choice = HashMap<String, Long>()
         val checked = HashMap<Long, Boolean>()
-        val pool = engine.db.candidates()
+        val pool = engine.db.candidates(forApps = true)
         for (card in snapshot) {
             val active = _state.value.health[card.pkg]?.serverId ?: continue
             if (active !in down || active == AppRoutes.DIRECT) continue
@@ -504,16 +509,46 @@ class AppRouteService : VpnService() {
         if (number != generation) return false
         if (choice.isEmpty()) { note("Замены нет: приложения остаются в туннеле и напрямую не выходят"); return false }
         limiter.attempt()
+        switchTo(number, choice, "замена сервера") { down.forEach { watch.forget(it) } }
+        return true
+    }
+
+    /** Смена по расписанию между отмеченными серверами. true — запрошен перезапуск ядра. */
+    private fun rotate(number: Int, snapshot: List<AppRoute>, down: Set<Long>): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val due = snapshot.filter { it.rotateMinutes > 0 && it.chain().size > 1 && now - (since[it.pkg] ?: now) >= it.rotateMinutes * 60_000L }
+        if (due.isEmpty()) return false
+        val engine = UceEngine.get(this)
+        if (!engine.online() || exitIp(null).first == null) return false
+        val excluded = failed.filterValues { it > System.currentTimeMillis() }.keys
+        val choice = HashMap<String, Long>()
+        val checked = HashMap<Long, Boolean>()
+        for (card in due) {
+            // Если ни один другой сейчас не отвечает, следующая попытка — через тот же промежуток.
+            since[card.pkg] = now
+            val active = _state.value.health[card.pkg]?.serverId ?: continue
+            if (active in down) continue
+            val next = AppReserve.rotation(card.chain(), active, excluded).firstOrNull { id ->
+                if (number != generation) return false
+                checked.getOrPut(id) { usable(engine, id) }
+            }
+            if (next != null) choice[card.pkg] = next
+        }
+        if (number != generation || choice.isEmpty()) return false
+        switchTo(number, choice, "смена по расписанию")
+        return true
+    }
+
+    private fun switchTo(number: Int, choice: Map<String, Long>, why: String, before: () -> Unit = {}) {
         worker.execute {
             if (number != generation) return@execute
             guarded {
-                choice.forEach { (pkg, id) -> note("$pkg: замена сервера ${current[pkg]} → $id"); current[pkg] = id }
-                down.forEach { watch.forget(it) }
+                choice.forEach { (pkg, id) -> note("$pkg: $why ${current[pkg]} → $id"); current[pkg] = id; since[pkg] = SystemClock.elapsedRealtime() }
+                before()
                 stopCore()
                 startCore()
             }
         }
-        return true
     }
 
     /** Классический прокси проверяется напрямую до переключения; профиль Xray проверит уже туннель. */
@@ -522,7 +557,8 @@ class AppRouteService : VpnService() {
         if (server.blocked || !AppRoutes.supported(server.protocol)) return false
         val result = runCatching { runBlocking { engine.checkClassic(server) } }.getOrElse { return false } ?: return true
         engine.db.record(server.id, result); engine.changed()
-        return result.outcome == Outcome.SUCCESS
+        // Прокси, ответивший только на обычный HTTP, приложению не замена.
+        return result.outcome == Outcome.SUCCESS && result.https != false
     }
 
     private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }

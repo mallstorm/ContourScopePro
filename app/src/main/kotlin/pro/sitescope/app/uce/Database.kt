@@ -163,8 +163,16 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
 
     fun byId(id: Long): ServerRecord? = list("$select WHERE s.id=?", arrayOf(id.toString())).firstOrNull()
 
-    private fun filter(category: Category, search: String, now: Long): Pair<String, Array<String>> {
+    /** Тот же отбор, что [AppRoutes.usable], но запросом: список остаётся постраничным. */
+    private val appsOnly: String by lazy {
+        val (xray, classic) = Protocol.entries.filter { AppRoutes.supported(it) }.partition { it.engine == Engine.XRAY }
+        fun names(list: List<Protocol>) = list.joinToString(",") { "'${it.name}'" }
+        "(protocol IN (${names(xray)}) OR (protocol IN (${names(classic)}) AND (https=1 OR (user_provided=1 AND https IS NULL))))"
+    }
+
+    private fun filter(category: Category, search: String, now: Long, forApps: Boolean = false): Pair<String, Array<String>> {
         var where = category.where.replace(":day", (now - 86_400_000L).toString())
+        if (forApps) where += " AND $appsOnly"
         if (search.isBlank()) return where to emptyArray()
         val like = "%" + search.trim().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         where += " AND (host LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\' OR country LIKE ? ESCAPE '\\')"
@@ -172,13 +180,13 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
     }
 
     fun page(category: Category, search: String = "", sort: SortOrder = SortOrder.SCORE, limit: Int = 100, offset: Int = 0,
-             now: Long = System.currentTimeMillis()): List<ServerRecord> {
-        val (where, args) = filter(category, search, now)
+             now: Long = System.currentTimeMillis(), forApps: Boolean = false): List<ServerRecord> {
+        val (where, args) = filter(category, search, now, forApps)
         return list("$select WHERE $where ORDER BY ${sort.sql}, s.id LIMIT $limit OFFSET $offset", args)
     }
 
-    fun count(category: Category, search: String = "", now: Long = System.currentTimeMillis()): Int {
-        val (where, args) = filter(category, search, now)
+    fun count(category: Category, search: String = "", now: Long = System.currentTimeMillis(), forApps: Boolean = false): Int {
+        val (where, args) = filter(category, search, now, forApps)
         return readableDatabase.rawQuery("SELECT COUNT(*) FROM connection_servers WHERE $where", args).use { it.moveToFirst(); it.getInt(0) }
     }
 
@@ -197,8 +205,8 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
             "ORDER BY reserve DESC, favorite DESC, CASE WHEN checked_at=0 THEN 0 ELSE 1 END, next_check_at LIMIT $limit",
         arrayOf(now.toString(), (now - 86_400_000L).toString()))
 
-    fun candidates(limit: Int = 500): List<ServerRecord> =
-        list("$select WHERE blocked=0 AND status IN ('VERIFIED','SLOW','DEGRADED') ORDER BY score DESC, latency LIMIT $limit", emptyArray())
+    fun candidates(limit: Int = 500, forApps: Boolean = false): List<ServerRecord> =
+        list("$select WHERE blocked=0 AND status IN ('VERIFIED','SLOW','DEGRADED')${if (forApps) " AND $appsOnly" else ""} ORDER BY score DESC, latency LIMIT $limit", emptyArray())
 
     private fun flag(id: Long, column: String, value: Boolean) {
         writableDatabase.execSQL("UPDATE connection_servers SET $column=? WHERE id=?", arrayOf<Any>(if (value) 1 else 0, id))
