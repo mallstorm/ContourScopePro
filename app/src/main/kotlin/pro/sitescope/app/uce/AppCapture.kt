@@ -94,7 +94,9 @@ class AppPacketFilter(
         while (lookups.isNotEmpty() && now - lookups.first().time > KEEP_MS) lookups.removeFirst()
     }
 
-    private fun isTunnel(ip: String) = ip.startsWith("10.10.16.") || ip.startsWith("fc00:")
+    // Только адрес самого телефона в туннеле: DNS туннеля живёт в той же подсети, и по префиксу
+    // его ответы выглядели бы исходящими.
+    private fun isTunnel(ip: String) = ip == "10.10.16.1" || ip.startsWith("fc00:")
 
     private companion object {
         const val TRIES = 6
