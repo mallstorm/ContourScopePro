@@ -43,6 +43,17 @@ class UceStorageTest {
         assertEquals(secret.link, db.page(Category.ALL).single().link)
     }
 
+    /** Экспорт в JSON требует настоящего org.json, поэтому тест выполняется в Robolectric. */
+    @Test fun exportHidesSecrets() {
+        val list = listOf(LinkParser.parse("socks5://user:topsecret@1.2.3.4:1080", "s", true)!!, LinkParser.parse("http://5.6.7.8:80", "s", true)!!)
+        for (format in Exporter.Format.entries) {
+            val text = Exporter.export(list, format, false)
+            assertFalse(format.name, text.contains("topsecret"))
+            if (format == Exporter.Format.BASE64) assertFalse(String(java.util.Base64.getDecoder().decode(text)).contains("topsecret"))
+        }
+        assertTrue(Exporter.export(list, Exporter.Format.LINKS, true).contains("topsecret"))
+    }
+
     @Test fun allTablesExist() {
         val names = db.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
