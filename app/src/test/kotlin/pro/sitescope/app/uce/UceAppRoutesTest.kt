@@ -71,6 +71,27 @@ class UceAppRoutesTest {
         }
     }
 
+    @Test fun selfTestEntriesAreLocalAuthenticatedAndBoundToTheirExit() {
+        val json = AppRouteConfig.build(twoExits(), listOf(AppProbe(40001, "probe", "secret-1"), AppProbe(40002, "probe", "secret-2")), "info")
+        val inbounds = JSONObject(json).getJSONArray("inbounds")
+        assertEquals(3, inbounds.length())
+        for (i in 1..2) {
+            val inbound = inbounds.getJSONObject(i)
+            assertEquals("127.0.0.1", inbound.getString("listen"))
+            assertEquals("password", inbound.getJSONObject("settings").getString("auth"))
+            assertTrue(rules(json).any { it.optJSONArray("inboundTag")?.optString(0) == inbound.getString("tag") && it.getString("outboundTag") == "app-exit-${i - 1}" })
+        }
+        assertEquals(AppRouteConfig.BLOCK, rules(json).last().getString("outboundTag"))
+    }
+
+    @Test fun reportLinesLoseCredentials() {
+        val line = "dial vless://11111111-2222-3333-4444-555555555555@vpn.example.com password=hunter2 socks5://user:pw@1.2.3.4:1080"
+        val safe = AppRoutes.redact(line)
+        assertFalse(safe.contains("11111111-2222"))
+        assertFalse(safe.contains("hunter2"))
+        assertFalse(safe.contains("user:pw"))
+    }
+
     @Test fun cardsSurviveStorage() {
         val cards = listOf(AppRoute("org.telegram.messenger", "Telegram", 5), AppRoute("com.google.android.youtube", "YouTube", 7, false))
         assertEquals(cards, AppRoutes.decode(AppRoutes.encode(cards)))

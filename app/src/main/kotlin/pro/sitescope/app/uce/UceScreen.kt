@@ -35,20 +35,20 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit) {
     }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Центр подключений", "Прокси и VPN: поиск, проверка, подключение", onBack = onBack) {
-            HeaderChips(listOf("Подключение", "Приложения", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки"), tab, { tab = it },
-                listOf(Icons.Rounded.PowerSettingsNew, Icons.Rounded.Apps, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source, Icons.Rounded.MonitorHeart, Icons.Rounded.Tune))
+            HeaderChips(listOf("Приложения", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Один сервер"), tab, { tab = it },
+                listOf(Icons.Rounded.Apps, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source, Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew))
         }
         if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
             if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
         } else Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
-                0 -> ConnectionTab(engine) { tab = 3 }
-                1 -> AppRoutesTab(engine) { tab = 3 }
-                2 -> ScannerTab(engine, onLegacySearch)
-                3 -> ServersTab(engine)
-                4 -> SourcesTab(engine)
-                5 -> MonitorTab(engine)
-                else -> UceSettingsTab(engine)
+                0 -> AppRoutesTab(engine) { tab = 2 }
+                1 -> ScannerTab(engine, onLegacySearch)
+                2 -> ServersTab(engine)
+                3 -> SourcesTab(engine)
+                4 -> MonitorTab(engine)
+                5 -> UceSettingsTab(engine)
+                else -> ConnectionTab(engine) { tab = 2 }
             }
         }
     }

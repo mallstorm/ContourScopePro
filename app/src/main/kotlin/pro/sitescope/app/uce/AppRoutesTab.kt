@@ -1,6 +1,9 @@
 package pro.sitescope.app.uce
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.VpnService
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import pro.sitescope.app.ui.SoftCard
 import pro.sitescope.app.ui.tones
@@ -45,11 +49,13 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
         if (it.resultCode == Activity.RESULT_OK) AppRouteService.start(context) else toast(context, "Разрешение VPN не предоставлено")
     }
     fun launch() {
-        if (engine.connectionActive && engine.connections.state.value.mode == UceMode.VPN) { toast(context, "Сначала отключите VPN на вкладке «Подключение»"); return }
+        // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
+        if (engine.connectionActive) { engine.disconnect(); toast(context, "Подключение с вкладки «Один сервер» выключено") }
         val request = runCatching { VpnService.prepare(context) }.getOrNull()
         if (request != null) permission.launch(request) else AppRouteService.start(context)
     }
 
+    val scope = rememberCoroutineScope()
     val t = tones
     val on = state.phase == AppRoutesPhase.ON
     val ready = routes.any { it.enabled && it.serverId > 0 }
@@ -66,11 +72,20 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                         changed -> "Изменения ещё не применены"
                         on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
                         state.message.isNotEmpty() -> state.message
-                        else -> "Пробная версия. Приложения без карточки идут напрямую"
+                        else -> "Адреса и порты в приложениях не нужны. Приложения без карточки идут напрямую"
                     }, style = MaterialTheme.typography.bodySmall,
                         color = if (state.phase == AppRoutesPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
+                style = MaterialTheme.typography.bodySmall)
+            if (state.phase != AppRoutesPhase.OFF) TextButton(onClick = {
+                scope.launch {
+                    val report = withContext(Dispatchers.IO) { appRoutesReport(engine, routes) }
+                    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("SiteScope", report))
+                    toast(context, "Отчёт скопирован. Вставьте его в чат")
+                }
+            }) { Text("Скопировать отчёт") }
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (on || state.phase == AppRoutesPhase.STARTING) {
                     OutlinedButton(onClick = { AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Выключить") }
@@ -97,8 +112,12 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
                         Text(serverLine(server), style = MaterialTheme.typography.bodySmall,
                             color = if (server.status.working) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    state.traffic[route.pkg]?.let {
-                        Text("Через туннель: соединений ${it.connections} · получено ${size(it.down)} · отправлено ${size(it.up)}", style = MaterialTheme.typography.labelMedium)
+                    if (on && route.enabled && route.serverId > 0) {
+                        state.checks[route.pkg]?.let { Text(it, style = MaterialTheme.typography.bodySmall,
+                            color = if (it.contains("не отвечает") || it.contains("недоступен")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
+                        val used = state.traffic[route.pkg] ?: AppTraffic()
+                        Text("Через туннель: соединений ${used.connections} · получено ${size(used.down)} · отправлено ${size(used.up)}" +
+                            if (used.connections == 0) ". Закройте приложение полностью и откройте снова" else "", style = MaterialTheme.typography.labelMedium)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         AssistChip(onClick = { serverFor = route }, label = { Text(if (server == null) "Выбрать сервер" else "Сменить сервер") })
@@ -158,6 +177,30 @@ internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
             }
         }
     }
+}
+
+/** Отчёт для разбора сбоев. Ссылки профилей, пароли и идентификаторы в него не попадают. */
+private fun appRoutesReport(engine: UceEngine, routes: List<AppRoute>): String {
+    val state = AppRouteService.state.value
+    val cards = routes.joinToString("\n") { r ->
+        val s = engine.server(r.serverId)
+        "${r.pkg} вкл=${r.enabled} " + if (s == null) "без сервера" else "${s.protocol.wire} ${s.country} ${s.status.name}"
+    }
+    val core = runCatching {
+        val process = ProcessBuilder("logcat", "-d", "-t", "2000", "-v", "time").redirectErrorStream(true).start()
+        val lines = process.inputStream.bufferedReader().use { it.readLines() }
+        process.destroy()
+        lines.filter { it.contains("GoLog") }.takeLast(120).joinToString("\n") { AppRoutes.redact(it).take(260) }
+    }.getOrElse { "журнал недоступен: ${it.javaClass.simpleName}" }
+    return listOf(
+        "SiteScope маршруты по приложениям · Android ${Build.VERSION.SDK_INT} · ${Build.MANUFACTURER} ${Build.MODEL}",
+        "Состояние: ${state.phase.name} ${state.message} · не опознано ${state.unknown}",
+        cards,
+        "Проверки:", state.checks.entries.joinToString("\n") { "${it.key}: ${it.value}" },
+        "Счётчики:", state.traffic.entries.joinToString("\n") { "${it.key}: ${it.value.connections} соед., ${it.value.down}/${it.value.up} байт" },
+        "События:", AppRouteService.journal().takeLast(80).joinToString("\n"),
+        "Ядро Xray:", core
+    ).joinToString("\n")
 }
 
 private fun serverLine(s: ServerRecord) = listOfNotNull(

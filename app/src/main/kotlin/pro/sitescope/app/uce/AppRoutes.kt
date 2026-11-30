@@ -28,6 +28,14 @@ object AppRoutes {
     fun load(db: UceDatabase) = decode(db.setting(KEY))
     fun save(db: UceDatabase, routes: List<AppRoute>) = db.putSetting(KEY, encode(routes.distinctBy { it.pkg }.take(MAX)))
 
+    private val secrets = listOf(
+        Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") to "••••",
+        Regex("(?<=://)[^/\\s@]+@") to "••••@",
+        Regex("(?i)\\b(pass|password|auth|authorization|pbk|sid)([=: ]+)\\S+") to "$1$2••••")
+
+    /** Убирает из строк журнала то, что похоже на учётные данные. */
+    fun redact(line: String): String = secrets.fold(line) { text, (pattern, mask) -> pattern.replace(text, mask) }
+
     /** Протоколы, из которых Xray строит выход напрямую. Остальным нужен отдельный движок. */
     fun supported(protocol: Protocol) = protocol.engine == Engine.XRAY ||
         protocol == Protocol.HTTP || protocol == Protocol.HTTPS || protocol == Protocol.SOCKS5
@@ -35,6 +43,9 @@ object AppRoutes {
 
 /** Один выход Xray и приложения (UID), которые идут через него. */
 data class AppExit(val tag: String, val outbound: JSONObject, val uids: List<Int>)
+
+/** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
+data class AppProbe(val port: Int, val user: String, val password: String)
 
 /** Конфигурация Xray с собственным TUN: приложение определяется по UID каждого соединения. */
 object AppRouteConfig {
@@ -68,7 +79,10 @@ object AppRouteConfig {
         return out
     }
 
-    fun build(exits: List<AppExit>): String {
+    /** Адрес DNS-over-HTTPS, закреплённый за выходом с этим номером. */
+    fun dnsUrl(index: Int) = if (index % 2 == 0) "https://1.1.1.1/dns-query" else "https://8.8.8.8/dns-query"
+
+    fun build(exits: List<AppExit>, probes: List<AppProbe> = emptyList(), logLevel: String = "warning"): String {
         require(exits.isNotEmpty()) { "Нет ни одной включённой карточки с сервером" }
         val uids = exits.flatMap { it.uids }
         require(uids.size == uids.distinct().size) { "Приложения с общим системным идентификатором должны идти через один сервер" }
@@ -84,9 +98,18 @@ object AppRouteConfig {
         // DNS приложений запрашивает система, поэтому он обрабатывается встроенным DNS Xray через DoH.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "53").put("outboundTag", DNS_OUT))
         val servers = JSONArray()
-        listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query").forEachIndexed { i, url ->
-            servers.put(JSONObject().put("address", url).put("tag", "app-dns-$i"))
+        // DNS-сервер на каждый выход: отказ одного прокси не оставляет остальные приложения без DNS.
+        for (i in 0 until maxOf(2, exits.size)) {
+            servers.put(JSONObject().put("address", dnsUrl(i)).put("tag", "app-dns-$i"))
             rules.put(rule().put("inboundTag", tags("app-dns-$i")).put("outboundTag", exits[i % exits.size].tag))
+        }
+        val inbounds = JSONArray().put(JSONObject().put("tag", TUN_TAG).put("port", 0).put("protocol", "tun")
+            .put("settings", JSONObject().put("name", "tun0").put("MTU", MTU)))
+        probes.take(exits.size).forEachIndexed { i, probe ->
+            inbounds.put(JSONObject().put("tag", "app-probe-$i").put("listen", "127.0.0.1").put("port", probe.port).put("protocol", "socks")
+                .put("settings", JSONObject().put("auth", "password").put("udp", false)
+                    .put("accounts", JSONArray().put(JSONObject().put("user", probe.user).put("pass", probe.password)))))
+            rules.put(rule().put("inboundTag", tags("app-probe-$i")).put("outboundTag", exits[i].tag))
         }
         exits.forEach { exit ->
             rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("process", JSONArray(exit.uids.map { it.toString() }))
@@ -99,13 +122,12 @@ object AppRouteConfig {
         rules.put(rule().put("network", "tcp,udp").put("outboundTag", BLOCK))
 
         return JSONObject()
-            .put("log", JSONObject().put("loglevel", "warning"))
+            .put("log", JSONObject().put("loglevel", logLevel))
             .put("stats", JSONObject())
             .put("policy", JSONObject().put("system", JSONObject().put("statsOutboundUplink", true).put("statsOutboundDownlink", true)))
             .put("dns", JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4"))
             // Перехват домена отключён: определение приложения требует исходного IP назначения.
-            .put("inbounds", JSONArray().put(JSONObject().put("tag", TUN_TAG).put("port", 0).put("protocol", "tun")
-                .put("settings", JSONObject().put("name", "tun0").put("MTU", MTU))))
+            .put("inbounds", inbounds)
             .put("outbounds", outbounds)
             .put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))
             .toString()

@@ -18,7 +18,13 @@ import libv2ray.CoreController
 import libv2ray.Libv2ray
 import pro.sitescope.app.VpnNetworkCoordinator
 import pro.sitescope.app.XrayAssets
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.Executors
 
 enum class AppRoutesPhase(val title: String) { OFF("Выключено"), STARTING("Запускается"), ON("Работает"), ERROR("Ошибка") }
@@ -32,7 +38,11 @@ data class AppRoutesState(
     /** Соединения, приложение которых Android не назвал: они блокируются. */
     val unknown: Int = 0,
     /** Карточки, с которыми запущен туннель: по ним видно, есть ли неприменённые изменения. */
-    val applied: String = ""
+    val applied: String = "",
+    /** Результат самопроверки выхода внутри работающего туннеля, по приложениям. */
+    val checks: Map<String, String> = emptyMap(),
+    /** IP телефона без туннеля: SiteScope в этот VPN не входит. */
+    val directIp: String = ""
 )
 
 /** VPN, в котором каждое приложение идёт через свой сервер. Один туннель Android, несколько выходов Xray. */
@@ -41,6 +51,7 @@ class AppRouteService : VpnService() {
     @Volatile private var tun: ParcelFileDescriptor? = null
     private var core: CoreController? = null
     private var poller: Thread? = null
+    private var selfTest: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_START) {
@@ -50,6 +61,7 @@ class AppRouteService : VpnService() {
                 try { open() } catch (e: Throwable) {
                     shutdown()
                     _state.value = AppRoutesState(AppRoutesPhase.ERROR, e.message ?: e.javaClass.simpleName)
+                    note("Ошибка запуска: ${_state.value.message}")
                     stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
                 }
             }
@@ -82,7 +94,10 @@ class AppRouteService : VpnService() {
             exitPackages[tag] = members.map { it.first.pkg }
             AppExit(tag, AppRouteConfig.outbound(server, if (server.engine == Engine.NATIVE) address else null), members.map { it.second }.distinct())
         }
-        val config = AppRouteConfig.build(exits)
+        val probes = exits.map { AppProbe(freePort(), "probe", UUID.randomUUID().toString()) }
+        val config = AppRouteConfig.build(exits, probes, "info")
+        synchronized(events) { events.clear() }
+        note("Запуск: " + exits.indices.joinToString { i -> exitPackages["app-exit-$i"].orEmpty().joinToString("+") + " → " + exits[i].outbound.optString("protocol") })
 
         // Чужой или другой собственный VPN не заменяется молча: пользователь выключает его сам.
         val deadline = System.currentTimeMillis() + 4000
@@ -120,7 +135,12 @@ class AppRouteService : VpnService() {
                 } catch (e: Exception) { -1 }
                 // Правила спрашивают приложение несколько раз: соединение учитывается один раз.
                 val first = synchronized(seen) { seen.put(key, uid) == null }
-                if (first && destinationPort != 53L) count(uidPackage[uid])
+                if (first && destinationPort != 53L) {
+                    val packages = uidPackage[uid]
+                    count(packages)
+                    val who = packages?.joinToString("+") ?: "не опознано uid=$uid ${runCatching { packageManager.getPackagesForUid(uid)?.take(3)?.joinToString() }.getOrNull().orEmpty()}"
+                    note("$who ${if (udp) "udp" else "tcp"} $destinationIp:$destinationPort")
+                }
                 return uid.toLong()
             }
         })
@@ -130,6 +150,8 @@ class AppRouteService : VpnService() {
         _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${routes.size}, серверов: ${exits.size}",
             applied = AppRoutes.encode(AppRoutes.load(engine.db))) }
         foreground("Приложений: ${routes.size} · серверов: ${exits.size}")
+
+        selfTest = Thread({ selfTest(probes, exits.indices.map { exitPackages["app-exit-$it"].orEmpty() }) }, "SiteScopeAppRouteSelfTest").also { it.start() }
 
         poller = Thread({
             try {
@@ -149,6 +171,46 @@ class AppRouteService : VpnService() {
         }, "SiteScopeAppRouteStats").also { it.start() }
     }
 
+    /** Каждый выход проверяется через работающее ядро: тем же сервером, которым пойдёт приложение. */
+    private fun selfTest(probes: List<AppProbe>, packages: List<List<String>>) {
+        val current = Thread.currentThread()
+        fun publish(names: List<String>, text: String) {
+            if (!current.isInterrupted) _state.update { s -> s.copy(checks = s.checks + names.associateWith { text }) }
+        }
+        packages.forEach { publish(it, "Проверяю сервер в туннеле…") }
+        val targets = TargetManager.BUILT_IN.filter { it.category == TargetCategory.EXIT_IP }
+        fun exitIp(via: Upstream?): Pair<Pair<String, String>?, String> {
+            var reason = "нет ответа"
+            for (target in targets) {
+                if (current.isInterrupted) break
+                try {
+                    val response = ProxyClient.fetch(via, target.url, 8000)
+                    val parsed = if (response.code == 200) TargetManager.parseExit(response.body) else null
+                    if (parsed != null) return parsed to ""
+                    reason = "ответ ${response.code}"
+                } catch (e: Exception) { reason = e.message ?: e.javaClass.simpleName }
+            }
+            return null to reason
+        }
+        val direct = exitIp(null).first?.first.orEmpty()
+        if (!current.isInterrupted) _state.update { it.copy(directIp = direct) }
+        note("Прямой IP без туннеля: ${direct.ifEmpty { "не определён" }}")
+        probes.forEachIndexed { i, probe ->
+            if (current.isInterrupted) return
+            val via = Upstream(Protocol.SOCKS5, "127.0.0.1", probe.port, probe.user, probe.password)
+            val (found, reason) = exitIp(via)
+            // Достаточно любого HTTP-ответа: проверяется, пропускает ли сервер соединение с DNS.
+            val dns = try { ProxyClient.fetch(via, AppRouteConfig.dnsUrl(i), 8000); "DNS доступен" }
+                catch (e: Exception) { "DNS через сервер недоступен: ${e.message ?: e.javaClass.simpleName}" }
+            val text = (if (found != null) "Сервер в туннеле отвечает: выход ${found.first} ${found.second}".trim()
+                else "Сервер в туннеле не отвечает: $reason") + " · " + dns
+            publish(packages.getOrElse(i) { emptyList() }, text)
+            note("Выход $i (${packages.getOrElse(i) { emptyList() }.joinToString("+")}): $text")
+        }
+    }
+
+    private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+
     private fun count(packages: List<String>?) = _state.update { s ->
         if (packages == null) s.copy(unknown = s.unknown + 1)
         else s.copy(traffic = s.traffic + packages.associateWith { p ->
@@ -159,6 +221,7 @@ class AppRouteService : VpnService() {
 
     private fun shutdown() {
         running = false
+        selfTest?.interrupt(); selfTest = null
         poller?.interrupt(); poller?.join(1000); poller = null
         core?.let { c -> runCatching { if (c.isRunning) c.stopLoop() }; runCatching { c.registerProcessFinder(null) } }
         core = null
@@ -199,6 +262,13 @@ class AppRouteService : VpnService() {
         private val _state = MutableStateFlow(AppRoutesState())
         val state = _state.asStateFlow()
         @Volatile private var running = false
+
+        private val events = ArrayDeque<String>()
+        private fun note(text: String) {
+            val line = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date()) + " " + text.take(300)
+            synchronized(events) { events.addLast(line); while (events.size > 200) events.removeFirst() }
+        }
+        fun journal(): List<String> = synchronized(events) { events.toList() }
 
         val active: Boolean get() = running || _state.value.phase == AppRoutesPhase.STARTING
 
