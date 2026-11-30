@@ -65,7 +65,18 @@ class UceEngine private constructor(private val context: Context) {
                 log("Перенос данных: серверов ${migration!!.servers}, чёрный список ${migration!!.blocked}, пропущено ${migration!!.skipped}")
             } catch (e: Exception) { log("Перенос данных не выполнен и будет повторён: ${e.javaClass.simpleName}") }
         }
+        else runCatching { syncLegacyKeys() }.onFailure { log("Находки комбайна ключей не перенесены: ${it.javaClass.simpleName}") }
         db.prune(); changed()
+    }
+
+    /** Ключи, найденные комбайном после прошлого открытия центра; удалённые ранее записи не возвращаются. */
+    private fun syncLegacyKeys() {
+        val since = db.setting("legacy.sync")?.toLongOrNull() ?: db.setting("migration.v1")?.toLongOrNull() ?: 0
+        val now = System.currentTimeMillis()
+        val fresh = pro.sitescope.app.keys.KeyStore.load(context).filter { it.foundAt > since }
+            .mapNotNull { key -> LinkParser.parse(key.link, "keyhub", false)?.copy(name = key.name.ifBlank { key.host }) }
+        if (fresh.isNotEmpty()) log("Из комбайна ключей добавлено: ${db.insert(fresh)}")
+        db.putSetting("legacy.sync", now.toString())
     }
 
     fun server(id: Long): ServerRecord? = db.byId(id)
