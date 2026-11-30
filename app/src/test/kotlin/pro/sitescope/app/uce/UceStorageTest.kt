@@ -100,6 +100,13 @@ class UceStorageTest {
         assertTrue(source.copy(errors = 30).dueForFetch(1_000_000 + 24 * 3_600_000L))
     }
 
+    @Test fun xrayDnsAvoidsUdpOnlyForTcpOnlyOutbounds() {
+        fun dns(link: String) = org.json.JSONObject(pro.sitescope.app.XrayConfigBuilder.build(link, null).json).getJSONObject("dns").getJSONArray("servers").getString(0)
+        assertTrue(dns("httpproxy://11.1.1.1:8080").startsWith("https://"))
+        assertTrue(dns("socks5://uce:password-123456@127.0.0.1:10821#UCE%20relay").startsWith("https://"))
+        assertEquals("1.1.1.1", dns("socks5://11.1.1.1:1080"))
+    }
+
     @Test fun allTablesExist() {
         val names = db.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }
@@ -206,7 +213,7 @@ class UceStorageTest {
         assertEquals(300, scanner.snapshot().checked); assertEquals(300, scanner.snapshot().working)
         assertTrue("peak ${peak.get()}", peak.get() <= 4)
         // Очередь ограничена: вместимость канала плюс ожидающий отправитель и занятые обработчики.
-        assertTrue("queued ${scanner.maxQueued.get()}", scanner.maxQueued.get() <= 20 + limits.tcp + 1)
+        assertTrue("queued ${scanner.maxQueued.get()}", scanner.maxQueued.get() <= 20 + limits.dns + 1)
     }
 
     @Test fun scannerStopsPausesAndRestarts() = runBlocking {

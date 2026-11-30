@@ -19,7 +19,7 @@ enum class Performance(val title: String, val fetch: Int, val proxy: Int, val xr
     CUSTOM("Пользовательский", 4, 24, 4, 2, 32)
 }
 
-data class ScanLimits(val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int, val queue: Int = 256, val batch: Int = 200, val tcp: Int = 32) {
+data class ScanLimits(val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int, val queue: Int = 256, val batch: Int = 200, val tcp: Int = 32, val dns: Int = 32) {
     companion object {
         fun of(p: Performance) = ScanLimits(p.fetch, p.proxy, p.xray, p.singbox, tcp = p.tcp)
     }
@@ -176,14 +176,25 @@ class Scanner(
                         lane.fed = true; lane.queue.close()
                     }
                 }
-                // Классические прокси сначала проходят широкую TCP-очередь, и только ответившие — полную проверку.
-                val reachable = Lane(limits.queue)
-                val sieve = List(limits.tcp) { index -> launch { sift(lanes.getValue(Engine.NATIVE), reachable, index, limits.tcp) } }
-                val sieveEnd = launch { sieve.joinAll(); reachable.fed = true; reachable.queue.close() }
-                val workers = lanes.flatMap { (engine, lane) ->
-                    val count = when (engine) { Engine.NATIVE -> limits.proxy; Engine.XRAY -> limits.xray; Engine.SINGBOX -> limits.singbox }
-                    val native = engine == Engine.NATIVE
-                    List(count) { index -> launch { work(if (native) reachable else lane, index, count, engine, native) } }
+                // Классические прокси проходят очереди DNS → TCP → отдельно HTTP и SOCKS.
+                val resolved = Lane(limits.queue)
+                val resolvers = List(limits.dns) { index -> launch {
+                    sift(lanes.getValue(Engine.NATIVE), { resolved }, index, limits.dns, first = true) { validator(Engine.NATIVE).resolve(it) }
+                } }
+                val resolveEnd = launch { resolvers.joinAll(); resolved.fed = true; resolved.queue.close() }
+                val http = Lane(limits.queue); val socks = Lane(limits.queue)
+                val sieve = List(limits.tcp) { index -> launch {
+                    sift(resolved, { if (it.protocol == Protocol.HTTP || it.protocol == Protocol.HTTPS) http else socks }, index, limits.tcp, first = false) {
+                        validator(Engine.NATIVE).precheck(it)
+                    }
+                } }
+                val sieveEnd = launch { sieve.joinAll(); for (lane in listOf(http, socks)) { lane.fed = true; lane.queue.close() } }
+                // Предел одновременных полных проверок прокси общий для HTTP и SOCKS.
+                val proxyPermits = Semaphore(limits.proxy)
+                val workers = listOf(http, socks).flatMap { lane ->
+                    List(limits.proxy) { index -> launch { work(lane, index, limits.proxy, Engine.NATIVE, true, proxyPermits) } }
+                } + listOf(Engine.XRAY to limits.xray, Engine.SINGBOX to limits.singbox).flatMap { (engine, count) ->
+                    List(count) { index -> launch { work(lanes.getValue(engine), index, count, engine, false, null) } }
                 }
                 val producers = ArrayList<kotlinx.coroutines.Job>()
                 val fetchGate = Semaphore(limits.fetch)
@@ -218,6 +229,7 @@ class Scanner(
                 lanes.values.forEach { it.wake.trySend(Unit) }
                 stage = "Проверка очереди"; publish(true)
                 feeders.joinAll()
+                resolveEnd.join()
                 sieveEnd.join()
                 workers.joinAll()
             }
@@ -231,28 +243,31 @@ class Scanner(
         }
     }
 
-    private suspend fun sift(input: Lane, output: Lane, index: Int, count: Int) {
+    /** Ступень отсева: отказ учитывается сразу, прошедшие идут в очередь [route]. */
+    private suspend fun sift(input: Lane, route: (ServerRecord) -> Lane, index: Int, count: Int, first: Boolean,
+                             step: suspend (ServerRecord) -> CheckResult?) {
         while (true) {
             gate(index, count) { input.fed && input.inQueue.get() == 0 }
             val id = input.queue.receiveCatching().getOrNull() ?: break
             input.inQueue.decrementAndGet()
-            taken.incrementAndGet()
+            if (first) taken.incrementAndGet()
             val server = byId(id)
             if (server == null || server.blocked) { waiting.remove(id); continue }
             active.incrementAndGet(); inWork += id
             var passed = false
             try {
-                val refused = guarded(Engine.NATIVE) { validator(Engine.NATIVE).precheck(server) }
+                val refused = guarded(Engine.NATIVE) { step(server) }
                 if (refused == null) passed = true else account(server, refused)
             } finally { active.decrementAndGet(); inWork -= id; if (!passed) waiting.remove(id); publish() }
             if (passed) {
+                val output = route(server)
                 output.inQueue.incrementAndGet()
                 output.queue.send(id)
             }
         }
     }
 
-    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine, prechecked: Boolean) {
+    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine, prechecked: Boolean, permits: Semaphore?) {
         while (true) {
             gate(index, count) { lane.fed && lane.inQueue.get() == 0 }
             val id = lane.queue.receiveCatching().getOrNull() ?: break
@@ -260,11 +275,12 @@ class Scanner(
             if (!prechecked) taken.incrementAndGet()
             val server = byId(id)
             if (server == null || server.blocked) { waiting.remove(id); continue }
+            permits?.acquire()
             active.incrementAndGet(); inWork += id
             try {
                 val result = guarded(engine) { if (prechecked) validator(engine).checkPrechecked(server) else validator(engine).check(server) }
                 account(server, result ?: CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки"))
-            } finally { active.decrementAndGet(); inWork -= id; waiting.remove(id); publish() }
+            } finally { active.decrementAndGet(); inWork -= id; waiting.remove(id); permits?.release(); publish() }
         }
     }
 

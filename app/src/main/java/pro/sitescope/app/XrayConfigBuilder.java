@@ -72,7 +72,7 @@ public final class XrayConfigBuilder {
         proxy.put("tag", PROXY_TAG);
         JSONObject root = new JSONObject();
         root.put("log", new JSONObject().put("loglevel", "warning"));
-        root.put("dns", dnsConfig(null, overrides));
+        root.put("dns", dnsConfig(tcpOnly(proxy) ? tcpOnlyDns() : null, overrides));
         root.put("inbounds", new JSONArray().put(socksInbound()));
         JSONArray outbounds = new JSONArray();
         outbounds.put(proxy);
@@ -82,6 +82,20 @@ public final class XrayConfigBuilder {
         root.put("outbounds", outbounds);
         root.put("routing", routingConfig(null, PROXY_TAG));
         return root;
+    }
+
+    /** HTTP-прокси и локальный ретранслятор не передают UDP, поэтому обычный DNS через них не работает. */
+    private static boolean tcpOnly(JSONObject proxy) {
+        if ("http".equals(proxy.optString("protocol"))) return true;
+        if (!"socks".equals(proxy.optString("protocol"))) return false;
+        JSONObject settings = proxy.optJSONObject("settings");
+        JSONArray servers = settings == null ? null : settings.optJSONArray("servers");
+        JSONObject first = servers == null ? null : servers.optJSONObject(0);
+        return first != null && "127.0.0.1".equals(first.optString("address"));
+    }
+
+    private static JSONObject tcpOnlyDns() throws Exception {
+        return new JSONObject().put("servers", new JSONArray().put("https://1.1.1.1/dns-query").put("https://8.8.8.8/dns-query"));
     }
 
     private static JSONObject normalizeFullConfig(JSONObject root, Map<String,List<InetAddress>> overrides) throws Exception {

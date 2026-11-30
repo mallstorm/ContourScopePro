@@ -166,7 +166,8 @@ data class VpnState(val active: Boolean, val starting: Boolean, val failed: Bool
 }
 
 /** VPN-режим расширяет существующий HostsVpnService; второй VPN-сервис не создаётся. */
-class VpnTransport(private val context: Context) : Transport {
+class VpnTransport(private val context: Context, private val relayFactory: () -> VpnRelay) : Transport {
+    private var relay: VpnRelay? = null
     private var expected = ""
     private var startedAt = 0L
     private var xray = false
@@ -182,9 +183,12 @@ class VpnTransport(private val context: Context) : Transport {
             intent.putExtra(HostsVpnService.EXTRA_MODE, HostsVpnService.MODE_SINGBOX).putExtra(HostsVpnService.EXTRA_SINGBOX_ID, expected)
         } else {
             xray = true
-            val link = when (server.protocol) {
-                Protocol.HTTP -> "httpproxy://" + server.link.substringAfter("://")
-                Protocol.SOCKS4, Protocol.SOCKS4A, Protocol.HTTPS -> error("${server.protocol.title} не поддерживается в VPN-режиме")
+            val link = when {
+                SelectionRules.needsRelay(server.protocol) -> {
+                    val address = runInterruptible(Dispatchers.IO) { AddressGuard.resolve(server.host, server.userProvided) }
+                    (relay ?: relayFactory().also { relay = it }).start(Upstream.fromLink(server.link, address))
+                }
+                server.protocol == Protocol.HTTP -> "httpproxy://" + server.link.substringAfter("://")
                 else -> server.link
             }
             val store = XrayProfileStore(context)
@@ -235,5 +239,6 @@ class VpnTransport(private val context: Context) : Transport {
 
     override suspend fun stop() {
         context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_STOP))
+        relay?.stop(); relay = null
     }
 }

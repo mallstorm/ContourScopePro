@@ -95,6 +95,7 @@ class AnonProxy(private val config: () -> AnonConfig, private val connectTimeout
             connect(InetSocketAddress(request.host, request.port), connectTimeoutMs)
             tcpNoDelay = true
         }
+        is Upstream.Refused -> throw IOException(via.reason)
         is Upstream.Socks5 -> Socks5.connect(via.host, via.port, request.host, request.port, connectTimeoutMs)
         is Upstream.Http -> Socket().apply {
             connect(InetSocketAddress(via.host, via.port), connectTimeoutMs)

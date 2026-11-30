@@ -10,7 +10,9 @@ enum class RoutedArea(val title: String, val limits: String) {
     SITE("Сайты и SEO", "По маршруту идут веб-запросы. DNS, проверка сертификата и портов — по системному."),
     IP("IP и базы адресов", "По маршруту идут веб-запросы и загрузка баз. DNS и трассировка — по системному."),
     SPEED("Скорость сети", "По маршруту идут отклик, скачивание и отдача."),
-    TV("Телевидение", "По маршруту идут плейлисты, телепрограмма, проверка и запись по HTTP. Плеер — по системному.")
+    TV("Телевидение", "По маршруту идут плейлисты, телепрограмма, проверка и запись по HTTP. Плеер — по системному."),
+    BROWSER("Встроенный браузер", "По маршруту идут страницы и их содержимое. Скачивание файлов и WebRTC — по системному; onion и I2P — своими путями."),
+    CHECKS("Проверка подключений", "По маршруту идут проверки веб-адресов и TCP-портов сохранённых подключений. Поиск в локальной сети — по системному.")
 }
 
 /**
@@ -62,6 +64,24 @@ object ToolRoutes {
             is RouteDecision.Allowed -> d.proxy?.let { url.openConnection(it) } ?: url.openConnection()
             is RouteDecision.Refused -> throw IOException("Маршрут «${route(area).title}»: ${d.reason}")
         }
+    }
+
+    /** TCP-соединение с узлом по маршруту группы; имя за прокси разрешает внешняя сторона. */
+    @JvmStatic @Throws(IOException::class)
+    fun connect(area: RoutedArea, host: String, port: Int, timeoutMs: Int): java.net.Socket {
+        var proxy: java.net.Proxy? = null
+        if (route(area) != NetworkRoute.SYSTEM_DEFAULT && !isLocalHost(host)) when (val d = decision(area, Traffic.TCP)) {
+            is RouteDecision.Allowed -> proxy = d.proxy?.takeIf { it.type() != java.net.Proxy.Type.DIRECT }
+            is RouteDecision.Refused -> throw IOException("Маршрут «${route(area).title}»: ${d.reason}")
+        }
+        if (proxy == null) {
+            val socket = java.net.Socket()
+            try { socket.connect(java.net.InetSocketAddress(host, port), timeoutMs) } catch (e: Exception) { socket.close(); throw e }
+            return socket
+        }
+        val address = proxy.address() as java.net.InetSocketAddress
+        val kind = if (proxy.type() == java.net.Proxy.Type.HTTP) Protocol.HTTP else Protocol.SOCKS5
+        return ProxyClient.tunnel(Upstream(kind, address.hostString, address.port), host, port, timeoutMs)
     }
 
     private fun isLocalHost(host: String) = pro.sitescope.app.vpn.TunnelProxy.isLocalHost(host.lowercase())

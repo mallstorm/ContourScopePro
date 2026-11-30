@@ -8,6 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.webkit.ProxyConfig
+import pro.sitescope.app.uce.NetworkRoute
+import pro.sitescope.app.uce.RouteDecision
+import pro.sitescope.app.uce.RoutedArea
+import pro.sitescope.app.uce.ToolRoutes
+import pro.sitescope.app.uce.Traffic
 import androidx.webkit.ProxyController
 import androidx.webkit.WebViewFeature
 import kotlinx.coroutines.CoroutineScope
@@ -106,7 +111,22 @@ object AnonNet {
         return Upstream.Http("127.0.0.1", if (i.ready) i.httpPort else I2pConf.DEFAULT_HTTP)
     }
 
-    private fun currentConfig() = AnonConfig(tor = torUpstream(), i2p = i2pUpstream(), torForAll = settings.torForAll, direct = dpiUpstream())
+    private fun currentConfig() = AnonConfig(tor = torUpstream(), i2p = i2pUpstream(), torForAll = settings.torForAll, direct = directUpstream())
+
+    private fun browserRouted() = ToolRoutes.route(RoutedArea.BROWSER) != NetworkRoute.SYSTEM_DEFAULT
+
+    /** Куда идут обычные адреса браузера: по выбранному маршруту, иначе как прежде. */
+    private fun directUpstream(): Upstream? {
+        if (!browserRouted()) return dpiUpstream()
+        return when (val d = ToolRoutes.decision(RoutedArea.BROWSER, Traffic.TCP)) {
+            is RouteDecision.Refused -> Upstream.Refused("Маршрут «${ToolRoutes.route(RoutedArea.BROWSER).title}»: ${d.reason}")
+            is RouteDecision.Allowed -> (d.proxy?.address() as? java.net.InetSocketAddress)?.let { Upstream.Socks5(it.hostString, it.port) }
+        }
+    }
+
+    /** Нужен ли браузеру локальный прокси для обычных адресов. */
+    @JvmStatic
+    fun directNeedsProxy(): Boolean = directViaDpi() || browserRouted()
 
     private fun dpiUpstream(): Upstream? =
         if (inited && pro.sitescope.app.dpi.DpiStore.browserViaDpi(app) && pro.sitescope.app.dpi.DpiRuntime.running) Upstream.Socks5("127.0.0.1", pro.sitescope.app.dpi.DpiRuntime.port) else null
@@ -274,7 +294,7 @@ object AnonNet {
         init(context)
         val host = AnonRouting.hostOf(url)
         val route = AnonRouting.routeOf(host, settings.torForAll)
-        if (route == AnonRouting.Route.DIRECT && !directViaDpi() && !_state.value.webViewProxyOn) { main.post { listener.ready() }; return }
+        if (route == AnonRouting.Route.DIRECT && !directNeedsProxy() && !_state.value.webViewProxyOn) { main.post { listener.ready() }; return }
         Thread({
             try {
                 val port = proxy.start()

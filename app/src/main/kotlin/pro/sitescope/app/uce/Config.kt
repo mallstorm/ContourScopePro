@@ -24,6 +24,12 @@ class UceConfig(private val db: UceDatabase, private val cipher: SecretCipher) {
     var mode: UceMode
         get() = runCatching { UceMode.valueOf(text("conn.mode")) }.getOrDefault(UceMode.PROXY)
         set(v) = put("conn.mode", v.name)
+    /** Пароль локального ретранслятора VPN; хранится зашифрованным и не меняется, чтобы не плодить профили. */
+    val relayPassword: String get() = synchronized(this) {
+        val saved = runCatching { cipher.open(text("relay.secret")) }.getOrNull()
+        saved?.takeIf { it.length >= 16 } ?: java.util.UUID.randomUUID().toString().replace("-", "").also { put("relay.secret", cipher.seal(it)) }
+    }
+
     var lastServerId: Long get() = text("conn.last").toLongOrNull() ?: 0; set(v) = put("conn.last", v)
 
     var connection: ConnectionSettings

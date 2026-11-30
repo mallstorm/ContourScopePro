@@ -112,12 +112,21 @@ private fun SourceDialog(engine: UceEngine, source: Source?, close: () -> Unit) 
 internal fun UceSettingsTab(engine: UceEngine) {
     var section by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChipRow { listOf("Шлюз", "Проверка", "Серверы тестирования", "Реестр").forEachIndexed { i, title -> Chip(title, section == i) { section = i } } }
+        ChipRow { listOf("Шлюз", "Проверка", "Серверы тестирования", "Реестр", "Маршруты").forEachIndexed { i, title -> Chip(title, section == i) { section = i } } }
         when (section) {
             0 -> GatewaySettings(engine)
             1 -> ScanSettings(engine)
             2 -> TargetSettings(engine, Modifier.weight(1f))
-            else -> RegistrySettings(engine)
+            3 -> RegistrySettings(engine)
+            else -> SoftCard(Modifier.weight(1f), padding = 4.dp) {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    items(RoutedArea.entries.toList()) { area ->
+                        Text(area.title, Modifier.padding(start = 12.dp, top = 8.dp), style = MaterialTheme.typography.titleSmall)
+                        RouteBar(area)
+                        HorizontalDivider()
+                    }
+                }
+            }
         }
     }
 }

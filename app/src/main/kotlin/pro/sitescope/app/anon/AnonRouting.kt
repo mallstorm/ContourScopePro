@@ -59,6 +59,8 @@ sealed class Upstream {
     data class Socks5(val host: String, val port: Int) : Upstream()
     /** HTTP-прокси (I2P: 127.0.0.1:4444). */
     data class Http(val host: String, val port: Int) : Upstream()
+    /** Выбранный маршрут недоступен: соединение отклоняется и напрямую не уходит. */
+    data class Refused(val reason: String) : Upstream()
 }
 
 /** Куда вести трафик для каждого направления; null — направление недоступно. */

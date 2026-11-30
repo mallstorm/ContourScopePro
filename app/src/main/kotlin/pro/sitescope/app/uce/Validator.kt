@@ -13,6 +13,9 @@ import javax.net.ssl.SSLException
 fun interface ServerValidator {
     suspend fun check(server: ServerRecord): CheckResult
 
+    /** Очередь DNS: отсев имён, которые не разрешаются или ведут по запрещённому адресу. */
+    suspend fun resolve(server: ServerRecord): CheckResult? = null
+
     /** Дешёвый отсев до полной проверки. Возвращает отказ или null, если проверять дальше. */
     suspend fun precheck(server: ServerRecord): CheckResult? = null
 
@@ -51,6 +54,8 @@ class ProxyValidator(
     } catch (e: IOException) {
         CheckResult(Outcome.FAILURE, reason = "TCP-порт недоступен")
     }
+
+    override suspend fun resolve(server: ServerRecord): CheckResult? = resolveGuarded(server).second
 
     override suspend fun precheck(server: ServerRecord): CheckResult? {
         val (address, refused) = resolveGuarded(server)

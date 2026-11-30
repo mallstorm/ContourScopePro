@@ -1,5 +1,8 @@
 package pro.sitescope.app;
 
+import pro.sitescope.app.uce.RoutedArea;
+import pro.sitescope.app.uce.ToolRoutes;
+
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.InetSocketAddress;
@@ -30,7 +33,7 @@ public final class EndpointProbe {
             } else if ("HTTP".equals(protocol) || "HTTPS".equals(protocol) || "WEBDAV".equals(protocol)) {
                 String uri = endpoint.uri;
                 if (uri == null || uri.length() == 0) uri = ServiceEndpoint.buildUri(protocol, endpoint.host, endpoint.port, endpoint.location);
-                HttpURLConnection connection = (HttpURLConnection) new URL(uri).openConnection();
+                HttpURLConnection connection = (HttpURLConnection) ToolRoutes.open(RoutedArea.CHECKS, new URL(uri));
                 connection.setConnectTimeout(timeoutMs);
                 connection.setReadTimeout(timeoutMs);
                 connection.setInstanceFollowRedirects(false);
@@ -42,7 +45,7 @@ public final class EndpointProbe {
                 result.message = "HTTP " + code + (connection.getResponseMessage() == null ? "" : " " + connection.getResponseMessage());
                 connection.disconnect();
             } else if ("UPNP".equals(protocol) && endpoint.location != null && endpoint.location.startsWith("http")) {
-                HttpURLConnection connection = (HttpURLConnection) new URL(endpoint.location).openConnection();
+                HttpURLConnection connection = (HttpURLConnection) ToolRoutes.open(RoutedArea.CHECKS, new URL(endpoint.location));
                 connection.setConnectTimeout(timeoutMs);
                 connection.setReadTimeout(timeoutMs);
                 connection.setRequestMethod("GET");
@@ -56,9 +59,8 @@ public final class EndpointProbe {
             } else {
                 int port = endpoint.port > 0 ? endpoint.port : defaultPort(protocol);
                 if (endpoint.host == null || endpoint.host.trim().length() == 0 || port <= 0) throw new IllegalArgumentException("Не указан host/port");
-                Socket socket = new Socket();
+                Socket socket = ToolRoutes.connect(RoutedArea.CHECKS, endpoint.host, port, timeoutMs);
                 try {
-                    socket.connect(new InetSocketAddress(endpoint.host, port), timeoutMs);
                     result.reachable = socket.isConnected();
                     result.status = result.reachable ? "ONLINE" : "OFFLINE";
                     result.message = result.reachable ? "TCP-соединение установлено" : "TCP-соединение не установлено";

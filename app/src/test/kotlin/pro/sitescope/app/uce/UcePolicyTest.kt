@@ -84,7 +84,7 @@ class UcePolicyTest {
         val list = listOf(server(1, score = 10), server(2, score = 90, country = "US"), server(3, score = 80),
             server(4, status = ServerStatus.DEAD, score = 99), server(5, Protocol.SOCKS4, score = 95))
         assertEquals(listOf(5L, 2L, 3L, 1L), ReservePool.build(list, SelectionRules(), UceMode.PROXY, 10).map { it.id })
-        assertEquals(listOf(2L, 3L, 1L), ReservePool.build(list, SelectionRules(), UceMode.VPN, 10).map { it.id })
+        assertEquals(listOf(5L, 2L, 3L, 1L), ReservePool.build(list, SelectionRules(), UceMode.VPN, 10).map { it.id })
         assertEquals(listOf(3L, 1L), ReservePool.build(list, SelectionRules(country = "de", protocol = Protocol.HTTP), UceMode.PROXY, 10).map { it.id })
         assertEquals(3, ReservePool.size(1)); assertEquals(30, ReservePool.size(100))
     }

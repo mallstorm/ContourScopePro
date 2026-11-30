@@ -37,6 +37,40 @@ class UceRoutesTest {
         }
     }
 
+    @Test fun tcpCheckFollowsRouteAndRefusesWithoutIt() {
+        FakeWeb().start().use { web -> FakeProxy(FakeProxy.Kind.SOCKS5).start().use { proxy ->
+            ToolRoutes.configure(mapOf(RoutedArea.CHECKS to NetworkRoute.UCE_PROXY), { RouteContext(gatewaySocksPort = proxy.port) })
+            ToolRoutes.connect(RoutedArea.CHECKS, "service.example", web.port, 3000).use { assertTrue(it.isConnected) }
+            assertEquals(1, proxy.requested.size)
+            ToolRoutes.configure(mapOf(RoutedArea.CHECKS to NetworkRoute.TOR), { RouteContext() })
+            assertThrows(IOException::class.java) { ToolRoutes.connect(RoutedArea.CHECKS, "service.example", web.port, 3000) }
+            // Узел своей сети проверяется напрямую при любом маршруте.
+            ToolRoutes.connect(RoutedArea.CHECKS, "127.0.0.1", web.port, 3000).use { assertTrue(it.isConnected) }
+        } }
+    }
+
+    @Test fun vpnRelayCarriesSocks4AndRequiresPassword() {
+        FakeWeb { _, _ -> 200 to "via-relay" }.start().use { web -> FakeProxy(FakeProxy.Kind.SOCKS4).start().use { outer ->
+            val relay = VpnRelay(0, "uce", "relay-password-123456")
+            try {
+                val link = relay.start(Upstream(Protocol.SOCKS4A, "127.0.0.1", outer.port))
+                assertTrue(link.startsWith("socks5://uce:relay-password-123456@127.0.0.1:"))
+                val local = Upstream.fromLink(link)
+                assertEquals("via-relay", ProxyClient.fetch(local, "http://site.example:${web.port}/", 3000).body)
+                assertEquals(1, outer.requested.size)
+                assertThrows(IOException::class.java) { ProxyClient.fetch(local.copy(password = "wrong-password"), "http://site.example:${web.port}/", 3000) }
+                assertThrows(IOException::class.java) { ProxyClient.fetch(local.copy(user = "", password = ""), "http://site.example:${web.port}/", 3000) }
+            } finally { relay.stop() }
+        } }
+    }
+
+    @Test fun dnsQueueRejectsBeforeTcp() = runBlocking {
+        val validator = ProxyValidator(TargetManager(), { 2000 }, { "" }, resolver = { throw java.net.UnknownHostException(it) })
+        val refused = validator.resolve(LinkParser.parse("http://missing.example:8080", "t", true)!!)
+        assertEquals(Outcome.FAILURE, refused!!.outcome)
+        assertTrue(refused.reason.startsWith("DNS"))
+    }
+
     @Test fun selectionIsSaved() {
         val saved = ArrayList<Pair<RoutedArea, NetworkRoute>>()
         ToolRoutes.configure(emptyMap(), { RouteContext() }) { a, r -> saved += a to r }

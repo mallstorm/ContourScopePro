@@ -433,7 +433,7 @@ public final class WebClientActivity extends Activity {
     private boolean needsPrepare(String url) {
         String host = AnonRouting.INSTANCE.hostOf(url);
         AnonRouting.Route route = AnonRouting.INSTANCE.routeOf(host, AnonNet.INSTANCE.settings().getTorForAll());
-        boolean needProxy = route != AnonRouting.Route.DIRECT || AnonNet.directViaDpi();
+        boolean needProxy = route != AnonRouting.Route.DIRECT || AnonNet.directNeedsProxy();
         return needProxy && !AnonNet.INSTANCE.getState().getValue().getWebViewProxyOn();
     }
 

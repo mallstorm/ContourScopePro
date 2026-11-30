@@ -314,7 +314,7 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     val connections = ConnectionManager(host, { mode ->
-        if (mode == UceMode.VPN) VpnTransport(context) else ProxyTransport(context, { config.gateway }, targets) { gateway = it }
+        if (mode == UceMode.VPN) VpnTransport(context) { VpnRelay(RELAY_PORT, "uce", config.relayPassword) } else ProxyTransport(context, { config.gateway }, targets) { gateway = it }
     }, { config.connection })
 
     private var connectJob: Job? = null
@@ -409,6 +409,7 @@ class UceEngine private constructor(internal val context: Context) {
 
     companion object {
         const val MAX_RECHECK = 100_000
+        const val RELAY_PORT = 10821
         @Volatile private var instance: UceEngine? = null
         @JvmStatic fun get(context: Context): UceEngine = instance ?: synchronized(this) {
             instance ?: UceEngine(context.applicationContext).also { instance = it }
