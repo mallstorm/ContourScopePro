@@ -124,7 +124,7 @@ internal fun AddAppsPanel(apps: List<LaunchApp>, free: Int, onAdd: (List<LaunchA
                     Column(Modifier.weight(1f)) {
                         Text(group.title, style = MaterialTheme.typography.titleSmall)
                         val marked = chosen.count { it.group == group }
-                        Text(if (marked > 0) "${members.size} · отмечено $marked" else "${members.size}",
+                        Text("Приложений: ${members.size}" + if (marked > 0) " · отмечено $marked" else "",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (marked > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
@@ -152,7 +152,7 @@ private fun AppRow(row: List<LaunchApp>, chosen: List<LaunchApp>, onToggle: (Lau
     Row(Modifier.fillMaxWidth()) {
         row.forEach { app ->
             val on = chosen.any { it.pkg == app.pkg }
-            Column(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
+            Column(Modifier.weight(1f).padding(2.dp).clip(RoundedCornerShape(14.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
                 .clickable { onToggle(app) }.padding(vertical = 8.dp, horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box {
                     AppIcon(app.pkg, app.label, 46.dp)

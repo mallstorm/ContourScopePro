@@ -34,7 +34,8 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
     health?.ok == false -> "Не отвечает" to CardTone.BAD
     route.direct -> "Напрямую, без сервера" to if (health?.ok == true) CardTone.GOOD else CardTone.IDLE
     else -> listOfNotNull(
-        server?.let { "${flag(it.country)} ${it.protocol.wire.uppercase()}".trim() },
+        server?.country?.takeIf { it.isNotBlank() }?.let { flag(it) },
+        server?.protocol?.wire?.uppercase(),
         server?.latencyMs?.takeIf { it >= 0 }?.let { "$it мс" },
         (route.chain().size - 1).takeIf { it > 0 }?.let { "ещё $it" }
     ).joinToString(" · ") to when {

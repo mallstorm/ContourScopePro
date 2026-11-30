@@ -256,8 +256,8 @@ private fun Tray(m: PickerModel, e: PickerEvents, open: Boolean, onToggle: () ->
             Column(Modifier.weight(1f)) {
                 Text(if (m.chosen.isEmpty()) "Отметьте один или несколько серверов" else "Отмечено ${m.chosen.size} из ${1 + AppReserve.BACKUPS}",
                     style = MaterialTheme.typography.titleSmall)
-                Text("Порядок и смена: " + (if (m.chosen.size > 1) rotationText(m.rotate).removePrefix("смена ") else "один сервер") +
-                    if (m.reserve) ", с общим резервом" else "", style = MaterialTheme.typography.bodySmall,
+                Text((if (m.chosen.size > 1) rotationText(m.rotate).replaceFirstChar { it.uppercase() } else "Порядок и смена") +
+                    if (m.reserve) " · резерв включён" else "", style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

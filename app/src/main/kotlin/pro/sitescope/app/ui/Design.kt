@@ -194,7 +194,7 @@ fun SegmentedTabs(items: List<String>, selected: Int, onSelect: (Int) -> Unit, i
     Row(modifier.fillMaxWidth().shadow(2.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(3.dp)) {
         items.forEachIndexed { index, label ->
             val on = index == selected
-            val color = if (on) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+            val color = if (on) Color.White else MaterialTheme.colorScheme.onSurface
             Row(
                 Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(13.dp))
                     .then(if (on) Modifier.background(Brush.linearGradient(listOf(tones.heroStart, tones.heroEnd))) else Modifier)
