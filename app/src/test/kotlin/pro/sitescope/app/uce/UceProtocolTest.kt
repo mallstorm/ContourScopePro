@@ -97,6 +97,23 @@ class UceProtocolTest {
         catch (e: AddressGuard.BlockedAddress) { }
     }
 
+    /** Валидатор: успех только при ожидаемом ответе; страница-заглушка и закрытый порт успехом не считаются. */
+    @Test fun validatorRejectsStubPagesAndClosedPorts() = kotlinx.coroutines.runBlocking {
+        FakeWeb { path, _ -> if (path.contains("stub")) 200 to "login" else 204 to "" }.start().use { web -> FakeProxy(FakeProxy.Kind.HTTP).start().use { proxy ->
+            suspend fun check(path: String, port: Int): CheckResult {
+                val targets = TargetManager({ listOf(TestTarget("t", TargetCategory.HTTP, "http://127.0.0.1:${web.port}/$path", 204, builtIn = false, minIntervalMs = 0)) },
+                    { TargetManager.BUILT_IN.map { it.id }.toSet() })
+                val record = ServerRecord(fingerprint = "f", protocol = Protocol.HTTP, host = "127.0.0.1", port = port, link = "http://127.0.0.1:$port", userProvided = true)
+                return ProxyValidator(targets, { 3000 }, { "" }).check(record)
+            }
+            val good = check("ok", proxy.port)
+            assertEquals(Outcome.SUCCESS, good.outcome); assertEquals(false, good.https); assertEquals(Anonymity.UNKNOWN, good.anonymity)
+            assertEquals(Outcome.FAILURE, check("stub", proxy.port).outcome)
+            val closed = ServerSocket(0).use { it.localPort }
+            assertEquals(Outcome.FAILURE, check("ok", closed).outcome)
+        } }
+    }
+
     @Test fun gatewayRelaysBothProtocolsAndKeepsPorts() {
         FakeWeb { _, _ -> 200 to "ok" }.start().use { web -> FakeProxy(FakeProxy.Kind.HTTP).start().use { first -> FakeProxy(FakeProxy.Kind.SOCKS5).start().use { second ->
             val gateway = LocalGateway(GatewayConfig(httpPort = 0, socksPort = 0))
