@@ -165,7 +165,7 @@ public final class XrayProfileParser {
         return result("SHADOWSOCKS", name, hp.host, hp.port, outbound);
     }
 
-    static JSONObject findProxyOutbound(JSONArray outbounds) throws Exception {
+    public static JSONObject findProxyOutbound(JSONArray outbounds) throws Exception {
         for (int i = 0; i < outbounds.length(); i++) {
             JSONObject o = outbounds.optJSONObject(i); if (o == null) continue;
             String protocol = o.optString("protocol", "").toLowerCase(Locale.US);

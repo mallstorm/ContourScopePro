@@ -26,6 +26,7 @@ import pro.sitescope.app.ui.tones
 import pro.sitescope.app.ui.toast
 
 /** Каждому приложению свой сервер: карточки внутри одного VPN. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AppRoutesTab(engine: UceEngine, onServers: () -> Unit) {
     val context = LocalContext.current
