@@ -27,7 +27,7 @@ enum class Category(val title: String, internal val where: String) {
 }
 
 enum class SortOrder(val title: String, internal val sql: String) {
-    SCORE("по рейтингу", "score DESC, CASE WHEN latency<0 THEN 1 ELSE 0 END, latency"),
+    SCORE("по рейтингу", "CASE WHEN status IN ('VERIFIED','SLOW','DEGRADED') THEN 0 WHEN status IN ('UNTESTED','QUEUED','INCONCLUSIVE','REACHABLE') THEN 1 WHEN status='TEMP_UNAVAILABLE' THEN 2 ELSE 3 END, score DESC, CASE WHEN latency<0 THEN 1 ELSE 0 END, latency"),
     LATENCY("по задержке", "CASE WHEN latency<0 THEN 1 ELSE 0 END, latency"),
     CHECKED("по проверке", "checked_at DESC"),
     NEWEST("новые", "discovered_at DESC")

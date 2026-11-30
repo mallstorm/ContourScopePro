@@ -3,6 +3,14 @@ package pro.sitescope.app.uce
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import pro.sitescope.app.ui.BigField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,7 +37,6 @@ private const val PAGE = 100
 
 @Composable
 internal fun ServersTab(engine: UceEngine) {
-    val context = LocalContext.current
     val io = rememberIo()
     var category by remember { mutableStateOf(Category.ALL) }
     var sort by remember { mutableStateOf(SortOrder.SCORE) }
@@ -39,56 +46,129 @@ internal fun ServersTab(engine: UceEngine) {
     var details by remember { mutableStateOf<Long?>(null) }
     var importing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
-    LaunchedEffect(category, sort, search) { page = 0 }
+    var deleting by remember { mutableStateOf(false) }
     val total by engine.query(0, category, search) { db.count(category, search) }
     // В памяти всегда только одна страница, даже если в базе сотни тысяч записей.
     val servers by engine.query(emptyList<ServerRecord>(), category, sort, search, page) { db.page(category, search, sort, PAGE, page * PAGE) }
-    val t = tones
+    val pages = maxOf(1, (total + PAGE - 1) / PAGE)
+    LaunchedEffect(pages) { if (page >= pages) page = pages - 1 }
+    val list = rememberLazyListState()
+    LaunchedEffect(category, sort, search, page) { list.scrollToItem(0) }
+    // Если пользователь стоит в начале, поднявшиеся наверх серверы должны быть видны:
+    // без этого список удерживает прежнюю первую строку и уводит новые выше экрана.
+    remember(servers) {
+        Snapshot.withoutReadObservation {
+            if (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset == 0 && !list.isScrollInProgress) list.requestScrollToItem(0)
+        }
+    }
+    fun reset() { page = 0; selected = emptySet() }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ChipRow { Category.entries.forEach { c -> Chip(c.title, category == c) { category = c; selected = emptySet() } } }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedTextField(search, { search = it }, Modifier.weight(1f), placeholder = { Text("Адрес, имя, страна") }, singleLine = true)
-            Picker(sort.title, SortOrder.entries.toList(), { it.title }) { sort = it }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        ChipRow { Category.entries.forEach { c -> Chip(c.title, category == c) { category = c; reset() } } }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            BigField(search, { search = it; page = 0 }, "Адрес, имя, страна", Modifier.weight(1f), keyboard = androidx.compose.ui.text.input.KeyboardType.Text)
+            SortButton(sort) { sort = it; page = 0 }
+            IconButton(onClick = { importing = true }) { Icon(Icons.Rounded.FileDownload, "Импорт серверов") }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Найдено $total · выбрано ${selected.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-            TextButton(onClick = { importing = true }) { Text("Импорт") }
-            TextButton(onClick = { selected = if (selected.isEmpty()) servers.map { it.id }.toSet() else emptySet() }) { Text(if (selected.isEmpty()) "Выбрать" else "Снять") }
-        }
-        SoftCard(Modifier.weight(1f), padding = 4.dp) {
-            if (servers.isEmpty()) Text("Здесь пусто. Запустите сканер или импортируйте список.", Modifier.padding(16.dp))
-            else LazyColumn(Modifier.fillMaxSize()) {
+        SoftCard(Modifier.weight(1f), padding = 0.dp) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Найдено $total", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                val ids = servers.map { it.id }.toSet()
+                val whole = ids.isNotEmpty() && selected.containsAll(ids)
+                TextButton(onClick = { selected = if (whole) selected - ids else selected + ids }, enabled = ids.isNotEmpty()) { Text(if (whole) "Снять страницу" else "Выбрать страницу") }
+            }
+            HorizontalDivider()
+            if (servers.isEmpty()) Text(if (total == 0) "Здесь пусто. Запустите сканер или импортируйте список." else "Загрузка…", Modifier.padding(16.dp))
+            else LazyColumn(Modifier.fillMaxSize(), state = list) {
                 items(servers, key = { it.id }) { s ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(s.id in selected, { on -> selected = if (on) selected + s.id else selected - s.id })
-                        Column(Modifier.weight(1f)) {
-                            Text((if (s.favorite) "★ " else "") + s.endpoint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(listOf(s.protocol.wire, s.country, if (s.https == true) "HTTPS" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}", if (s.userProvided) "свой" else "публичный")
-                                .filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        TextButton(onClick = { details = s.id }) {
-                            Pill(if (s.status.working) "${s.latencyMs} мс" else s.status.title,
-                                if (s.status.working) t.good else if (s.status == ServerStatus.DEAD) t.bad else t.warn,
-                                if (s.status.working) t.goodSoft else if (s.status == ServerStatus.DEAD) t.badSoft else t.warnSoft)
-                        }
-                    }
+                    ServerRow(s, s.id in selected, { selected = if (s.id in selected) selected - s.id else selected + s.id }) { details = s.id }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 }
             }
         }
-        ChipRow {
-            AssistChip(onClick = { engine.recheck(selected.toLongArray()); selected = emptySet() }, enabled = selected.isNotEmpty(), label = { Text("Проверить") })
-            AssistChip(onClick = { exporting = true }, enabled = selected.isNotEmpty(), label = { Text("Экспорт") })
-            AssistChip(onClick = { val ids = selected; selected = emptySet(); io { ids.mapNotNull(engine::server).forEach { if (category == Category.BLOCKED) engine.db.unblock(it) else engine.db.block(it, "Исключён вручную") }; engine.changed(); null } },
-                enabled = selected.isNotEmpty(), label = { Text(if (category == Category.BLOCKED) "Восстановить" else "В чёрный список") })
-            AssistChip(onClick = { val ids = selected; selected = emptySet(); io { engine.db.delete(ids); engine.changed(); "Удалено: ${ids.size}" } }, enabled = selected.isNotEmpty(), label = { Text("Удалить") })
-            AssistChip(onClick = { page-- }, enabled = page > 0, label = { Text("◀") })
-            AssistChip(onClick = { page++ }, enabled = (page + 1) * PAGE < total, label = { Text("▶ ${page + 1}/${maxOf(1, (total + PAGE - 1) / PAGE)}") })
+        if (selected.isNotEmpty()) SoftCard(padding = 6.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Выбрано ${selected.size}", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleSmall)
+                IconButton(onClick = { selected = emptySet() }, modifier = Modifier.size(32.dp)) { Icon(Icons.Rounded.Close, "Снять выбор", Modifier.size(20.dp)) }
+            }
+            Row(Modifier.fillMaxWidth()) {
+                val blockedView = category == Category.BLOCKED
+                Action(Icons.Rounded.Refresh, "Проверить", Modifier.weight(1f)) {
+                    if (engine.recheck(selected.toLongArray())) selected = emptySet() else toast(engine.context, "Сканер уже работает: остановите его или дождитесь конца")
+                }
+                Action(Icons.Rounded.IosShare, "Экспорт", Modifier.weight(1f)) { exporting = true }
+                Action(if (blockedView) Icons.Rounded.Restore else Icons.Rounded.Block, if (blockedView) "Вернуть" else "Блок", Modifier.weight(1f)) {
+                    val ids = selected; selected = emptySet()
+                    io { ids.mapNotNull(engine::server).forEach { if (blockedView) engine.db.unblock(it) else engine.db.block(it, "Исключён вручную") }; engine.changed(); null }
+                }
+                Action(Icons.Rounded.Delete, "Удалить", Modifier.weight(1f)) { deleting = true }
+            }
+        }
+        if (pages > 1) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { page-- }, enabled = page > 0, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.ChevronLeft, "Предыдущая страница") }
+            Text("Страница ${page + 1} из $pages", Modifier.weight(1f), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
+            IconButton(onClick = { page++ }, enabled = page + 1 < pages, modifier = Modifier.size(36.dp)) { Icon(Icons.Rounded.ChevronRight, "Следующая страница") }
         }
     }
     details?.let { id -> ServerDetails(engine, id) { details = null } }
     if (importing) ImportDialog(engine) { importing = false }
     if (exporting) ExportDialog(engine, selected) { exporting = false }
+    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Удалить серверы: ${selected.size}?") },
+        text = { Text("Записи и история их проверок будут удалены.") },
+        confirmButton = { TextButton(onClick = { val ids = selected; selected = emptySet(); deleting = false; io { engine.db.delete(ids); engine.changed(); "Удалено: ${ids.size}" } }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } })
+}
+
+@Composable
+private fun SortButton(sort: SortOrder, onPick: (SortOrder) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Rounded.Sort, "Сортировка") }
+        DropdownMenu(open, { open = false }) {
+            SortOrder.entries.forEach { o -> DropdownMenuItem(text = { Text((if (o == sort) "✓ " else "") + o.title) }, onClick = { open = false; onPick(o) }) }
+        }
+    }
+}
+
+@Composable
+private fun Action(icon: ImageVector, title: String, modifier: Modifier, onClick: () -> Unit) {
+    Column(modifier.clickable(onClick = onClick).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(icon, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.primary)
+        Text(title, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+    }
+}
+
+/** Плотная строка: отметка слева, остальная часть открывает карточку. Для неработающих сразу видна причина. */
+@Composable
+private fun ServerRow(s: ServerRecord, checked: Boolean, onCheck: () -> Unit, onOpen: () -> Unit) {
+    val t = tones
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(48.dp).fillMaxHeight().clickable(onClick = onCheck), contentAlignment = Alignment.Center) { Checkbox(checked, null) }
+        Row(Modifier.weight(1f).clickable(onClick = onOpen).padding(top = 7.dp, bottom = 7.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text((if (s.favorite) "★ " else "") + s.endpoint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val details = if (s.status.working) listOf(s.country, if (s.https == true) "HTTPS" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}")
+                    else listOf(s.lastError)
+                Text((listOf(s.protocol.wire) + details + (if (s.userProvided) "свой" else "")).filter { it.isNotEmpty() }.joinToString(" · "),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.width(8.dp))
+            val label = when {
+                s.status.working -> "${s.latencyMs} мс"
+                s.status == ServerStatus.TEMP_UNAVAILABLE -> "Недоступен"
+                s.status == ServerStatus.UNTESTED -> "Новый"
+                else -> s.status.title
+            }
+            val color = when {
+                s.status == ServerStatus.VERIFIED -> t.good to t.goodSoft
+                s.status.working -> t.warn to t.warnSoft
+                s.status == ServerStatus.DEAD || s.status == ServerStatus.BLOCKLISTED -> t.bad to t.badSoft
+                s.status == ServerStatus.TEMP_UNAVAILABLE -> t.warn to t.warnSoft
+                else -> t.info to t.infoSoft
+            }
+            Pill(label, color.first, color.second)
+        }
+    }
 }
 
 @Composable

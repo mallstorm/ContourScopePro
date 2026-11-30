@@ -144,6 +144,9 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
             if (progress.planned > 0) Line("Проверено ${progress.checked} из ${progress.planned}" +
                 (if (progress.loading) " · источники ещё загружаются" else progress.minutesLeft(System.currentTimeMillis())?.let { " · осталось примерно $it мин" } ?: ""))
             if (progress.throttle.isNotEmpty()) Line(progress.throttle)
+            val revision by engine.revision.collectAsStateWithLifecycle()
+            if (remember(revision, progress.running) { runCatching { engine.vpnPresent() }.getOrDefault(false) })
+                Text("Включён VPN: проверка идёт через него, а не через вашу обычную сеть", style = MaterialTheme.typography.bodySmall, color = t.bad)
             if (progress.inconclusive > 0) Line("Без вердикта: ${progress.inconclusive} · ошибок движков: ${progress.engineErrors}")
         }
         ChipRow { Performance.entries.forEach { p -> Chip(p.title, performance == p, !progress.running) { performance = p; engine.config.performance = p } } }

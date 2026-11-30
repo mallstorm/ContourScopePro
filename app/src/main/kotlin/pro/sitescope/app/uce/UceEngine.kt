@@ -25,7 +25,7 @@ import java.net.InetAddress
 import java.net.Proxy
 
 /** Единая точка входа: база, источники, сканер и подключения. Живёт вместе с процессом приложения. */
-class UceEngine private constructor(private val context: Context) {
+class UceEngine private constructor(internal val context: Context) {
     private val cipher = KeystoreSecretCipher(context)
     val db = UceDatabase(context, cipher)
     val config = UceConfig(db, cipher)

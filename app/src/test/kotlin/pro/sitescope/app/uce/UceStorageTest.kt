@@ -28,6 +28,8 @@ class UceStorageTest {
     private lateinit var db: UceDatabase
     private val bundled = """{"format":1,"version":1,"sources":[{"id":"a","name":"A","url":"https://example.com/a.txt","protocol":"http","period":60}]}"""
 
+    @get:org.junit.Rule val timeout: org.junit.rules.Timeout = org.junit.rules.Timeout.builder().withTimeout(5, java.util.concurrent.TimeUnit.MINUTES).withLookingForStuckThread(true).build()
+
     @Before fun open() { db = UceDatabase(ApplicationProvider.getApplicationContext(), cipher, null) }
     @After fun close() = db.close()
 
@@ -52,6 +54,15 @@ class UceStorageTest {
             if (format == Exporter.Format.BASE64) assertFalse(String(java.util.Base64.getDecoder().decode(text)).contains("topsecret"))
         }
         assertTrue(Exporter.export(list, Exporter.Format.LINKS, true).contains("topsecret"))
+    }
+
+    @Test fun workingServersAreListedFirst() {
+        db.insert((1..4).map { record(it) })
+        val ids = db.page(Category.ALL, sort = SortOrder.NEWEST).map { it.id }.sorted()
+        db.record(ids[0], CheckResult(Outcome.FAILURE, reason = "x"))
+        db.record(ids[2], CheckResult(Outcome.SUCCESS, 3000, https = false))
+        val order = db.page(Category.ALL).map { it.id }
+        assertEquals(ids[2], order.first()); assertEquals(ids[0], order.last())
     }
 
     @Test fun allTablesExist() {
@@ -167,8 +178,9 @@ class UceStorageTest {
         repeat(5) {
             val started = CompletableDeferred<Unit>()
             val scanner = scanner({ started.complete(Unit); delay(60_000); CheckResult(Outcome.SUCCESS, 1) }, ScanLimits(1, 3, 1, 1, queue = 5, batch = 5), 50)
-            val job = launch(kotlinx.coroutines.Dispatchers.Default) { scanner.run(listOf(Source("s", "s", "https://example.com/1"))) }
-            started.await(); scanner.pause(); assertTrue(scanner.snapshot().paused)
+            // Со второго круга новых записей нет: проверяется оставшееся после остановки.
+            val job = launch(kotlinx.coroutines.Dispatchers.Default) { scanner.run(listOf(Source("s", "s", "https://example.com/1")), db.untested(emptySet())) }
+            kotlinx.coroutines.withTimeout(30_000) { started.await() }; scanner.pause(); assertTrue(scanner.snapshot().paused)
             job.cancelAndJoin()
             assertEquals(0, scanner.snapshot(false).active)
         }
