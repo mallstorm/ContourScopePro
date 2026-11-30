@@ -295,7 +295,7 @@ class UceEngine private constructor(internal val context: Context) {
 
     /** Свои адреса из строки ввода: возвращает идентификаторы всех распознанных, включая уже бывшие в базе. */
     fun addOwn(text: String, fallback: Protocol): List<Long> {
-        val parsed = LinkParser.extract(text, fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(200)
+        val parsed = LinkParser.extract(text, fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(200).toList()
         db.insert(parsed)
         changed()
         return parsed.mapNotNull { db.idOf(it.fingerprint) }.distinct()
