@@ -171,7 +171,7 @@ class UceStorageTest {
         assertEquals(300, scanner.snapshot().checked); assertEquals(300, scanner.snapshot().working)
         assertTrue("peak ${peak.get()}", peak.get() <= 4)
         // Очередь ограничена: вместимость канала плюс ожидающий отправитель и занятые обработчики.
-        assertTrue("queued ${scanner.maxQueued.get()}", scanner.maxQueued.get() <= 20 + 4 + 2)
+        assertTrue("queued ${scanner.maxQueued.get()}", scanner.maxQueued.get() <= 20 + limits.tcp + 1)
     }
 
     @Test fun scannerStopsPausesAndRestarts() = runBlocking {
@@ -201,7 +201,8 @@ class UceStorageTest {
         val job = launch(kotlinx.coroutines.Dispatchers.Default) { blocked.run(sources) }
         kotlinx.coroutines.withTimeout(60_000) { while (done.get() < 8) delay(20) }
         assertEquals(400, blocked.snapshot().planned); assertEquals(0, blocked.snapshot().checked)
-        assertTrue(blocked.maxQueued.get() <= 5 + 3 + 1)
+        // Первую очередь разбирают TCP-проверки: в счётчик входят и уже выданные им, но ещё не взятые задания.
+        assertTrue("queued ${blocked.maxQueued.get()}", blocked.maxQueued.get() <= 5 + ScanLimits(2, 3, 1, 1).tcp + 1)
         job.cancelAndJoin()
         assertEquals("Остановлено", blocked.snapshot(false).stage)
         val left = db.untested(emptySet())
