@@ -12,18 +12,43 @@ data class AppRoute(
     val reserve: List<Long> = emptyList(),
     /** Когда свои серверы не отвечают, брать замену из общего резерва UCE. */
     val autoReserve: Boolean = true,
-    val anyCountry: Boolean = false
+    val anyCountry: Boolean = false,
+    /** Писать трафик этого приложения в файл, пока идёт запись. */
+    val record: Boolean = false,
+    /** Расшифровывать HTTPS этого приложения сертификатом SiteScope. */
+    val decrypt: Boolean = false,
+    /** Сайты, которые идут не так, как всё приложение, а через [siteServer]. */
+    val sites: List<String> = emptyList(),
+    val siteServer: Long = 0
 ) {
-    fun chain(): List<Long> = (listOf(serverId) + reserve).filter { it > 0 }.distinct().take(1 + AppReserve.BACKUPS)
+    val direct: Boolean get() = serverId == AppRoutes.DIRECT
+    val assigned: Boolean get() = serverId > 0 || direct
+    /** «Напрямую» бывает только основным: запасные и автозамена не переводят приложение на прямой выход и обратно. */
+    fun chain(): List<Long> = if (direct) listOf(AppRoutes.DIRECT)
+        else (listOf(serverId) + reserve).filter { it > 0 }.distinct().take(1 + AppReserve.BACKUPS)
+    val siteRuleActive: Boolean get() = sites.isNotEmpty() && (siteServer > 0 || siteServer == AppRoutes.DIRECT) && siteServer != serverId
 }
 
 object AppRoutes {
     const val MAX = 12
+    /** Выход без внешнего сервера: трафик приложения идёт обычной сетью телефона. */
+    const val DIRECT = -1L
+    const val MAX_SITES = 100
+
+    /** Домены из свободного текста: без схемы, пути и «*.». IP-адреса и мусор отбрасываются. */
+    fun parseSites(text: String): List<String> = text.split(',', ' ', '\n', '\r', '\t', ';').mapNotNull { token ->
+        val host = token.trim().lowercase().substringAfter("://").substringBefore('/').substringBefore('?').substringBefore(':')
+            .removePrefix("*.").trim('.')
+        val ascii = runCatching { java.net.IDN.toASCII(host) }.getOrNull() ?: return@mapNotNull null
+        ascii.takeIf { it.length in 3..253 && '.' in it && it.all { c -> c in 'a'..'z' || c.isDigit() || c == '.' || c == '-' || c == '_' } &&
+            !it.all { c -> c.isDigit() || c == '.' } }
+    }.distinct().take(MAX_SITES)
     private const val KEY = "approutes.v1"
 
     fun encode(routes: List<AppRoute>): String = JSONArray().also { a ->
         routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
-            .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)) }
+            .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)
+            .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer)) }
     }.toString()
 
     fun decode(text: String?): List<AppRoute> = runCatching {
@@ -32,9 +57,12 @@ object AppRoutes {
             val o = a.getJSONObject(i)
             val pkg = o.optString("pkg")
             val backups = o.optJSONArray("reserve")
+            val sites = o.optJSONArray("sites")
             if (pkg.isEmpty()) null else AppRoute(pkg, o.optString("label", pkg), o.optLong("server"), o.optBoolean("enabled", true),
                 if (backups == null) emptyList() else (0 until backups.length()).map { backups.getLong(it) }.take(AppReserve.BACKUPS),
-                o.optBoolean("auto", true), o.optBoolean("anyCountry", false))
+                o.optBoolean("auto", true), o.optBoolean("anyCountry", false), o.optBoolean("record"), o.optBoolean("decrypt"),
+                if (sites == null) emptyList() else parseSites((0 until sites.length()).joinToString(" ") { sites.getString(it) }),
+                o.optLong("siteServer"))
         }.distinctBy { it.pkg }.take(MAX)
     }.getOrDefault(emptyList())
 
@@ -60,14 +88,33 @@ object AppRoutes {
 }
 
 /** Один выход Xray и приложения (UID), которые идут через него. */
-data class AppExit(val tag: String, val outbound: JSONObject, val uids: List<Int>, val latencyMs: Long = -1) {
+data class AppExit(
+    val tag: String, val outbound: JSONObject, val uids: List<Int>, val latencyMs: Long = -1,
+    val decrypt: Boolean = false,
+    /** Сайты, которые у приложений этого выхода идут через выход [sitesVia]. */
+    val sites: List<String> = emptyList(), val sitesVia: String = ""
+) {
     /** Выход без пригодного сервера: приложения остаются в туннеле и не получают сеть. */
     val dead: Boolean get() = outbound.optString("protocol") == "blackhole"
+    /** Выход без внешнего сервера. */
+    val direct: Boolean get() = outbound.optString("protocol") == "freedom"
 
     companion object {
         fun blocked(tag: String, uids: List<Int>) = AppExit(tag, JSONObject().put("protocol", "blackhole"), uids)
+        /** Имена разрешает DNS ядра, поэтому «свои адреса» действуют и без сервера. */
+        fun directOutbound(): JSONObject = JSONObject().put("protocol", "freedom").put("settings", JSONObject().put("domainStrategy", "UseIPv4"))
     }
 }
+
+/** Пути сертификата расшифровки и локальные порты перехвата для каждого выхода, где она включена. */
+data class MitmSetup(val certificate: String, val key: String, val keyLog: String, val ports: Map<String, Pair<Int, Int>>)
+
+/** Общие настройки, действующие во всех карточках: «свои адреса», DNS пользователя и расшифровка. */
+data class AppRouteOptions(
+    val hosts: Map<String, List<String>> = emptyMap(),
+    val dns: List<String> = emptyList(),
+    val mitm: MitmSetup? = null
+)
 
 /** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
 data class AppProbe(val port: Int, val user: String, val password: String)
@@ -107,13 +154,42 @@ object AppRouteConfig {
     /** Адрес DNS-over-HTTPS, закреплённый за выходом с этим номером. */
     fun dnsUrl(index: Int) = if (index % 2 == 0) "https://1.1.1.1/dns-query" else "https://8.8.8.8/dns-query"
 
-    fun build(exits: List<AppExit>, probes: List<AppProbe> = emptyList(), logLevel: String = "warning"): String {
+    /**
+     * DNS пользователя, пригодные внутри туннеля. Варианты «+local» ходят мимо правил маршрутизации и выдали бы
+     * запросы напрямую, поэтому переводятся в обычные.
+     */
+    fun userDns(servers: List<String>): List<String> = servers.mapNotNull { raw ->
+        val value = raw.trim().replace("+local://", "://")
+        when {
+            value.startsWith("https://") || value.startsWith("tcp://") -> value
+            value.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) -> value
+            ':' in value && value.all { it.isDigit() || it in 'a'..'f' || it in 'A'..'F' || it == ':' } -> value
+            else -> null
+        }
+    }
+
+    /** Через сервер обычный DNS идёт по TCP: многие прокси не передают UDP. */
+    private fun dnsAddress(custom: List<String>, index: Int, direct: Boolean): String {
+        if (custom.isEmpty()) return dnsUrl(index)
+        val value = custom[index % custom.size]
+        return when {
+            "://" in value || direct -> value
+            ':' in value -> "tcp://[$value]"
+            else -> "tcp://$value"
+        }
+    }
+
+    fun build(exits: List<AppExit>, probes: List<AppProbe> = emptyList(), logLevel: String = "warning",
+              options: AppRouteOptions = AppRouteOptions(), siteExits: List<AppExit> = emptyList()): String {
         require(exits.isNotEmpty()) { "Нет ни одной включённой карточки с сервером" }
         val uids = exits.flatMap { it.uids }
         require(uids.size == uids.distinct().size) { "Приложения с общим системным идентификатором должны идти через один сервер" }
 
         val outbounds = JSONArray()
-        exits.forEach { outbounds.put(JSONObject(it.outbound.toString()).put("tag", it.tag)) }
+        (exits + siteExits).forEach { outbounds.put(JSONObject(it.outbound.toString()).put("tag", it.tag)) }
+        val all = (exits + siteExits).associateBy { it.tag }
+        val decrypting = exits.filter { it.decrypt && !it.dead }
+        require(decrypting.isEmpty() || options.mitm != null) { "Нет сертификата расшифровки" }
         outbounds.put(JSONObject().put("tag", DNS_OUT).put("protocol", "dns"))
         outbounds.put(JSONObject().put("tag", BLOCK).put("protocol", "blackhole"))
 
@@ -129,38 +205,95 @@ object AppRouteConfig {
         // Xray опрашивает их по порядку, поэтому первым стоит выход с наименьшей измеренной задержкой.
         val live = exits.indices.filter { !exits[it].dead }
         require(live.isNotEmpty()) { "Ни у одной карточки нет пригодного сервера" }
-        fun dnsExit(i: Int) = exits[if (i < exits.size && !exits[i].dead) i else live[i % live.size]]
+        // Android не говорит, чей это DNS-запрос. Пока есть карточки с сервером, напрямую DNS не идёт никогда:
+        // даже если все их серверы отказали, запросы упираются в закрытый выход.
+        val proxied = exits.indices.filter { !exits[it].direct }
+        val pool = if (proxied.isEmpty()) live else proxied.filter { !exits[it].dead }.ifEmpty { proxied }
+        fun dnsExit(i: Int) = exits[if (i in pool) i else pool[i % pool.size]]
+        val custom = userDns(options.dns)
+        // Адреса сайтов-исключений спрашиваются через их сервер: ответ соответствует его стране.
+        exits.filter { it.sites.isNotEmpty() }.forEachIndexed { k, exit ->
+            val via = all[exit.sitesVia] ?: return@forEachIndexed
+            if (via.dead || via.direct) return@forEachIndexed
+            servers.put(JSONObject().put("address", dnsAddress(custom, k, false)).put("tag", "app-dns-site-$k")
+                .put("domains", JSONArray(exit.sites.map { "domain:$it" })).put("skipFallback", true))
+            rules.put(rule().put("inboundTag", tags("app-dns-site-$k")).put("outboundTag", via.tag))
+        }
         val dnsOrder = (0 until maxOf(2, exits.size)).sortedBy { i -> dnsExit(i).latencyMs.let { if (it < 0) Long.MAX_VALUE else it } }
         for (i in dnsOrder) {
-            servers.put(JSONObject().put("address", dnsUrl(i)).put("tag", "app-dns-$i"))
+            servers.put(JSONObject().put("address", dnsAddress(custom, i, dnsExit(i).direct)).put("tag", "app-dns-$i"))
             rules.put(rule().put("inboundTag", tags("app-dns-$i")).put("outboundTag", dnsExit(i).tag))
         }
-        val inbounds = JSONArray().put(JSONObject().put("tag", TUN_TAG).put("port", 0).put("protocol", "tun")
-            .put("settings", JSONObject().put("name", "tun0").put("MTU", MTU)))
-        probes.take(exits.size).forEachIndexed { i, probe ->
+        val tun = JSONObject().put("tag", TUN_TAG).put("port", 0).put("protocol", "tun")
+            .put("settings", JSONObject().put("name", "tun0").put("MTU", MTU))
+        // Имя сайта читается только для выбора пути (routeOnly): адрес назначения остаётся прежним,
+        // иначе Android не смог бы назвать приложение соединения.
+        if (exits.any { it.sites.isNotEmpty() }) tun.put("sniffing", JSONObject().put("enabled", true)
+            .put("destOverride", JSONArray().put("http").put("tls")).put("routeOnly", true))
+        val inbounds = JSONArray().put(tun)
+        val checked = exits + siteExits
+        probes.take(checked.size).forEachIndexed { i, probe ->
             inbounds.put(JSONObject().put("tag", "app-probe-$i").put("listen", "127.0.0.1").put("port", probe.port).put("protocol", "socks")
                 .put("settings", JSONObject().put("auth", "password").put("udp", false)
                     .put("accounts", JSONArray().put(JSONObject().put("user", probe.user).put("pass", probe.password)))))
-            rules.put(rule().put("inboundTag", tags("app-probe-$i")).put("outboundTag", exits[i].tag))
+            rules.put(rule().put("inboundTag", tags("app-probe-$i")).put("outboundTag", checked[i].tag))
         }
+        fun domains(list: List<String>) = JSONArray(list.map { "domain:$it" })
+        // Расшифровка: приложение → вход с сертификатом SiteScope → повторное шифрование с проверкой настоящего
+        // сертификата сайта → ретранслятор → выход карточки. Схема та же, что в vpn/Mitm.
+        decrypting.forEach { exit ->
+            val mitm = options.mitm!!
+            val (mitmPort, relayPort) = mitm.ports.getValue(exit.tag)
+            inbounds.put(JSONObject().put("tag", "${exit.tag}-mitm").put("listen", "127.0.0.1").put("port", mitmPort).put("protocol", "dokodemo-door")
+                .put("settings", JSONObject().put("network", "tcp").put("port", 443).put("followRedirect", true))
+                .put("streamSettings", JSONObject().put("security", "tls").put("tlsSettings", JSONObject().put("alpn", JSONArray().put("http/1.1"))
+                    .put("masterKeyLog", mitm.keyLog)
+                    .put("certificates", JSONArray().put(JSONObject().put("usage", "issue").put("certificateFile", mitm.certificate).put("keyFile", mitm.key))))))
+            inbounds.put(JSONObject().put("tag", "${exit.tag}-relay").put("listen", "127.0.0.1").put("port", relayPort).put("protocol", "dokodemo-door")
+                .put("settings", JSONObject().put("address", "127.0.0.1").put("port", 443).put("network", "tcp"))
+                .put("sniffing", JSONObject().put("enabled", true).put("destOverride", JSONArray().put("tls")).put("routeOnly", false)))
+            outbounds.put(JSONObject().put("tag", "${exit.tag}-to-mitm").put("protocol", "freedom")
+                .put("settings", JSONObject().put("redirect", "127.0.0.1:$mitmPort")))
+            outbounds.put(JSONObject().put("tag", "${exit.tag}-reencrypt").put("protocol", "freedom")
+                .put("settings", JSONObject().put("redirect", "127.0.0.1:$relayPort"))
+                .put("streamSettings", JSONObject().put("security", "tls").put("tlsSettings",
+                    JSONObject().put("serverName", "fromMitm").put("alpn", JSONArray().put("fromMitm")))))
+            rules.put(rule().put("inboundTag", tags("${exit.tag}-mitm")).put("outboundTag", "${exit.tag}-reencrypt"))
+            if (exit.sites.isNotEmpty() && exit.sitesVia in all) rules.put(rule().put("inboundTag", tags("${exit.tag}-relay"))
+                .put("domain", domains(exit.sites)).put("outboundTag", exit.sitesVia))
+            rules.put(rule().put("inboundTag", tags("${exit.tag}-relay")).put("outboundTag", exit.tag))
+        }
+        val ownAddresses = options.hosts.values.flatten().distinct()
+            .filter { it != "0.0.0.0" && it != "::" && !it.startsWith("127.") }.take(500)
         exits.forEach { exit ->
-            rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("process", JSONArray(exit.uids.map { it.toString() }))
-                .put("outboundTag", exit.tag))
+            val uidList = JSONArray(exit.uids.map { it.toString() })
+            fun appRule() = rule().put("inboundTag", tags(TUN_TAG)).put("process", uidList)
+            if (exit.decrypt && !exit.dead) {
+                // Сайты со «своим адресом» идут мимо расшифровки, иначе подмена адреса потерялась бы.
+                if (ownAddresses.isNotEmpty()) rules.put(appRule().put("ip", JSONArray(ownAddresses)).put("outboundTag", exit.tag))
+                rules.put(appRule().put("network", "tcp").put("port", "443").put("outboundTag", "${exit.tag}-to-mitm"))
+            }
+            if (exit.sites.isNotEmpty() && exit.sitesVia in all) rules.put(appRule().put("domain", domains(exit.sites)).put("outboundTag", exit.sitesVia))
+            rules.put(appRule().put("outboundTag", exit.tag))
         }
-        // «Частный DNS»: проверка встроенного адреса отклоняется (Android перейдёт на порт 53), заданный сервер идёт через первый выход.
+        // «Частный DNS»: проверка встроенного адреса отклоняется (Android перейдёт на порт 53), заданный сервер идёт через выход DNS.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("ip", tags(VPN_DNS)).put("outboundTag", BLOCK))
-        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", exits[live.first()].tag))
+        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", exits[pool.first()].tag))
         // Всё, что не удалось отнести к приложению, не выходит наружу.
         rules.put(rule().put("network", "tcp,udp").put("outboundTag", BLOCK))
+
+        val dns = JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4")
+            // Устаревший не более часа ответ DNS отдаётся сразу и обновляется в фоне.
+            .put("serveStale", true).put("serveExpiredTTL", 3600)
+        if (options.hosts.isNotEmpty()) dns.put("hosts", JSONObject().also { h ->
+            options.hosts.forEach { (name, list) -> h.put(name, if (list.size == 1) list.first() else JSONArray(list)) }
+        })
 
         return JSONObject()
             .put("log", JSONObject().put("loglevel", logLevel))
             .put("stats", JSONObject())
             .put("policy", JSONObject().put("system", JSONObject().put("statsOutboundUplink", true).put("statsOutboundDownlink", true)))
-            // Устаревший не более часа ответ DNS отдаётся сразу и обновляется в фоне.
-            .put("dns", JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4")
-                .put("serveStale", true).put("serveExpiredTTL", 3600))
-            // Перехват домена отключён: определение приложения требует исходного IP назначения.
+            .put("dns", dns)
             .put("inbounds", inbounds)
             .put("outbounds", outbounds)
             .put("routing", JSONObject().put("domainStrategy", "AsIs").put("rules", rules))

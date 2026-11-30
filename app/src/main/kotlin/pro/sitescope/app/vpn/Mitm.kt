@@ -29,7 +29,7 @@ object Mitm {
     fun dir(context: Context) = File(context.filesDir, "mitm").apply { if (!exists()) mkdirs() }
     @JvmStatic fun keyLogFile(context: Context) = File(dir(context), "keys.log")
     fun certificateFile(context: Context) = File(dir(context), "ca.crt")
-    private fun keyFile(context: Context) = File(dir(context), "ca.key")
+    internal fun keyFile(context: Context) = File(dir(context), "ca.key")
 
     /** Создаёт корневой сертификат при первом обращении. Закрытый ключ не покидает память приложения. */
     @Synchronized fun ensureCa(context: Context): File {

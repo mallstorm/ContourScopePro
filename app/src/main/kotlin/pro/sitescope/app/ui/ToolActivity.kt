@@ -63,7 +63,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.TV); MaskSearchScreen() }
             "dpi" -> ProtectScreen(1, 0, state)
             "anon" -> ProtectScreen(2, 0, state)
-            "keys" -> RoutingContent(pro.sitescope.app.uce.RoutingTab.APPS, 0, targets, state, onBack)
+            "keys" -> RoutingContent(if (tab == pro.sitescope.app.uce.RoutingTab.SINGLE) tab else pro.sitescope.app.uce.RoutingTab.APPS, 0, targets, state, onBack)
             "tvlan" -> { BackHeader("ТВ в локальной сети", onBack); TvLanScreen() }
             "metrics" -> { BackHeader("Метрики поиска", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE); MetricsScreen(targets) }
             "batch" -> { BackHeader("Проверка списка сайтов", onBack); pro.sitescope.app.uce.RouteBar(pro.sitescope.app.uce.RoutedArea.SITE); BatchScreen() }

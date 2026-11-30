@@ -20,6 +20,11 @@ import libv2ray.CoreController
 import libv2ray.Libv2ray
 import pro.sitescope.app.VpnNetworkCoordinator
 import pro.sitescope.app.XrayAssets
+import pro.sitescope.app.vpn.CaptureHub
+import pro.sitescope.app.vpn.Mitm
+import pro.sitescope.app.vpn.TlsInspectorHub
+import pro.sitescope.app.vpn.TunTee
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -37,6 +42,9 @@ enum class AppRoutesPhase(val title: String) { OFF("Выключено"), STARTI
 /** Состояние сервера, которым карточка пользуется сейчас. ok = null — ещё не проверен. */
 data class CardHealth(val serverId: Long, val ok: Boolean? = null, val text: String = "", val checkedAt: Long = 0)
 
+/** Запись сессий туннеля карточек. */
+data class AppRecording(val active: Boolean = false, val written: Long = 0, val bytes: Long = 0)
+
 data class AppTraffic(val connections: Int = 0, val up: Long = 0, val down: Long = 0)
 
 data class AppRoutesState(
@@ -50,7 +58,14 @@ data class AppRoutesState(
     /** Сервер каждой карточки и результат его последней проверки внутри туннеля. */
     val health: Map<String, CardHealth> = emptyMap(),
     /** IP телефона без туннеля: SiteScope в этот VPN не входит. */
-    val directIp: String = ""
+    val directIp: String = "",
+    val recording: AppRecording = AppRecording(),
+    /** Пакеты идут через перехватчик: можно записывать и наблюдать TLS. */
+    val tapped: Boolean = false,
+    /** Отпечаток «своих адресов» и DNS, с которыми запущен туннель. */
+    val settings: String = "",
+    /** Состояние серверов для сайтов-исключений по приложениям. */
+    val siteHealth: Map<String, CardHealth> = emptyMap()
 )
 
 /** VPN, в котором каждое приложение идёт через свой сервер. Один туннель Android, несколько выходов Xray. */
@@ -72,6 +87,13 @@ class AppRouteService : VpnService() {
     private val failed = ConcurrentHashMap<Long, Long>()
     private val watch = FailureWatch()
     private val limiter = SwitchLimiter()
+    /** Перехватчик пакетов между интерфейсом и ядром: нужен только для записи и TLS-инспектора. */
+    private var tee: TunTee? = null
+    private var teeSource: ParcelFileDescriptor? = null
+    @Volatile private var recordFilter: AppPacketFilter? = null
+    /** Запись начата этим туннелем; чужую запись он не трогает. */
+    @Volatile private var ownCapture = false
+    @Volatile private var inspector = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -82,6 +104,16 @@ class AppRouteService : VpnService() {
                 worker.execute { guarded { apply() } }
             }
             ACTION_CHECK -> { if (monitor != null) wake.release() else if (tun == null) stopSelf() }
+            ACTION_RECORD_START, ACTION_RECORD_STOP, ACTION_INSPECTOR_START, ACTION_INSPECTOR_STOP -> {
+                val action = intent.action
+                if (!active) stopSelf() else worker.execute {
+                    if (tun != null) when (action) {
+                        ACTION_RECORD_START -> startRecording()
+                        ACTION_RECORD_STOP -> stopRecording()
+                        else -> switchInspector(action == ACTION_INSPECTOR_START)
+                    }
+                }
+            }
             else -> worker.execute { finish("") }
         }
         return START_NOT_STICKY
@@ -115,12 +147,12 @@ class AppRouteService : VpnService() {
         check(Build.VERSION.SDK_INT >= 29) { "Маршруты по приложениям работают с Android 10" }
         val engine = UceEngine.get(this)
         val applied = AppRoutes.load(engine.db)
-        cards = applied.filter { it.enabled && it.serverId > 0 }
+        cards = applied.filter { it.enabled && it.assigned }
         check(cards.isNotEmpty()) { "Нет ни одной включённой карточки с сервером" }
         current.clear(); failed.clear(); watch.clear(); limiter.reset()
         cards.forEach { current[it.pkg] = it.serverId }
         synchronized(events) { events.clear() }
-        _state.update { AppRoutesState(AppRoutesPhase.STARTING, applied = AppRoutes.encode(applied), directIp = it.directIp) }
+        _state.update { AppRoutesState(AppRoutesPhase.STARTING, applied = AppRoutes.encode(applied), directIp = it.directIp, recording = it.recording) }
 
         if (tun == null) {
             // Чужой или другой собственный VPN не заменяется молча: пользователь выключает его сам.
@@ -130,7 +162,59 @@ class AppRouteService : VpnService() {
         }
         val wanted = cards.map { it.pkg }.toSet()
         if (tun == null || tunApps != wanted) establish(wanted)
+        if (cards.none { it.record }) stopRecording()
         startCore()
+    }
+
+    /** Подключает или убирает перехватчик. Вызывается только при остановленном ядре. */
+    private fun syncTee(): ParcelFileDescriptor {
+        val descriptor = tun ?: error("Интерфейс VPN закрыт")
+        val needed = inspector || cards.any { it.record }
+        if (tee != null && (!needed || teeSource !== descriptor)) dropTee()
+        if (needed && tee == null) {
+            val next = TunTee(descriptor, this) { packet, length ->
+                if (recordFilter?.accepts(packet, length) == true) CaptureHub.record(packet, length)
+                CaptureHub.inspect(packet, length)
+            }
+            next.start()
+            tee = next; teeSource = descriptor
+        }
+        return tee?.tunnelSide ?: descriptor
+    }
+
+    private fun dropTee() {
+        tee?.stop()
+        tee = null
+        teeSource = null
+    }
+
+    private fun startRecording() {
+        if (ownCapture) return
+        if (tee == null || cards.none { it.record }) { note("Запись: включите «Записывать» хотя бы у одной карточки и примените"); return }
+        if (CaptureHub.active()) { note("Запись уже идёт в другом режиме"); return }
+        try {
+            CaptureHub.start(File(filesDir, "captures"), "")
+            ownCapture = true
+            _state.update { it.copy(recording = AppRecording(active = true)) }
+            note("Запись начата")
+        } catch (e: Exception) { note("Не удалось начать запись: ${e.message ?: e.javaClass.simpleName}") }
+    }
+
+    private fun stopRecording() {
+        if (!ownCapture) return
+        ownCapture = false
+        CaptureHub.stop()
+        _state.update { it.copy(recording = AppRecording()) }
+        note("Запись остановлена")
+    }
+
+    private fun switchInspector(on: Boolean) {
+        if (inspector == on) return
+        inspector = on
+        TlsInspectorHub.setEnabled(on)
+        // Перехватчик уже стоит — перезапуск ядра не нужен.
+        if (on == (tee != null) || (!on && cards.any { it.record })) { _state.update { it.copy(tapped = tee != null) }; return }
+        guarded { stopCore(); startCore() }
     }
 
     /** Android заменяет собственный активный интерфейс новым без промежутка без VPN. */
@@ -147,12 +231,13 @@ class AppRouteService : VpnService() {
         val old = tun
         tun = descriptor
         tunApps = apps
+        // Перехватчик читает прежний интерфейс: он останавливается до его закрытия.
+        dropTee()
         runCatching { old?.close() }
     }
 
     /** Строит выходы по текущему выбору карточек и запускает ядро на уже поднятом интерфейсе. */
     private fun startCore() {
-        val descriptor = tun ?: error("Интерфейс VPN закрыт")
         val engine = UceEngine.get(this)
         val uidPackage = HashMap<Int, MutableList<String>>()
         val uidOf = cards.associate { card ->
@@ -161,15 +246,24 @@ class AppRouteService : VpnService() {
             uidPackage.getOrPut(uid) { mutableListOf() } += card.pkg
             card.pkg to uid
         }
-        // Приложения с общим системным идентификатором идут через один сервер.
-        uidPackage.values.forEach { packages -> val first = current.getValue(packages.first()); packages.forEach { current[it] = first } }
+        // Приложения с общим системным идентификатором получают сервер, расшифровку и исключения первой из своих карточек.
+        val byPackage = cards.associateBy { it.pkg }
+        val rule = HashMap<String, AppRoute>()
+        uidPackage.values.forEach { packages ->
+            val first = current.getValue(packages.first())
+            packages.forEach { current[it] = first; rule[it] = byPackage.getValue(packages.first()) }
+        }
 
-        val groups = cards.groupBy { current.getValue(it.pkg) }.entries.toList()
+        val groups = cards.groupBy { card ->
+            val shared = rule.getValue(card.pkg)
+            val server = current.getValue(card.pkg)
+            val sites = if (shared.siteRuleActive && shared.siteServer != server) shared.sites to shared.siteServer else emptyList<String>() to 0L
+            Triple(server, shared.decrypt, sites)
+        }.entries.toList()
         val problems = HashMap<Long, String>()
-        val exits = groups.mapIndexed { index, (serverId, members) ->
-            val tag = "app-exit-$index"
-            val uids = members.map { uidOf.getValue(it.pkg) }.distinct()
-            try {
+        fun exitFor(serverId: Long, tag: String, uids: List<Int>): AppExit {
+            if (serverId == AppRoutes.DIRECT) return AppExit(tag, AppExit.directOutbound(), uids, 0)
+            return try {
                 val server = engine.server(serverId) ?: error("Сервер удалён из базы")
                 check(!server.blocked) { "Сервер в чёрном списке" }
                 // Адрес из публичного списка не должен вести внутрь устройства или локальной сети.
@@ -180,8 +274,23 @@ class AppRouteService : VpnService() {
                 AppExit.blocked(tag, uids)
             }
         }
+        // Отдельный выход на каждый сервер сайтов-исключений. Неисправный закрывает эти сайты, а не выпускает их мимо.
+        val siteIds = groups.map { it.key.third.second }.filter { it != 0L }.distinct()
+        val siteExits = siteIds.mapIndexed { index, id -> exitFor(id, "app-site-$index", emptyList()) }
+        val exits = groups.mapIndexed { index, (key, members) ->
+            val (serverId, decrypt, sites) = key
+            exitFor(serverId, "app-exit-$index", members.map { uidOf.getValue(it.pkg) }.distinct()).copy(
+                decrypt = decrypt, sites = sites.first,
+                sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag)
+        }
         val number = ++generation
         val exitCards = groups.map { group -> group.value.map { it.pkg } }
+        val siteCards = siteIds.map { id -> groups.filter { it.key.third.second == id }.flatMap { g -> g.value.map { it.pkg } } }
+        _state.update { s -> s.copy(siteHealth = siteIds.indices.flatMap { i ->
+            val id = siteIds[i]
+            val health = CardHealth(id, if (id in problems) false else null, problems[id] ?: if (id == AppRoutes.DIRECT) "напрямую" else "проверяю…")
+            siteCards[i].map { it to health }
+        }.toMap()) }
         _state.update { s -> s.copy(health = cards.associate { card ->
             val id = current.getValue(card.pkg)
             card.pkg to CardHealth(id, if (id in problems) false else null, problems[id] ?: "Проверяю сервер в туннеле…")
@@ -190,12 +299,28 @@ class AppRouteService : VpnService() {
             // Ядро не запускается, но проверка продолжает искать замену.
             if (!AppRoutes.protect(engine.db)) error(problems.values.firstOrNull() ?: "Нет пригодного сервера")
             block(problems.values.firstOrNull() ?: "Нет пригодного сервера")
-            startMonitor(number, emptyList(), exits, exitCards)
+            startMonitor(number, emptyList(), exits, exitCards, siteExits, siteCards)
             return
         }
-        val probes = exits.map { AppProbe(freePort(), "probe", UUID.randomUUID().toString()) }
-        val config = AppRouteConfig.build(exits, probes, "warning")
-        note("Запуск: " + exits.indices.joinToString { i -> exitCards[i].joinToString("+") + " → " + exits[i].outbound.optString("protocol") })
+        val probes = (exits + siteExits).map { AppProbe(freePort(), "probe", UUID.randomUUID().toString()) }
+        var options = AppRouteEnv.load(this)
+        val signature = AppRouteEnv.signature(options)
+        val decrypting = exits.filter { it.decrypt && !it.dead }
+        if (decrypting.isNotEmpty()) {
+            val certificate = Mitm.ensureCa(this)
+            options = options.copy(mitm = MitmSetup(certificate.absolutePath, Mitm.keyFile(this).absolutePath,
+                Mitm.keyLogFile(this).absolutePath, decrypting.associate { it.tag to (freePort() to freePort()) }))
+        }
+        val config = AppRouteConfig.build(exits, probes, "warning", options, siteExits)
+        note("Запуск: " + exits.indices.joinToString { i -> exitCards[i].joinToString("+") + " → " + exits[i].outbound.optString("protocol") +
+            (if (exits[i].decrypt) " +расшифровка" else "") + (if (exits[i].sites.isNotEmpty()) " +сайтов ${exits[i].sites.size}" else "") })
+        val descriptor = syncTee()
+        // Пишутся только приложения с включённой записью; у общего UID — все вместе.
+        val recorded = cards.filter { it.record }.map { uidOf.getValue(it.pkg) }.toSet()
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        recordFilter = AppPacketFilter(recorded, recorded.containsAll(uidOf.values)) { udp, localIp, localPort, remoteIp, remotePort ->
+            owner(connectivity, udp, localIp, localPort, remoteIp, remotePort)
+        }
 
         XrayAssets.prepare(this)
         val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
@@ -208,10 +333,20 @@ class AppRouteService : VpnService() {
         controller.startLoop(config, descriptor.fd)
         check(controller.isRunning) { "Xray не принял конфигурацию маршрутов" }
         running = true
-        _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${cards.size}, серверов: ${exits.count { e -> !e.dead }}") }
-        foreground("Приложений: ${cards.size} · серверов: ${exits.size}")
+        val remote = (exits + siteExits).count { e -> !e.dead && !e.direct }
+        _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${cards.size}, серверов: $remote",
+            tapped = tee != null, settings = signature) }
+        foreground("Приложений: ${cards.size} · серверов: $remote")
         startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] })
-        startMonitor(number, probes, exits, exitCards)
+        startMonitor(number, probes, exits, exitCards, siteExits, siteCards)
+    }
+
+    private fun owner(connectivity: ConnectivityManager, udp: Boolean, sourceIp: String?, sourcePort: Int, destinationIp: String?, destinationPort: Int): Int {
+        if (Build.VERSION.SDK_INT < 29) return -1
+        return try {
+            connectivity.getConnectionOwnerUid(if (udp) 17 else 6,
+                InetSocketAddress(sourceIp, sourcePort), InetSocketAddress(destinationIp, destinationPort))
+        } catch (e: Exception) { -1 }
     }
 
     private fun finder(uidPackage: Map<Int, List<String>>): libv2ray.ProcessFinder {
@@ -224,11 +359,7 @@ class AppRouteService : VpnService() {
                 val udp = network.orEmpty().startsWith("udp", true)
                 val key = "$udp $sourceIp $sourcePort $destinationIp $destinationPort"
                 synchronized(seen) { seen[key] }?.let { return it.toLong() }
-                if (Build.VERSION.SDK_INT < 29) return -1
-                val uid = try {
-                    connectivity.getConnectionOwnerUid(if (udp) 17 else 6,
-                        InetSocketAddress(sourceIp, sourcePort.toInt()), InetSocketAddress(destinationIp, destinationPort.toInt()))
-                } catch (e: Exception) { -1 }
+                val uid = owner(connectivity, udp, sourceIp, sourcePort.toInt(), destinationIp, destinationPort.toInt())
                 // Правила спрашивают приложение несколько раз: соединение учитывается один раз.
                 val first = synchronized(seen) { seen.put(key, uid) == null }
                 if (first && destinationPort != 53L) {
@@ -247,6 +378,10 @@ class AppRouteService : VpnService() {
             try {
                 while (number == generation) {
                     Thread.sleep(2000)
+                    if (ownCapture) CaptureHub.session?.let { session ->
+                        session.flush()
+                        _state.update { it.copy(recording = AppRecording(true, session.written, session.writtenBytes)) }
+                    }
                     exitPackages.forEach { (tag, packages) ->
                         // Счётчики Xray отдаются приращениями. Если сервер общий, объём общий для его приложений.
                         val used = synchronized(coreLock) {
@@ -298,7 +433,8 @@ class AppRouteService : VpnService() {
     }
 
     /** Периодический контроль каждого выхода и замена отказавшего сервера. */
-    private fun startMonitor(number: Int, probes: List<AppProbe>, exits: List<AppExit>, exitCards: List<List<String>>) {
+    private fun startMonitor(number: Int, probes: List<AppProbe>, exits: List<AppExit>, exitCards: List<List<String>>,
+                             siteExits: List<AppExit>, siteCards: List<List<String>>) {
         wake.drainPermits()
         val snapshot = cards.toList()
         monitor = Thread({
@@ -313,12 +449,26 @@ class AppRouteService : VpnService() {
                         if (number != generation) return@Thread
                         val id = _state.value.health[exitCards[i].first()]?.serverId ?: return@forEachIndexed
                         if (exit.dead) { down += id; return@forEachIndexed }
+                        if (exit.direct) {
+                            _state.update { s -> s.copy(health = s.health + exitCards[i].associateWith {
+                                CardHealth(id, true, "Напрямую, без сервера", System.currentTimeMillis()) }) }
+                            return@forEachIndexed
+                        }
                         val result = checkExit(i, probes[i])
                         if (number != generation) return@Thread
                         val before = _state.value.health[exitCards[i].first()]?.ok
                         _state.update { s -> s.copy(health = s.health + exitCards[i].associateWith { CardHealth(id, result.ok, result.text, System.currentTimeMillis()) }) }
                         if (before != result.ok) note("${exitCards[i].joinToString("+")}: ${result.text}")
                         if (watch.report(id, result.ok)) down += id
+                    }
+                    // Серверы сайтов-исключений только проверяются: замену выбирает пользователь.
+                    siteExits.forEachIndexed { i, exit ->
+                        if (number != generation) return@Thread
+                        if (exit.dead || exit.direct || probes.isEmpty()) return@forEachIndexed
+                        val result = checkExit(exits.size + i, probes[exits.size + i])
+                        if (number != generation) return@Thread
+                        _state.update { s -> s.copy(siteHealth = s.siteHealth + siteCards[i].associateWith { card ->
+                            CardHealth(s.siteHealth[card]?.serverId ?: 0, result.ok, result.text, System.currentTimeMillis()) }) }
                     }
                     if (down.isNotEmpty() && number == generation && failover(number, down, snapshot)) return@Thread
                     wake.tryAcquire(if (watch.suspicious()) 10L else 45L, TimeUnit.SECONDS)
@@ -341,7 +491,7 @@ class AppRouteService : VpnService() {
         val pool = engine.db.candidates()
         for (card in snapshot) {
             val active = _state.value.health[card.pkg]?.serverId ?: continue
-            if (active !in down) continue
+            if (active !in down || active == AppRoutes.DIRECT) continue
             failed[active] = now + AppReserve.RETRY_MS
             val excluded = failed.filterValues { it > now }.keys
             val next = AppReserve.candidates(card, engine.server(card.serverId), pool, excluded).firstOrNull { id ->
@@ -398,6 +548,10 @@ class AppRouteService : VpnService() {
     }
 
     private fun closeTunnel() {
+        stopRecording()
+        if (inspector) { inspector = false; TlsInspectorHub.setEnabled(false) }
+        dropTee()
+        recordFilter = null
         runCatching { tun?.close() }
         tun = null
         tunApps = emptySet()
@@ -433,6 +587,10 @@ class AppRouteService : VpnService() {
         const val ACTION_START = "pro.sitescope.app.approutes.START"
         const val ACTION_STOP = "pro.sitescope.app.approutes.STOP"
         const val ACTION_CHECK = "pro.sitescope.app.approutes.CHECK"
+        const val ACTION_RECORD_START = "pro.sitescope.app.approutes.RECORD_START"
+        const val ACTION_RECORD_STOP = "pro.sitescope.app.approutes.RECORD_STOP"
+        const val ACTION_INSPECTOR_START = "pro.sitescope.app.approutes.INSPECTOR_START"
+        const val ACTION_INSPECTOR_STOP = "pro.sitescope.app.approutes.INSPECTOR_STOP"
         private const val CHANNEL = "sitescope.approutes"
         private const val NOTIFICATION = 4871
         private val _state = MutableStateFlow(AppRoutesState())
@@ -449,6 +607,9 @@ class AppRouteService : VpnService() {
         val active: Boolean get() = running || _state.value.phase == AppRoutesPhase.STARTING
 
         fun start(context: Context) = context.startForegroundService(Intent(context, AppRouteService::class.java).setAction(ACTION_START))
+
+        /** Команды работающему туннелю: запись и TLS-инспектор. */
+        fun command(context: Context, action: String) { if (active) context.startService(Intent(context, AppRouteService::class.java).setAction(action)) }
 
         /** Внеочередная проверка всех выходов. */
         fun checkNow(context: Context) { if (active) context.startService(Intent(context, AppRouteService::class.java).setAction(ACTION_CHECK)) }

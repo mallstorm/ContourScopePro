@@ -144,7 +144,7 @@ object TlsInspectorHub {
     @JvmStatic @Synchronized fun observe(p: ByteArray, len: Int, at: Long = System.currentTimeMillis()) {
         if (!enabled || len > p.size || len < 40) return
         val info = PacketInfo.parse(p, len) ?: return
-        if (!(info.src.startsWith("10.10.14.") ||
+        if (!(info.src.startsWith("10.10.14.") || info.src.startsWith("10.10.16.") ||
                     info.src.startsWith("10.203.0.") || info.src.startsWith("fc00:"))) return
         val l4 = when (info.version) {
             4 -> {

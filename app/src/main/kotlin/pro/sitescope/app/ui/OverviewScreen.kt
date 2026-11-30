@@ -123,7 +123,7 @@ fun OverviewScreen(state: AppState) {
     var input by remember { mutableStateOf("") }
     var data by remember { mutableStateOf(OverviewData()) }
     var watched by remember { mutableStateOf(0) }
-    val vpn by rememberVpnLifecycle()
+    val routing by rememberRoutingStatus()
     val dpi by DpiRuntime.state.collectAsState()
     val services by rememberRunningServices()
     val net by rememberNetLabel()
@@ -133,10 +133,9 @@ fun OverviewScreen(state: AppState) {
         watched = withContext(Dispatchers.IO) { try { pro.sitescope.app.site.SiteMonitor.targets(context).size } catch (_: Exception) { 0 } }
     }
     fun go() { if (!state.open(input)) toast(context, "Введите сайт, IP, подсеть или ссылку"); else input = "" }
-    val vpnOn = vpn == HostsVpnService.STATE_ACTIVE
     val dpiOn = dpi.phase == DpiPhase.RUNNING
     val anonOn = services.any { it.key == "tor" || it.key == "i2p" }
-    val protect = buildList { add(if (vpnOn) "VPN вкл" else "VPN выкл"); add(if (dpiOn) "DPI вкл" else "DPI выкл"); if (anonOn) add("Tor/I2P") }.joinToString(" · ")
+    val protect = buildList { add(if (routing.on) routing.text else "Маршруты выкл"); add(if (dpiOn) "DPI вкл" else "DPI выкл"); if (anonOn) add("Tor/I2P") }.joinToString(" · ")
 
     Column(Modifier.fillMaxSize()) {
         AppHeader("SiteScope Pro", "Инженерный центр анализа", logo = true,

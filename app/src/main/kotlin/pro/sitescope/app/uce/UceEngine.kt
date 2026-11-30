@@ -415,6 +415,9 @@ class UceEngine private constructor(internal val context: Context) {
         const val MAX_RECHECK = 100_000
         const val RELAY_PORT = 10821
         @Volatile private var instance: UceEngine? = null
+        /** Уже созданный движок или null: для мест, которым не нужно открывать базу. */
+        fun peek(): UceEngine? = instance
+
         @JvmStatic fun get(context: Context): UceEngine = instance ?: synchronized(this) {
             instance ?: UceEngine(context.applicationContext).also { instance = it }
         }

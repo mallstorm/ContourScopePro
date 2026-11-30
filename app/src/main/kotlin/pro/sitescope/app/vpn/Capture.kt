@@ -126,7 +126,7 @@ class Flow(val remote: String, val port: Int, val protocol: String) {
  * соединений и пишет подходящие пакеты в файл. Если задан сайт, в файл попадают только его
  * DNS-запросы и пакеты на адреса, которые вернул DNS.
  */
-class CaptureSession(val file: File?, stream: OutputStream?, filterText: String, private val localPrefixes: List<String> = listOf("10.10.14.", "10.203.0.", "fc00:")) {
+class CaptureSession(val file: File?, stream: OutputStream?, filterText: String, private val localPrefixes: List<String> = listOf("10.10.14.", "10.10.16.", "10.203.0.", "fc00:")) {
     private val writer = if (stream != null) PcapWriter(stream) else null
     private val domains = ArrayList<String>()
     private val allowed = HashSet<String>()
@@ -195,7 +195,13 @@ object CaptureHub {
     @Volatile var lastFile: File? = null; private set
 
     @JvmStatic fun tap(packet: ByteArray, length: Int) {
+        record(packet, length)
+        inspect(packet, length)
+    }
+    fun record(packet: ByteArray, length: Int) {
         try { session?.onPacket(packet, length) } catch (_: Throwable) { }
+    }
+    fun inspect(packet: ByteArray, length: Int) {
         try { if (TlsInspectorHub.isEnabled()) TlsInspectorHub.observe(packet, length) } catch (_: Throwable) { }
     }
     @JvmStatic fun active(): Boolean = session != null

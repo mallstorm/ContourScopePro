@@ -21,6 +21,9 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import pro.sitescope.app.HostsVpnService
+import pro.sitescope.app.uce.AppRouteService
+import pro.sitescope.app.uce.AppRoutes
+import pro.sitescope.app.uce.AppRoutesPhase
 import pro.sitescope.app.ui.*
 import pro.sitescope.app.site.SiteExtras
 import kotlinx.coroutines.launch
@@ -45,6 +48,7 @@ fun TlsInspectorScreen() {
     var quicBlocked by remember { mutableStateOf(VpnSettings.blockQuic(context)) }
     var caInstalled by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(CaptureHub.active()) }
+    var cards by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         while (true) {
             val p = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
@@ -53,7 +57,9 @@ fun TlsInspectorScreen() {
             enabled = TlsInspectorHub.isEnabled()
             events = TlsInspectorHub.snapshot()
             recording = CaptureHub.active()
-            mitmEnabled = VpnSettings.mitm(context)
+            val routes = AppRouteService.state.value
+            cards = routes.phase == AppRoutesPhase.ON
+            mitmEnabled = if (cards) AppRoutes.decode(routes.applied).any { it.enabled && it.decrypt } else VpnSettings.mitm(context)
             quicBlocked = VpnSettings.blockQuic(context)
             caInstalled = Mitm.caInstalled(context)
             delay(650)
@@ -99,14 +105,16 @@ fun TlsInspectorScreen() {
                     Text(if (enabled) "Наблюдение активно" else "Наблюдение выключено", style = MaterialTheme.typography.titleMedium)
                     Text(when {
                         enabled -> "Перехват рукопожатий, анализ TLS/QUIC"
-                        !vpnActive -> "Сначала включите VPN в режиме «Без сервера» или «Через сервер»"
+                        cards -> "Трафик приложений из карточек, без сертификата. Включение может перезапустить туннель"
+                        !vpnActive -> "Сначала включите маршруты приложений или VPN («Без сервера», «Через сервер»)"
                         mode == HostsVpnService.MODE_BASIC -> "Режим «Свои адреса» видит только DNS — нужен полный режим"
                         else -> "Метаданные соединений выбранных приложений, без сертификата"
                     }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 }
                 Switch(checked = enabled, onCheckedChange = {
-                    context.startService(Intent(context, HostsVpnService::class.java).setAction(if (enabled) HostsVpnService.ACTION_INSPECTOR_STOP else HostsVpnService.ACTION_INSPECTOR_START))
-                }, enabled = enabled || vpnActive && mode == HostsVpnService.MODE_XRAY)
+                    if (cards) AppRouteService.command(context, if (enabled) AppRouteService.ACTION_INSPECTOR_STOP else AppRouteService.ACTION_INSPECTOR_START)
+                    else context.startService(Intent(context, HostsVpnService::class.java).setAction(if (enabled) HostsVpnService.ACTION_INSPECTOR_STOP else HostsVpnService.ACTION_INSPECTOR_START))
+                }, enabled = enabled || cards || vpnActive && mode == HostsVpnService.MODE_XRAY)
             }
         }
         MetricStrip(listOf(
@@ -170,10 +178,10 @@ fun TlsInspectorScreen() {
             }
             item {
                 HttpsCard(caInstalled, mitmEnabled, recording, captureBytes,
-                    onConfigure = { context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", "vpn").putExtra("tab", 4)) },
+                    onConfigure = { context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", if (cards) "keys" else "vpn").putExtra("tab", if (cards) 0 else 4)) },
                     onOpen = { context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", "https-content")) })
             }
-            item { QuicCard(lastQuic, mitmEnabled && quicBlocked) }
+            item { QuicCard(lastQuic, cards || mitmEnabled && quicBlocked) }
         }
     }
 }

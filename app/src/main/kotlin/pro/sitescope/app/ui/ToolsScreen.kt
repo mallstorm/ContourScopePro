@@ -63,7 +63,7 @@ fun ToolsScreen(state: AppState) {
     var devices by remember { mutableStateOf(-1) }
     var channels by remember { mutableStateOf(-1) }
     var playlists by remember { mutableStateOf(-1) }
-    val vpn by rememberVpnLifecycle()
+    val routing by rememberRoutingStatus()
     val dpi by DpiRuntime.state.collectAsState()
     val services by rememberRunningServices()
     val tasks by TaskCenter.tasks.collectAsState()
@@ -83,7 +83,7 @@ fun ToolsScreen(state: AppState) {
             "batch" -> tasksBadge(running(TaskCenter.Kind.BATCH))
             "streamcheck" -> tasksBadge(running(TaskCenter.Kind.TV_CHECK))
                 ?: if (channels >= 0) ToolLive("Каналов: $channels", null, BadgeKind.GOOD) else null
-            "vpn" -> if (vpn == HostsVpnService.STATE_ACTIVE) ToolLive(null, "активно", BadgeKind.GOOD) else null
+            "vpn", "keys" -> if (routing.on) ToolLive(null, "активно", BadgeKind.GOOD) else null
             "dpi" -> if (dpi.phase == DpiPhase.RUNNING) ToolLive(null, "активно", BadgeKind.GOOD) else null
             "anon" -> if (services.any { it.key == "tor" || it.key == "i2p" }) ToolLive(null, "активно", BadgeKind.GOOD) else null
             "scanner" -> if (services.any { it.key == "scan" }) ToolLive(null, "активно", BadgeKind.GOOD) else null

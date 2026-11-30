@@ -43,7 +43,7 @@ class UceAppRoutesTest {
         }
         val inbound = root.getJSONArray("inbounds").getJSONObject(0)
         assertEquals("tun", inbound.getString("protocol"))
-        assertFalse("перехват домена ломает определение приложения", inbound.has("sniffing"))
+        assertFalse("без сайтов-исключений имя сайта не читается", inbound.has("sniffing"))
         assertEquals("AsIs", root.getJSONObject("routing").getString("domainStrategy"))
     }
 
@@ -146,6 +146,124 @@ class UceAppRoutesTest {
         val card = AppRoute("a", "A", 1, reserve = listOf(2, 3), autoReserve = false, anyCountry = true)
         assertEquals(listOf(card), AppRoutes.decode(AppRoutes.encode(listOf(card))))
         assertEquals(listOf(AppRoute("a", "A", 7)), AppRoutes.decode("""[{"pkg":"a","label":"A","server":7,"enabled":true}]"""))
+    }
+
+    private fun directExit(tag: String = "app-exit-0", uid: Int = 10101) = AppExit(tag, AppExit.directOutbound(), listOf(uid), 0)
+    private fun JSONObject.items(name: String) = getJSONArray(name).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+    private fun JSONObject.inboundTag() = optJSONArray("inboundTag")?.optString(0).orEmpty()
+    private fun dnsOutbounds(json: String) = rules(json).filter { it.inboundTag().startsWith("app-dns-") && !it.has("port") }.map { it.getString("outboundTag") }.toSet()
+
+    @Test fun directCardResolvesThroughTheCoreSoOwnAddressesApply() {
+        val json = AppRouteConfig.build(listOf(directExit()), options = AppRouteOptions(hosts = mapOf("site.example" to listOf("203.0.113.7")), dns = listOf("9.9.9.9")))
+        val root = JSONObject(json)
+        val exit = root.items("outbounds").first()
+        assertEquals("freedom", exit.getString("protocol"))
+        assertEquals("UseIPv4", exit.getJSONObject("settings").getString("domainStrategy"))
+        assertEquals("203.0.113.7", root.getJSONObject("dns").getJSONObject("hosts").getString("site.example"))
+        assertEquals("9.9.9.9", root.getJSONObject("dns").items("servers").first().getString("address"))
+        assertEquals(setOf("app-exit-0"), dnsOutbounds(json))
+        assertEquals(AppRouteConfig.BLOCK, rules(json).last().getString("outboundTag"))
+    }
+
+    @Test fun dnsNeverGoesDirectWhileAnyCardUsesAServer() {
+        val proxied = twoExits()[1]
+        assertEquals(setOf("app-exit-1"), dnsOutbounds(AppRouteConfig.build(listOf(directExit(), proxied))))
+        val dead = AppExit.blocked("app-exit-1", listOf(10202))
+        assertEquals("серверы отказали: DNS закрыт, а не открыт напрямую", setOf("app-exit-1"), dnsOutbounds(AppRouteConfig.build(listOf(directExit(), dead))))
+    }
+
+    @Test fun userDnsCannotBypassTheTunnelRules() {
+        assertEquals(listOf("https://dns.example/dns-query", "tcp://1.1.1.1", "9.9.9.9"),
+            AppRouteConfig.userDns(listOf("https+local://dns.example/dns-query", "tcp+local://1.1.1.1", "localhost", "fakedns", "9.9.9.9")))
+        val servers = JSONObject(AppRouteConfig.build(twoExits(), options = AppRouteOptions(dns = listOf("9.9.9.9")))).getJSONObject("dns").items("servers")
+        assertTrue(servers.all { it.getString("address") == "tcp://9.9.9.9" })
+    }
+
+    @Test fun listedSitesTakeTheirOwnPathAndAddressesStayForAppMatching() {
+        val app = directExit().copy(sites = listOf("europe.example"), sitesVia = "app-site-0")
+        val via = AppExit("app-site-0", twoExits()[0].outbound, emptyList())
+        val json = AppRouteConfig.build(listOf(app), siteExits = listOf(via))
+        val root = JSONObject(json)
+        val sniffing = root.items("inbounds").first().getJSONObject("sniffing")
+        assertTrue(sniffing.getBoolean("routeOnly"))
+        val own = rules(json).filter { it.optJSONArray("process")?.optString(0) == "10101" }
+        assertEquals(listOf("app-site-0", "app-exit-0"), own.map { it.getString("outboundTag") })
+        assertEquals("domain:europe.example", own.first().getJSONArray("domain").getString(0))
+        val siteDns = root.getJSONObject("dns").items("servers").first { it.getString("tag") == "app-dns-site-0" }
+        assertTrue(siteDns.getBoolean("skipFallback"))
+        assertTrue(rules(json).any { it.inboundTag() == "app-dns-site-0" && it.getString("outboundTag") == "app-site-0" })
+        val closed = AppRouteConfig.build(listOf(app), siteExits = listOf(AppExit.blocked("app-site-0", emptyList())))
+        assertEquals("blackhole", JSONObject(closed).items("outbounds").first { it.getString("tag") == "app-site-0" }.getString("protocol"))
+    }
+
+    @Test fun decryptionIsBuiltPerExitAndKeepsEachAppOnItsServer() {
+        val exits = twoExits().map { it.copy(decrypt = true) }
+        val setup = MitmSetup("/c/ca.crt", "/c/ca.key", "/c/keys.log", mapOf("app-exit-0" to (41001 to 41002), "app-exit-1" to (41003 to 41004)))
+        val json = AppRouteConfig.build(exits, options = AppRouteOptions(mitm = setup))
+        val root = JSONObject(json)
+        val rules = rules(json)
+        for (i in 0..1) {
+            val tag = "app-exit-$i"
+            assertEquals("$tag-reencrypt", rules.first { it.inboundTag() == "$tag-mitm" }.getString("outboundTag"))
+            assertEquals(tag, rules.first { it.inboundTag() == "$tag-relay" }.getString("outboundTag"))
+            val uid = if (i == 0) "10101" else "10202"
+            val own = rules.filter { it.optJSONArray("process")?.optString(0) == uid }
+            assertEquals(listOf("$tag-to-mitm", tag), own.map { it.getString("outboundTag") })
+            assertEquals("443", own.first().getString("port"))
+            val reencrypt = root.items("outbounds").first { it.getString("tag") == "$tag-reencrypt" }.getJSONObject("streamSettings").getJSONObject("tlsSettings")
+            assertEquals("fromMitm", reencrypt.getString("serverName"))
+            assertFalse(reencrypt.optBoolean("allowInsecure"))
+        }
+        assertTrue(root.items("inbounds").drop(1).all { it.getString("listen") == "127.0.0.1" })
+        assertFalse(json.contains("\"allowInsecure\":true"))
+        assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.build(exits) }
+    }
+
+    @Test fun ownAddressesBypassDecryption() {
+        val exit = directExit().copy(decrypt = true)
+        val options = AppRouteOptions(hosts = mapOf("a.example" to listOf("203.0.113.7"), "ads.example" to listOf("0.0.0.0")),
+            mitm = MitmSetup("c", "k", "l", mapOf("app-exit-0" to (41001 to 41002))))
+        val own = rules(AppRouteConfig.build(listOf(exit), options = options)).filter { it.has("process") }
+        assertEquals("[\"203.0.113.7\"]", own.first().getJSONArray("ip").toString())
+        assertEquals("app-exit-0", own.first().getString("outboundTag"))
+    }
+
+    @Test fun directIsNeverAReserveAndNewCardOptionsSurviveStorage() {
+        val direct = AppRoute("a", "A", AppRoutes.DIRECT, reserve = listOf(2))
+        assertEquals(listOf(AppRoutes.DIRECT), direct.chain())
+        assertTrue(direct.assigned)
+        assertEquals(listOf(1L, 2L), AppRoute("b", "B", 1, reserve = listOf(AppRoutes.DIRECT, 2)).chain())
+        val card = AppRoute("a", "A", AppRoutes.DIRECT, record = true, decrypt = true, sites = listOf("europe.example"), siteServer = 5)
+        assertEquals(listOf(card), AppRoutes.decode(AppRoutes.encode(listOf(card))))
+        assertTrue(card.siteRuleActive)
+        assertFalse(card.copy(siteServer = AppRoutes.DIRECT).siteRuleActive)
+    }
+
+    @Test fun siteListAcceptsLinksAndDropsJunk() {
+        assertEquals(listOf("europe.example", "sub.site.test", "xn--e1afmkfd.xn--p1ai"),
+            AppRoutes.parseSites("https://Europe.example/path?q=1, *.sub.site.test:443\nпример.рф 10.0.0.1 localhost europe.example"))
+    }
+
+    private fun packet(src: Int, srcPort: Int, dstPort: Int, flags: Int = 0x10): ByteArray = ByteArray(40).also { p ->
+        p[0] = 0x45; p[9] = 6
+        byteArrayOf(10, 10, 16, 1).copyInto(p, if (src == 0) 12 else 16)
+        byteArrayOf(11, 2, 3, 4).copyInto(p, if (src == 0) 16 else 12)
+        p[20] = (srcPort shr 8).toByte(); p[21] = srcPort.toByte(); p[22] = (dstPort shr 8).toByte(); p[23] = dstPort.toByte()
+        p[32] = 0x50; p[33] = flags.toByte()
+    }
+
+    @Test fun onlyAppsWithRecordingAreWritten() {
+        val asked = mutableListOf<String>()
+        val filter = AppPacketFilter(setOf(10101), false) { _, local, localPort, remote, remotePort ->
+            asked += "$local:$localPort>$remote:$remotePort"
+            if (localPort == 50000) 10101 else 10202
+        }
+        assertTrue(filter.accepts(packet(0, 50000, 443, 0x02), 40))
+        assertTrue("ответ того же соединения", filter.accepts(packet(1, 443, 50000), 40))
+        assertFalse(filter.accepts(packet(0, 50001, 443, 0x02), 40))
+        assertTrue("DNS не делится по приложениям", filter.accepts(packet(0, 50002, 53), 40))
+        assertEquals(listOf("10.10.16.1:50000>11.2.3.4:443", "10.10.16.1:50001>11.2.3.4:443"), asked)
+        assertFalse(AppPacketFilter(emptySet(), false) { _, _, _, _, _ -> 10101 }.accepts(packet(0, 50000, 443), 40))
     }
 
     @Test fun cardsSurviveStorage() {

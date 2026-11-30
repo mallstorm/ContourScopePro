@@ -152,7 +152,10 @@ object TunnelProxy {
  * чтобы его можно было записать. Нативному туннелю вместо интерфейса отдаётся один конец пары сокетов,
  * которая сохраняет границы пакетов.
  */
-class TunTee(private val tun: ParcelFileDescriptor, private val context: Context) {
+class TunTee @JvmOverloads constructor(
+    private val tun: ParcelFileDescriptor, private val context: Context,
+    private val tap: (ByteArray, Int) -> Unit = { packet, length -> CaptureHub.tap(packet, length) }
+) {
     private val ours = FileDescriptor()
     private val theirs = FileDescriptor()
     @Volatile private var running = false
@@ -185,7 +188,7 @@ class TunTee(private val tun: ParcelFileDescriptor, private val context: Context
                 if (!wait(from, OsConstants.POLLIN)) continue
                 val n = try { Os.read(from, buffer, 0, buffer.size) } catch (e: ErrnoException) { if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) continue else throw e }
                 if (n <= 0) continue
-                CaptureHub.tap(buffer, n)
+                tap(buffer, n)
                 var attempts = 0
                 while (running) {
                     try { Os.write(to, buffer, 0, n); break } catch (e: ErrnoException) {

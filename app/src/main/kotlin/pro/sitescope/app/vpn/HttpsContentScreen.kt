@@ -54,7 +54,7 @@ fun HttpsContentScreen() {
         Spacer(Modifier.height(10.dp))
         SectionTitle("Записанные файлы")
         if (captures.isEmpty()) SoftCard {
-            Text("Файлов нет. В VPN включите «Расшифровка TLS», установите доверенный сертификат, начните запись и откройте HTTPS-сайт. Затем остановите запись.")
+            Text("Файлов нет. Включите «Запись» и «Расшифровка» в карточке приложения (или «Расшифровка TLS» в VPN), установите сертификат, начните запись, откройте HTTPS-сайт и остановите запись.")
         }
         captures.take(15).forEach { file ->
             SoftCard(modifier = Modifier.padding(bottom = 8.dp), padding = 12.dp) {

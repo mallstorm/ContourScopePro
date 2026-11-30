@@ -152,22 +152,14 @@ fun HeaderPill(text: String, icon: ImageVector, active: Boolean, modifier: Modif
     }
 }
 
-/** Три пилюли: VPN, сеть и задачи. Нажатие открывает соответствующий экран. */
+/** Три пилюли: маршрутизация, сеть и задачи. Нажатие открывает соответствующий экран. */
 @Composable
 fun StatusPills(state: AppState, modifier: Modifier = Modifier) {
-    val vpn by rememberVpnLifecycle()
+    val routing by rememberRoutingStatus()
     val net by rememberNetLabel()
     val count = rememberActiveTaskCount()
-    val vpnActive = vpn == HostsVpnService.STATE_ACTIVE
-    val vpnText = when (vpn) {
-        HostsVpnService.STATE_ACTIVE -> "VPN: подключён"
-        HostsVpnService.STATE_STARTING -> "VPN: запуск…"
-        HostsVpnService.STATE_STOPPING -> "VPN: остановка…"
-        HostsVpnService.STATE_ERROR -> "VPN: ошибка"
-        else -> "VPN: выключен"
-    }
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        HeaderPill(vpnText, if (vpnActive) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield, vpnActive, Modifier.weight(1.3f)) { state.openRoute("vpn") }
+        HeaderPill(routing.text, if (routing.on) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield, routing.on, Modifier.weight(1.3f)) { state.openRoute(routing.route, routing.tab) }
         HeaderPill(net.text, if (net.connected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff, false, Modifier.weight(1f)) { state.openRoute("wifi") }
         HeaderPill(if (count == 0) "Задачи: нет" else "Задачи: $count ${activeWord(count)}", Icons.Rounded.Checklist, count > 0, Modifier.weight(1.3f)) { state.selectTab(Tab.TASKS) }
     }
