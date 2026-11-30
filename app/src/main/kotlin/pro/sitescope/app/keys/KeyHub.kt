@@ -561,43 +561,72 @@ object KeyExport {
     fun subscription(items: List<KeyItem>) = Base64.encodeToString(text(items).toByteArray(), Base64.NO_WRAP)
 }
 
-/** Мини-сервер подписки в локальной сети: v2rayNG и аналоги подписываются на http://адрес:порт/sub/токен. */
+/**
+ * Мини-сервер подписки: включается только пользователем, слушает один заданный локальный адрес (по умолчанию 127.0.0.1),
+ * отдаёт список только по точной ссылке со случайным токеном, ограничивает клиентов и выключается сам.
+ */
 object KeySubServer {
+    private const val MAX_CLIENTS = 4
+    private const val LIFETIME_MS = 10 * 60_000L
     private var server: ServerSocket? = null
     @Volatile var body = ""
     var token = ""; var port = 0
-    val running get() = server != null
+    val running get() = server?.isClosed == false
 
-    @Synchronized fun start(content: String): Boolean {
+    /** Допускается только точный путь: сравнение без префиксов и за постоянное время. */
+    fun accepts(requestLine: String, token: String): Boolean {
+        val parts = requestLine.split(' ')
+        return token.isNotEmpty() && parts.size == 3 && parts[0] == "GET" && parts[2].startsWith("HTTP/1.") &&
+            java.security.MessageDigest.isEqual(parts[1].toByteArray(), "/sub/$token".toByteArray())
+    }
+
+    private fun readLine(input: java.io.InputStream): String {
+        val line = StringBuilder()
+        while (line.length < 512) {
+            val b = input.read()
+            if (b < 0 || b == '\n'.code) break
+            if (b != '\r'.code) line.append(b.toChar())
+        }
+        return line.toString()
+    }
+
+    @Synchronized fun start(content: String, host: String = "127.0.0.1"): Boolean {
         body = content
-        if (server != null) return true
+        if (running) return true
         return try {
-            val s = try { ServerSocket(10899) } catch (e: Exception) { ServerSocket(0) }
+            val address = java.net.InetAddress.getByName(host)
+            require(address.isLoopbackAddress || address.isSiteLocalAddress || address.isLinkLocalAddress)
+            val s = try { ServerSocket(10899, 8, address) } catch (e: java.io.IOException) { ServerSocket(0, 8, address) }
             server = s; port = s.localPort
-            token = (1..10).map { "abcdefghjkmnpqrstuvwxyz23456789"[SecureRandom().nextInt(31)] }.joinToString("")
+            val random = SecureRandom()
+            token = (1..24).map { "abcdefghjkmnpqrstuvwxyz23456789"[random.nextInt(31)] }.joinToString("")
+            val slots = java.util.concurrent.Semaphore(MAX_CLIENTS)
+            val timer = java.util.Timer("KeySubServer-ttl", true)
+            timer.schedule(object : java.util.TimerTask() { override fun run() { runCatching { s.close() }; body = ""; timer.cancel() } }, LIFETIME_MS)
             Thread {
                 while (!s.isClosed) {
                     try {
                         val c = s.accept(); c.soTimeout = 4000
+                        if (!slots.tryAcquire()) { c.close(); continue }
                         Thread {
                             try {
                                 c.use { sock ->
-                                    val line = sock.getInputStream().bufferedReader().readLine().orEmpty()
-                                    val ok = line.startsWith("GET /sub/$token")
+                                    val ok = accepts(readLine(sock.getInputStream()), token)
                                     val data = (if (ok) body else "not found").toByteArray()
                                     sock.getOutputStream().apply {
-                                        write(("HTTP/1.1 ${if (ok) "200 OK" else "404 Not Found"}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${data.size}\r\nConnection: close\r\n\r\n").toByteArray())
+                                        write(("HTTP/1.1 ${if (ok) "200 OK" else "404 Not Found"}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${data.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray())
                                         write(data); flush()
                                     }
                                 }
-                            } catch (e: Exception) { }
+                            } catch (_: Exception) { } finally { slots.release() }
                         }.start()
-                    } catch (e: Exception) { }
+                    } catch (_: Exception) { }
                 }
+                timer.cancel()
             }.apply { isDaemon = true; name = "KeySubServer" }.start()
             true
         } catch (e: Exception) { server = null; false }
     }
 
-    @Synchronized fun stop() { try { server?.close() } catch (e: Exception) { }; server = null }
+    @Synchronized fun stop() { runCatching { server?.close() }; server = null; body = ""; token = "" }
 }

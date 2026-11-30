@@ -63,14 +63,20 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); MaskSearchScreen() }
             "dpi" -> ProtectScreen(1, 0, state)
             "anon" -> ProtectScreen(2, 0, state)
-            "keys" -> pro.sitescope.app.keys.KeyHubScreen(onBack, onVpnServer = { id ->
-                if (state != null) state.openRoute("vpn", 1, id)
-                else open(context, ToolActivity::class.java) {
-                    putExtra("screen", "vpn")
-                    putExtra("tab", 1)
-                    putExtra("targets", id)
-                }
-            })
+            "keys" -> {
+                var legacy by rememberSaveable { mutableStateOf(false) }
+                if (legacy) {
+                    androidx.activity.compose.BackHandler { legacy = false }
+                    pro.sitescope.app.keys.KeyHubScreen({ legacy = false }, onVpnServer = { id ->
+                        if (state != null) state.openRoute("vpn", 1, id)
+                        else open(context, ToolActivity::class.java) {
+                            putExtra("screen", "vpn")
+                            putExtra("tab", 1)
+                            putExtra("targets", id)
+                        }
+                    })
+                } else pro.sitescope.app.uce.UceScreen(onBack) { legacy = true }
+            }
             "tvlan" -> { BackHeader("ТВ в локальной сети", onBack); TvLanScreen() }
             "metrics" -> { BackHeader("Метрики поиска", onBack); MetricsScreen(targets) }
             "batch" -> { BackHeader("Проверка списка сайтов", onBack); BatchScreen() }

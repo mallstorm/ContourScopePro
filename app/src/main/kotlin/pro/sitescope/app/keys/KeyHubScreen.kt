@@ -830,6 +830,14 @@ private fun KeysTab(vm: KeyHubViewModel, onConnect: (KeyItem) -> Unit, onVpnServ
                             k.ms < 0 -> Pill("нет", t.bad, t.badSoft)
                             else -> Pill("${k.verifiedPing} мс", if (k.verifiedPing <= 150) t.good else if (k.verifiedPing <= 400) t.warn else t.bad, if (k.verifiedPing <= 150) t.goodSoft else if (k.verifiedPing <= 400) t.warnSoft else t.badSoft)
                         }
+                        if (KeyExport.canConnect(k)) TextButton(onClick = {
+                            vm.addToServers(listOf(k)) { result ->
+                                val id = result.onlyId
+                                if (id != null) onVpnServer(id) else toast(context, "Не удалось открыть сервер в VPN")
+                            }
+                        }, enabled = !vm.importing && !vm.running) {
+                            Text("VPN")
+                        }
                     }
                 }
             }
@@ -887,6 +895,8 @@ private fun ExportSheet(vm: KeyHubViewModel, chosen: List<KeyItem>, onClose: () 
     val url = if (serving && addr != null) "http://$addr:${KeySubServer.port}/sub/${KeySubServer.token}" else ""
     val text = remember(chosen) { KeyExport.text(chosen) }
     val sub = remember(chosen) { KeyExport.subscription(chosen) }
+    // Импортированные пользователем профили не раздаются по локальной сети.
+    val shared = remember(chosen) { KeyExport.subscription(chosen.filter { it.source != "Локальный файл" }) }
     ModalBottomSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Экспорт · ${chosen.size} ключей", style = MaterialTheme.typography.titleLarge)
@@ -902,13 +912,18 @@ private fun ExportSheet(vm: KeyHubViewModel, chosen: List<KeyItem>, onClose: () 
                     onClose()
                 }
             }
-            ExportRow(Icons.Rounded.Wifi, if (serving) "Подписка по Wi-Fi: выключить" else "Подписка по Wi-Fi: включить", "Ссылка вида http://адрес/sub/… для v2rayNG, пока телефон в одной сети") {
-                if (serving) { KeySubServer.stop(); serving = false } else serving = KeySubServer.start(sub)
+            ExportRow(Icons.Rounded.Wifi, if (serving) "Подписка по Wi-Fi: выключить" else "Подписка по Wi-Fi: включить", "Осторожно: ключи увидит любой, у кого есть ссылка. Только локальная сеть, выключится через 10 минут") {
+                if (serving) { KeySubServer.stop(); serving = false }
+                else {
+                    val host = VpnShare.addresses().firstOrNull()?.ip
+                    if (host == null) toast(context, "Подключитесь к Wi-Fi или включите точку доступа")
+                    else serving = KeySubServer.start(shared, host)
+                }
             }
             if (serving) {
                 if (url.isEmpty()) Text("Подключитесь к Wi-Fi или включите точку доступа, чтобы получить адрес", style = MaterialTheme.typography.bodySmall, color = tones.warn)
                 else {
-                    KeySubServer.body = sub
+                    KeySubServer.body = shared
                     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                         Image(remember(url) { VpnShare.qr(url) }.asImageBitmap(), "QR", Modifier.size(180.dp).clip(RoundedCornerShape(12.dp)))
                         Text(url, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(top = 6.dp))

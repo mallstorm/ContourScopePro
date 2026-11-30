@@ -19,7 +19,7 @@ android {
         targetSdk = 36
         // Номер сборки CI добавляется к коду версии: каждая новая сборка выше предыдущей, обновление ставится поверх без конфликтов.
         versionCode = 1_020_000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-        versionName = "2.0.0-alpha15"
+        versionName = "2.0.0-alpha16"
         ndk { abiFilters += "arm64-v8a" }
     }
 

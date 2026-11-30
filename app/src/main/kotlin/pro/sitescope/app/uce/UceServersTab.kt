@@ -1,0 +1,226 @@
+package pro.sitescope.app.uce
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
+import pro.sitescope.app.ui.InfoRow
+import pro.sitescope.app.ui.Pill
+import pro.sitescope.app.ui.SoftCard
+import pro.sitescope.app.ui.copyText
+import pro.sitescope.app.ui.toast
+import pro.sitescope.app.ui.tones
+
+private const val PAGE = 100
+
+@Composable
+internal fun ServersTab(engine: UceEngine) {
+    val context = LocalContext.current
+    val io = rememberIo()
+    var category by remember { mutableStateOf(Category.ALL) }
+    var sort by remember { mutableStateOf(SortOrder.SCORE) }
+    var search by remember { mutableStateOf("") }
+    var page by remember { mutableIntStateOf(0) }
+    var selected by remember { mutableStateOf(setOf<Long>()) }
+    var details by remember { mutableStateOf<Long?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    LaunchedEffect(category, sort, search) { page = 0 }
+    val total by engine.query(0, category, search) { db.count(category, search) }
+    // В памяти всегда только одна страница, даже если в базе сотни тысяч записей.
+    val servers by engine.query(emptyList<ServerRecord>(), category, sort, search, page) { db.page(category, search, sort, PAGE, page * PAGE) }
+    val t = tones
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        ChipRow { Category.entries.forEach { c -> Chip(c.title, category == c) { category = c; selected = emptySet() } } }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(search, { search = it }, Modifier.weight(1f), placeholder = { Text("Адрес, имя, страна") }, singleLine = true)
+            Picker(sort.title, SortOrder.entries.toList(), { it.title }) { sort = it }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Найдено $total · выбрано ${selected.size}", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = { importing = true }) { Text("Импорт") }
+            TextButton(onClick = { selected = if (selected.isEmpty()) servers.map { it.id }.toSet() else emptySet() }) { Text(if (selected.isEmpty()) "Выбрать" else "Снять") }
+        }
+        SoftCard(Modifier.weight(1f), padding = 4.dp) {
+            if (servers.isEmpty()) Text("Здесь пусто. Запустите сканер или импортируйте список.", Modifier.padding(16.dp))
+            else LazyColumn(Modifier.fillMaxSize()) {
+                items(servers, key = { it.id }) { s ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(s.id in selected, { on -> selected = if (on) selected + s.id else selected - s.id })
+                        Column(Modifier.weight(1f)) {
+                            Text((if (s.favorite) "★ " else "") + s.endpoint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(listOf(s.protocol.wire, s.country, if (s.https == true) "HTTPS" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}", if (s.userProvided) "свой" else "публичный")
+                                .filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        TextButton(onClick = { details = s.id }) {
+                            Pill(if (s.status.working) "${s.latencyMs} мс" else s.status.title,
+                                if (s.status.working) t.good else if (s.status == ServerStatus.DEAD) t.bad else t.warn,
+                                if (s.status.working) t.goodSoft else if (s.status == ServerStatus.DEAD) t.badSoft else t.warnSoft)
+                        }
+                    }
+                }
+            }
+        }
+        ChipRow {
+            AssistChip(onClick = { engine.recheck(selected.toLongArray()); selected = emptySet() }, enabled = selected.isNotEmpty(), label = { Text("Проверить") })
+            AssistChip(onClick = { exporting = true }, enabled = selected.isNotEmpty(), label = { Text("Экспорт") })
+            AssistChip(onClick = { val ids = selected; selected = emptySet(); io { ids.mapNotNull(engine::server).forEach { if (category == Category.BLOCKED) engine.db.unblock(it) else engine.db.block(it, "Исключён вручную") }; engine.changed(); null } },
+                enabled = selected.isNotEmpty(), label = { Text(if (category == Category.BLOCKED) "Восстановить" else "В чёрный список") })
+            AssistChip(onClick = { val ids = selected; selected = emptySet(); io { engine.db.delete(ids); engine.changed(); "Удалено: ${ids.size}" } }, enabled = selected.isNotEmpty(), label = { Text("Удалить") })
+            AssistChip(onClick = { page-- }, enabled = page > 0, label = { Text("◀") })
+            AssistChip(onClick = { page++ }, enabled = (page + 1) * PAGE < total, label = { Text("▶ ${page + 1}/${maxOf(1, (total + PAGE - 1) / PAGE)}") })
+        }
+    }
+    details?.let { id -> ServerDetails(engine, id) { details = null } }
+    if (importing) ImportDialog(engine) { importing = false }
+    if (exporting) ExportDialog(engine, selected) { exporting = false }
+}
+
+@Composable
+private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
+    val context = LocalContext.current
+    val io = rememberIo()
+    val connect = rememberConnector(engine)
+    val server by engine.query<ServerRecord?>(null, id) { server(id) }
+    val history by engine.query(emptyList<CheckEntry>(), id) { db.history(id, 40) }
+    val s = server ?: return
+    var secretWarning by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = close, confirmButton = { TextButton(onClick = close) { Text("Закрыть") } },
+        title = { Text(s.endpoint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                InfoRow("Протокол", "${s.protocol.title} · ${s.engine.title}")
+                InfoRow("Ссылка", Fingerprint.mask(s.link), copyable = false)
+                InfoRow("Статус", s.status.title)
+                InfoRow("Причина", s.lastError)
+                InfoRow("Задержка", if (s.latencyMs < 0) "" else "${s.latencyMs} мс · ${LatencyClass.of(s.latencyMs).title} · медиана ${s.medianMs}")
+                InfoRow("Рейтинг", "${s.score} из 100 · успешных ${s.successes} из ${s.checks}")
+                InfoRow("HTTPS", when (s.https) { true -> "проходит, сертификат проверен"; false -> "не проходит"; null -> "не проверялся" })
+                InfoRow("Анонимность", s.anonymity.title)
+                InfoRow("IP сервера", s.host)
+                InfoRow("Выходной IP", s.exitIp)
+                InfoRow("Страна выхода", s.country)
+                if (history.size > 1) {
+                    Text("Задержка по проверкам; красные точки — отказы", style = MaterialTheme.typography.labelSmall)
+                    val line = MaterialTheme.colorScheme.primary; val bad = MaterialTheme.colorScheme.error
+                    Canvas(Modifier.fillMaxWidth().height(64.dp).padding(vertical = 4.dp)) {
+                        val points = history.sortedBy { it.at }
+                        val max = maxOf(1L, points.maxOf { it.latencyMs }).toFloat()
+                        var previous: Offset? = null
+                        points.forEachIndexed { i, p ->
+                            val x = size.width * i / (points.size - 1)
+                            if (p.outcome == Outcome.SUCCESS && p.latencyMs >= 0) {
+                                val point = Offset(x, size.height - size.height * p.latencyMs / max)
+                                previous?.let { drawLine(line, it, point, 3f) }; drawCircle(line, 3f, point); previous = point
+                            } else { if (p.outcome == Outcome.FAILURE) drawCircle(bad, 4f, Offset(x, size.height - 4f)); previous = null }
+                        }
+                    }
+                }
+                ChipRow {
+                    AssistChip(onClick = { close(); connect(UceMode.PROXY, s.id) }, enabled = !s.blocked, label = { Text("Через прокси") })
+                    AssistChip(onClick = { close(); connect(UceMode.VPN, s.id) }, enabled = !s.blocked && SelectionRules.vpnCapable(s), label = { Text("Через VPN") })
+                    AssistChip(onClick = { engine.recheck(longArrayOf(s.id)) }, label = { Text("Проверить") })
+                }
+                ChipRow {
+                    AssistChip(onClick = { io { engine.db.setFavorite(s, !s.favorite); engine.changed(); null } }, label = { Text(if (s.favorite) "Убрать из избранного" else "В избранное") })
+                    AssistChip(onClick = { io { engine.db.setReserve(s.id, !s.reserve); engine.changed(); null } }, label = { Text(if (s.reserve) "Из резерва" else "В резерв") })
+                    AssistChip(onClick = { copyText(context, s.endpoint) }, label = { Text("Копировать адрес") })
+                    AssistChip(onClick = { if (s.hasSecret) secretWarning = true else copyText(context, s.link) }, label = { Text("Копировать ссылку") })
+                }
+            }
+        })
+    if (secretWarning) AlertDialog(onDismissRequest = { secretWarning = false }, title = { Text("Ссылка содержит секрет") },
+        text = { Text("В буфер обмена попадут ключ или пароль. Их смогут прочитать другие приложения.") },
+        confirmButton = { TextButton(onClick = { secretWarning = false; copyText(context, s.link) }) { Text("Копировать") } },
+        dismissButton = { TextButton(onClick = { secretWarning = false }) { Text("Отмена") } })
+}
+
+private fun readLimited(stream: java.io.InputStream): String {
+    val out = java.io.ByteArrayOutputStream(); val buffer = ByteArray(16 * 1024)
+    while (true) { val n = stream.read(buffer); if (n < 0) break; require(out.size() + n <= LinkParser.MAX_INPUT) { "Файл больше 4 МБ" }; out.write(buffer, 0, n) }
+    return out.toString("UTF-8")
+}
+
+@Composable
+private fun ImportDialog(engine: UceEngine, close: () -> Unit) {
+    val context = LocalContext.current
+    val io = rememberIo()
+    var text by remember { mutableStateOf("") }
+    var protocol by remember { mutableStateOf<Protocol?>(Protocol.HTTP) }
+    fun run(content: () -> String) { io { val (found, added) = engine.importText(content(), protocol); "Распознано $found, добавлено $added" }; close() }
+    val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) run { context.contentResolver.openInputStream(uri)?.use(::readLimited) ?: "" }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("Импорт серверов") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Ссылки, ip:port, CSV, JSON, Clash YAML, Base64. QR-код отсканируйте сканером приложения и вставьте текст.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(text, { if (it.length <= LinkParser.MAX_INPUT) text = it }, Modifier.fillMaxWidth().height(160.dp), placeholder = { Text("Вставьте список") })
+                Picker("Строки без схемы: ${protocol?.title ?: "пропускать"}", listOf(null, Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5), { it?.title ?: "пропускать" }) { protocol = it }
+                Row {
+                    TextButton(onClick = {
+                        val clip = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+                        val value = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                        if (value.isEmpty()) toast(context, "Буфер пуст") else text = value.take(LinkParser.MAX_INPUT)
+                    }) { Text("Из буфера") }
+                    TextButton(onClick = { file.launch(arrayOf("*/*")) }) { Text("Из файла") }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { val value = text; run { value } }, enabled = text.isNotBlank()) { Text("Импортировать") } },
+        dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
+}
+
+@Composable
+private fun ExportDialog(engine: UceEngine, ids: Set<Long>, close: () -> Unit) {
+    val context = LocalContext.current
+    val io = rememberIo()
+    var format by remember { mutableStateOf(Exporter.Format.LINKS) }
+    var secrets by remember { mutableStateOf(false) }
+    val content = { Exporter.export(ids.mapNotNull(engine::server), format, secrets) }
+    var pending by remember { mutableStateOf("") }
+    val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val value = pending
+        if (uri != null) io { context.contentResolver.openOutputStream(uri)?.use { it.write(value.toByteArray()) }; "Файл сохранён" }
+        close()
+    }
+    val scope = rememberCoroutineScope()
+    fun prepare(then: (String) -> Unit) = scope.launchIo(content) { if (it.isBlank()) toast(context, "Нечего экспортировать: записи с секретами исключены") else then(it) }
+    AlertDialog(onDismissRequest = close, title = { Text("Экспорт · ${ids.size}") },
+        text = {
+            Column {
+                Picker("Формат: ${format.title}", Exporter.Format.entries.toList(), { it.title }) { format = it }
+                Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(secrets, { secrets = it }); Text("Включить пароли и ключи") }
+                if (secrets) Text("Файл будет открытым текстом: любой, кто его получит, сможет пользоваться вашими подключениями.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            Row {
+                TextButton(onClick = { prepare { copyText(context, it, "Скопировано"); close() } }) { Text("Копировать") }
+                TextButton(onClick = { prepare { pending = it; saver.launch("sitescope-servers.${format.extension}") } }) { Text("В файл") }
+            }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
+}
+
+private fun kotlinx.coroutines.CoroutineScope.launchIo(work: () -> String, then: (String) -> Unit) {
+    launch {
+        val value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching(work).getOrDefault("") }
+        then(value)
+    }
+}

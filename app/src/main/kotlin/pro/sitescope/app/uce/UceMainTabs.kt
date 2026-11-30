@@ -1,0 +1,197 @@
+package pro.sitescope.app.uce
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
+import pro.sitescope.app.ui.Pill
+import pro.sitescope.app.ui.SoftCard
+import pro.sitescope.app.ui.tones
+
+@Composable
+private fun Metric(label: String, value: String, modifier: Modifier) = SoftCard(modifier, padding = 8.dp) {
+    Text(value, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+}
+
+@Composable
+private fun Line(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+
+private fun duration(from: Long, now: Long): String {
+    if (from <= 0) return "—"
+    val s = (now - from) / 1000
+    return "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60)
+}
+
+@Composable
+internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
+    val snapshot by engine.connections.state.collectAsStateWithLifecycle()
+    var mode by remember { mutableStateOf(engine.config.mode.takeIf { it != UceMode.SCANNER } ?: UceMode.PROXY) }
+    var settings by remember { mutableStateOf(engine.config.connection) }
+    val connect = rememberConnector(engine)
+    val t = tones
+    val active = snapshot.state != ConnectionState.DISCONNECTED && snapshot.state != ConnectionState.FAILED
+    val working by engine.query(0) { db.count(Category.WORKING) }
+    val countries by engine.query(emptyList<String>()) { db.candidates(500).map { it.country }.filter { it.isNotEmpty() }.distinct().sorted() }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(active) { while (active) { now = System.currentTimeMillis(); delay(1000) } }
+    fun apply(value: ConnectionSettings) { settings = value; engine.config.connection = value }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SoftCard(color = when (snapshot.state) { ConnectionState.CONNECTED -> t.goodSoft; ConnectionState.FAILED -> t.badSoft; ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerLowest; else -> t.warnSoft }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(snapshot.state.title, style = MaterialTheme.typography.titleLarge)
+                    Line(snapshot.server?.let { "${it.protocol.title} · ${it.endpoint}" } ?: "Рабочих серверов в базе: $working")
+                }
+                if (active) Button(onClick = { engine.disconnect() }, colors = ButtonDefaults.buttonColors(containerColor = t.bad)) { Text("Отключить") }
+                else Button(onClick = { engine.config.mode = mode; connect(mode, 0) }, enabled = working > 0) { Text("Подключить") }
+            }
+            if (snapshot.message.isNotEmpty()) Line(snapshot.message)
+            if (active) {
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Metric("задержка", if (snapshot.latencyMs < 0) "—" else "${snapshot.latencyMs} мс", Modifier.weight(1f))
+                    Metric("выходной IP", snapshot.exitIp.ifEmpty { "—" }, Modifier.weight(1.4f))
+                    Metric("время", duration(snapshot.connectedAt, now), Modifier.weight(1f))
+                }
+                val gateway = engine.gateway
+                Line(if (snapshot.mode == UceMode.PROXY && gateway != null) {
+                    val host = if (engine.config.gateway.lan) "адрес телефона в сети" else "127.0.0.1"
+                    "Маршрут: локальный шлюз $host · HTTP ${gateway.httpPort} · SOCKS5 ${gateway.socksPort}. Остальные приложения идут напрямую, пока не настроены на шлюз."
+                } else "Маршрут: Android VPN (список приложений — в разделе VPN приложения).")
+                OutlinedButton(onClick = { engine.nextServer() }) { Text("Сменить сервер") }
+            }
+        }
+        ChipRow { listOf(UceMode.PROXY, UceMode.VPN).forEach { m -> Chip(m.title, mode == m, !active) { mode = m; engine.config.mode = m } } }
+        ChipRow { RotationMode.entries.forEach { r -> Chip(r.title, settings.rotation == r) { apply(settings.copy(rotation = r)) } } }
+        if (settings.rotation == RotationMode.TIMED) ChipRow { listOf(5, 10, 15, 30, 60).forEach { m -> Chip("$m мин", settings.rotationMinutes == m) { apply(settings.copy(rotationMinutes = m)) } } }
+        ChipRow {
+            Chip("Только HTTPS", settings.rules.requireHttps) { apply(settings.copy(rules = settings.rules.copy(requireHttps = !settings.rules.requireHttps))) }
+            Chip("Избранные", settings.rules.favoritesOnly) { apply(settings.copy(rules = settings.rules.copy(favoritesOnly = !settings.rules.favoritesOnly))) }
+            Chip("до 1000 мс", settings.rules.maxLatencyMs == 1000L) { apply(settings.copy(rules = settings.rules.copy(maxLatencyMs = if (settings.rules.maxLatencyMs == 1000L) 0 else 1000))) }
+            Picker("Страна: " + settings.rules.country.ifEmpty { "любая" }, listOf("") + countries, { it.ifEmpty { "любая" } }) { apply(settings.copy(rules = settings.rules.copy(country = it))) }
+            Picker("Протокол: " + (settings.rules.protocol?.title ?: "любой"), listOf<Protocol?>(null) + Protocol.entries, { it?.title ?: "любой" }) { apply(settings.copy(rules = settings.rules.copy(protocol = it))) }
+            Picker("Резерв: ${settings.reserveSize}", listOf(3, 5, 10, 20, 30), { it.toString() }) { apply(settings.copy(reserveSize = it)) }
+        }
+        SoftCard(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("История переключений и сессии", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = onServers) { Text("Выбрать вручную") }
+            }
+            val sessions by engine.query(emptyList<SessionEntry>(), snapshot.state) { db.sessions(30) }
+            LazyColumn(Modifier.fillMaxSize()) {
+                items(snapshot.switches) { Line(it) }
+                items(sessions) { s -> Line(java.text.DateFormat.getDateTimeInstance(3, 3).format(s.startedAt) + " · " + s.mode + " · " + s.server + " · " + s.result) }
+            }
+        }
+        Line("Бесплатные публичные серверы не заслуживают доверия: не передавайте через них пароли и платежи. При смене сервера соединение ненадолго прерывается, защиты от утечек (kill switch) нет.")
+    }
+}
+
+@Composable
+internal fun <T> Picker(label: String, options: List<T>, title: (T) -> String, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        AssistChip(onClick = { open = true }, label = { Text(label, maxLines = 1) })
+        DropdownMenu(open, { open = false }) { options.forEach { o -> DropdownMenuItem(text = { Text(title(o)) }, onClick = { open = false; onPick(o) }) } }
+    }
+}
+
+@Composable
+internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
+    val progress by engine.scan.collectAsStateWithLifecycle()
+    val journal by engine.journal.collectAsStateWithLifecycle()
+    var performance by remember { mutableStateOf(engine.config.performance) }
+    var protocols by remember { mutableStateOf(engine.config.scanProtocols) }
+    val t = tones
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SoftCard(color = if (progress.running) t.infoSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (progress.paused) "Пауза" else progress.stage.ifEmpty { "Сканер" }, style = MaterialTheme.typography.titleMedium)
+                    Line("Режим сканера не меняет маршрутизацию устройства")
+                }
+                if (progress.running) {
+                    OutlinedButton(onClick = { if (progress.paused) engine.resumeScan() else engine.pauseScan() }) { Text(if (progress.paused) "Дальше" else "Пауза") }
+                    Button(onClick = { engine.stopScan() }, colors = ButtonDefaults.buttonColors(containerColor = t.bad)) { Text("Стоп") }
+                } else Button(onClick = { engine.scanSources() }) { Text("Запуск") }
+            }
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Metric("источники", "${progress.sourcesDone}/${progress.sourcesTotal}", Modifier.weight(1f))
+                Metric("получено", "${progress.received}", Modifier.weight(1f))
+                Metric("новых", "${progress.added}", Modifier.weight(1f))
+            }
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Metric("проверено", "${progress.checked}", Modifier.weight(1f))
+                Metric("рабочих", "${progress.working}", Modifier.weight(1f))
+                Metric("в очереди", "${progress.queued}+${progress.active}", Modifier.weight(1f))
+            }
+            if (progress.running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (progress.throttle.isNotEmpty()) Line(progress.throttle)
+            if (progress.inconclusive > 0) Line("Без вердикта: ${progress.inconclusive} · ошибок движков: ${progress.engineErrors}")
+        }
+        ChipRow { Performance.entries.forEach { p -> Chip(p.title, performance == p, !progress.running) { performance = p; engine.config.performance = p } } }
+        ChipRow {
+            Chip("Все протоколы", protocols.isEmpty(), !progress.running) { protocols = emptySet(); engine.config.scanProtocols = protocols }
+            Protocol.entries.forEach { p -> Chip(p.wire, p in protocols, !progress.running) { protocols = if (p in protocols) protocols - p else protocols + p; engine.config.scanProtocols = protocols } }
+        }
+        ChipRow {
+            listOf("Перепроверить рабочие" to { engine.recheck(Category.WORKING) }, "Непроверенные" to { engine.recheck(Category.UNTESTED) },
+                "Мёртвые" to { engine.recheck(Category.DEAD) }, "Устаревшие (>6 ч)" to { engine.recheck(Category.ALL, 6) }, "Всю базу (до 5000)" to { engine.recheck(Category.ALL) })
+                .forEach { (title, action) -> AssistChip(onClick = { action() }, enabled = !progress.running, label = { Text(title) }) }
+        }
+        SoftCard(Modifier.weight(1f)) {
+            Text("Журнал", style = MaterialTheme.typography.titleSmall)
+            LazyColumn(Modifier.fillMaxSize()) { items(journal) { Line(it) } }
+        }
+        OutlinedButton(onClick = onLegacySearch, modifier = Modifier.fillMaxWidth()) { Text("Комбайн ключей: поиск по сайтам и Telegram") }
+    }
+}
+
+@Composable
+internal fun MonitorTab(engine: UceEngine) {
+    val snapshot by engine.connections.state.collectAsStateWithLifecycle()
+    val progress by engine.scan.collectAsStateWithLifecycle()
+    val journal by engine.journal.collectAsStateWithLifecycle()
+    val counts by engine.query(emptyList<Pair<Category, Int>>()) {
+        listOf(Category.ALL, Category.WORKING, Category.UNTESTED, Category.SLOW, Category.TEMP, Category.DEAD, Category.RESERVE, Category.BLOCKED).map { it to db.count(it) }
+    }
+    val sources by engine.query(emptyList<Source>()) { registry.all() }
+    val reserve by engine.query(emptyList<ServerRecord>()) { db.page(Category.RESERVE, limit = 30) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        counts.chunked(4).forEach { row -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { (c, n) -> Metric(c.title, "$n", Modifier.weight(1f)) } } }
+        SoftCard {
+            Line("Соединение: ${snapshot.state.title} ${snapshot.server?.endpoint.orEmpty()}")
+            Line("Сканер: ${if (progress.running) "работает, очередь ${progress.queued}" else "остановлен"}")
+            Line("Источники: " + SourceState.entries.joinToString(" · ") { s -> "${s.title} ${sources.count { it.state == s }}" })
+            val excluded = engine.targets.excluded()
+            Line("Тестовые ресурсы: " + if (excluded.isEmpty()) "временно исключённых нет" else "исключены " + excluded.joinToString { it.id })
+        }
+        SoftCard(Modifier.weight(1f)) {
+            Text("Резервный пул", style = MaterialTheme.typography.titleSmall)
+            if (reserve.isEmpty()) Line("Пул формируется при подключении")
+            else LazyColumn(Modifier.fillMaxSize()) {
+                items(reserve, key = { it.id }) { s ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(s.endpoint, Modifier.weight(1f), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                        Pill("${s.score} · ${s.latencyMs} мс", tones.good, tones.goodSoft)
+                    }
+                }
+            }
+        }
+        SoftCard(Modifier.weight(1f)) {
+            Text("События и ошибки", style = MaterialTheme.typography.titleSmall)
+            LazyColumn(Modifier.fillMaxSize()) { items(journal) { Line(it) } }
+        }
+    }
+}

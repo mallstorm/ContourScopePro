@@ -62,7 +62,7 @@ fun HomeScreen(state: AppState) {
 
             val tiles = listOf(
                 Scenario(Icons.Rounded.WifiTethering, "Раздать VPN", "Телефоны и ноутбук по QR-коду") { state.openRoute("vpn", 7) },
-                Scenario(Icons.Rounded.VpnKey, "Ключи и прокси", "Поиск, проверка и подключение") { state.openRoute("keys") },
+                Scenario(Icons.Rounded.VpnKey, "Центр подключений", "Прокси и VPN: проверка и подключение") { state.openRoute("keys") },
                 Scenario(Icons.Rounded.Language, "Проверить сайт", "SEO, скорость, безопасность") { state.openRoute("site") },
                 Scenario(Icons.Rounded.Lan, "Моя сеть", "Кто подключён и что открыто") { state.openRoute("network") },
                 Scenario(Icons.Rounded.LiveTv, "Телевидение", "Каналы и плейлисты") { state.openRoute("tv") },

@@ -258,16 +258,23 @@ public final class HostsVpnService extends VpnService {
     private void startSingBoxVpn(final int token, final int request, Network underlay) throws Exception {
         if (!supportsArm64()) throw new IllegalStateException("sing-box требуется arm64-v8a");
         String selectedId = getSharedPreferences(PREFS, MODE_PRIVATE).getString(EXTRA_SINGBOX_ID, "");
-        pro.sitescope.app.keys.KeyItem key = null;
-        for (pro.sitescope.app.keys.KeyItem item : pro.sitescope.app.keys.KeyStore.INSTANCE.load(this)) {
-            if (item.getId().equals(selectedId)) { key = item; break; }
+        final String profileName, profileId, profileEndpoint, profileLink;
+        if (selectedId.startsWith("uce:")) {
+            // Профиль из единой базы UCE; подключённым он станет только после проверки трафика.
+            pro.sitescope.app.uce.ServerRecord record = pro.sitescope.app.uce.UceEngine.get(this).server(Long.parseLong(selectedId.substring(4)));
+            if (record == null || record.getEngine() != pro.sitescope.app.uce.Engine.SINGBOX || record.getLink().length() == 0)
+                throw new IllegalStateException("Профиль sing-box в базе подключений недоступен");
+            profileName = record.getName(); profileId = selectedId; profileEndpoint = record.getEndpoint(); profileLink = record.getLink();
+        } else {
+            pro.sitescope.app.keys.KeyItem key = null;
+            for (pro.sitescope.app.keys.KeyItem item : pro.sitescope.app.keys.KeyStore.INSTANCE.load(this)) {
+                if (item.getId().equals(selectedId)) { key = item; break; }
+            }
+            if (key == null || !pro.sitescope.app.keys.SingBoxConfig.INSTANCE.getTypes().contains(key.getType()))
+                throw new IllegalStateException("Сначала выберите профиль Hysteria2, TUIC, WireGuard, OpenVPN или AnyTLS");
+            if (!key.getAlive()) throw new IllegalStateException("Профиль не подтверждён проверкой подключения");
+            profileName = key.getName(); profileId = key.getId(); profileEndpoint = key.getHost() + ":" + key.getPort(); profileLink = key.getLink();
         }
-        if (key == null || !pro.sitescope.app.keys.SingBoxConfig.INSTANCE.getTypes().contains(key.getType()))
-            throw new IllegalStateException("Сначала выберите профиль Hysteria2, TUIC, WireGuard, OpenVPN или AnyTLS");
-        if (!key.getAlive()) throw new IllegalStateException("Профиль не подтверждён проверкой подключения");
-        final String profileName = key.getName();
-        final String profileId = key.getId();
-        final String profileEndpoint = key.getHost() + ":" + key.getPort();
         updateState(STATE_STARTING, false, MODE_SINGBOX, "Подготовка sing-box…", profileName, profileId, profileEndpoint, "sing-box 1.14.4");
         Builder builder = new Builder().setSession("SiteScope sing-box").setMtu(1500)
             .addAddress("10.10.14.1", 30).addRoute("0.0.0.0", 0).addDnsServer("1.1.1.1")
@@ -282,7 +289,8 @@ public final class HostsVpnService extends VpnService {
         Thread.sleep(650L);
         ensureStartCurrent(request);
         singBoxRuntime = new SingBoxRuntime(this);
-        singBoxRuntime.start(local, key.getLink());
+        singBoxRuntime.start(local, profileLink);
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("uceSingboxPort", singBoxRuntime.socksPort()).apply();
         ensureStartCurrent(request);
         if (!waitForVpnNetwork(3000L)) throw new IllegalStateException("Android не подтвердил VPN сеть sing-box");
         activeMode = MODE_SINGBOX;
@@ -311,6 +319,7 @@ public final class HostsVpnService extends VpnService {
                 long delay = healthRuntime.probeOutbound();
                 if (!running || token != generation || MODE_SINGBOX.equals(activeMode) == false || singBoxRuntime != healthRuntime) return;
                 updateNotification("sing-box · " + profileName + " · " + delay + " мс");
+                markVerified(profileId, delay);
                 updateState(STATE_ACTIVE, true, MODE_SINGBOX,
                     "sing-box · Интернет подтверждён · " + delay + " мс",
                     profileName, profileId, profileEndpoint, "sing-box 1.14.4");
@@ -423,6 +432,7 @@ public final class HostsVpnService extends VpnService {
                 if (!isCurrentXraySession(token, runtime)) return;
                 if (selectedProfile.id.length() > 0 && pro.sitescope.app.vpn.VpnSettings.appThroughTunnel(HostsVpnService.this)) pro.sitescope.app.vpn.TunnelProxy.install(HostsVpnService.this);
                 updateNotification("XRAY · " + config.profileName + " · " + delay + " мс");
+                markVerified(selectedProfile.id, delay);
                 updateState(STATE_ACTIVE, true, MODE_XRAY,
                     "XRAY · Интернет подтверждён · " + delay + " мс",
                     config.profileName, selectedProfile.id, config.endpoint, version);
@@ -444,6 +454,11 @@ public final class HostsVpnService extends VpnService {
             }
         } }, "SiteScopeXrayHealthProbe");
         healthProbe.start();
+    }
+
+    private void markVerified(String profileId, long delay) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("uceVerifiedId", profileId)
+            .putLong("uceVerifiedDelay", delay).putLong("uceVerifiedAt", System.currentTimeMillis()).apply();
     }
 
     private boolean isCurrentXraySession(int token, XrayRuntime runtime) {
