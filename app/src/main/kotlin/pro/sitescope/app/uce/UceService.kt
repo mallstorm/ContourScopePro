@@ -55,18 +55,27 @@ class UceService : Service() {
     }
 
     companion object {
+        @Volatile private var alive = false
         private const val CHANNEL = "uce"
         private const val ID = 7401
         private const val EXTRA_KEEP = "keep"
         private const val ACTION_STOP = "pro.sitescope.app.uce.STOP"
 
         fun sync(context: Context, keep: Boolean) {
-            val intent = Intent(context, UceService::class.java).putExtra(EXTRA_KEEP, keep)
-            // Из фона Android может запретить запуск: тогда операция продолжается, пока жив процесс.
-            runCatching { if (keep) context.startForegroundService(intent) else context.stopService(intent) }
-                .onFailure { UceEngine.get(context).log("Уведомление службы недоступно: ${it.javaClass.simpleName}") }
+            val engine = UceEngine.get(context)
+            // Окончание одной операции не должно останавливать службу, пока идёт другая.
+            val needed = keep || engine.scanning || engine.connectionActive
+            if (!needed && !alive) return
+            // Службу не гасим через stopService: до startForeground это аварийно завершает приложение,
+            // поэтому она сама вызывает startForeground и затем останавливается.
+            val intent = Intent(context, UceService::class.java).putExtra(EXTRA_KEEP, needed)
+            runCatching { if (needed) context.startForegroundService(intent) else context.startService(intent) }
+                .onSuccess { if (needed) alive = true }
+                .onFailure { engine.log("Уведомление службы недоступно: ${it.javaClass.simpleName}") }
         }
     }
+
+    override fun onDestroy() { alive = false; super.onDestroy() }
 }
 
 class UceRecheckWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
