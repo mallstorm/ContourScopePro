@@ -113,6 +113,7 @@ class AppRouteService : VpnService() {
                 val udp = network.orEmpty().startsWith("udp", true)
                 val key = "$udp $sourceIp $sourcePort $destinationIp $destinationPort"
                 synchronized(seen) { seen[key] }?.let { return it.toLong() }
+                if (Build.VERSION.SDK_INT < 29) return -1
                 val uid = try {
                     connectivity.getConnectionOwnerUid(if (udp) 17 else 6,
                         InetSocketAddress(sourceIp, sourcePort.toInt()), InetSocketAddress(destinationIp, destinationPort.toInt()))
