@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class Performance(val title: String, val fetch: Int, val proxy: Int, val xray: Int, val singbox: Int) {
@@ -43,14 +44,35 @@ data class ScanProgress(
     val running: Boolean = false, val paused: Boolean = false, val stage: String = "",
     val sourcesTotal: Int = 0, val sourcesDone: Int = 0, val received: Int = 0, val added: Int = 0,
     val queued: Int = 0, val active: Int = 0, val checked: Int = 0, val working: Int = 0, val inconclusive: Int = 0,
-    val engineErrors: Int = 0, val throttle: String = ""
-)
+    val engineErrors: Int = 0, val throttle: String = "",
+    /** Сколько серверов всего поставлено в план проверки; растёт, пока загружаются источники. */
+    val planned: Int = 0, val loading: Boolean = false, val startedAt: Long = 0
+) {
+    /** Грубый прогноз по средней скорости; null, пока данных мало или план ещё растёт. */
+    fun minutesLeft(now: Long): Long? {
+        if (!running || paused || loading || checked < 50 || startedAt == 0L || planned <= checked) return null
+        return ((now - startedAt) * (planned - checked) / checked + 59_999) / 60_000
+    }
+}
+
+/** Идентификаторы, ожидающие проверки. Группы (источники) выдаются по очереди, чтобы ни одна не ждала конца другой. */
+class RoundRobinIds {
+    private val groups = LinkedHashMap<String, ArrayDeque<Long>>()
+    @Synchronized fun add(group: String, ids: List<Long>) { if (ids.isNotEmpty()) groups.getOrPut(group) { ArrayDeque() }.addAll(ids) }
+    @Synchronized fun next(): Long? {
+        val key = groups.keys.firstOrNull() ?: return null
+        val queue = groups.remove(key)!!
+        val id = queue.removeFirst()
+        if (queue.isNotEmpty()) groups[key] = queue
+        return id
+    }
+}
 
 data class SourceLoad(val source: Source, val status: Int, val items: Sequence<ServerRecord>, val elapsedMs: Long, val error: String)
 
 /**
- * Конвейер «источники → разбор → дедупликация → база → проверка». Все очереди ограничены:
- * когда проверка не успевает, загрузка приостанавливается (backpressure).
+ * Конвейер «источники → разбор → дедупликация → база» и независимая от него проверка.
+ * Источники не ждут проверки: в памяти остаются только идентификаторы, а очереди обработчиков ограничены.
  */
 class Scanner(
     private val limits: ScanLimits,
@@ -65,9 +87,12 @@ class Scanner(
 ) {
     private val paused = MutableStateFlow(false)
     private val sourcesDone = AtomicInteger(); private val received = AtomicInteger(); private val added = AtomicInteger()
-    private val queued = AtomicInteger(); private val active = AtomicInteger(); private val checked = AtomicInteger()
+    private val planned = AtomicInteger(); private val taken = AtomicInteger(); private val buffered = AtomicInteger()
+    private val active = AtomicInteger(); private val checked = AtomicInteger()
     private val working = AtomicInteger(); private val inconclusive = AtomicInteger(); private val engineErrors = AtomicInteger()
+    /** Наибольшее заполнение ограниченной очереди обработчиков. */
     val maxQueued = AtomicInteger()
+    private val startedAt = System.currentTimeMillis()
     @Volatile private var total = 0
     @Volatile private var stage = ""
     @Volatile private var throttle = ""
@@ -77,15 +102,17 @@ class Scanner(
     fun resume() { paused.value = false; publish(true) }
 
     fun snapshot(running: Boolean = true) = ScanProgress(running, paused.value, stage, total, sourcesDone.get(), received.get(), added.get(),
-        queued.get(), active.get(), checked.get(), working.get(), inconclusive.get(), engineErrors.get(), throttle)
+        (planned.get() - taken.get()).coerceAtLeast(0), active.get(), checked.get(), working.get(), inconclusive.get(), engineErrors.get(), throttle,
+        planned.get(), running && sourcesDone.get() < total, startedAt)
 
     private fun publish(force: Boolean = false, running: Boolean = true) {
         val now = System.currentTimeMillis()
         if (force || now - lastPublish >= 400) { lastPublish = now; onProgress(snapshot(running)) }
     }
 
-    private suspend fun gate(worker: Int, workers: Int) {
-        while (true) {
+    /** Ждёт разрешения взять следующее задание. Если заданий больше не будет, не удерживает обработчик. */
+    private suspend fun gate(worker: Int, workers: Int, drained: () -> Boolean) {
+        while (!drained()) {
             if (paused.value) paused.first { !it }
             val factor = governor()
             val allowed = if (factor <= 0.0) 0 else maxOf(1, (workers * factor).toInt())
@@ -96,24 +123,50 @@ class Scanner(
         }
     }
 
+    private class Lane(capacity: Int) {
+        val pending = RoundRobinIds()
+        val queue = Channel<Long>(capacity)
+        val wake = Channel<Unit>(Channel.CONFLATED)
+        val inQueue = AtomicInteger()
+        @Volatile var fed = false
+    }
+
     /**
-     * [sources] скачиваются, их записи сразу идут на проверку; [existing] — идентификаторы для перепроверки.
-     * [verify] = false только собирает базу.
+     * [sources] скачиваются целиком, не дожидаясь проверки; [existing] — идентификаторы из базы
+     * (в том числе оставшиеся непроверенными после прошлой остановки). [verify] = false только собирает базу.
      */
     suspend fun run(sources: List<Source>, existing: LongArray = LongArray(0), protocols: Set<Protocol> = emptySet(), verify: Boolean = true, maxPerSource: Int = 20_000) {
-        total = sources.size; stage = if (sources.isEmpty()) "Проверка" else "Сбор и проверка"
+        total = sources.size
+        stage = if (sources.isEmpty()) "Проверка" else if (verify) "Загрузка и проверка" else "Загрузка источников"
         publish(true)
         try {
             coroutineScope {
-                val queues = Engine.entries.associateWith { Channel<Long>(limits.queue) }
-                val workers = Engine.entries.flatMap { engine ->
-                    val count = when (engine) { Engine.NATIVE -> limits.proxy; Engine.XRAY -> limits.xray; Engine.SINGBOX -> limits.singbox }
-                    List(count) { index -> launch { work(queues.getValue(engine), index, count, engine) } }
+                val lanes = Engine.entries.associateWith { Lane(limits.queue) }
+                val producing = java.util.concurrent.atomic.AtomicBoolean(true)
+                fun plan(group: String, ids: List<Long>) {
+                    for ((engine, list) in ids.mapNotNull { id -> byId(id)?.let { it.engine to id } }.groupBy({ it.first }, { it.second })) {
+                        planned.addAndGet(list.size)
+                        val lane = lanes.getValue(engine)
+                        lane.pending.add(group, list); lane.wake.trySend(Unit)
+                    }
                 }
-                suspend fun offer(id: Long, engine: Engine) {
-                    val size = queued.incrementAndGet()
-                    maxQueued.updateAndGet { maxOf(it, size) }
-                    queues.getValue(engine).send(id)
+                val feeders = lanes.values.map { lane ->
+                    launch {
+                        while (true) {
+                            val finished = !producing.get()
+                            val id = lane.pending.next()
+                            if (id != null) {
+                                maxQueued.updateAndGet { maxOf(it, lane.inQueue.incrementAndGet()) }
+                                lane.queue.send(id)
+                            } else if (finished) break
+                            else lane.wake.receive()
+                        }
+                        lane.fed = true; lane.queue.close()
+                    }
+                }
+                val workers = lanes.flatMap { (engine, lane) ->
+                    val count = when (engine) { Engine.NATIVE -> limits.proxy; Engine.XRAY -> limits.xray; Engine.SINGBOX -> limits.singbox }
+                    List(count) { index -> launch { work(lane, index, count, engine) } }
                 }
                 val producers = ArrayList<kotlinx.coroutines.Job>()
                 val fetchGate = Semaphore(limits.fetch)
@@ -127,8 +180,9 @@ class Scanner(
                             got += chunk.size; received.addAndGet(chunk.size)
                             val ids = store(chunk)
                             fresh += ids.size; added.addAndGet(ids.size)
+                            if (verify) plan(source.id, ids)
                             publish()
-                            if (verify) for (id in ids) byId(id)?.let { offer(id, it.engine) }
+                            yield()
                         }
                         val ok = result.error.isEmpty() && got > 0
                         sourceDone(source.copy(
@@ -139,27 +193,34 @@ class Scanner(
                         sourcesDone.incrementAndGet(); publish(true)
                     }
                 }
-                producers += launch {
-                    for (id in existing) { val server = byId(id) ?: continue; offer(id, server.engine) }
+                if (existing.isNotEmpty()) producers += launch {
+                    for (chunk in existing.asList().chunked(limits.batch)) { plan("backlog", chunk); publish(); yield() }
                 }
                 producers.joinAll()
-                stage = "Проверка очереди"
-                queues.values.forEach { it.close() }
+                producing.set(false)
+                lanes.values.forEach { it.wake.trySend(Unit) }
+                stage = "Проверка очереди"; publish(true)
+                feeders.joinAll()
                 workers.joinAll()
             }
             stage = "Готово"
+        } catch (e: CancellationException) {
+            stage = "Остановлено"
+            throw e
         } finally {
-            queued.set(0); active.set(0)
+            active.set(0)
             publish(true, running = false)
         }
     }
 
-    private suspend fun work(queue: Channel<Long>, index: Int, count: Int, engine: Engine) {
-        for (id in queue) {
-            gate(index, count)
-            queued.decrementAndGet()
-            val server = byId(id) ?: continue
-            if (server.blocked) continue
+    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine) {
+        while (true) {
+            gate(index, count) { lane.fed && lane.inQueue.get() == 0 }
+            val id = lane.queue.receiveCatching().getOrNull() ?: break
+            lane.inQueue.decrementAndGet()
+            taken.incrementAndGet()
+            val server = byId(id)
+            if (server == null || server.blocked) continue
             active.incrementAndGet()
             try {
                 val result = try {

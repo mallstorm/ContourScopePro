@@ -130,14 +130,15 @@ object MassFailureAnalyzer {
  * Страж ложных Dead: при длинной серии отказов останавливает зачёт неудач до выяснения причины.
  * Пока причина не «виноваты серверы», отказы превращаются в INCONCLUSIVE.
  */
-class FailureGuard(private val threshold: Int = 40, private val ttlMs: Long = 20_000, private val clock: () -> Long = System::currentTimeMillis,
+class FailureGuard(private val threshold: Int = 40, private val ttlMs: Long = 60_000, private val clock: () -> Long = System::currentTimeMillis,
                    private val probe: () -> MassFailureCause) {
     private var streak = 0
     private var cause: MassFailureCause? = null
     private var checkedAt = 0L
 
     @Synchronized fun filter(result: CheckResult): CheckResult {
-        if (result.outcome == Outcome.SUCCESS) { streak = 0; cause = null; return result }
+        // Вывод «виноваты серверы» действует до конца срока и после отдельных успехов; остальные причины перепроверяются.
+        if (result.outcome == Outcome.SUCCESS) { streak = 0; if (cause != MassFailureCause.SERVERS) cause = null; return result }
         if (result.outcome != Outcome.FAILURE) return result
         if (++streak < threshold) return result
         if (cause == null || clock() - checkedAt > ttlMs) { cause = probe(); checkedAt = clock() }

@@ -174,6 +174,44 @@ class UceStorageTest {
         }
     }
 
+    private fun manySources(validator: ServerValidator, limits: ScanLimits, perSource: Int, governor: () -> Double = { 1.0 }, done: AtomicInteger = AtomicInteger()) = Scanner(
+        limits, { source -> val base = source.id.removePrefix("s").toInt() * 1000
+            SourceLoad(source, 200, (0 until perSource).asSequence().map { i -> record(base + i).copy(sourceId = source.id) }, 1, "") },
+        { batch -> synchronized(this) { val before = db.maxId(); db.insert(batch); db.idsAfter(before) } }, db::byId, { validator },
+        { s, r -> db.record(s.id, r) }, { done.incrementAndGet() }, governor)
+
+    private val sources = (1..8).map { Source("s$it", "s$it", "https://example.com/$it") }
+
+    /** Медленная проверка не задерживает источники; после остановки остаток проверяется следующим запуском. */
+    @Test fun allSourcesLoadWhileChecksAreSlowAndLeftoversResume() = runBlocking {
+        val done = AtomicInteger()
+        val blocked = manySources({ delay(60_000); CheckResult(Outcome.SUCCESS, 1) }, ScanLimits(2, 3, 1, 1, queue = 5, batch = 10), 50, done = done)
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) { blocked.run(sources) }
+        kotlinx.coroutines.withTimeout(60_000) { while (done.get() < 8) delay(20) }
+        assertEquals(400, blocked.snapshot().planned); assertEquals(0, blocked.snapshot().checked)
+        assertTrue(blocked.maxQueued.get() <= 5 + 3 + 1)
+        job.cancelAndJoin()
+        assertEquals("Остановлено", blocked.snapshot(false).stage)
+        val left = db.untested(emptySet())
+        assertEquals(400, left.size)
+        val next = manySources({ CheckResult(Outcome.SUCCESS, 10) }, ScanLimits(2, 8, 1, 1, queue = 5, batch = 10), 50)
+        kotlinx.coroutines.withTimeout(60_000) { next.run(sources, left) }
+        assertEquals(400, next.snapshot().checked); assertEquals(0, next.snapshot().added)
+        assertEquals(0, db.untested(emptySet()).size); assertEquals("Готово", next.snapshot(false).stage)
+    }
+
+    @Test fun reducedIntensityStillFinishes() = runBlocking {
+        val scanner = manySources({ CheckResult(Outcome.SUCCESS, 10) }, ScanLimits(2, 8, 2, 1, queue = 4, batch = 5), 10, { 0.25 })
+        kotlinx.coroutines.withTimeout(60_000) { scanner.run(sources) }
+        assertEquals(80, scanner.snapshot().checked)
+    }
+
+    @Test fun sourcesAreCheckedInTurns() {
+        val ids = RoundRobinIds()
+        ids.add("a", listOf(1, 2, 3)); ids.add("b", listOf(10, 11)); ids.add("c", listOf(20))
+        assertEquals(listOf(1L, 10L, 20L, 2L, 11L, 3L), generateSequence { ids.next() }.toList())
+    }
+
     @Test fun validatorErrorsBecomeInconclusive() = runBlocking {
         val scanner = scanner({ error("движок упал") }, ScanLimits(1, 2, 1, 1), 5)
         scanner.run(listOf(Source("s", "s", "https://example.com/1")))

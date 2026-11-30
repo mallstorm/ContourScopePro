@@ -105,14 +105,14 @@ class UceEngine private constructor(private val context: Context) {
         return ""
     }
 
-    fun diagnoseMassFailure(): MassFailureCause {
+    fun diagnoseMassFailure(quiet: Boolean = false): MassFailureCause {
         val dns = runCatching { InetAddress.getByName("www.gstatic.com") }.isSuccess
         val codes = targets.pick(TargetCategory.CONNECTIVITY, 2).map { target ->
             val code = runCatching { ProxyClient.fetch(null, target.url, 5000).code }.getOrDefault(0)
             targets.reportDirect(target, code == target.expectCode)
             code to target.expectCode
         }
-        return MassFailureAnalyzer.analyze(NetworkProbe(online(), dns, vpnPresent(), codes)).also { log("Диагностика массовых отказов: ${it.title}") }
+        return MassFailureAnalyzer.analyze(NetworkProbe(online(), dns, vpnPresent(), codes)).also { if (!quiet) log("Диагностика массовых отказов: ${it.title}") }
     }
 
     /** Самопроверка тестовых ресурсов напрямую. */
@@ -154,7 +154,9 @@ class UceEngine private constructor(private val context: Context) {
 
     @Synchronized fun startScan(sources: List<Source>, existing: LongArray = LongArray(0), verify: Boolean = true): Boolean {
         if (scanning) return false
-        val guard = FailureGuard { diagnoseMassFailure() }
+        var reported: MassFailureCause? = null
+        // В журнал попадает только смена причины, а не каждая повторная диагностика.
+        val guard = FailureGuard { diagnoseMassFailure(quiet = true).also { if (it != reported) { reported = it; log("Много отказов подряд. Проверка сети: ${it.title}") } } }
         var lastRevision = 0L
         var lastSample = 0L; var factor = 1.0
         val current = Scanner(
@@ -176,13 +178,16 @@ class UceEngine private constructor(private val context: Context) {
                 referenceIp = directExitIp()
                 log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")
                 current.run(sources, existing, config.scanProtocols, verify)
-                for (source in sources) registry.all().firstOrNull { it.id == source.id }?.let {
-                    val (checked, working) = db.sourceResults(it.id); registry.save(it.copy(checked = checked, working = working))
-                }
                 log("Сканирование завершено: проверено ${_scan.value.checked}, рабочих ${_scan.value.working}")
             } catch (e: CancellationException) { log("Сканирование остановлено"); throw e
             } catch (e: Exception) { log("Ошибка сканера: ${e.javaClass.simpleName}")
             } finally {
+                // Статистика проверки сохраняется и после остановки.
+                runCatching {
+                    for (source in sources) registry.all().firstOrNull { it.id == source.id }?.let {
+                        val (checked, working) = db.sourceResults(it.id); registry.save(it.copy(checked = checked, working = working))
+                    }
+                }
                 _scan.update { it.copy(running = false, paused = false, active = 0, queued = 0) }
                 changed()
                 scanJob = null
@@ -192,7 +197,18 @@ class UceEngine private constructor(private val context: Context) {
         return true
     }
 
-    fun scanSources(): Boolean = startScan(registry.all().filter { it.enabled && it.state != SourceState.QUARANTINE })
+    /** Загружает источники и заодно продолжает проверку всего, что осталось непроверенным. */
+    fun scanSources(): Boolean {
+        if (scanning) return false
+        _scan.value = ScanProgress(running = true, stage = "Подготовка")
+        scope.launch {
+            val started = runCatching {
+                startScan(registry.all().filter { it.enabled && it.state != SourceState.QUARANTINE }, db.untested(config.scanProtocols))
+            }.getOrDefault(false)
+            if (!started && !scanning) _scan.value = ScanProgress(stage = "Не удалось запустить сканер")
+        }
+        return true
+    }
 
     fun recheck(category: Category, staleOnlyHours: Int = 0): Boolean {
         val stale = if (staleOnlyHours > 0) System.currentTimeMillis() - staleOnlyHours * 3_600_000L else Long.MAX_VALUE

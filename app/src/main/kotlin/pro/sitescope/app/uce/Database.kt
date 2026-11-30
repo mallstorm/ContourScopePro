@@ -289,6 +289,15 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
 
     fun transaction(block: () -> Unit) = tx { block() }
 
+    /** Серверы, до проверки которых очередь не дошла: например, после остановки сканера. */
+    fun untested(protocols: Set<Protocol>, limit: Int = 100_000): LongArray {
+        var where = "blocked=0 AND status IN ('UNTESTED','QUEUED') AND checked_at=0"
+        if (protocols.isNotEmpty()) where += " AND protocol IN (" + protocols.joinToString(",") { "'${it.name}'" } + ")"
+        return readableDatabase.rawQuery("SELECT id FROM connection_servers WHERE $where ORDER BY id LIMIT $limit", null).use { c ->
+            LongArray(c.count) { c.moveToNext(); c.getLong(0) }
+        }
+    }
+
     fun maxId(): Long = readableDatabase.rawQuery("SELECT IFNULL(MAX(id),0) FROM connection_servers", null).use { it.moveToFirst(); it.getLong(0) }
 
     fun idsAfter(id: Long): List<Long> = readableDatabase.rawQuery(

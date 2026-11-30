@@ -119,7 +119,7 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Column(Modifier.weight(1f)) {
                     Text(if (progress.paused) "Пауза" else progress.stage.ifEmpty { "Сканер" }, style = MaterialTheme.typography.titleMedium)
-                    Line("Режим сканера не меняет маршрутизацию устройства")
+                    Line(if (progress.running) "Маршрутизация устройства не меняется" else "«Запуск» загрузит источники и проверит новые и оставшиеся серверы")
                 }
                 if (progress.running) {
                     OutlinedButton(onClick = { if (progress.paused) engine.resumeScan() else engine.pauseScan() }) { Text(if (progress.paused) "Дальше" else "Пауза") }
@@ -134,9 +134,15 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Metric("проверено", "${progress.checked}", Modifier.weight(1f))
                 Metric("рабочих", "${progress.working}", Modifier.weight(1f))
-                Metric("в очереди", "${progress.queued}+${progress.active}", Modifier.weight(1f))
+                Metric("осталось", "${progress.queued + progress.active}", Modifier.weight(1f))
             }
-            if (progress.running) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (progress.running) {
+                val bar = Modifier.fillMaxWidth().padding(top = 8.dp)
+                if (progress.loading || progress.planned == 0) LinearProgressIndicator(bar)
+                else LinearProgressIndicator(progress = { (progress.checked.toFloat() / progress.planned).coerceIn(0f, 1f) }, modifier = bar)
+            }
+            if (progress.planned > 0) Line("Проверено ${progress.checked} из ${progress.planned}" +
+                (if (progress.loading) " · источники ещё загружаются" else progress.minutesLeft(System.currentTimeMillis())?.let { " · осталось примерно $it мин" } ?: ""))
             if (progress.throttle.isNotEmpty()) Line(progress.throttle)
             if (progress.inconclusive > 0) Line("Без вердикта: ${progress.inconclusive} · ошибок движков: ${progress.engineErrors}")
         }
