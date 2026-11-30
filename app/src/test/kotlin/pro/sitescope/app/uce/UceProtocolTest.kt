@@ -30,7 +30,7 @@ class UceProtocolTest {
     @Test fun connectTunnel() {
         FakeWeb().start().use { web -> FakeProxy(FakeProxy.Kind.HTTP).start().use { proxy ->
             ProxyClient.tunnel(upstream(Protocol.HTTP, proxy), "127.0.0.1", web.port, 3000).use { socket ->
-                assertEquals(204, ProxyClient.request(socket, "127.0.0.1", "/", 100, System.currentTimeMillis() + 3000, false).code)
+                assertEquals(204, ProxyClient.request(socket, "127.0.0.1", "/", 100, System.currentTimeMillis() + 3000).code)
             }
             assertEquals("127.0.0.1:${web.port}", proxy.requested.single())
         } }
