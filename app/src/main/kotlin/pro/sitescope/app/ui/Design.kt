@@ -107,7 +107,7 @@ fun AppHeader(
                 if (back != null) {
                     IconButton(onClick = back, modifier = Modifier.size(40.dp)) { Icon(Icons.Rounded.ArrowBack, "Назад", tint = LocalTones.current.onHeader) }
                 } else if (logo) {
-                    Icon(Icons.Rounded.Layers, null, tint = t.aqua, modifier = Modifier.size(26.dp))
+                    Icon(Icons.Rounded.Layers, null, tint = t.headerAccent, modifier = Modifier.size(26.dp))
                     Spacer(Modifier.width(8.dp))
                 }
                 Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
@@ -137,12 +137,12 @@ fun HeaderMenu(items: List<Pair<String, () -> Unit>>) {
 @Composable
 fun HeaderPill(text: String, icon: ImageVector, active: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val t = tones
-    val color = if (active) t.aqua else LocalTones.current.onHeader
+    val color = if (active) t.headerAccent else LocalTones.current.onHeader
     val shape = RoundedCornerShape(50)
     Box(modifier.heightIn(min = 34.dp).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Row(
-            Modifier.fillMaxWidth().height(28.dp).clip(shape).border(1.dp, if (active) t.aqua else Color.White.copy(alpha = 0.35f), shape)
-                .background(Color.White.copy(alpha = 0.06f)).padding(horizontal = 8.dp),
+            Modifier.fillMaxWidth().height(28.dp).clip(shape).border(1.dp, if (active) t.headerAccent else t.headerLine, shape)
+                .background(t.headerFill).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center
         ) {
             Icon(icon, null, tint = color, modifier = Modifier.size(14.dp))
@@ -175,7 +175,7 @@ fun HeaderChips(items: List<String>, selected: Int, onSelect: (Int) -> Unit, ico
             val shape = RoundedCornerShape(50)
             Box(Modifier.heightIn(min = 34.dp).clip(shape).clickable { onSelect(index) }, contentAlignment = Alignment.Center) {
                 Row(
-                    Modifier.height(28.dp).clip(shape).then(if (on) Modifier.background(t.aqua) else Modifier.border(1.dp, Color.White.copy(alpha = 0.35f), shape))
+                    Modifier.height(28.dp).clip(shape).then(if (on) Modifier.background(t.aqua) else Modifier.border(1.dp, t.headerLine, shape))
                         .padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -361,7 +361,7 @@ fun BottomBar4(selected: Tab, taskCount: Int, onSelect: (Tab) -> Unit) {
             val on = tab == selected
             Column(
                 Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(16.dp))
-                    .then(if (on) Modifier.background(Brush.linearGradient(listOf(Color(0xFF0F8F99), Color(0xFF0B6B75)))) else Modifier)
+                    .then(if (on) Modifier.background(Brush.linearGradient(listOf(t.navStart, t.navEnd))) else Modifier)
                     .clickable { onSelect(tab) }.padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
             ) {

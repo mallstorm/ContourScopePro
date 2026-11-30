@@ -159,30 +159,31 @@ private fun ColumnScope.ReportView(vm: SiteViewModel, r: Report, state: AppState
     val titles = listOf("Итог") + shown.map { it.title } + "Мониторинг" + "Действия"
     val icons = listOf<ImageVector>(Icons.Rounded.Dashboard) + shown.map { sectionIcon(it.key) } + Icons.Rounded.NotificationsActive + Icons.Rounded.Bolt
 
+    val onHeader = tones.onHeader
     AppHeader(r.host.ifEmpty { "Отчёт" }, "Оценка ${r.grade} · ${whenText(r.timestamp)}", onBack = { detail = false }, actions = {
-        IconButton(onClick = { vm.run(r.target) }) { Icon(Icons.Rounded.Refresh, "Проверить снова", tint = Color.White) }
-        IconButton(onClick = { shareText(context, SiteReportBuilder.toText(r), "Отчёт: ${r.host}") }) { Icon(Icons.Rounded.Share, "Поделиться", tint = Color.White) }
+        IconButton(onClick = { vm.run(r.target) }) { Icon(Icons.Rounded.Refresh, "Проверить снова", tint = onHeader) }
+        IconButton(onClick = { shareText(context, SiteReportBuilder.toText(r), "Отчёт: ${r.host}") }) { Icon(Icons.Rounded.Share, "Поделиться", tint = onHeader) }
     }) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 8.dp)) {
-            ScoreRing(r.score, size = 60.dp, stroke = 7.dp, onColor = Color.White)
+            ScoreRing(r.score, size = 60.dp, stroke = 7.dp, onColor = onHeader)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(r.headline, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(r.headline, color = onHeader, style = MaterialTheme.typography.titleMedium)
                 val d = r.delta
                 Text(
                     when { d == null -> "Первая проверка"; d > 0 -> "▲ +$d с прошлой проверки"; d < 0 -> "▼ $d с прошлой проверки"; else -> "Без изменений с прошлой проверки" },
-                    color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall
+                    color = onHeader.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall
                 )
             }
         }
         var sectionMenu by remember { mutableStateOf(false) }
         Box {
-            Row(Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.18f)).clickable { sectionMenu = true }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(icons[tab.coerceIn(0, icons.lastIndex)], null, tint = Color.White, modifier = Modifier.size(18.dp))
+            Row(Modifier.clip(RoundedCornerShape(50)).background(onHeader.copy(alpha = 0.18f)).clickable { sectionMenu = true }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(icons[tab.coerceIn(0, icons.lastIndex)], null, tint = onHeader, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text(titles[tab.coerceIn(0, titles.lastIndex)], color = Color.White, style = MaterialTheme.typography.titleSmall)
+                Text(titles[tab.coerceIn(0, titles.lastIndex)], color = onHeader, style = MaterialTheme.typography.titleSmall)
                 Spacer(Modifier.width(6.dp))
-                Icon(Icons.Rounded.ExpandMore, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.ExpandMore, null, tint = onHeader, modifier = Modifier.size(20.dp))
             }
             DropdownMenu(expanded = sectionMenu, onDismissRequest = { sectionMenu = false }) {
                 titles.forEachIndexed { i, title -> DropdownMenuItem(text = { Text(title) }, leadingIcon = { Icon(icons[i], null) }, onClick = { tab = i; sectionMenu = false }) }

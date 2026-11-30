@@ -27,7 +27,12 @@ class Tones(
     val heroStart: Color, val heroEnd: Color,
     val headerStart: Color, val headerEnd: Color, val aqua: Color, val onAqua: Color,
     val tileStart: Color, val tileEnd: Color,
-    val onHeader: Color, val onHeaderDim: Color
+    val onHeader: Color, val onHeaderDim: Color,
+    /** Активный значок и текст на шапке, рамка и подложка плашек, выбранная вкладка нижней панели. */
+    val headerAccent: Color = aqua, val headerLine: Color = Color.White.copy(alpha = 0.35f), val headerFill: Color = Color.White.copy(alpha = 0.06f),
+    val navStart: Color = Color(0xFF0F8F99), val navEnd: Color = Color(0xFF0B6B75),
+    /** Шапка светлая: значки строки состояния должны быть тёмными. */
+    val lightHeader: Boolean = false
 )
 
 private val LightTones = Tones(
@@ -49,6 +54,20 @@ private val DarkTones = Tones(
     headerStart = Color(0xFF031319), headerEnd = Color(0xFF08323B), aqua = Color(0xFF22E6D2), onAqua = Color(0xFF04323A),
     tileStart = Color(0xFF0A2A38), tileEnd = Color(0xFF0E6B75),
     onHeader = Color(0xFFF1E8D6), onHeaderDim = Color(0xFFC9BEA8)
+)
+
+/** Блёкло-жёлтое оформление: светлая соломенная шапка с тёмным текстом, кремовые карточки. */
+internal val YellowTones = Tones(
+    good = Color(0xFF1B7044), goodSoft = Color(0xFFE2EFD2), warn = Color(0xFF85560A), warnSoft = Color(0xFFFBE6AC),
+    bad = Color(0xFFAC372A), badSoft = Color(0xFFFADDD3), info = Color(0xFF2A5385), infoSoft = Color(0xFFE5EAE6),
+    site = Color(0xFF0B6A73), siteSoft = Color(0xFFDDEEDF), ip = Color(0xFF2C639C), ipSoft = Color(0xFFE2E9E4),
+    tv = Color(0xFF5246BC), tvSoft = Color(0xFFEAE5EA), net = Color(0xFF176F55), netSoft = Color(0xFFDFEFD9),
+    heroStart = Color(0xFF6A530C), heroEnd = Color(0xFF856A18),
+    headerStart = Color(0xFFF6EDC2), headerEnd = Color(0xFFEBDC98), aqua = Color(0xFFDDBA43), onAqua = Color(0xFF2F2500),
+    tileStart = Color(0xFF65500F), tileEnd = Color(0xFF8D711C),
+    onHeader = Color(0xFF362D0C), onHeaderDim = Color(0xFF62562C),
+    headerAccent = Color(0xFF5F4A00), headerLine = Color(0x59362D0C), headerFill = Color(0x59FFFFFF),
+    navStart = Color(0xFFDFBF4C), navEnd = Color(0xFFD3AF35), lightHeader = true
 )
 
 val LocalTones = staticCompositionLocalOf { LightTones }
@@ -75,6 +94,17 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFFF8A7D), errorContainer = Color(0xFF5C1A14), onErrorContainer = Color(0xFFFFDAD5)
 )
 
+internal val YellowColors = lightColorScheme(
+    primary = Color(0xFF75590A), onPrimary = Color.White, primaryContainer = Color(0xFFF3E5A8), onPrimaryContainer = Color(0xFF2B2100),
+    secondary = Color(0xFF6B5F35), onSecondary = Color.White, secondaryContainer = Color(0xFFEFE5B9), onSecondaryContainer = Color(0xFF292206),
+    tertiary = Color(0xFF85561A), onTertiary = Color.White, tertiaryContainer = Color(0xFFF8E1BB), onTertiaryContainer = Color(0xFF311B00),
+    background = Color(0xFFF8F3DC), onBackground = Color(0xFF312D19), surface = Color(0xFFF8F3DC), onSurface = Color(0xFF312D19),
+    surfaceVariant = Color(0xFFECE5C8), onSurfaceVariant = Color(0xFF605839), outline = Color(0xFF9F966F), outlineVariant = Color(0xFFDFD7B3),
+    surfaceContainerLowest = Color(0xFFFFFCEC), surfaceContainerLow = Color(0xFFFBF7E4), surfaceContainer = Color(0xFFF2ECCF),
+    surfaceContainerHigh = Color(0xFFEDE5C3), surfaceContainerHighest = Color(0xFFE6DDB8),
+    error = Color(0xFFAC372A), errorContainer = Color(0xFFFADDD3), onErrorContainer = Color(0xFF410002)
+)
+
 private val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp), small = RoundedCornerShape(14.dp), medium = RoundedCornerShape(18.dp),
     large = RoundedCornerShape(22.dp), extraLarge = RoundedCornerShape(28.dp)
@@ -98,18 +128,21 @@ private val AppTypography = Typography(
 )
 
 @Composable
-fun AppTheme(dark: Boolean = when (ThemePrefs.mode) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }, content: @Composable () -> Unit) {
+fun AppTheme(dark: Boolean = when (ThemePrefs.mode) { 1, ThemePrefs.YELLOW -> false; 2 -> true; else -> isSystemInDarkTheme() }, content: @Composable () -> Unit) {
+    val yellow = !dark && ThemePrefs.mode == ThemePrefs.YELLOW
+    val palette = if (dark) DarkTones else if (yellow) YellowTones else LightTones
+    val scheme = if (dark) DarkColors else if (yellow) YellowColors else LightColors
     val view = androidx.compose.ui.platform.LocalView.current
     if (!view.isInEditMode) androidx.compose.runtime.SideEffect {
         val window = (view.context as? android.app.Activity)?.window
-        // Шапка тёмная в обеих темах, поэтому значки строки состояния всегда светлые.
-        if (window != null) androidx.core.view.WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = false; isAppearanceLightNavigationBars = !dark }
+        // Значки строки состояния светлые на тёмной шапке и тёмные на жёлтой.
+        if (window != null) androidx.core.view.WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = palette.lightHeader; isAppearanceLightNavigationBars = !dark }
     }
     // Плотность задаётся в настройках (по умолчанию 0,94): все dp масштабируются, а текст (sp) остаётся прежним, чтобы он не падал ниже 11 sp.
     val base = androidx.compose.ui.platform.LocalDensity.current
     val dense = androidx.compose.ui.unit.Density(base.density * UiPrefs.scale, base.fontScale / UiPrefs.scale)
-    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides dense, LocalTones provides if (dark) DarkTones else LightTones) {
-        MaterialTheme(colorScheme = if (dark) DarkColors else LightColors, shapes = AppShapes, typography = AppTypography) {
+    CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides dense, LocalTones provides palette) {
+        MaterialTheme(colorScheme = scheme, shapes = AppShapes, typography = AppTypography) {
             // Текст вне Surface/Card иначе остаётся чёрным: в тёмной теме названия плиток не видны.
             CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onBackground, content = content)
         }

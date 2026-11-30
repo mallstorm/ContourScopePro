@@ -28,8 +28,9 @@ import pro.sitescope.app.ScannerEngine
 import pro.sitescope.app.SettingsStore
 import kotlin.math.roundToInt
 
-/** Выбор оформления: 0 — как в системе, 1 — светлое, 2 — тёмное. */
+/** Выбор оформления: 0 — как в системе, 1 — светлое, 2 — тёмное, 3 — жёлтое. */
 object ThemePrefs {
+    const val YELLOW = 3
     var mode by mutableIntStateOf(0)
         private set
 
@@ -71,8 +72,9 @@ fun SettingsScreen() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 28.dp)) {
         SectionTitle("Оформление")
         SoftCard {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Как в системе", "Светлое", "Тёмное").forEachIndexed { i, title ->
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Как в системе", "Светлое", "Тёмное", "Жёлтое").forEachIndexed { i, title ->
                     FilterChip(selected = ThemePrefs.mode == i, onClick = { ThemePrefs.set(context, i) }, label = { Text(title) })
                 }
             }
