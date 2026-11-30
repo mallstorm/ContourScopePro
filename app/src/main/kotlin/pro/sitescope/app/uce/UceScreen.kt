@@ -45,6 +45,7 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
     // Выбор серверов для карточки приложения: пока он открыт, «Серверы» показывают отметки.
     var pickPkg by rememberSaveable { mutableStateOf("") }
     var pickSites by rememberSaveable { mutableStateOf(false) }
+    var openCard by rememberSaveable { mutableStateOf("") }
     fun closePicker() { pickPkg = ""; tab = RoutingTab.APPS }
     BackHandler(enabled = pickPkg.isNotEmpty() && tab == RoutingTab.SERVERS) { closePicker() }
     LaunchedEffect(Unit) {
@@ -68,7 +69,8 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
             else if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
                 if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
             } else when (tab) {
-                RoutingTab.APPS -> AppRoutesTab(engine) { pkg, forSites -> pickPkg = pkg; pickSites = forSites; tab = RoutingTab.SERVERS }
+                RoutingTab.APPS -> AppRoutesTab(engine, openCard, { openCard = it }) { pkg, forSites ->
+                    openCard = pkg; pickPkg = pkg; pickSites = forSites; tab = RoutingTab.SERVERS }
                 RoutingTab.SCANNER -> ScannerTab(engine, onLegacySearch)
                 RoutingTab.SERVERS -> if (pickPkg.isEmpty()) ServersTab(engine)
                     else key(pickPkg, pickSites) { ServerPicker(engine, pickPkg, pickSites) { closePicker() } }

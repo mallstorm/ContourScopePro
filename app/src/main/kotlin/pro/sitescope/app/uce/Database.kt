@@ -33,6 +33,9 @@ enum class SortOrder(val title: String, internal val sql: String) {
     NEWEST("новые", "discovered_at DESC")
 }
 
+/** Страна в списке выбора: сколько в ней подходящих серверов и лучшая задержка (-1 — нет замеров). */
+data class CountryCount(val code: String, val count: Int, val latency: Long)
+
 data class CheckEntry(val at: Long, val outcome: Outcome, val latencyMs: Long, val reason: String)
 data class SessionEntry(val id: Long, val startedAt: Long, val endedAt: Long, val mode: String, val server: String, val result: String)
 
@@ -180,10 +183,33 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
     }
 
     fun page(category: Category, search: String = "", sort: SortOrder = SortOrder.SCORE, limit: Int = 100, offset: Int = 0,
-             now: Long = System.currentTimeMillis(), forApps: Boolean = false): List<ServerRecord> {
-        val (where, args) = filter(category, search, now, forApps)
+             now: Long = System.currentTimeMillis(), forApps: Boolean = false, country: String? = null): List<ServerRecord> {
+        var (where, args) = filter(category, search, now, forApps)
+        if (country != null) { where += " AND country = ?"; args += country }
         return list("$select WHERE $where ORDER BY ${sort.sql}, s.id LIMIT $limit OFFSET $offset", args)
     }
+
+    fun countries(category: Category, search: String = "", sort: SortOrder = SortOrder.LATENCY, now: Long = System.currentTimeMillis(),
+                  forApps: Boolean = false): List<CountryCount> {
+        val (where, args) = filter(category, search, now, forApps)
+        val order = when (sort) {
+            SortOrder.LATENCY -> "best IS NULL, best"
+            SortOrder.SCORE -> "top DESC, total DESC"
+            SortOrder.CHECKED -> "fresh DESC"
+            SortOrder.NEWEST -> "newest DESC"
+        }
+        // Задержка берётся только у работающих: у отказавших она устарела.
+        return readableDatabase.rawQuery("SELECT country, COUNT(*) AS total, MIN(CASE WHEN latency>=0 AND status IN ('VERIFIED','SLOW','DEGRADED') THEN latency END) AS best, " +
+            "MAX(score) AS top, MAX(checked_at) AS fresh, MAX(discovered_at) AS newest FROM connection_servers WHERE $where " +
+            "GROUP BY country ORDER BY country='', $order, country", args).use { c ->
+            val out = ArrayList<CountryCount>(c.count)
+            while (c.moveToNext()) out += CountryCount(c.getString(0), c.getInt(1), if (c.isNull(2)) -1L else c.getLong(2))
+            out
+        }
+    }
+
+    fun idOf(fingerprint: String): Long? = readableDatabase.rawQuery("SELECT id FROM connection_servers WHERE fingerprint=?", arrayOf(fingerprint))
+        .use { if (it.moveToFirst()) it.getLong(0) else null }
 
     fun count(category: Category, search: String = "", now: Long = System.currentTimeMillis(), forApps: Boolean = false): Int {
         val (where, args) = filter(category, search, now, forApps)

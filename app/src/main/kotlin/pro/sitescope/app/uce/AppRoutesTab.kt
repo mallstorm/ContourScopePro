@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -34,7 +36,7 @@ import kotlinx.coroutines.delay
 /** Каждому приложению свой сервер: карточки внутри одного VPN. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AppRoutesTab(engine: UceEngine, onPick: (pkg: String, forSites: Boolean) -> Unit) {
+internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
     val context = LocalContext.current
     val state by AppRouteService.state.collectAsStateWithLifecycle()
     val scan by engine.scan.collectAsStateWithLifecycle()
@@ -44,7 +46,7 @@ internal fun AppRoutesTab(engine: UceEngine, onPick: (pkg: String, forSites: Boo
     var recordsOpen by remember { mutableStateOf(false) }
     var sitesOf by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
-    val apps by produceState(emptyList<Pair<String, String>>()) { value = withContext(Dispatchers.IO) { launchableApps(context) } }
+    val apps by produceState(emptyList<LaunchApp>()) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
     val activeIds = state.health.values.map { it.serverId }.distinct()
     val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
         (routes.flatMap { it.chain() + it.siteServer } + activeIds).filter { it > 0 }.distinct().mapNotNull { server(it) }.associateBy { it.id }
@@ -62,7 +64,6 @@ internal fun AppRoutesTab(engine: UceEngine, onPick: (pkg: String, forSites: Boo
     }
 
     val scope = rememberCoroutineScope()
-    val t = tones
     val blockedNow = state.phase == AppRoutesPhase.BLOCKED
     val on = state.phase == AppRoutesPhase.ON || blockedNow
     val ready = routes.any { it.enabled && it.assigned }
@@ -79,32 +80,33 @@ internal fun AppRoutesTab(engine: UceEngine, onPick: (pkg: String, forSites: Boo
     }
     val appliedRoutes = remember(state.applied) { AppRoutes.decode(state.applied) }
 
+    val list = rememberLazyListState()
+    LaunchedEffect(openCard) { routes.indexOfFirst { it.pkg == openCard }.takeIf { it >= 0 }?.let { list.animateScrollToItem(it) } }
+
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SoftCard(color = if (on) t.infoSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Column(Modifier.weight(1f)) {
-                    Text("Маршруты приложений · ${state.phase.title}", style = MaterialTheme.typography.titleSmall)
-                    Text(when {
-                        Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
-                        state.phase == AppRoutesPhase.ERROR || blockedNow -> state.message
-                        changed -> "Изменения ещё не применены"
-                        on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
-                        state.message.isNotEmpty() -> state.message
-                        else -> "Каждому приложению свой путь. Приложения без карточки идут как обычно"
-                    }, style = MaterialTheme.typography.bodySmall,
-                        color = if (state.phase == AppRoutesPhase.ERROR || blockedNow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
-                style = MaterialTheme.typography.bodySmall)
-            if (certificateMissing) Text("Для расшифровки установите сертификат SiteScope: «Записи и TLS». Без него приложения с расшифровкой покажут ошибки.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX) { Text("+ Приложение") }
-                TextButton(onClick = { recordsOpen = true }) { Text("Записи и TLS") }
-                Spacer(Modifier.weight(1f))
+        RoutesHero(
+            title = "Маршруты · ${state.phase.title}",
+            message = when {
+                Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
+                state.phase == AppRoutesPhase.ERROR || blockedNow -> state.message
+                changed -> "Изменения ещё не применены"
+                on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
+                state.message.isNotEmpty() -> state.message
+                else -> "Каждому приложению свой путь. Приложения без карточки идут как обычно"
+            },
+            running = on || state.phase == AppRoutesPhase.STARTING, healthy = state.phase == AppRoutesPhase.ON,
+            alarm = state.phase == AppRoutesPhase.ERROR || blockedNow,
+            primary = when {
+                on || state.phase == AppRoutesPhase.STARTING -> if (changed || blockedNow) "Применить" else null
+                else -> "Включить"
+            },
+            primaryEnabled = if (on || state.phase == AppRoutesPhase.STARTING) true else ready && Build.VERSION.SDK_INT >= 29,
+            onPrimary = { if ((on || state.phase == AppRoutesPhase.STARTING) && !ready) AppRouteService.stop(context) else launch() },
+            onStop = { AppRouteService.stop(context) },
+            onRecords = { recordsOpen = true },
+            menu = {
                 Box {
-                    IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Ещё") }
+                    IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Ещё", tint = Color.White) }
                     DropdownMenu(menu, { menu = false }) {
                         DropdownMenuItem(text = { Text("Не выпускать напрямую при сбое") },
                             trailingIcon = { Checkbox(protect, null) },
@@ -119,110 +121,61 @@ internal fun AppRoutesTab(engine: UceEngine, onPick: (pkg: String, forSites: Boo
                         })
                     }
                 }
-            }
-            if (on && state.tapped && (routes.any { it.enabled && it.record } || state.recording.active)) RecordButton(context, state.recording)
-            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (on || state.phase == AppRoutesPhase.STARTING) {
-                    OutlinedButton(onClick = { AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Выключить") }
-                    if (changed || blockedNow) Button(onClick = { if (ready) launch() else AppRouteService.stop(context) }, modifier = Modifier.weight(1f)) { Text("Применить") }
-                } else Button(onClick = { launch() }, enabled = ready && Build.VERSION.SDK_INT >= 29, modifier = Modifier.weight(1f)) { Text("Включить") }
+            })
+        if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
+            style = MaterialTheme.typography.bodySmall)
+        if (certificateMissing) Text("Для расшифровки установите сертификат SiteScope: «Записи и TLS». Без него приложения с расшифровкой покажут ошибки.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        if (on && state.tapped && (routes.any { it.enabled && it.record } || state.recording.active)) RecordButton(context, state.recording)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Приложения ${routes.size} из ${AppRoutes.MAX}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            FilledTonalButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Добавить")
             }
         }
-        if (routes.isEmpty()) Text("Добавьте приложение и выберите, как ему выходить в сеть.", style = MaterialTheme.typography.bodyMedium,
+        if (routes.isEmpty()) Text("Нажмите «Добавить», отметьте приложения и выберите, как им выходить в сеть.", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(routes, key = { it.pkg }) { route ->
                 // Результаты и счётчики относятся только к набору серверов, с которым запущен туннель.
                 val appliedCard = appliedRoutes.firstOrNull { it.pkg == route.pkg && it.enabled }
                 val live = on && route.enabled && appliedCard != null && appliedCard.chain() == route.chain()
                 val health = if (live) state.health[route.pkg] else null
                 val server = servers[health?.serverId ?: route.serverId]
-                val spare = health != null && health.serverId != route.serverId
-                SoftCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(route.label, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Switch(route.enabled, { v -> save(routes.map { if (it.pkg == route.pkg) it.copy(enabled = v) else it }) })
-                        IconButton(onClick = { save(routes.filter { it.pkg != route.pkg }) }) { Icon(Icons.Rounded.DeleteOutline, "Удалить карточку", tint = MaterialTheme.colorScheme.error) }
-                    }
-                    ChipRow {
-                        Chip("Через сервер", !route.direct && route.assigned) { onPick(route.pkg, false) }
-                        Chip("Напрямую", route.direct) { save(routes.map { if (it.pkg == route.pkg) it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList()) else it }) }
-                    }
-                    if (spare) Text(route.chain().indexOf(health?.serverId ?: 0).let { at ->
-                        if (at >= 0) "Сейчас работает сервер ${at + 1} из ${route.chain().size}" else "Сейчас работает сервер из общего резерва" },
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
-                    if (route.direct) Text("Без внешнего сервера: сайты видят ваш IP. Действуют свои адреса и DNS", style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    else {
-                        if (server == null) Text(if (route.serverId > 0) "Сервер удалён из базы" else "Сервер не выбран", style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error)
-                        else {
-                            Text("${flag(server.country)} ${server.protocol.title} · ${server.endpoint}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(serverLine(server), style = MaterialTheme.typography.bodySmall,
-                                color = if (server.status.working) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (server != null && !AppRoutes.usable(server)) Text(
-                            if (!AppRoutes.supported(server.protocol)) "Этот протокол в карточках не работает. Выберите другой сервер"
-                            else "Сервер не прошёл проверку HTTPS: приложение через него не заработает. Выберите другой",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        if (route.assigned) Text("Отмечено серверов: ${route.chain().size}" +
-                            (if (route.chain().size > 1) " · " + rotationText(route.rotateMinutes) else "") + when {
-                            !route.autoReserve -> " · общий резерв выключен"
-                            route.anyCountry -> " · общий резерв, любая страна"
-                            else -> " · общий резерв той же страны"
-                        }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-                    }
-                    if (route.sites.isNotEmpty()) {
-                        val checked = if (live) state.siteHealth[route.pkg] else null
-                        Text("Сайты (${route.sites.size}) " + when {
-                            !route.siteRuleActive -> "— путь для них не выбран, идут как всё приложение"
-                            route.siteServer == AppRoutes.DIRECT -> "→ напрямую"
-                            else -> "→ " + (servers[route.siteServer]?.let { "${flag(it.country)} ${it.protocol.title} · ${it.endpoint}" } ?: "сервер удалён из базы")
-                        } + (checked?.takeIf { it.text.isNotEmpty() && route.siteServer > 0 }?.let { " · ${it.text}" } ?: ""),
-                            style = MaterialTheme.typography.bodySmall, color = if (checked?.ok == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (on && route.enabled && route.assigned && appliedCard != route)
-                        Text("Ещё не применено. Нажмите «Применить»", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                    if (live) {
-                        health?.let {
-                            Text(it.text + if (it.checkedAt > 0) " · ${stamp(it.checkedAt)}" else "", style = MaterialTheme.typography.bodySmall,
-                                color = if (it.ok == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-                        }
-                        val used = state.traffic[route.pkg] ?: AppTraffic()
-                        Text("Через туннель: соединений ${used.connections} · получено ${size(used.down)} · отправлено ${size(used.up)}" +
-                            if (used.connections == 0) ". Закройте приложение полностью и откройте снова" else "", style = MaterialTheme.typography.labelMedium)
-                    }
-                    ChipRow {
-                        Chip("Запись", route.record) { save(routes.map { if (it.pkg == route.pkg) it.copy(record = !it.record) else it }) }
-                        Chip("Расшифровка", route.decrypt) { save(routes.map { if (it.pkg == route.pkg) it.copy(decrypt = !it.decrypt) else it }) }
-                        AssistChip(onClick = { sitesOf = route.pkg }, label = { Text("Сайты") })
-                        if (live && !route.direct) AssistChip(onClick = { AppRouteService.checkNow(context) }, label = { Text("Проверить") })
-                        else if (!live && server != null && !route.direct) AssistChip(onClick = { if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") },
-                            enabled = !scan.running, label = { Text(if (scan.running) "Идёт проверка" else "Проверить") })
-                        if (spare) AssistChip(onClick = { launch() }, label = { Text("Вернуть основной") })
-                    }
+                val check: (() -> Unit)? = when {
+                    route.direct -> null
+                    live -> ({ AppRouteService.checkNow(context) })
+                    server != null && !scan.running -> ({ if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") })
+                    else -> null
                 }
+                fun change(transform: (AppRoute) -> AppRoute) = save(routes.map { if (it.pkg == route.pkg) transform(it) else it })
+                AppCardView(route, servers,
+                    live = if (live) LiveCard(health, state.siteHealth[route.pkg], state.traffic[route.pkg] ?: AppTraffic()) else null,
+                    pending = on && route.enabled && route.assigned && appliedCard != route,
+                    open = openCard == route.pkg,
+                    onToggle = { onOpenCard(if (openCard == route.pkg) "" else route.pkg) },
+                    onEnabled = { v -> change { it.copy(enabled = v) } },
+                    onDelete = { save(routes.filter { it.pkg != route.pkg }) },
+                    onServers = { onPick(route.pkg, false) },
+                    onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList()) } },
+                    onRecord = { change { it.copy(record = !it.record) } },
+                    onDecrypt = { change { it.copy(decrypt = !it.decrypt) } },
+                    onSites = { sitesOf = route.pkg },
+                    checkTitle = if (scan.running && !live) "Проверка…" else "Проверить",
+                    onCheck = check,
+                    onReturnPrimary = { launch() })
             }
         }
     }
 
-    if (addApp) ModalBottomSheet(onDismissRequest = { addApp = false }) {
-        var search by remember { mutableStateOf("") }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            OutlinedTextField(search, { search = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Поиск приложения") })
-            val shown = apps.filter { app -> routes.none { it.pkg == app.first } && (search.isBlank() || app.second.contains(search.trim(), true) || app.first.contains(search.trim(), true)) }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                items(shown, key = { it.first }) { (pkg, label) ->
-                    Column(Modifier.fillMaxWidth().clickable {
-                        val added = AppRoute(pkg, label)
-                        save(routes + added); addApp = false; onPick(added.pkg, false)
-                    }.padding(vertical = 8.dp)) {
-                        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
+    if (addApp) ModalBottomSheet(onDismissRequest = { addApp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        AddAppsPanel(apps.filter { app -> routes.none { it.pkg == app.pkg } }, AppRoutes.MAX - routes.size, { chosen ->
+            save(routes + chosen.map { AppRoute(it.pkg, it.label) })
+            addApp = false
+            val first = chosen.first().pkg
+            onOpenCard(first)
+            if (chosen.size == 1) onPick(first, false) else toast(context, "Откройте каждую карточку и выберите, как приложению выходить в сеть")
+        }, Modifier.fillMaxHeight(0.88f))
     }
 
     if (recordsOpen) RecordsSheet(state, routes, certificateMissing) { recordsOpen = false }
@@ -280,9 +233,3 @@ internal fun serverLine(s: ServerRecord) = listOfNotNull(
     if (s.checkedAt > 0) "проверен ${stamp(s.checkedAt)}" else null,
     if (s.protocol == Protocol.HTTP || s.protocol == Protocol.HTTPS) "без UDP" else null
 ).joinToString(" · ")
-
-private fun size(bytes: Long) = when {
-    bytes < 1024 -> "$bytes Б"
-    bytes < 1_048_576 -> "${bytes / 1024} КБ"
-    else -> "%.1f МБ".format(bytes / 1_048_576.0)
-}

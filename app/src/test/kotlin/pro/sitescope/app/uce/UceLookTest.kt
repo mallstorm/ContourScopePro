@@ -1,0 +1,196 @@
+package pro.sitescope.app.uce
+
+import android.app.Application
+import android.content.pm.ApplicationInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import pro.sitescope.app.ui.AppTheme
+import pro.sitescope.app.ui.ThemePrefs
+import java.io.File
+
+/** Гармошка маршрутизации: итоговые строки, разделы приложений, страны и вид экранов (со снимками). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, qualifiers = "w393dp-h700dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class UceLookTest {
+    @get:Rule val compose = createEmptyComposeRule()
+
+    private fun record(id: Long, country: String, latency: Long, protocol: Protocol = Protocol.SOCKS5, https: Boolean? = true) =
+        ServerRecord(id = id, fingerprint = "f$id", protocol = protocol, host = "198.51.100.$id", port = 1080,
+            link = "${protocol.wire}://198.51.100.$id:1080", status = ServerStatus.VERIFIED, country = country, latencyMs = latency, https = https)
+
+    private val servers = listOf(record(1, "DE", 240), record(2, "US", 690), record(3, "NL", 1200, Protocol.VLESS, null),
+        record(4, "FR", 310), record(5, "SE", 2100), record(6, "US", 450)).associateBy { it.id }
+
+    private fun screen(name: String, theme: Int, content: @Composable () -> Unit, check: () -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val previous = ThemePrefs.mode
+        ThemePrefs.set(context, theme)
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            val activity = controller.get()
+            activity.setContent { AppTheme(dark = theme == 2) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() } } }
+            compose.waitForIdle()
+            check()
+            val directory = System.getProperty("sitescope.ui.snapshots") ?: return
+            val file = File(directory, "$name.png").apply { parentFile?.mkdirs() }
+            compose.runOnIdle {
+                val view = activity.window.decorView
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(bitmap))
+                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bitmap.recycle()
+            }
+        } finally {
+            ThemePrefs.set(context, previous)
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test fun collapsedCardTellsTheRouteAndItsTrouble() {
+        val card = AppRoute("a", "A", 1, reserve = listOf(2, 3))
+        assertEquals("DE · SOCKS5 · 240 мс · ещё 2" to CardTone.IDLE,
+            cardSummary(card, servers[1L], null, false).let { it.first.substringAfter(' ') to it.second })
+        assertEquals(CardTone.GOOD, cardSummary(card, servers[1L], CardHealth(1, true, "ок"), false).second)
+        assertEquals("Не отвечает" to CardTone.BAD, cardSummary(card, servers[1L], CardHealth(1, false, "нет"), false))
+        assertEquals("Выберите сервер" to CardTone.BAD, cardSummary(AppRoute("a", "A"), null, null, false))
+        assertEquals("Сервер не годится, выберите другой" to CardTone.BAD, cardSummary(card, record(9, "US", 10, Protocol.HTTP, false), null, false))
+        assertEquals(CardTone.WAIT, cardSummary(card, servers[1L], null, true).second)
+        assertEquals("Выключена" to CardTone.IDLE, cardSummary(card.copy(enabled = false), servers[1L], null, true))
+    }
+
+    @Test fun appsFallIntoUnderstandableGroups() {
+        val none = ApplicationInfo.CATEGORY_UNDEFINED
+        assertEquals(AppGroup.AI, AppGroups.of("com.openai.chatgpt", none, false))
+        assertEquals(AppGroup.AI, AppGroups.of("com.anthropic.claude", ApplicationInfo.CATEGORY_PRODUCTIVITY, false))
+        assertEquals(AppGroup.MESSENGERS, AppGroups.of("org.telegram.messenger.web", ApplicationInfo.CATEGORY_SOCIAL, true))
+        assertEquals(AppGroup.MEDIA, AppGroups.of("com.google.android.youtube", none, false))
+        assertEquals(AppGroup.BROWSERS, AppGroups.of("com.android.chrome", none, false))
+        assertEquals(AppGroup.BROWSERS, AppGroups.of("x.y.unknownbrowser", none, true))
+        assertEquals(AppGroup.GAMES, AppGroups.of("x.y.game", ApplicationInfo.CATEGORY_GAME, false))
+        assertEquals(AppGroup.OTHER, AppGroups.of("x.y.z", none, false))
+    }
+
+    @Test fun countriesAreCountedOnlyForServersAppsCanUse() {
+        val db = UceDatabase(ApplicationProvider.getApplicationContext(), AesCipher(ByteArray(32) { it.toByte() }), null)
+        fun add(link: String, country: String, latency: Long, https: Boolean?) {
+            val parsed = LinkParser.parse(link, "t", false)!!
+            db.insert(listOf(parsed))
+            db.record(db.idOf(parsed.fingerprint)!!, CheckResult(Outcome.SUCCESS, latency, https = https, country = country))
+        }
+        add("socks5://11.0.0.1:1080", "DE", 500, true)
+        add("socks5://11.0.0.2:1080", "DE", 200, true)
+        add("socks5://11.0.0.3:1080", "US", 100, true)
+        add("http://11.0.0.4:80", "US", 10, false)
+        add("socks5://11.0.0.5:1080", "", 50, true)
+        assertEquals(listOf(CountryCount("US", 1, 100), CountryCount("DE", 2, 200), CountryCount("", 1, 50)),
+            db.countries(Category.WORKING, sort = SortOrder.LATENCY, forApps = true))
+        assertEquals(listOf("11.0.0.2", "11.0.0.1"), db.page(Category.WORKING, sort = SortOrder.LATENCY, forApps = true, country = "DE").map { it.host })
+        assertEquals(listOf("11.0.0.5"), db.page(Category.WORKING, forApps = true, country = "").map { it.host })
+        db.close()
+    }
+
+    private val cards = listOf(
+        AppRoute("org.telegram.messenger", "Telegram", 1, reserve = listOf(2, 3, 4, 5), rotateMinutes = 30, record = true),
+        AppRoute("com.google.android.youtube", "YouTube", 6),
+        AppRoute("com.android.chrome", "Chrome", AppRoutes.DIRECT),
+        AppRoute("com.openai.chatgpt", "ChatGPT"))
+
+    @Composable
+    private fun CardsScreen(open: String) {
+        Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RoutesHero("Маршруты · Выключены", "Каждому приложению свой путь. Приложения без карточки идут как обычно", running = false, healthy = false,
+                alarm = false, primary = "Включить", primaryEnabled = true, onPrimary = {}, onStop = {}, onRecords = {}, menu = {})
+            cards.forEach { card ->
+                AppCardView(card, servers, null, false, card.pkg == open, {}, {}, {}, {}, {}, {}, {}, {}, "Проверить", {}, null)
+            }
+        }
+    }
+
+    @Test fun cardsOpenOneAtATime() {
+        screen("cards-closed", 1, { CardsScreen("") }) {
+            compose.onNodeWithText("Telegram").assertIsDisplayed()
+            compose.onNodeWithText("Выберите сервер").assertIsDisplayed()
+            compose.onNodeWithText("Изменить серверы").assertDoesNotExist()
+        }
+        for ((suffix, theme) in listOf("yellow" to ThemePrefs.YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
+            compose.onNodeWithText("Изменить серверы").assertExists()
+            compose.onNodeWithText("Все 5").assertExists()
+        }
+    }
+
+    @Test fun addingAppsShowsGroupsAndTheOpenOneAsIcons() {
+        val apps = listOf(LaunchApp("com.openai.chatgpt", "ChatGPT", AppGroup.AI), LaunchApp("com.android.chrome", "Chrome", AppGroup.BROWSERS),
+            LaunchApp("org.mozilla.firefox", "Firefox", AppGroup.BROWSERS), LaunchApp("com.brave.browser", "Brave", AppGroup.BROWSERS),
+            LaunchApp("com.opera.browser", "Opera", AppGroup.BROWSERS), LaunchApp("com.yandex.browser", "Яндекс Браузер", AppGroup.BROWSERS),
+            LaunchApp("org.telegram.messenger", "Telegram", AppGroup.MESSENGERS), LaunchApp("com.google.android.youtube", "YouTube", AppGroup.MEDIA),
+            LaunchApp("x.calc", "Калькулятор", AppGroup.OTHER))
+        screen("add-apps-yellow", ThemePrefs.YELLOW, { AddAppsPanel(apps, 12, {}, Modifier.fillMaxSize().padding(top = 12.dp), startOpen = AppGroup.BROWSERS) }) {
+            compose.onNodeWithText("Firefox").assertIsDisplayed()
+            compose.onNodeWithText("ChatGPT").assertDoesNotExist()
+            compose.onNodeWithText("Отметьте приложения").assertIsNotEnabled()
+            compose.onNodeWithText("Firefox").performClick()
+            compose.onNodeWithText("Chrome").performClick()
+            compose.onNodeWithText("Добавить: 2").assertIsEnabled()
+        }
+    }
+
+    private object NoEvents : PickerEvents {
+        override fun category(value: Category) {}
+        override fun sort(value: SortOrder) {}
+        override fun search(value: String) {}
+        override fun country(code: String) {}
+        override fun more() {}
+        override fun toggle(id: Long) {}
+        override fun makePrimary(id: Long) {}
+        override fun rotate(minutes: Int) {}
+        override fun reserve(value: Boolean) {}
+        override fun anyCountry(value: Boolean) {}
+        override fun check() {}
+        override fun addOwn(text: String, fallback: Protocol) {}
+        override fun otherImport() {}
+        override fun save() {}
+        override fun cancel() {}
+    }
+
+    private val model = PickerModel("Серверы для «Telegram»", false, Category.WORKING, SortOrder.LATENCY, "",
+        listOf(CountryCount("DE", 14, 240), CountryCount("US", 2, 450), CountryCount("NL", 1, 1200), CountryCount("", 3, -1)),
+        "US", listOf(record(6, "US", 450), record(2, "US", 690)), listOf(1, 6), mapOf(1L to record(1, "DE", 240), 6L to record(6, "US", 450)),
+        0, true, false, false)
+
+    @Test fun pickerShowsCountriesAndNumbersTheMarkedServers() {
+        screen("picker-yellow", ThemePrefs.YELLOW, { PickerView(model, NoEvents) }) {
+            compose.onNodeWithText("Германия").assertIsDisplayed()
+            compose.onNodeWithText("198.51.100.6:1080").assertIsDisplayed()
+            compose.onNodeWithText("Отмечено 2 из 10").assertIsDisplayed()
+            compose.onNodeWithText("Применить").assertIsEnabled()
+        }
+        screen("picker-own-light", 1, { PickerView(model.copy(openCountry = null), NoEvents, startOwnOpen = true) }) {
+            compose.onNodeWithText("Добавить и отметить").assertIsDisplayed()
+            compose.onNodeWithText("Применить").assertIsDisplayed()
+        }
+        screen("picker-order-dark", 2, { PickerView(model, NoEvents, startTrayOpen = true) }) {
+            compose.onNodeWithText("30 мин").assertExists()
+            compose.onNodeWithText("Применить").assertIsDisplayed()
+        }
+    }
+}

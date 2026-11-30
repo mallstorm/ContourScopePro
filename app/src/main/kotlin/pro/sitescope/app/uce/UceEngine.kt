@@ -293,6 +293,14 @@ class UceEngine private constructor(internal val context: Context) {
         return total to added
     }
 
+    /** Свои адреса из строки ввода: возвращает идентификаторы всех распознанных, включая уже бывшие в базе. */
+    fun addOwn(text: String, fallback: Protocol): List<Long> {
+        val parsed = LinkParser.extract(text, fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(200)
+        db.insert(parsed)
+        changed()
+        return parsed.mapNotNull { db.idOf(it.fingerprint) }.distinct()
+    }
+
     fun updateRegistry(): String {
         val url = config.registryUrl; val key = config.registryKey
         require(url.startsWith("https://") && key.isNotEmpty()) { "Задайте HTTPS-адрес реестра и открытый ключ издателя" }

@@ -19,7 +19,7 @@ android {
         targetSdk = 36
         // Номер сборки CI добавляется к коду версии: каждая новая сборка выше предыдущей, обновление ставится поверх без конфликтов.
         versionCode = 1_020_000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-        versionName = "2.0.0-alpha28"
+        versionName = "2.0.0-alpha29"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -78,6 +78,8 @@ tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8"; option
 tasks.withType<Test>().configureEach {
     // Robolectric's TLS server fixture on JDK 17 uses InetAddress through reflection.
     jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
+    // Снимки экранов из тестов интерфейса: CI кладёт их рядом с журналом сборки.
+    systemProperty("sitescope.ui.snapshots", layout.buildDirectory.dir("ui-snapshots").get().asFile.absolutePath)
     // CI prefetches SDK images with retries and checksum verification.
     // Robolectric's default runtime fetcher otherwise hits repo1.maven.org
     // for every test JVM and may return HTTP 429 / 5xx even when Gradle
