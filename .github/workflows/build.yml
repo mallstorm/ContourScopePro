@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [redesign, redesign-v2, main]
+    branches: [redesign, redesign-v2, main, integration/radio-survey, feature/universal-connection-engine]
   workflow_dispatch:
 
 permissions:
@@ -18,13 +18,66 @@ jobs:
     timeout-minutes: 40
     env:
       # Ветка redesign-v2 публикует логи и сборку отдельно, чтобы не затирать результаты redesign.
-      LOGS_BRANCH: ${{ github.ref_name == 'redesign-v2' && 'ci-logs-v2' || 'ci-logs' }}
-      RELEASE_TAG: ${{ github.ref_name == 'redesign-v2' && 'beta-v2' || 'beta' }}
+      LOGS_BRANCH: ${{ github.ref_name == 'feature/universal-connection-engine' && 'ci-logs-uce' || github.ref_name == 'redesign-v2' && 'ci-logs-v2' || 'ci-logs' }}
+      RELEASE_TAG: ${{ github.ref_name == 'feature/universal-connection-engine' && 'beta-uce' || github.ref_name == 'redesign-v2' && 'beta-v2' || 'beta' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
+
+      # Robolectric 4.14.1 uses framework SDK 28, 33, and 35 in these tests.
+      # Fetch verified jars once, then let each test JVM use only local copies.
+      - name: Cache Robolectric runtime Android images
+        uses: actions/cache@v4
+        with:
+          path: .robolectric-sdk-cache
+          key: robolectric-4.14.1-sdk-28-33-35-i7-v1
+
+      - name: Prefetch Robolectric SDK 28, 33, 35 with verified checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .robolectric-sdk-cache
+          versions=(
+            9-robolectric-4913185-2-i7
+            13-robolectric-9030017-i7
+            15-robolectric-12650502-i7
+          )
+          mirrors=(
+            https://maven-central.storage-download.googleapis.com/maven2
+            https://repo.maven.apache.org/maven2
+          )
+          for version in "${versions[@]}"; do
+            name="android-all-instrumented-$version.jar"
+            dest=".robolectric-sdk-cache/$name"
+            if [[ -s "$dest" ]] && unzip -tqq "$dest" >/dev/null 2>&1; then
+              echo "Cached $name"
+              continue
+            fi
+            rm -f "$dest"
+            ok=0
+            for mirror in "${mirrors[@]}"; do
+              url="$mirror/org/robolectric/android-all-instrumented/$version/$name"
+              tmp="$dest.tmp"
+              rm -f "$tmp"
+              echo "Fetching $name from $mirror"
+              if curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 300 "$url" -o "$tmp"; then
+                expected="$(curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 30 "$url.sha1" | tr -d '\r\n ' || true)"
+                if [[ "$expected" =~ ^[0-9a-fA-F]{40}$ ]] && echo "$expected  $tmp" | sha1sum -c - && unzip -tqq "$tmp" >/dev/null 2>&1; then
+                  mv "$tmp" "$dest"
+                  ok=1
+                  break
+                fi
+              fi
+              rm -f "$tmp"
+            done
+            if [[ "$ok" != 1 ]]; then
+              echo "::error::Failed to fetch verified Robolectric runtime $name"
+              exit 1
+            fi
+          done
+          du -sh .robolectric-sdk-cache
 
       - name: Restore original signing key (optional)
         env:
@@ -34,6 +87,22 @@ jobs:
             echo "$P12_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
             echo "SITESCOPE_SIGNING_P12=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
           fi
+
+      - name: Bundle pinned sing-box 1.14.4 Android ARM64 core
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/sing-box-android-arm64.tar.gz"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-android-arm64.tar.gz" \
+            -o "$archive"
+          echo "fb3a6c5197f4044f82c8fd75e01ce14c28b6abdd4c3df84bb987d41a962a320f  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/singbox-unpack"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/singbox-unpack"
+          executable="$(find "$RUNNER_TEMP/singbox-unpack" -type f -name sing-box -print -quit)"
+          test -n "$executable"
+          install -m 755 "$executable" app/src/main/jniLibs/arm64-v8a/libsingbox_exec.so
+          file app/src/main/jniLibs/arm64-v8a/libsingbox_exec.so
+          echo "Bundled native sing-box CLI; official release SHA256 verified"
 
       - name: Test and build
         env:
@@ -90,6 +159,7 @@ jobs:
       - name: Collect APK
         run: |
           mkdir -p dist
+          cp apk-check.txt dist/apk-check.txt
           apk=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
           version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
           cp "$apk" "dist/SiteScopePro-$version.apk"
@@ -105,4 +175,4 @@ jobs:
           gh release delete "$RELEASE_TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$RELEASE_TAG" dist/* --prerelease --target "$GITHUB_SHA" \
             --title "SiteScope Pro — свежая сборка" \
-            --notes "Автоматическая сборка из ветки ${GITHUB_REF_NAME} (${GITHUB_SHA::7}). Один APK, без дополнительных файлов: все библиотеки (arm64-v8a) и данные внутри. Подпись v1+v2+v3 (CN=SiteScope Pro Beta). SHA-256: $(cut -d' ' -f1 dist/SHA256SUMS.txt)"
+            --notes "Автоматическая сборка из ветки ${GITHUB_REF_NAME} (${GITHUB_SHA::7}). Один APK, без дополнительных файлов: все библиотеки (arm64-v8a) и данные внутри. $(grep -m1 'certificate DN' apk-check.txt | sed 's/.*DN: /Подписант: /'). SHA-256 APK: $(cut -d' ' -f1 dist/SHA256SUMS.txt)"

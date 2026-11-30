@@ -46,8 +46,20 @@ class ScannerParallelTest {
                         times.add(System.nanoTime())
                         val n = active.incrementAndGet(); peak.updateAndGet { old -> maxOf(old, n) }
                         try {
+                            // A server handler is not a client-side scanner worker.
+                            // Track only the lifetime of the accepted connection.
+                            // Hold the client-side passive read for a short
+                            // deterministic interval, then wait for EOF before
+                            // decrementing the number of live connections.
                             Thread.sleep(150)
                             it.getOutputStream().write("SSH-2.0-Test\r\n".toByteArray())
+                            it.getOutputStream().flush()
+                            it.soTimeout = 2500
+                            try {
+                                while (it.getInputStream().read() != -1) { }
+                            } catch (_: SocketTimeoutException) {
+                                // Timeout also bounds the fixture on CI.
+                            }
                         } finally { active.decrementAndGet() }
                     }
                 }

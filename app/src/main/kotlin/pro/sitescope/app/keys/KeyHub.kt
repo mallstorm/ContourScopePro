@@ -35,13 +35,41 @@ import kotlin.coroutines.coroutineContext
 class KeyItem(val link: String, val name: String, val type: String, val host: String, val port: Int, val source: String, val foundAt: Long) {
     var ip = ""; var country = ""; var ms = -1L; var tls = 0; var checkedAt = 0L
     var exitIp = ""
+    @Transient var origin = ""   // откуда пришёл адрес (категория источника); не сохраняется
+    val fp: String by lazy(LazyThreadSafetyMode.NONE) { KeyBlocklistStore.fingerprint(link) }
     var anon = 0    // прокси: 0 неизвестно, 1 прозрачный, 2 анонимный, 3 элитный
     var https = 0   // прокси: 0 не проверялся, 1 HTTPS работает, 2 нет
     val id: String get() = type + "|" + host + ":" + port + "|" + Integer.toHexString(link.substringBefore('#').hashCode())
-    val alive: Boolean get() = ms >= 0 && tls != 2
+    // Alive requires actual routed traffic, not merely an open TCP port.
+    // Legacy TCP-only saved entries migrate to UNTESTED.
+    var validation = 0   // 0 untested, 1 Xray HTTPS success, 2 failed, 3 inconclusive
+    var validationMs = -1L
+    var validationAt = 0L
+    var validationNote = ""
+    val verifiedPing: Long get() = if (proxy) ms else validationMs
+    /** Работоспособность не зависит от скорости: рабочим считается ключ с подтверждённым трафиком при любой задержке. */
+    val alive: Boolean get() = if (proxy) ms >= 0 else
+        validation == 1 && validationMs >= 0 && validationAt > System.currentTimeMillis() - 6L * 60 * 60 * 1000
+    val slowButAlive: Boolean get() = alive && verifiedPing >= KeyQualityPolicy.SLOW_MS
     val proxy: Boolean get() = type == "http" || type == "socks"
-    val udp: Boolean get() = type == "hysteria2" || type == "tuic" || type == "wireguard"
+    val udp: Boolean get() = type == "hysteria2" || type == "tuic" || type == "wireguard" || type == "openvpn"
     val v6: Boolean get() = host.contains(':')
+}
+
+/** Strict working-list threshold. Slower or timed-out entries stay in the candidate pool. */
+object KeyQualityPolicy {
+    const val SLOW_MS = 1000L
+    const val CONNECT_TIMEOUT_MS = 5000
+    /** Предпроверка пропускает дальше любой ответивший адрес; скорость на это не влияет. */
+    fun reachable(delayMs: Long): Boolean = delayMs >= 0
+    fun className(delayMs: Long): String = when {
+        delayMs < 0 -> "Нет ответа"
+        delayMs <= 200 -> "Отличный"
+        delayMs <= 500 -> "Быстрый"
+        delayMs <= 1000 -> "Нормальный"
+        delayMs <= 2500 -> "Медленный"
+        else -> "Очень медленный"
+    }
 }
 
 object KeySettings {
@@ -50,12 +78,18 @@ object KeySettings {
     fun depth(c: Context) = p(c).getInt("depth", 1).coerceIn(0, 3)
     fun maxSites(c: Context) = p(c).getInt("sites", 15).coerceIn(1, 40)
     fun threads(c: Context) = p(c).getInt("threads", 24).coerceIn(4, 48)
-    fun parallelSites(c: Context) = p(c).getInt("psites", 3).coerceIn(1, 4)
+    fun parallelSites(c: Context) = p(c).getInt("psites", 4).coerceIn(1, 6)
+    fun tcpThreads(c: Context) = p(c).getInt("tcpThreads", 64).coerceIn(16, 128)
+    fun xrayThreads(c: Context) = p(c).getInt("xthreads", 12).coerceIn(2, 16)
+    fun singThreads(c: Context) = p(c).getInt("sthreads", 3).coerceIn(1, 6)
+    fun proxyThreads(c: Context) = p(c).getInt("pthreads", 32).coerceIn(8, 64)
+    fun maxCollect(c: Context) = p(c).getInt("collect", 40000).coerceIn(1000, 60000)
     fun keysLimit(c: Context) = p(c).getInt("klimit", 1500).coerceIn(200, 4000)
-    fun timeoutMs(c: Context) = p(c).getInt("timeout", 3500).coerceIn(1500, 8000)
+    fun timeoutMs(c: Context) = p(c).getInt("timeout", 1000).coerceIn(800, 8000)
     fun tlsCheck(c: Context) = p(c).getBoolean("tls", true)
     fun useSearch(c: Context) = p(c).getBoolean("search", true)
-    fun proxyLimit(c: Context) = p(c).getInt("plimit", 400).coerceIn(100, 2000)
+    fun proxyLimit(c: Context) = p(c).getInt("plimit", 3000).coerceIn(100, 20000)
+    fun deepLimit(c: Context) = p(c).getInt("deepLimit", 120).coerceIn(10, 4000)
     fun ipv6(c: Context) = p(c).getBoolean("ipv6", true)
     fun kinds(c: Context): Set<String> = p(c).getString("kinds", "xray")!!.split(',').filter { it.isNotBlank() }.toSet()
     fun lastQuery(c: Context) = p(c).getString("query", "")!!
@@ -66,7 +100,7 @@ object KeySettings {
 }
 
 object KeyStore {
-    private const val LIMIT = 4000
+    private const val LIMIT = 50000
     private fun file(c: Context) = File(c.filesDir, "keyhub.json")
 
     fun load(c: Context): List<KeyItem> = try {
@@ -77,6 +111,8 @@ object KeyStore {
                 it.ip = o.optString("ip"); it.country = o.optString("country"); it.ms = o.optLong("ms", -1); it.tls = o.optInt("tls"); it.checkedAt = o.optLong("checkedAt"); it.anon = o.optInt("anon"); it.https = o.optInt("https")
                 it.exitIp = o.optString("exitIp")
                 if (it.proxy && it.exitIp.isEmpty()) { it.country = ""; it.anon = 0 }
+                it.validation = o.optInt("validation"); it.validationMs = o.optLong("validationMs", -1)
+                it.validationAt = o.optLong("validationAt"); it.validationNote = o.optString("validationNote")
             }
         }
     } catch (e: Exception) { emptyList() }
@@ -85,7 +121,9 @@ object KeyStore {
         val keep = items.sortedWith(compareByDescending<KeyItem> { it.alive }.thenByDescending { it.foundAt }).take(LIMIT)
         val a = JSONArray()
         keep.forEach { a.put(JSONObject().put("link", it.link).put("name", it.name).put("type", it.type).put("host", it.host).put("port", it.port).put("source", it.source).put("foundAt", it.foundAt)
-            .put("ip", it.ip).put("country", it.country).put("ms", it.ms).put("tls", it.tls).put("checkedAt", it.checkedAt).put("anon", it.anon).put("https", it.https).put("exitIp", it.exitIp)) }
+            .put("ip", it.ip).put("country", it.country).put("ms", it.ms).put("tls", it.tls).put("checkedAt", it.checkedAt).put("anon", it.anon).put("https", it.https).put("exitIp", it.exitIp)
+            .put("validation", it.validation).put("validationMs", it.validationMs)
+            .put("validationAt", it.validationAt).put("validationNote", it.validationNote)) }
         try { file(c).writeText(a.toString()) } catch (e: Exception) { }
     }
     fun clear(c: Context) { file(c).delete() }
@@ -107,7 +145,7 @@ object KeyCrawler {
     private val cpuGate = kotlinx.coroutines.sync.Semaphore(2)
     internal const val UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
     private const val MAX_BYTES = 2_000_000
-    private val KEY_RE = Regex("(?i)(?<![A-Za-z0-9])(vless|vmess|trojan|ss|hysteria2|hysteria|hy2|tuic|wireguard|wg|socks)://[^\\s\"'<>\\\\`|]{6,}")
+    private val KEY_RE = Regex("(?i)(?<![A-Za-z0-9])(vless|vmess|trojan|ss|hysteria2|hysteria|hy2|tuic|wireguard|wg|anytls|socks)://[^\\s\"'<>\\\\`|]{6,}")
     private val PROXY_RE = Regex("(?i)(?<![A-Za-z0-9])(socks5h?|socks4a?|https?)://((?:\\d{1,3}\\.){3}\\d{1,3}|\\[[0-9a-fA-F:]{3,39}\\]):(\\d{2,5})(?!\\d)")
     private val PLAIN_RE = Regex("(?<![\\w.:@/\\[=-])(?:((?:\\d{1,3}\\.){3}\\d{1,3})|\\[([0-9a-fA-F:]{3,39})\\]):(\\d{2,5})(?!\\d)")
     private val URL_RE = Regex("https?://[^\\s\"'<>\\\\)\\]]{12,}")
@@ -265,7 +303,7 @@ object KeyCrawler {
             val now = System.currentTimeMillis()
             val item: KeyItem? = when (type) {
                 "socks4" -> null
-                "socks", "http", "hysteria2", "tuic", "wireguard" -> {
+                "socks", "http", "hysteria2", "tuic", "wireguard", "anytls" -> {
                     val m = HP_RE.find(link) ?: return null
                     val host = m.groupValues[1].trim('[', ']'); val port = m.groupValues[2].toIntOrNull() ?: 0
                     val name = link.substringAfter('#', "").let { try { URLDecoder.decode(it, "UTF-8") } catch (e: Exception) { it } }.ifBlank { host }
@@ -320,6 +358,28 @@ object KeyChecker {
             else -> checkTcp(item, timeout, tls)
         }
     }
+
+    /** Stage 1: inexpensive TCP connect latency. UDP protocols cannot be classified
+     * by a TCP port and must be verified by their actual sing-box transport.
+     */
+    suspend fun quickCheck(item: KeyItem, timeoutMs: Int = KeyQualityPolicy.CONNECT_TIMEOUT_MS) =
+        withContext(Dispatchers.IO) {
+            item.checkedAt = System.currentTimeMillis()
+            if (item.udp) { checkUdp(item); return@withContext }
+            val addr = resolve(item.host)
+            if (addr == null) {
+                item.ms = -2
+                return@withContext
+            }
+            item.ip = addr.hostAddress.orEmpty()
+            val start = System.nanoTime()
+            try {
+                Socket().use { it.connect(InetSocketAddress(addr, item.port), timeoutMs) }
+                item.ms = (System.nanoTime() - start) / 1_000_000
+            } catch (_: Exception) {
+                item.ms = -2
+            }
+        }
 
     private fun checkUdp(item: KeyItem) {
         item.checkedAt = System.currentTimeMillis()
@@ -470,7 +530,7 @@ object KeyChecker {
 
 /** Экспорт: понятные имена, подписка base64 и локальная подписка по Wi-Fi. */
 object KeyExport {
-    fun label(i: KeyItem): String = (if (i.country.length == 2) Countries.flag(i.country) + " " + i.country + " · " else "") + (if (i.ms >= 0) "${i.ms} мс · " else "") + (if (i.proxy && i.anon == 3) "elite · " else "") + i.host
+    fun label(i: KeyItem): String = (if (i.country.length == 2) Countries.flag(i.country) + " " + i.country + " · " else "") + (if (i.alive && i.verifiedPing >= 0) "${i.verifiedPing} мс · " else "") + (if (i.proxy && i.anon == 3) "elite · " else "") + i.host
 
     fun labeled(i: KeyItem): String = try {
         if (i.type == "vmess") {
