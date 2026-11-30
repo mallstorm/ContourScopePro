@@ -151,6 +151,20 @@ jobs:
           cp "$GITHUB_WORKSPACE/apk-check.txt" apk-check.txt 2>/dev/null || true
           echo "$GITHUB_SHA ${{ job.status }}" > status.txt
           rm -f build.log
+          # Сводка тестов и времена нагрузочного теста из XML-отчётов JUnit.
+          python3 - "$GITHUB_WORKSPACE/app/build/test-results" > tests.txt <<'PY' || true
+          import glob, sys, xml.etree.ElementTree as E
+          total = failed = skipped = 0
+          for path in sorted(glob.glob(sys.argv[1] + '/**/TEST-*.xml', recursive=True)):
+              r = E.parse(path).getroot()
+              n, f, k = int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped'))
+              total += n; failed += f; skipped += k
+              if '.uce.' in r.get('name'):
+                  print(r.get('name'), 'tests', n, 'failed', f, 'seconds', r.get('time'))
+              for line in (r.findtext('system-out') or '').splitlines():
+                  if line.startswith('UCE_LOAD'): print(line)
+          print('ALL tests', total, 'failed', failed, 'skipped', skipped)
+          PY
           git init -q && git checkout -q -b "$LOGS_BRANCH"
           git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add . && git commit -q -m "CI log for $GITHUB_SHA"
