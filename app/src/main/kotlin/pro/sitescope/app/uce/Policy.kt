@@ -12,6 +12,9 @@ object StatusPolicy {
     private const val HISTORY = 20
 
     fun apply(server: ServerRecord, result: CheckResult): ServerRecord {
+        if (result.quarantine) return server.copy(
+            checkedAt = result.at, lastError = result.reason, score = 0, nextCheckAt = result.at + 24 * 3_600_000L,
+            status = if (server.blocked) ServerStatus.BLOCKLISTED else ServerStatus.QUARANTINED)
         if (result.outcome == Outcome.INCONCLUSIVE) {
             return server.copy(
                 checkedAt = result.at, lastError = result.reason,

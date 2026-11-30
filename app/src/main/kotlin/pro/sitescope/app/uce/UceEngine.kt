@@ -126,7 +126,8 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     private fun validators(): (Engine) -> ServerValidator {
-        val proxy = ProxyValidator(targets, { config.timeoutMs }, { referenceIp })
+        // Через сторонний VPN исходный адрес провайдера неизвестен, поэтому анонимность не определяется.
+        val proxy = ProxyValidator(targets, { config.timeoutMs }, { if (vpnPresent()) "" else referenceIp })
         val engine = EngineValidator(engineProbe) { config.timeoutMs }
         return { if (it == Engine.NATIVE) proxy else engine }
     }
@@ -148,6 +149,29 @@ class UceEngine private constructor(internal val context: Context) {
 
     // ---------- сканирование ----------
     val scanning: Boolean get() = scanJob?.isActive == true
+    fun activity(id: Long): ServerStatus? = if (scanning) scanner?.activity(id) else null
+
+    /** Очищает базу серверов и статистику источников; сами источники и чёрный список остаются. */
+    fun clearBase(keepOwn: Boolean): Int {
+        require(!scanning) { "Сначала остановите сканер" }
+        require(!connectionActive) { "Сначала отключите подключение" }
+        val removed = db.clearServers(keepOwn)
+        registry.all().forEach { registry.save(it.copy(fetchedAt = 0, httpStatus = 0, received = 0, unique = 0, checked = 0, working = 0, errors = 0, lastError = "")) }
+        log("База очищена: удалено $removed"); changed()
+        return removed
+    }
+
+    data class RouteAddresses(val interfaceIp: String, val vpnIp: String, val externalIp: String, val vpnActive: Boolean)
+
+    /** Адреса пути, по которому идут проверки. Вызывать из фонового потока. */
+    fun routeAddresses(refresh: Boolean): RouteAddresses {
+        fun address(network: Network?) = network?.let { connectivity.getLinkProperties(it) }?.linkAddresses
+            ?.map { it.address }?.filterNot { it.isLinkLocalAddress || it.isLoopbackAddress }
+            ?.sortedBy { if (it is java.net.Inet4Address) 0 else 1 }?.firstOrNull()?.hostAddress.orEmpty()
+        val vpn = connectivity.allNetworks.firstOrNull { connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+        if (refresh) referenceIp = directExitIp()
+        return RouteAddresses(address(physicalNetwork()), address(vpn), referenceIp, vpnPresent())
+    }
 
     private fun load(source: Source): SourceLoad {
         val result = fetcher.fetch(source.url, !source.builtIn)
@@ -213,7 +237,12 @@ class UceEngine private constructor(internal val context: Context) {
         _scan.value = ScanProgress(running = true, stage = "Подготовка")
         scope.launch {
             val started = runCatching {
-                startScan(registry.all().filter { it.enabled && it.state != SourceState.QUARANTINE }, db.untested(config.scanProtocols))
+                // Сбойные источники запрашиваются всё реже; после паузы запрашиваются снова, в том числе из карантина.
+                val now = System.currentTimeMillis()
+                val enabled = registry.all().filter { it.enabled }
+                val ready = enabled.filter { it.dueForFetch(now) }
+                if (ready.size < enabled.size) log("Отложено после ошибок: ${enabled.size - ready.size} источн.")
+                startScan(ready, db.untested(config.scanProtocols))
             }.getOrDefault(false)
             if (!started && !scanning) _scan.value = ScanProgress(stage = "Не удалось запустить сканер")
         }
@@ -222,8 +251,11 @@ class UceEngine private constructor(internal val context: Context) {
 
     fun recheck(category: Category, staleOnlyHours: Int = 0): Boolean {
         val stale = if (staleOnlyHours > 0) System.currentTimeMillis() - staleOnlyHours * 3_600_000L else Long.MAX_VALUE
-        return startScan(emptyList(), db.ids(category, config.scanProtocols, 5000, stale))
+        return startScan(emptyList(), db.ids(category, config.scanProtocols, MAX_RECHECK, stale))
     }
+
+    fun recheckUnavailable(): Boolean = startScan(emptyList(),
+        db.ids(Category.TEMP, config.scanProtocols, MAX_RECHECK) + db.ids(Category.DEAD, config.scanProtocols, MAX_RECHECK))
 
     fun recheck(ids: LongArray): Boolean = startScan(emptyList(), ids)
 
@@ -295,7 +327,7 @@ class UceEngine private constructor(internal val context: Context) {
             val server = if (serverId > 0) db.byId(serverId) else null
             val ok = try { connections.connect(mode, server) } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { log("Ошибка подключения: ${e.message}"); false }
-            if (ok) { config.lastServerId = connections.state.value.server?.id ?: 0; startMonitor() }
+            if (ok) { config.lastServerId = connections.state.value.server?.id ?: 0; config.wantedMode = mode; startMonitor() }
             changed(); UceService.sync(context, ok)
         }
     }
@@ -304,7 +336,21 @@ class UceEngine private constructor(internal val context: Context) {
 
     fun disconnect() {
         connectJob?.cancel()
-        scope.launch { stopMonitor(); connections.disconnect(); changed(); UceService.sync(context, false) }
+        scope.launch { config.wantedMode = null; stopMonitor(); connections.disconnect(); changed(); UceService.sync(context, false) }
+    }
+
+    /** После перезапуска процесса системой: поднимает неотключённое подключение, если это разрешено настройкой. */
+    fun restoreConnection() {
+        scope.launch {
+            runCatching {
+                prepare()
+                val mode = config.wantedMode
+                if (config.restoreConnection && mode != null && !connectionActive) {
+                    log("Восстанавливаю подключение после перезапуска приложения")
+                    connect(mode, config.lastServerId)
+                } else UceService.sync(context, false)
+            }.onFailure { log("Подключение не восстановлено: ${it.javaClass.simpleName}") }
+        }
     }
 
     val connectionActive: Boolean get() = connections.state.value.state.let { it != ConnectionState.DISCONNECTED && it != ConnectionState.FAILED }
@@ -326,6 +372,7 @@ class UceEngine private constructor(internal val context: Context) {
         }
         monitorJob = scope.launch {
             var reserveAt = System.currentTimeMillis()
+            var baseAt = reserveAt
             while (isActive) {
                 // Такт 45 с; смена сети запускает проверку в пределах пяти секунд.
                 var waited = 0
@@ -333,6 +380,8 @@ class UceEngine private constructor(internal val context: Context) {
                 val changedNetwork = networkChanged; networkChanged = false
                 if (changedNetwork) { referenceIp = ""; log("Сеть изменилась: проверяю подключение и резерв") }
                 connections.healthTick()
+                // Пока служба активна, понемногу перепроверяется и остальная база: резерв, избранное, новые.
+                if (System.currentTimeMillis() - baseAt > 5 * 60_000L) { baseAt = System.currentTimeMillis(); runCatching { recheckDue(5) } }
                 if (changedNetwork || System.currentTimeMillis() - reserveAt > 3 * 60_000L) { reserveAt = System.currentTimeMillis(); recheckReserve() }
                 changed()
                 UceService.sync(context, true)
@@ -359,6 +408,7 @@ class UceEngine private constructor(internal val context: Context) {
         gatewayHttpPort = gateway?.takeIf { it.running }?.httpPort ?: 0)
 
     companion object {
+        const val MAX_RECHECK = 100_000
         @Volatile private var instance: UceEngine? = null
         @JvmStatic fun get(context: Context): UceEngine = instance ?: synchronized(this) {
             instance ?: UceEngine(context.applicationContext).also { instance = it }

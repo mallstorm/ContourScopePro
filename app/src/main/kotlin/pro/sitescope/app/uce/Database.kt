@@ -234,6 +234,25 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
 
     fun delete(ids: Collection<Long>) = tx { db -> ids.forEach { db.delete("connection_servers", "id=?", arrayOf(it.toString())) } }
 
+    /**
+     * Очистка базы вместе с историей проверок. [keepOwn] оставляет заданные пользователем и избранные.
+     * Чёрный список сохраняется в любом случае, чтобы исключённые не вернулись при следующей загрузке.
+     */
+    fun clearServers(keepOwn: Boolean): Int = tx { db ->
+        db.delete("connection_candidates", null, null)
+        if (keepOwn) db.delete("connection_servers", "user_provided=0 AND favorite=0", null)
+        else { db.delete("connection_favorites", null, null); db.delete("connection_servers", "1", null) }
+    }
+
+    fun sourcesOf(serverId: Long): List<String> = readableDatabase.rawQuery(
+        "SELECT source_id FROM connection_source_links WHERE server_id=?", arrayOf(serverId.toString())).use { c ->
+        val out = ArrayList<String>(); while (c.moveToNext()) out += c.getString(0); out
+    }
+
+    /** Число проверок и успешных проверок за срок хранения истории. */
+    fun checkTotals(): Pair<Int, Int> = readableDatabase.rawQuery(
+        "SELECT COUNT(*), COUNT(CASE WHEN outcome='SUCCESS' THEN 1 END) FROM connection_checks", null).use { it.moveToFirst(); it.getInt(0) to it.getInt(1) }
+
     fun history(serverId: Long, limit: Int = 100): List<CheckEntry> = readableDatabase.rawQuery(
         "SELECT at,outcome,latency,reason FROM connection_checks WHERE server_id=? ORDER BY at DESC LIMIT $limit", arrayOf(serverId.toString())).use { c ->
         val out = ArrayList<CheckEntry>(); while (c.moveToNext()) out += CheckEntry(c.getLong(0), Outcome.valueOf(c.getString(1)), c.getLong(2), c.getString(3)); out

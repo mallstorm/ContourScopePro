@@ -65,6 +65,41 @@ class UceStorageTest {
         assertEquals(ids[2], order.first()); assertEquals(ids[0], order.last())
     }
 
+    @Test fun clearBaseKeepsOwnAndFavoritesAndBlocklist() {
+        val own = LinkParser.parse("http://5.6.7.8:80", "user", true)!!
+        db.insert(listOf(own) + (1..4).map { record(it) })
+        val public = db.page(Category.ALL, sort = SortOrder.NEWEST).filter { !it.userProvided }
+        db.setFavorite(public[0], true)
+        db.block(public[1], "x")
+        db.record(public[2].id, CheckResult(Outcome.SUCCESS, 100, https = true))
+        assertEquals(3, db.clearServers(keepOwn = true))
+        assertEquals(setOf("5.6.7.8:80", public[0].endpoint), db.page(Category.ALL).map { it.endpoint }.toSet())
+        assertEquals(0, db.checkTotals().first)
+        assertEquals(2, db.clearServers(keepOwn = false))
+        assertEquals(0, db.count(Category.ALL))
+        // Исключённый не возвращается рабочим после повторной загрузки.
+        db.insert(listOf(1, 2, 3, 4).map { record(it) })
+        assertTrue(db.page(Category.ALL).none { it.fingerprint == public[1].fingerprint && !it.blocked })
+        assertEquals(0, db.count(Category.FAVORITE))
+    }
+
+    @Test fun unsafeAddressIsQuarantinedAtOnce() {
+        db.insert(listOf(record(1)))
+        val id = db.page(Category.ALL).single().id
+        db.record(id, CheckResult(Outcome.FAILURE, reason = "внутренний адрес", quarantine = true))
+        assertEquals(ServerStatus.QUARANTINED, db.byId(id)!!.status)
+        assertEquals(1, db.count(Category.ALL))
+    }
+
+    @Test fun brokenSourceWaitsLongerAfterEachError() {
+        val source = Source("s", "S", "https://example.com/a.txt", periodMinutes = 60, fetchedAt = 1_000_000)
+        assertTrue(source.dueForFetch(1_000_001))
+        val failed = source.copy(errors = 2)
+        assertFalse(failed.dueForFetch(1_000_000 + 239 * 60_000L))
+        assertTrue(failed.dueForFetch(1_000_000 + 240 * 60_000L))
+        assertTrue(source.copy(errors = 30).dueForFetch(1_000_000 + 24 * 3_600_000L))
+    }
+
     @Test fun allTablesExist() {
         val names = db.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type='table'", null).use { c ->
             buildList { while (c.moveToNext()) add(c.getString(0)) }

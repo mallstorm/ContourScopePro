@@ -27,6 +27,10 @@ private fun Metric(label: String, value: String, modifier: Modifier) = SoftCard(
 @Composable
 private fun Line(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
 
+internal fun flag(country: String): String =
+    if (country.length != 2 || !country.all { it in 'A'..'Z' }) country
+    else country.map { String(Character.toChars(0x1F1E6 + (it - 'A'))) }.joinToString("") + " " + country
+
 private fun duration(from: Long, now: Long): String {
     if (from <= 0) return "—"
     val s = (now - from) / 1000
@@ -44,7 +48,14 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
     val working by engine.query(0) { db.count(Category.WORKING) }
     val countries by engine.query(emptyList<String>()) { db.candidates(500).map { it.country }.filter { it.isNotEmpty() }.distinct().sorted() }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(active) { while (active) { now = System.currentTimeMillis(); delay(1000) } }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var guard by remember { mutableStateOf(pro.sitescope.app.vpn.VpnSettings.leakGuard(context)) }
+    var holding by remember { mutableStateOf(pro.sitescope.app.vpn.VpnSettings.leakHolding(context)) }
+    var restore by remember { mutableStateOf(engine.config.restoreConnection) }
+    val reserved by engine.query(0, snapshot.server?.id) { db.count(Category.RESERVE) }
+    val favorite by engine.query(0L) { db.page(Category.FAVORITE, limit = 100).filter { !it.blocked }.maxByOrNull { it.score }?.id ?: 0L }
+    val lastKnown by engine.query(false, snapshot.state) { config.lastServerId > 0 && server(config.lastServerId) != null }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); holding = pro.sitescope.app.vpn.VpnSettings.leakHolding(context); delay(1000) } }
     fun apply(value: ConnectionSettings) { settings = value; engine.config.connection = value }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -52,7 +63,9 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(snapshot.state.title, style = MaterialTheme.typography.titleLarge)
-                    Line(snapshot.server?.let { "${it.protocol.title} · ${it.endpoint}" } ?: "Рабочих серверов в базе: $working")
+                    Line(snapshot.server?.let { listOf(flag(it.country), it.protocol.title, it.endpoint, if (it.score > 0) "рейтинг ${it.score}" else "").filter { v -> v.isNotEmpty() }.joinToString(" · ") }
+                        ?: "Рабочих серверов в базе: $working")
+                    if (active) Line("Ротация: ${settings.rotation.title}" + (if (settings.rotation == RotationMode.TIMED) " ${settings.rotationMinutes} мин" else "") + " · в резерве $reserved")
                 }
                 if (active) Button(onClick = { engine.disconnect() }, colors = ButtonDefaults.buttonColors(containerColor = t.bad)) { Text("Отключить") }
                 else Button(onClick = { engine.config.mode = mode; connect(mode, 0) }, enabled = working > 0) { Text("Подключить") }
@@ -73,7 +86,24 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
             }
         }
         ChipRow { listOf(UceMode.PROXY, UceMode.VPN).forEach { m -> Chip(m.title, mode == m, !active) { mode = m; engine.config.mode = m } } }
-        if (mode == UceMode.VPN) VpnAppScope(enabled = !active)
+        if (!active) ChipRow {
+            AssistChip(onClick = { engine.config.mode = mode; connect(mode, engine.config.lastServerId) }, enabled = lastKnown, label = { Text("К последнему") })
+            AssistChip(onClick = { engine.config.mode = mode; connect(mode, favorite) }, enabled = favorite > 0, label = { Text("К избранному") })
+        }
+        if (mode == UceMode.VPN) {
+            ChipRow {
+                VpnAppScope(enabled = !active)
+                Chip("Защита от утечки", guard) { guard = !guard; pro.sitescope.app.vpn.VpnSettings.setLeakGuard(context, guard) }
+                AssistChip(onClick = { runCatching { context.startActivity(pro.sitescope.app.VpnNetworkCoordinator.settingsIntent()) } }, label = { Text("Настройки VPN Android") })
+            }
+            if (holding) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Защита держит трафик: прямого выхода нет", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = t.bad)
+                TextButton(onClick = {
+                    context.startService(android.content.Intent(context, pro.sitescope.app.HostsVpnService::class.java).setAction(pro.sitescope.app.HostsVpnService.ACTION_STOP))
+                    engine.disconnect(); holding = false
+                }) { Text("Снять") }
+            }
+        }
         ChipRow { RotationMode.entries.forEach { r -> Chip(r.title, settings.rotation == r) { apply(settings.copy(rotation = r)) } } }
         if (settings.rotation == RotationMode.TIMED) ChipRow { listOf(5, 10, 15, 30, 60).forEach { m -> Chip("$m мин", settings.rotationMinutes == m) { apply(settings.copy(rotationMinutes = m)) } } }
         ChipRow {
@@ -82,6 +112,10 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
             Chip("до 1000 мс", settings.rules.maxLatencyMs == 1000L) { apply(settings.copy(rules = settings.rules.copy(maxLatencyMs = if (settings.rules.maxLatencyMs == 1000L) 0 else 1000))) }
             Picker("Страна: " + settings.rules.country.ifEmpty { "любая" }, listOf("") + countries, { it.ifEmpty { "любая" } }) { apply(settings.copy(rules = settings.rules.copy(country = it))) }
             Picker("Протокол: " + (settings.rules.protocol?.title ?: "любой"), listOf<Protocol?>(null) + Protocol.entries, { it?.title ?: "любой" }) { apply(settings.copy(rules = settings.rules.copy(protocol = it))) }
+            Picker("Рейтинг от: ${settings.rules.minScore}", listOf(0, 30, 50, 70, 85), { it.toString() }) { apply(settings.copy(rules = settings.rules.copy(minScore = it))) }
+            Picker("Анонимность: " + if (settings.rules.minAnonymity == Anonymity.UNKNOWN) "любая" else settings.rules.minAnonymity.title, Anonymity.entries.toList(),
+                { if (it == Anonymity.UNKNOWN) "любая" else "не ниже: ${it.title}" }) { apply(settings.copy(rules = settings.rules.copy(minAnonymity = it))) }
+            Chip("Восстанавливать после перезапуска", restore) { restore = !restore; engine.config.restoreConnection = restore }
             Picker("Резерв: ${settings.reserveSize}", listOf(3, 5, 10, 20, 30), { it.toString() }) { apply(settings.copy(reserveSize = it)) }
         }
         SoftCard(Modifier.weight(1f)) {
@@ -95,7 +129,7 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
                 items(sessions) { s -> Line(java.text.DateFormat.getDateTimeInstance(3, 3).format(s.startedAt) + " · " + s.mode + " · " + s.server + " · " + s.result) }
             }
         }
-        Line("Бесплатные публичные серверы не заслуживают доверия: не передавайте через них пароли и платежи. При смене сервера соединение ненадолго прерывается, защиты от утечек (kill switch) нет.")
+        Line("Бесплатные публичные серверы не заслуживают доверия: не передавайте через них пароли и платежи. При смене сервера соединение ненадолго прерывается. Защита от утечки действует в режиме VPN, пока работает приложение; полную блокировку даёт настройка Android.")
     }
 }
 
@@ -188,7 +222,7 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
         }
         ChipRow {
             listOf("Перепроверить рабочие" to { engine.recheck(Category.WORKING) }, "Непроверенные" to { engine.recheck(Category.UNTESTED) },
-                "Мёртвые" to { engine.recheck(Category.DEAD) }, "Устаревшие (>6 ч)" to { engine.recheck(Category.ALL, 6) }, "Всю базу (до 5000)" to { engine.recheck(Category.ALL) })
+                "Только недоступные" to { engine.recheckUnavailable() }, "Мёртвые" to { engine.recheck(Category.DEAD) }, "Устаревшие (>6 ч)" to { engine.recheck(Category.ALL, 6) }, "Всю базу" to { engine.recheck(Category.ALL) })
                 .forEach { (title, action) -> AssistChip(onClick = { action() }, enabled = !progress.running, label = { Text(title) }) }
         }
         SoftCard(Modifier.weight(1f)) {
@@ -209,11 +243,23 @@ internal fun MonitorTab(engine: UceEngine) {
     }
     val sources by engine.query(emptyList<Source>()) { registry.all() }
     val reserve by engine.query(emptyList<ServerRecord>()) { db.page(Category.RESERVE, limit = 30) }
+    val totals by engine.query(0 to 0) { db.checkTotals() }
+    var addresses by remember { mutableStateOf<UceEngine.RouteAddresses?>(null) }
+    val revision by engine.revision.collectAsStateWithLifecycle()
+    LaunchedEffect(snapshot.state, revision / 20) {
+        addresses = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { engine.routeAddresses(addresses == null) }.getOrNull() }
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         counts.chunked(4).forEach { row -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { row.forEach { (c, n) -> Metric(c.title, "$n", Modifier.weight(1f)) } } }
         SoftCard {
             Line("Соединение: ${snapshot.state.title} ${snapshot.server?.endpoint.orEmpty()}")
-            Line("Сканер: ${if (progress.running) "работает, очередь ${progress.queued}" else "остановлен"}")
+            Line("Сканер: ${if (progress.running) "работает, в очереди ${progress.queued}, выполняется ${progress.active}, ошибок движков ${progress.engineErrors}" else "остановлен"}")
+            Line("Успешных проверок: " + if (totals.first == 0) "проверок ещё не было" else "${totals.second * 100 / totals.first}% (${totals.second} из ${totals.first})")
+            addresses?.let { a ->
+                Line("IP интерфейса ${a.interfaceIp.ifEmpty { "—" }} · внешний IP проверок ${a.externalIp.ifEmpty { "—" }}" + if (a.vpnActive) " (через VPN)" else "")
+                Line("IP VPN ${a.vpnIp.ifEmpty { "—" }} · сервер ${snapshot.server?.host ?: "—"} · выходной ${snapshot.exitIp.ifEmpty { "—" }}")
+            }
+            Line("Получено из источников ${sources.sumOf { it.received }} · новых ${sources.sumOf { it.unique }} · рабочих из них ${sources.sumOf { it.working }}")
             Line("Источники: " + SourceState.entries.joinToString(" · ") { s -> "${s.title} ${sources.count { it.state == s }}" })
             val excluded = engine.targets.excluded()
             Line("Тестовые ресурсы: " + if (excluded.isEmpty()) "временно исключённых нет" else "исключены " + excluded.joinToString { it.id })

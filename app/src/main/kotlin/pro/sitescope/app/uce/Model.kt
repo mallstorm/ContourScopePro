@@ -64,7 +64,9 @@ data class CheckResult(
     val exitIp: String = "",
     val country: String = "",
     val anonymity: Anonymity = Anonymity.UNKNOWN,
-    val at: Long = System.currentTimeMillis()
+    val at: Long = System.currentTimeMillis(),
+    /** Проверять этот адрес небезопасно: например, публичный список указывает внутрь устройства или сети. */
+    val quarantine: Boolean = false
 )
 
 data class ServerRecord(

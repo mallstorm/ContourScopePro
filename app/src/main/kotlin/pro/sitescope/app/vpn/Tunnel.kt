@@ -43,6 +43,14 @@ object VpnSettings {
     @JvmStatic fun directMode(context: Context): Boolean = prefs(context).getBoolean("direct_mode", false)
     @JvmStatic fun setDirectMode(context: Context, value: Boolean) = prefs(context).edit().putBoolean("direct_mode", value).apply()
 
+    /** При смене или отказе VPN-сервера держать пустой туннель, чтобы трафик не вышел напрямую. */
+    @JvmStatic fun leakGuard(context: Context): Boolean = prefs(context).getBoolean("leak_guard", false)
+    @JvmStatic fun setLeakGuard(context: Context, value: Boolean) = prefs(context).edit().putBoolean("leak_guard", value).apply()
+
+    /** Сейчас трафик удерживается защитным туннелем. */
+    @JvmStatic fun leakHolding(context: Context): Boolean = prefs(context).getBoolean("leak_holding", false)
+    @JvmStatic fun setLeakHolding(context: Context, value: Boolean) = prefs(context).edit().putBoolean("leak_holding", value).apply()
+
     /** Расшифровка TLS при записи трафика. */
     @JvmStatic fun mitm(context: Context): Boolean = prefs(context).getBoolean("mitm", false)
     @JvmStatic fun setMitm(context: Context, value: Boolean) = prefs(context).edit().putBoolean("mitm", value).apply()

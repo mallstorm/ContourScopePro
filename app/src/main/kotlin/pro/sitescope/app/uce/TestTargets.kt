@@ -139,7 +139,7 @@ class FailureGuard(private val threshold: Int = 40, private val ttlMs: Long = 60
     @Synchronized fun filter(result: CheckResult): CheckResult {
         // Вывод «виноваты серверы» действует до конца срока и после отдельных успехов; остальные причины перепроверяются.
         if (result.outcome == Outcome.SUCCESS) { streak = 0; if (cause != MassFailureCause.SERVERS) cause = null; return result }
-        if (result.outcome != Outcome.FAILURE) return result
+        if (result.outcome != Outcome.FAILURE || result.quarantine) return result
         if (++streak < threshold) return result
         if (cause == null || clock() - checkedAt > ttlMs) { cause = probe(); checkedAt = clock() }
         val found = cause!!

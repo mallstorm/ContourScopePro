@@ -51,6 +51,13 @@ class UceConfig(private val db: UceDatabase, private val cipher: SecretCipher) {
             put("gw.user", v.user); put("gw.password", if (v.password.isEmpty()) "" else cipher.seal(v.password))
         }
 
+    /** Восстанавливать подключение, если Android завершил процесс. */
+    var restoreConnection: Boolean get() = bool("conn.restore", false); set(v) = put("conn.restore", v)
+    /** Подключение, которое пользователь не отключал; null — восстанавливать нечего. */
+    var wantedMode: UceMode?
+        get() = UceMode.entries.firstOrNull { it.name == text("conn.wanted") }
+        set(v) = put("conn.wanted", v?.name ?: "")
+
     var backgroundRecheck: Boolean get() = bool("bg.recheck", false); set(v) = put("bg.recheck", v)
     var customTargets: List<TestTarget> get() = TargetManager.fromJson(db.setting("targets.custom")); set(v) = put("targets.custom", TargetManager.toJson(v))
     var disabledTargets: Set<String> get() = text("targets.disabled").split(',').filter { it.isNotEmpty() }.toSet(); set(v) = put("targets.disabled", v.joinToString(","))

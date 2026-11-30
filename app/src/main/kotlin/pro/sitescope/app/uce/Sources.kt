@@ -47,6 +47,9 @@ data class Source(
     fun nextFetchAt(): Long = if (fetchedAt == 0L) 0 else
         fetchedAt + minOf(24 * 60L, periodMinutes.toLong() * (1L shl errors.coerceAtMost(8))) * 60_000L
 
+    /** Исправный источник загружается по каждому ручному запуску, сбойный — не раньше своей отсрочки. */
+    fun dueForFetch(now: Long): Boolean = errors == 0 || now >= nextFetchAt()
+
     fun toJson(): JSONObject = JSONObject().put("id", id).put("name", name).put("url", url).put("protocol", defaultProtocol?.wire ?: "")
         .put("builtIn", builtIn).put("enabled", enabled).put("period", periodMinutes).put("addedAt", addedAt).put("fetchedAt", fetchedAt)
         .put("http", httpStatus).put("received", received).put("unique", unique).put("checked", checked).put("working", working)
@@ -130,7 +133,7 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
             val previous = old[source.id]
             if (previous != null && !previous.builtIn) continue
             save(if (previous == null) source else if (previous.url != source.url) source.copy(enabled = previous.enabled)
-                else previous.copy(name = source.name, defaultProtocol = source.defaultProtocol, periodMinutes = source.periodMinutes))
+                else previous.copy(name = source.name, defaultProtocol = source.defaultProtocol))
         }
         db.putSetting("registry.version", registry.version.toString())
     }

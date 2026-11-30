@@ -96,6 +96,11 @@ class Scanner(
     private val planned = AtomicInteger(); private val taken = AtomicInteger(); private val buffered = AtomicInteger()
     private val active = AtomicInteger(); private val checked = AtomicInteger()
     private val working = AtomicInteger(); private val inconclusive = AtomicInteger(); private val engineErrors = AtomicInteger()
+    private val waiting = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    private val inWork = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    /** Временное состояние сервера во время сканирования; в базу не пишется, чтобы не застрять после сбоя. */
+    fun activity(id: Long): ServerStatus? = if (id in inWork) ServerStatus.CHECKING else if (id in waiting) ServerStatus.QUEUED else null
+
     /** Наибольшее заполнение ограниченной очереди обработчиков. */
     val maxQueued = AtomicInteger()
     private val startedAt = System.currentTimeMillis()
@@ -152,6 +157,7 @@ class Scanner(
                 fun plan(group: String, ids: List<Long>) {
                     for ((engine, list) in ids.mapNotNull { id -> byId(id)?.let { it.engine to id } }.groupBy({ it.first }, { it.second })) {
                         planned.addAndGet(list.size)
+                        waiting.addAll(list)
                         val lane = lanes.getValue(engine)
                         lane.pending.add(group, list); lane.wake.trySend(Unit)
                     }
@@ -220,7 +226,7 @@ class Scanner(
             stage = "Остановлено"
             throw e
         } finally {
-            active.set(0)
+            active.set(0); waiting.clear(); inWork.clear()
             publish(true, running = false)
         }
     }
@@ -232,13 +238,13 @@ class Scanner(
             input.inQueue.decrementAndGet()
             taken.incrementAndGet()
             val server = byId(id)
-            if (server == null || server.blocked) continue
-            active.incrementAndGet()
+            if (server == null || server.blocked) { waiting.remove(id); continue }
+            active.incrementAndGet(); inWork += id
             var passed = false
             try {
                 val refused = guarded(Engine.NATIVE) { validator(Engine.NATIVE).precheck(server) }
                 if (refused == null) passed = true else account(server, refused)
-            } finally { active.decrementAndGet(); publish() }
+            } finally { active.decrementAndGet(); inWork -= id; if (!passed) waiting.remove(id); publish() }
             if (passed) {
                 output.inQueue.incrementAndGet()
                 output.queue.send(id)
@@ -253,12 +259,12 @@ class Scanner(
             lane.inQueue.decrementAndGet()
             if (!prechecked) taken.incrementAndGet()
             val server = byId(id)
-            if (server == null || server.blocked) continue
-            active.incrementAndGet()
+            if (server == null || server.blocked) { waiting.remove(id); continue }
+            active.incrementAndGet(); inWork += id
             try {
                 val result = guarded(engine) { if (prechecked) validator(engine).checkPrechecked(server) else validator(engine).check(server) }
                 account(server, result ?: CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки"))
-            } finally { active.decrementAndGet(); publish() }
+            } finally { active.decrementAndGet(); inWork -= id; waiting.remove(id); publish() }
         }
     }
 

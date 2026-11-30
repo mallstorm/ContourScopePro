@@ -70,6 +70,8 @@ public final class HostsVpnService extends VpnService {
     private InetAddress upstream;
     private Network underlyingNetwork;
     private pro.sitescope.app.vpn.TunTee captureTee;
+    /** Пустой туннель защиты: маршруты ведут в него, пакеты никуда не передаются. */
+    private volatile ParcelFileDescriptor blocker;
     private final Object reloadLock = new Object();
 
     @Override public void onCreate() {
@@ -94,6 +96,7 @@ public final class HostsVpnService extends VpnService {
         if (ACTION_STOP.equals(action)) {
             updateState(STATE_STOPPING, false, activeMode, "Остановка VPN…", "", "", "", "");
             cancelPendingStart();
+            dropBlocker();
             stopVpn("Остановлено", true);
             stopSelf();
             return START_NOT_STICKY;
@@ -109,14 +112,14 @@ public final class HostsVpnService extends VpnService {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("desiredMode", requested).apply();
 
         if (ACTION_CAPTURE_START.equals(action) || ACTION_CAPTURE_STOP.equals(action)) {
-            if (!running) { if (tunnel == null && starter == null) stopSelf(); return START_NOT_STICKY; }
+            if (!running) { if (tunnel == null && starter == null && blocker == null) stopSelf(); return START_NOT_STICKY; }
             final boolean enable = ACTION_CAPTURE_START.equals(action);
             final String filter = intent == null ? "" : intent.getStringExtra(EXTRA_FILTER);
             new Thread(new Runnable() { @Override public void run() { switchCapture(enable, filter == null ? "" : filter); } }, "SiteScopeCaptureSwitch").start();
             return START_STICKY;
         }
         if (ACTION_INSPECTOR_START.equals(action) || ACTION_INSPECTOR_STOP.equals(action)) {
-            if (!running) { if (tunnel == null && starter == null) stopSelf(); return START_NOT_STICKY; }
+            if (!running) { if (tunnel == null && starter == null && blocker == null) stopSelf(); return START_NOT_STICKY; }
             final boolean enableInspector = ACTION_INSPECTOR_START.equals(action);
             new Thread(new Runnable() { @Override public void run() { switchInspector(enableInspector); } }, "SiteScopeTlsInspectorSwitch").start();
             return START_STICKY;
@@ -135,7 +138,7 @@ public final class HostsVpnService extends VpnService {
                 new Thread(new Runnable() { @Override public void run() { reloadXray(); } }, "SiteScopeXrayReload").start();
                 return START_STICKY;
             }
-            if (!running) { if (tunnel == null && starter == null) stopSelf(); return START_NOT_STICKY; }
+            if (!running) { if (tunnel == null && starter == null && blocker == null) stopSelf(); return START_NOT_STICKY; }
         }
 
         final String requestedMode = requested;
@@ -161,7 +164,11 @@ public final class HostsVpnService extends VpnService {
         synchronized (startupLock) {
             try {
                 ensureStartCurrent(request);
-                if (running || tunnel != null || xrayRuntime != null || singBoxRuntime != null) stopVpn("Перезапуск VPN", false);
+                if (running || tunnel != null || xrayRuntime != null || singBoxRuntime != null) {
+                    // Защита поднимается до закрытия прежнего туннеля, поэтому промежутка с прямым выходом нет.
+                    if (!MODE_BASIC.equals(requested) && !MODE_BASIC.equals(activeMode)) raiseBlocker();
+                    stopVpn("Перезапуск VPN", false);
+                }
                 ensureStartCurrent(request);
                 startMode(requested, request);
             } catch (Throwable e) {
@@ -171,6 +178,7 @@ public final class HostsVpnService extends VpnService {
                 }
                 String message = "Ошибка запуска " + requested + ": " + safeMessage(e);
                 VpnDiagnostics.log(this, "VPN_START_FAILED", message);
+                if (blocker != null && !MODE_BASIC.equals(requested)) { holdBlocked(message); return; }
                 if ((MODE_XRAY.equals(requested) || MODE_SINGBOX.equals(requested)) && !(e instanceof VpnNetworkCoordinator.VpnSlotException)
                         && !(e instanceof AppScopeException)) {
                     stopVpn(message, false);
@@ -209,7 +217,7 @@ public final class HostsVpnService extends VpnService {
             @Override public void onStatus(String message) {
                 updateState(STATE_STARTING, false, mode, message, "", "", "", "");
             }
-        });
+        }, blocker != null);
         ensureStartCurrent(request);
         underlyingNetwork = underlay;
         loadOverrides(); generation++;
@@ -237,7 +245,8 @@ public final class HostsVpnService extends VpnService {
         try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
         ParcelFileDescriptor local = builder.establish();
         if (local == null) throw new IllegalStateException("Android не создал VPN-интерфейс");
-        tunnel = local; activeMode = MODE_BASIC; running = true;
+        tunnel = local;
+        dropBlocker(); activeMode = MODE_BASIC; running = true;
         if (underlay != null) {
             boolean set = setUnderlyingNetworks(new Network[]{underlay});
             VpnDiagnostics.log(this, "VPN_UNDERLYING_SET", "mode=BASIC, success=" + set);
@@ -285,6 +294,7 @@ public final class HostsVpnService extends VpnService {
         ParcelFileDescriptor local = builder.establish();
         if (local == null) throw new IllegalStateException("Android не предоставил TUN sing-box");
         tunnel = local;
+        dropBlocker();
         if (underlay != null) setUnderlyingNetworks(new Network[]{underlay});
         Thread.sleep(650L);
         ensureStartCurrent(request);
@@ -342,6 +352,7 @@ public final class HostsVpnService extends VpnService {
     private synchronized void fallbackSingBoxToBasic(int token, String message) {
         if (!running || token != generation || !MODE_SINGBOX.equals(activeMode)) return;
         VpnDiagnostics.log(this, "SINGBOX_FALLBACK", message);
+        if (raiseBlocker()) { holdBlocked(message); return; }
         stopVpn(message, false);
         startForeground(NOTIFICATION_ID, notification("Возврат в BASIC…"));
         try {
@@ -386,6 +397,7 @@ public final class HostsVpnService extends VpnService {
         ParcelFileDescriptor local = builder.establish();
         if (local == null) throw new IllegalStateException("Android не создал полный TUN-интерфейс");
         tunnel = local;
+        dropBlocker();
         if (underlay != null) {
             boolean set = setUnderlyingNetworks(new Network[]{underlay});
             VpnDiagnostics.log(this, "VPN_UNDERLYING_SET", "mode=XRAY, success=" + set);
@@ -507,6 +519,7 @@ public final class HostsVpnService extends VpnService {
     private synchronized void fallbackToBasic(int token, String reason) {
         if (!running || token != generation || !MODE_XRAY.equals(activeMode)) return;
         VpnDiagnostics.log(this, "XRAY_FALLBACK", reason);
+        if (raiseBlocker()) { holdBlocked(reason); return; }
         stopVpn(reason, false);
         startForeground(NOTIFICATION_ID, notification("Аварийный возврат в BASIC…"));
         try {
@@ -587,6 +600,8 @@ public final class HostsVpnService extends VpnService {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         b.setContentTitle("SiteScope Hosts / Xray").setContentText(text).setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentIntent(pending).setOngoing(true).setCategory(Notification.CATEGORY_SERVICE);
+        if (blocker != null) b.addAction(new Notification.Action.Builder(null, "Выключить защиту",
+            PendingIntent.getService(this, 2, new Intent(this, HostsVpnService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)).build());
         return b.build();
     }
 
@@ -645,6 +660,36 @@ public final class HostsVpnService extends VpnService {
         if (tunnel != null) { try { tunnel.close(); } catch (Exception ignored) { } tunnel = null; }
         updateState(lifecycle, false, "", message, "", "", "", "");
         stopForeground(removeNotification);
+    }
+
+    /** Поднимает пустой туннель, если защита включена. false — защита выключена или Android отказал. */
+    private synchronized boolean raiseBlocker() {
+        if (!pro.sitescope.app.vpn.VpnSettings.leakGuard(this)) return false;
+        if (blocker != null) return true;
+        try {
+            Builder builder = new Builder().setSession("SiteScope · защита от утечки").setMtu(1500)
+                .addAddress("10.10.15.1", 32).addRoute("0.0.0.0", 0).addDnsServer("10.10.15.2")
+                .addAddress("fc00::10:10:15:1", 128).addRoute("::", 0);
+            applyAppScope(builder);
+            blocker = builder.establish();
+        } catch (Exception e) { VpnDiagnostics.log(this, "LEAK_GUARD_FAILED", safeMessage(e)); }
+        if (blocker != null) {
+            pro.sitescope.app.vpn.VpnSettings.setLeakHolding(this, true);
+            VpnDiagnostics.log(this, "LEAK_GUARD_ON", "traffic is held");
+        }
+        return blocker != null;
+    }
+
+    private synchronized void dropBlocker() {
+        ParcelFileDescriptor held = blocker; blocker = null;
+        pro.sitescope.app.vpn.VpnSettings.setLeakHolding(this, false);
+        if (held != null) { try { held.close(); } catch (Exception ignored) { } VpnDiagnostics.log(this, "LEAK_GUARD_OFF", ""); }
+    }
+
+    /** VPN не работает, но служба остаётся и держит защитный туннель до нового сервера или выключения. */
+    private void holdBlocked(String reason) {
+        stopVpn("Трафик заблокирован защитой: " + reason, false, STATE_ERROR);
+        startForeground(NOTIFICATION_ID, notification("Трафик заблокирован до нового подключения"));
     }
 
     private static final class AppScopeException extends IllegalStateException {
@@ -812,7 +857,7 @@ public final class HostsVpnService extends VpnService {
     private static String normalizeMode(String mode) { if (MODE_XRAY.equalsIgnoreCase(mode)) return MODE_XRAY; if (MODE_SINGBOX.equalsIgnoreCase(mode)) return MODE_SINGBOX; if (MODE_BASIC.equalsIgnoreCase(mode)) return MODE_BASIC; return ""; }
     private static String safeMessage(Throwable e) { String value = e.getMessage(); return value == null || value.length() == 0 ? e.getClass().getSimpleName() : value; }
 
-    @Override public void onRevoke() { cancelPendingStart(); stopVpn("VPN отозван системой", true); stopSelf(); super.onRevoke(); }
+    @Override public void onRevoke() { cancelPendingStart(); dropBlocker(); stopVpn("VPN отозван системой", true); stopSelf(); super.onRevoke(); }
     @Override public void onDestroy() {
         servicePulseRunning = false;
         if (servicePulse != null && servicePulse != Thread.currentThread()) servicePulse.interrupt();
@@ -821,6 +866,7 @@ public final class HostsVpnService extends VpnService {
         android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String lifecycle = prefs.getString(KEY_STATE, STATE_OFF);
         String message = prefs.getString("message", "Служба остановлена");
+        dropBlocker();
         stopVpn(STATE_ERROR.equals(lifecycle) ? message : "Служба остановлена", true, STATE_ERROR.equals(lifecycle) ? STATE_ERROR : STATE_OFF);
         super.onDestroy();
     }

@@ -86,6 +86,12 @@ public final class VpnNetworkCoordinator {
      */
     public static Network awaitReady(Context context, long timeoutMs, Cancellation cancellation, StatusListener listener)
             throws InterruptedException {
+        return awaitReady(context, timeoutMs, cancellation, listener, false);
+    }
+
+    /** [ownVpn] — виден наш собственный защитный туннель: VPN-слот в системе один, ждать его отключения не нужно. */
+    public static Network awaitReady(Context context, long timeoutMs, Cancellation cancellation, StatusListener listener,
+            boolean ownVpn) throws InterruptedException {
         long started = System.currentTimeMillis();
         long deadline = started + Math.max(3000L, timeoutMs);
         Network candidate = null;
@@ -95,7 +101,7 @@ public final class VpnNetworkCoordinator {
             if (cancellation != null) cancellation.check();
             Snapshot state = snapshot(context);
             long elapsed = System.currentTimeMillis() - started;
-            if (state.vpnPresent) {
+            if (state.vpnPresent && !ownVpn) {
                 candidate = null;
                 stableSince = 0L;
                 if (!loggedVpn) {
@@ -123,7 +129,7 @@ public final class VpnNetworkCoordinator {
             Thread.sleep(200L);
         }
         Snapshot finalState = snapshot(context);
-        if (finalState.vpnPresent) {
+        if (finalState.vpnPresent && !ownVpn) {
             VpnDiagnostics.log(context, "VPN_SLOT_BUSY", "vpnNetworks=" + finalState.vpnCount);
             throw new VpnSlotException("Другой VPN ещё активен либо включён Always-on/«Блокировать без VPN». Отключите его в системных настройках VPN и повторите запуск.");
         }

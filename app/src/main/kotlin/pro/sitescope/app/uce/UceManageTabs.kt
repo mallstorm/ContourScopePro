@@ -17,6 +17,9 @@ import java.util.UUID
 @Composable
 private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
+private fun day(at: Long) = if (at <= 0) "—" else java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).format(at)
+internal fun stamp(at: Long): String = if (at <= 0) "—" else java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(at)
+
 @Composable
 internal fun SourcesTab(engine: UceEngine) {
     val context = LocalContext.current
@@ -45,6 +48,8 @@ internal fun SourcesTab(engine: UceEngine) {
                             Text(s.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Note("${s.state.title} · получено ${s.received} · новых ${s.unique} · рабочих ${s.working}/${s.checked} (${s.yield}%)" +
                                 (if (s.httpStatus > 0) " · HTTP ${s.httpStatus} · ${s.averageLoadMs} мс" else "") + (if (s.lastError.isNotEmpty()) " · ${s.lastError}" else ""))
+                            Note((s.defaultProtocol?.wire ?: "ссылки разных протоколов") + " · добавлен ${day(s.addedAt)} · загружен ${stamp(s.fetchedAt)} · раз в ${s.periodMinutes} мин" +
+                                (if (s.errors > 0) " · повтор не раньше ${stamp(s.nextFetchAt())}" else ""))
                         }
                         Switch(s.enabled, { on -> change { engine.registry.save(s.copy(enabled = on, errors = if (on) 0 else s.errors)); null } })
                         TextButton(onClick = { edit = s }) { Text("…") }
@@ -69,12 +74,14 @@ private fun SourceDialog(engine: UceEngine, source: Source?, close: () -> Unit) 
     var name by remember { mutableStateOf(source?.name.orEmpty()) }
     var url by remember { mutableStateOf(source?.url.orEmpty()) }
     var protocol by remember { mutableStateOf(source?.defaultProtocol) }
+    var period by remember { mutableIntStateOf(source?.periodMinutes ?: 60) }
     val locked = source?.builtIn == true
     AlertDialog(onDismissRequest = close, title = { Text(if (source == null) "Новый источник" else "Источник") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Название") }, enabled = !locked, singleLine = true)
                 OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("Адрес списка") }, enabled = !locked, maxLines = 3)
+                Picker("Период обновления: $period мин", listOf(15, 30, 60, 180, 360, 720, 1440), { "$it мин" }) { period = it }
                 Picker("Строки ip:port: ${protocol?.title ?: "нет"}", listOf(null, Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5), { it?.title ?: "нет" }) { if (!locked) protocol = it }
                 Note("Добавляйте только опубликованные для использования списки или собственные подписки.")
                 if (source != null) ChipRow {
@@ -85,12 +92,13 @@ private fun SourceDialog(engine: UceEngine, source: Source?, close: () -> Unit) 
             }
         },
         confirmButton = {
-            TextButton(enabled = !locked, onClick = {
+            TextButton(onClick = {
                 io {
-                    if (source == null) engine.registry.addUser(name, url.trim(), protocol)
+                    if (source == null) engine.registry.addUser(name, url.trim(), protocol, period)
+                    else if (locked) engine.registry.save(source.copy(periodMinutes = period))
                     else {
                         require(SourceFetcher.validUrl(url, false)) { "Недопустимый адрес" }
-                        engine.registry.save(source.copy(name = name, url = url.trim(), defaultProtocol = protocol, errors = 0))
+                        engine.registry.save(source.copy(name = name, url = url.trim(), defaultProtocol = protocol, periodMinutes = period, errors = 0))
                     }
                     engine.changed(); "Сохранено"
                 }

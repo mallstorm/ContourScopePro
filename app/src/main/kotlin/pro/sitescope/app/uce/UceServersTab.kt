@@ -47,6 +47,7 @@ internal fun ServersTab(engine: UceEngine) {
     var importing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
     val total by engine.query(0, category, search) { db.count(category, search) }
     // В памяти всегда только одна страница, даже если в базе сотни тысяч записей.
     val servers by engine.query(emptyList<ServerRecord>(), category, sort, search, page) { db.page(category, search, sort, PAGE, page * PAGE) }
@@ -70,6 +71,7 @@ internal fun ServersTab(engine: UceEngine) {
             BigField(search, { search = it; page = 0 }, "Адрес, имя, страна", Modifier.weight(1f), keyboard = androidx.compose.ui.text.input.KeyboardType.Text)
             SortButton(sort) { sort = it; page = 0 }
             IconButton(onClick = { importing = true }) { Icon(Icons.Rounded.FileDownload, "Импорт серверов") }
+            IconButton(onClick = { clearing = true }) { Icon(Icons.Rounded.DeleteSweep, "Очистить базу", tint = MaterialTheme.colorScheme.error) }
         }
         SoftCard(Modifier.weight(1f), padding = 0.dp) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -113,11 +115,34 @@ internal fun ServersTab(engine: UceEngine) {
     }
     details?.let { id -> ServerDetails(engine, id) { details = null } }
     if (importing) ImportDialog(engine) { importing = false }
+    if (clearing) ClearDialog(engine, onDone = { reset() }) { clearing = false }
     if (exporting) ExportDialog(engine, selected) { exporting = false }
     if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text("Удалить серверы: ${selected.size}?") },
         text = { Text("Записи и история их проверок будут удалены.") },
         confirmButton = { TextButton(onClick = { val ids = selected; selected = emptySet(); deleting = false; io { engine.db.delete(ids); engine.changed(); "Удалено: ${ids.size}" } }) { Text("Удалить") } },
         dismissButton = { TextButton(onClick = { deleting = false }) { Text("Отмена") } })
+}
+
+@Composable
+private fun ClearDialog(engine: UceEngine, onDone: () -> Unit, close: () -> Unit) {
+    val io = rememberIo()
+    var all by remember { mutableStateOf(false) }
+    fun option(value: Boolean, title: String, note: String): @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().clickable { all = value }, verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(all == value, { all = value })
+            Column { Text(title); Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        }
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("Очистить базу серверов") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                option(false, "Только загруженные из источников", "Свои и избранные останутся")()
+                option(true, "Все серверы, включая свои", "Вернуть их можно только повторным импортом")()
+                Text("История проверок удалённых серверов сотрётся. Источники и чёрный список сохранятся; следующий «Запуск» загрузит списки заново. Отменить нельзя.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = { TextButton(onClick = { val keep = !all; close(); onDone(); io { "Удалено серверов: ${engine.clearBase(keep)}" } }) { Text("Удалить", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
 }
 
 @Composable
@@ -148,7 +173,7 @@ private fun ServerRow(s: ServerRecord, checked: Boolean, onCheck: () -> Unit, on
         Row(Modifier.weight(1f).clickable(onClick = onOpen).padding(top = 7.dp, bottom = 7.dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text((if (s.favorite) "★ " else "") + s.endpoint, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val details = if (s.status.working) listOf(s.country, if (s.https == true) "HTTPS" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}")
+                val details = if (s.status.working) listOf(flag(s.country), if (s.https == true) "HTTPS" else "", if (s.anonymity != Anonymity.UNKNOWN) s.anonymity.title else "", "рейтинг ${s.score}")
                     else listOf(s.lastError)
                 Text((listOf(s.protocol.wire) + details + (if (s.userProvided) "свой" else "")).filter { it.isNotEmpty() }.joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -181,13 +206,24 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
     val history by engine.query(emptyList<CheckEntry>(), id) { db.history(id, 40) }
     val s = server ?: return
     var secretWarning by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    var removing by remember { mutableStateOf(false) }
+    val sourceNames by engine.query("", id) {
+        val ids = db.sourcesOf(id).toSet()
+        registry.all().filter { it.id in ids }.joinToString { it.name }
+    }
+    val last = history.maxByOrNull { it.at }
     AlertDialog(onDismissRequest = close, confirmButton = { TextButton(onClick = close) { Text("Закрыть") } },
-        title = { Text(s.endpoint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        title = { Text(s.name.ifBlank { s.endpoint }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
         text = {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                InfoRow("Адрес", s.endpoint)
                 InfoRow("Протокол", "${s.protocol.title} · ${s.engine.title}")
                 InfoRow("Ссылка", Fingerprint.mask(s.link), copyable = false)
-                InfoRow("Статус", s.status.title)
+                InfoRow("Статус", (engine.activity(s.id) ?: s.status).title)
+                InfoRow("Последняя проверка", if (s.checkedAt <= 0) "ещё не проверялся" else stamp(s.checkedAt))
+                InfoRow("Результат проверки", last?.let { outcomeText(it.outcome) }.orEmpty())
+                InfoRow("Последний успех", if (s.successAt <= 0) "" else stamp(s.successAt))
                 InfoRow("Причина", s.lastError)
                 InfoRow("Задержка", if (s.latencyMs < 0) "" else "${s.latencyMs} мс · ${LatencyClass.of(s.latencyMs).title} · медиана ${s.medianMs}")
                 InfoRow("Рейтинг", "${s.score} из 100 · успешных ${s.successes} из ${s.checks}")
@@ -195,7 +231,8 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                 InfoRow("Анонимность", s.anonymity.title)
                 InfoRow("IP сервера", s.host)
                 InfoRow("Выходной IP", s.exitIp)
-                InfoRow("Страна выхода", s.country)
+                InfoRow("Страна выхода", flag(s.country))
+                InfoRow("Добавлен из", if (sourceNames.isNotEmpty()) sourceNames else if (s.userProvided) "добавлен вами" else "")
                 if (history.size > 1) {
                     Text("Задержка по проверкам; красные точки — отказы", style = MaterialTheme.typography.labelSmall)
                     val line = MaterialTheme.colorScheme.primary; val bad = MaterialTheme.colorScheme.error
@@ -222,13 +259,28 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                     AssistChip(onClick = { io { engine.db.setReserve(s.id, !s.reserve); engine.changed(); null } }, label = { Text(if (s.reserve) "Из резерва" else "В резерв") })
                     AssistChip(onClick = { copyText(context, s.endpoint) }, label = { Text("Копировать адрес") })
                     AssistChip(onClick = { if (s.hasSecret) secretWarning = true else copyText(context, s.link) }, label = { Text("Копировать ссылку") })
+                    AssistChip(onClick = { exporting = true }, label = { Text("Экспорт") })
+                    AssistChip(onClick = { io { if (s.blocked) engine.db.unblock(s) else engine.db.block(s, "Исключён вручную"); engine.changed(); null } },
+                        label = { Text(if (s.blocked) "Вернуть" else "Исключить") })
+                    AssistChip(onClick = { removing = true }, label = { Text("Удалить", color = MaterialTheme.colorScheme.error) })
                 }
             }
         })
+    if (exporting) ExportDialog(engine, setOf(s.id)) { exporting = false }
+    if (removing) AlertDialog(onDismissRequest = { removing = false }, title = { Text("Удалить сервер?") },
+        text = { Text(if (engine.connections.state.value.server?.id == s.id && engine.connectionActive) "Сейчас идёт подключение через этот сервер: сначала отключитесь." else "${s.endpoint}: запись и история проверок будут удалены.") },
+        confirmButton = { TextButton(enabled = !(engine.connections.state.value.server?.id == s.id && engine.connectionActive),
+            onClick = { removing = false; close(); io { engine.db.delete(listOf(s.id)); engine.changed(); "Сервер удалён" } }) { Text("Удалить") } },
+        dismissButton = { TextButton(onClick = { removing = false }) { Text("Отмена") } })
     if (secretWarning) AlertDialog(onDismissRequest = { secretWarning = false }, title = { Text("Ссылка содержит секрет") },
         text = { Text("В буфер обмена попадут ключ или пароль. Их смогут прочитать другие приложения.") },
         confirmButton = { TextButton(onClick = { secretWarning = false; copyText(context, s.link) }) { Text("Копировать") } },
         dismissButton = { TextButton(onClick = { secretWarning = false }) { Text("Отмена") } })
+}
+
+private fun outcomeText(o: Outcome) = when (o) {
+    Outcome.SUCCESS -> "успех"; Outcome.REACHABLE_ONLY -> "порт отвечает, трафик не подтверждён"
+    Outcome.FAILURE -> "отказ"; Outcome.INCONCLUSIVE -> "без вердикта"
 }
 
 private fun readLimited(stream: java.io.InputStream): String {

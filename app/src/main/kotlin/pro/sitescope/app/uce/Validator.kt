@@ -40,7 +40,7 @@ class ProxyValidator(
     private suspend fun resolveGuarded(server: ServerRecord): Pair<InetAddress?, CheckResult?> = try {
         runInterruptible(Dispatchers.IO) { AddressGuard.resolve(server.host, server.userProvided, resolver) } to null
     } catch (e: AddressGuard.BlockedAddress) {
-        null to CheckResult(Outcome.FAILURE, reason = e.message.orEmpty())
+        null to CheckResult(Outcome.FAILURE, reason = e.message.orEmpty(), quarantine = true)
     } catch (e: UnknownHostException) {
         null to CheckResult(Outcome.FAILURE, reason = "DNS: имя не разрешается")
     }

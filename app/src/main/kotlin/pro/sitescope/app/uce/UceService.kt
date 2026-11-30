@@ -30,11 +30,14 @@ class UceService : Service() {
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, notification)
         if (intent?.action == ACTION_STOP) { engine.stopScan(); engine.disconnect() }
+        // Пустой intent приходит, только когда система сама перезапустила службу.
+        if (intent == null) { engine.restoreConnection(); return START_STICKY }
         if (!engine.scanning && !engine.connectionActive && intent?.getBooleanExtra(EXTRA_KEEP, false) != true) {
             stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
         }
-        // Без сохранённого намерения пользователя процесс не восстанавливает подключение сам.
-        return START_NOT_STICKY
+        // Без разрешения пользователя служба не перезапускается и подключение не восстанавливается.
+        val restore = engine.connectionActive && runCatching { engine.config.restoreConnection }.getOrDefault(false)
+        return if (restore) START_STICKY else START_NOT_STICKY
     }
 
     private fun notification(engine: UceEngine): Notification {
