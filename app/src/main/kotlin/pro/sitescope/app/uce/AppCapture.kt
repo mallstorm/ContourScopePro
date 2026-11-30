@@ -2,6 +2,7 @@ package pro.sitescope.app.uce
 
 import android.content.Context
 import pro.sitescope.app.HostsStore
+import pro.sitescope.app.vpn.DnsMessage
 import pro.sitescope.app.vpn.PacketInfo
 import pro.sitescope.app.vpn.VpnSettings
 import java.net.InetAddress
