@@ -17,7 +17,7 @@ abstract class FixtureServer : AutoCloseable {
     private val sockets = CopyOnWriteArrayList<Socket>()
     val port: Int get() = server.localPort
 
-    fun start() = apply {
+    fun listen() {
         thread(isDaemon = true) {
             while (!server.isClosed) {
                 val client = try { server.accept() } catch (e: Exception) { break }
@@ -31,6 +31,8 @@ abstract class FixtureServer : AutoCloseable {
     protected fun track(socket: Socket) = socket.also { sockets += it }
     override fun close() { server.close(); sockets.forEach { runCatching { it.close() } } }
 }
+
+fun <T : FixtureServer> T.start(): T = apply { listen() }
 
 class FakeWeb(private val respond: (path: String, headers: String) -> Pair<Int, String> = { _, _ -> 204 to "" }) : FixtureServer() {
     override fun handle(client: Socket) {
