@@ -58,7 +58,7 @@ internal interface PickerEvents {
  */
 @Composable
 internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onClose: () -> Unit) {
-    val card = remember { AppRoutes.load(engine.db).firstOrNull { it.pkg == pkg } }
+    val card = remember { AppRoutes.load(engine.db).firstOrNull { it.id == pkg } }
     if (card == null) { LaunchedEffect(Unit) { onClose() }; return }
     val context = LocalContext.current
     val io = rememberIo()
@@ -123,7 +123,7 @@ internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onC
             val ids = chosen.toList()
             val next = AppRoutes.load(engine.db).map {
                 when {
-                    it.pkg != pkg -> it
+                    it.id != pkg -> it
                     forSites -> it.copy(siteServer = ids.firstOrNull() ?: 0)
                     else -> it.withChain(ids).copy(rotateMinutes = if (ids.size > 1) rotate else 0, autoReserve = reserve, anyCountry = anyCountry)
                 }
@@ -133,9 +133,9 @@ internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onC
         }
         override fun cancel() = onClose()
     }
-    PickerView(PickerModel(if (forSites) "Сервер для сайтов «${card.label}»" else "Серверы для «${card.label}»", forSites, category, sort, search,
+    PickerView(PickerModel(if (forSites) "Сервер для сайтов «${card.title}»" else "Серверы для «${card.title}»", forSites, category, sort, search,
         countries, openCountry, openServers, chosen.toList(), picked, rotate, reserve, anyCountry, scan.running), events,
-        icon = { AppIcon(card.pkg, card.label, 32.dp) })
+        icon = { AppStack(card.apps, 32.dp, 3) })
     if (importing) ImportDialog(engine) { importing = false }
 }
 

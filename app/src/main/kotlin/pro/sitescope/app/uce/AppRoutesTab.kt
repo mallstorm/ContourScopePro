@@ -42,6 +42,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val scan by engine.scan.collectAsStateWithLifecycle()
     var routes by remember { mutableStateOf(AppRoutes.load(engine.db)) }
     var addApp by remember { mutableStateOf(false) }
+    /** Карточка, в которую добавляются приложения; null — создаются новые. */
+    var addInto by remember { mutableStateOf<String?>(null) }
     var protect by remember { mutableStateOf(AppRoutes.protect(engine.db)) }
     var recordsOpen by remember { mutableStateOf(false) }
     var sitesOf by remember { mutableStateOf<String?>(null) }
@@ -81,7 +83,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val appliedRoutes = remember(state.applied) { AppRoutes.decode(state.applied) }
 
     val list = rememberLazyListState()
-    LaunchedEffect(openCard) { routes.indexOfFirst { it.pkg == openCard }.takeIf { it >= 0 }?.let { list.animateScrollToItem(it) } }
+    LaunchedEffect(openCard) { routes.indexOfFirst { it.id == openCard }.takeIf { it >= 0 }?.let { list.animateScrollToItem(it) } }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         RoutesHero(
@@ -128,19 +130,21 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         if (on && state.tapped && (routes.any { it.enabled && it.record } || state.recording.active)) RecordButton(context, state.recording)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Приложения ${routes.size} из ${AppRoutes.MAX}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            FilledTonalButton(onClick = { addApp = true }, enabled = routes.size < AppRoutes.MAX) {
+            val total = routes.sumOf { it.apps.size }
+            Text(if (total == routes.size) "Приложения: $total" else "Карточек: ${routes.size} · приложений: $total",
+                Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            FilledTonalButton(onClick = { addInto = null; addApp = true }) {
                 Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Добавить")
             }
         }
         if (routes.isEmpty()) Text("Нажмите «Добавить», отметьте приложения и выберите, как им выходить в сеть.", style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(routes, key = { it.pkg }) { route ->
+            items(routes, key = { it.id }) { route ->
                 // Результаты и счётчики относятся только к набору серверов, с которым запущен туннель.
-                val appliedCard = appliedRoutes.firstOrNull { it.pkg == route.pkg && it.enabled }
+                val appliedCard = appliedRoutes.firstOrNull { it.id == route.id && it.enabled }
                 val live = on && route.enabled && appliedCard != null && appliedCard.chain() == route.chain()
-                val health = if (live) state.health[route.pkg] else null
+                val health = if (live) state.health[route.id] else null
                 val server = servers[health?.serverId ?: route.serverId]
                 val check: (() -> Unit)? = when {
                     route.direct -> null
@@ -148,42 +152,53 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     server != null && !scan.running -> ({ if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") })
                     else -> null
                 }
-                fun change(transform: (AppRoute) -> AppRoute) = save(routes.map { if (it.pkg == route.pkg) transform(it) else it })
+                fun change(transform: (AppRoute) -> AppRoute) = save(routes.map { if (it.id == route.id) transform(it) else it })
                 AppCardView(route, servers,
-                    live = if (live) LiveCard(health, state.siteHealth[route.pkg], state.traffic[route.pkg] ?: AppTraffic()) else null,
+                    live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic()) else null,
                     pending = on && route.enabled && route.assigned && appliedCard != route,
-                    open = openCard == route.pkg,
-                    onToggle = { onOpenCard(if (openCard == route.pkg) "" else route.pkg) },
+                    open = openCard == route.id,
+                    onToggle = { onOpenCard(if (openCard == route.id) "" else route.id) },
                     onEnabled = { v -> change { it.copy(enabled = v) } },
-                    onDelete = { save(routes.filter { it.pkg != route.pkg }) },
-                    onServers = { onPick(route.pkg, false) },
+                    onDelete = { save(routes.filter { it.id != route.id }) },
+                    onServers = { onPick(route.id, false) },
                     onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList()) } },
                     onRecord = { change { it.copy(record = !it.record) } },
                     onDecrypt = { change { it.copy(decrypt = !it.decrypt) } },
-                    onSites = { sitesOf = route.pkg },
+                    onSites = { sitesOf = route.id },
                     checkTitle = if (scan.running && !live) "Проверка…" else "Проверить",
                     onCheck = check,
-                    onReturnPrimary = { if (changed) launch() else AppRouteService.returnPrimary(context, route.pkg) })
+                    onReturnPrimary = { if (changed) launch() else AppRouteService.returnPrimary(context, route.id) },
+                    onAddApps = { addInto = route.id; addApp = true },
+                    onSplitApp = { pkg -> save(AppRoutes.splitApp(routes, route.id, pkg)) },
+                    onRemoveApp = { pkg -> save(AppRoutes.removeApp(routes, route.id, pkg)) })
             }
         }
     }
 
     if (addApp) ModalBottomSheet(onDismissRequest = { addApp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        AddAppsPanel(apps.filter { app -> routes.none { it.pkg == app.pkg } }, AppRoutes.MAX - routes.size, { chosen ->
-            save(routes + chosen.map { AppRoute(it.pkg, it.label) })
+        val target = routes.firstOrNull { it.id == addInto }
+        val used = routes.flatMap { it.packages }.toSet()
+        AddAppsPanel(apps.filter { it.pkg !in used }, { chosen, together ->
+            val refs = chosen.map { AppRef(it.pkg, it.label) }
             addApp = false
-            val first = chosen.first().pkg
-            onOpenCard(first)
-            if (chosen.size == 1) onPick(first, false) else toast(context, "Откройте каждую карточку и выберите, как приложению выходить в сеть")
-        }, Modifier.fillMaxHeight(0.88f))
+            if (target != null) save(AppRoutes.addApps(routes, target.id, refs))
+            else {
+                val cards = AppRoutes.newCards(routes, refs, together)
+                save(routes + cards)
+                cards.firstOrNull()?.let { first ->
+                    onOpenCard(first.id)
+                    if (cards.size == 1) onPick(first.id, false) else toast(context, "Откройте каждую карточку и выберите, как ей выходить в сеть")
+                }
+            }
+        }, Modifier.fillMaxHeight(0.88f), intoCard = target?.title)
     }
 
     if (recordsOpen) RecordsSheet(state, routes, certificateMissing) { recordsOpen = false }
 
-    routes.firstOrNull { it.pkg == sitesOf }?.let { card ->
+    routes.firstOrNull { it.id == sitesOf }?.let { card ->
         SitesSheet(card, servers[card.siteServer], onDismiss = { sitesOf = null },
-            onSave = { next -> save(routes.map { if (it.pkg == next.pkg) next else it }) },
-            onPick = { next -> save(routes.map { if (it.pkg == next.pkg) next else it }); sitesOf = null; onPick(next.pkg, true) })
+            onSave = { next -> save(routes.map { if (it.id == next.id) next else it }) },
+            onPick = { next -> save(routes.map { if (it.id == next.id) next else it }); sitesOf = null; onPick(next.id, true) })
     }
 
 }
@@ -204,7 +219,7 @@ private fun appRoutesReport(engine: UceEngine, routes: List<AppRoute>): String {
     val state = AppRouteService.state.value
     val cards = routes.joinToString("\n") { r ->
         val s = engine.server(r.serverId)
-        "${r.pkg} вкл=${r.enabled} запись=${r.record} расшифровка=${r.decrypt} сайтов=${r.sites.size} " +
+        "${r.packages.joinToString("+")} вкл=${r.enabled} запись=${r.record} расшифровка=${r.decrypt} сайтов=${r.sites.size} " +
             if (r.direct) "напрямую" else if (s == null) "без сервера" else "${s.protocol.wire} ${s.country} ${s.status.name}"
     }
     val core = runCatching {

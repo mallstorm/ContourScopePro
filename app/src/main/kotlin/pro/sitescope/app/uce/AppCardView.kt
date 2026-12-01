@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -51,7 +53,8 @@ internal fun AppCardView(
     route: AppRoute, servers: Map<Long, ServerRecord>, live: LiveCard?, pending: Boolean, open: Boolean,
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit,
     onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
-    checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?
+    checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?,
+    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}
 ) {
     val health = live?.health
     val activeId = health?.serverId ?: route.serverId
@@ -62,14 +65,14 @@ internal fun AppCardView(
     val dot = when (tone) { CardTone.GOOD -> t.good; CardTone.WAIT -> t.warn; CardTone.BAD -> t.bad; CardTone.IDLE -> MaterialTheme.colorScheme.outline }
 
     AccordionSection(open, onToggle, header = {
-        Box(Modifier.size(44.dp)) {
-            Box(Modifier.alpha(if (route.enabled) 1f else 0.4f)) { AppIcon(route.pkg, route.label, 42.dp) }
+        Box(Modifier.height(44.dp).widthIn(min = 44.dp)) {
+            Box(Modifier.alpha(if (route.enabled) 1f else 0.4f).padding(end = 2.dp)) { AppStack(route.apps, 42.dp, 3) }
             Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(2.dp)
                 .clip(CircleShape).background(dot))
         }
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(route.label, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(route.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (route.record) Icon(Icons.Rounded.FiberManualRecord, "Запись включена", Modifier.size(12.dp), tint = t.bad)
                 if (route.decrypt) Icon(Icons.Rounded.LockOpen, "Расшифровка включена", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.primary)
             }
@@ -79,6 +82,7 @@ internal fun AppCardView(
         Switch(route.enabled, onEnabled)
     }) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            CardApps(route, onAddApps, onSplitApp, onRemoveApp)
             SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
                 { if (it == 0) onServers() else onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
             if (route.direct) Note("Без внешнего сервера: сайты видят ваш IP. Действуют свои адреса и DNS")
@@ -122,6 +126,38 @@ internal fun AppCardView(
     }
 }
 
+/** Все приложения карточки. Нажатие на значок — вынести или убрать. */
+@Composable
+private fun CardApps(route: AppRoute, onAdd: () -> Unit, onSplit: (String) -> Unit, onRemove: (String) -> Unit) {
+    var menu by remember(route.id) { mutableStateOf<String?>(null) }
+    LazyRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        items(route.apps, key = { it.pkg }) { app ->
+            Box {
+                Column(Modifier.width(62.dp).clip(RoundedCornerShape(12.dp)).clickable { menu = app.pkg }.padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    AppIcon(app.pkg, app.label, 36.dp)
+                    Text(app.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                DropdownMenu(menu == app.pkg, { menu = null }) {
+                    Text(app.label, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.titleSmall)
+                    if (route.apps.size > 1) DropdownMenuItem(text = { Text("Вынести в отдельную карточку") }, onClick = { menu = null; onSplit(app.pkg) })
+                    DropdownMenuItem(text = { Text(if (route.apps.size > 1) "Убрать из карточки" else "Удалить карточку") },
+                        onClick = { menu = null; onRemove(app.pkg) })
+                }
+            }
+        }
+        item(key = " add") {
+            Column(Modifier.width(62.dp).clip(RoundedCornerShape(12.dp)).clickable(onClick = onAdd).padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                }
+                Text("Добавить", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
+    }
+}
+
 @Composable
 private fun Note(text: String, error: Boolean = false) = Text(text, style = MaterialTheme.typography.bodySmall,
     color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -132,7 +168,7 @@ private const val RAIL_SHORT = 3
 @Composable
 private fun RouteRail(route: AppRoute, servers: Map<Long, ServerRecord>, activeId: Long, health: CardHealth?, onClick: () -> Unit) {
     val chain = route.chain()
-    var all by remember(route.pkg) { mutableStateOf(false) }
+    var all by remember(route.id) { mutableStateOf(false) }
     // Работающий сервер виден и в свёрнутой цепочке.
     val visible = chain.indices.filter { all || chain.size <= RAIL_SHORT + 1 || it < RAIL_SHORT || chain[it] == activeId }
     val line = MaterialTheme.colorScheme.outlineVariant

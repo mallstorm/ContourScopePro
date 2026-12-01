@@ -145,3 +145,25 @@ internal fun countryName(country: String): String {
     val russian = java.util.Locale("ru")
     return java.util.Locale("", country).getDisplayCountry(russian).ifBlank { country }
 }
+
+/** Значки приложений карточки стопкой внахлёст; не поместившиеся считает кружок «+N». */
+@Composable
+internal fun AppStack(apps: List<AppRef>, size: Dp, shown: Int = 4) {
+    if (apps.size == 1) { AppIcon(apps.first().pkg, apps.first().label, size); return }
+    val ring = MaterialTheme.colorScheme.surfaceContainerLowest
+    val step = size * 0.46f
+    val visible = apps.take(shown)
+    val rest = apps.size - visible.size
+    val count = visible.size + if (rest > 0) 1 else 0
+    Box(Modifier.width(size + step * (count - 1)).height(size)) {
+        // Первое приложение лежит сверху.
+        if (rest > 0) Box(Modifier.offset(x = step * visible.size).size(size).clip(CircleShape).background(ring).padding(2.dp)
+            .clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.CenterEnd) {
+            Text("+$rest", Modifier.padding(end = size * 0.08f), style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1)
+        }
+        for (i in visible.indices.reversed()) Box(Modifier.offset(x = step * i).size(size).clip(RoundedCornerShape(size * 0.3f)).background(ring).padding(2.dp)) {
+            AppIcon(visible[i].pkg, visible[i].label, size - 4.dp)
+        }
+    }
+}

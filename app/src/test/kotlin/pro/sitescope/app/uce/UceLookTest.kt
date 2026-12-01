@@ -111,7 +111,9 @@ class UceLookTest {
 
     private val cards = listOf(
         AppRoute("org.telegram.messenger", "Telegram", 1, reserve = listOf(2, 3, 4, 5), rotateMinutes = 30, record = true),
-        AppRoute("com.google.android.youtube", "YouTube", 6),
+        AppRoute("com.google.android.youtube", "YouTube", 6, extra = listOf(AppRef("org.thunderdog.challegram", "Telegram X"),
+            AppRef("com.instagram.android", "Instagram"), AppRef("com.discord", "Discord"), AppRef("com.vkontakte.android", "VK"),
+            AppRef("com.spotify.music", "Spotify"))),
         AppRoute("com.android.chrome", "Chrome", AppRoutes.DIRECT),
         AppRoute("com.openai.chatgpt", "ChatGPT"))
 
@@ -132,6 +134,10 @@ class UceLookTest {
             compose.onNodeWithText("Выберите сервер").assertIsDisplayed()
             compose.onNodeWithText("Изменить серверы").assertDoesNotExist()
         }
+        screen("cards-group-yellow", ThemePrefs.YELLOW, { CardsScreen("com.google.android.youtube") }) {
+            compose.onNodeWithText("YouTube, Telegram X +4").assertIsDisplayed()
+            compose.onNodeWithText("Instagram").assertExists()
+        }
         for ((suffix, theme) in listOf("yellow" to ThemePrefs.YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
             compose.onNodeWithText("Изменить серверы").assertExists()
             compose.onNodeWithText("Все 5").assertExists()
@@ -144,13 +150,17 @@ class UceLookTest {
             LaunchApp("com.opera.browser", "Opera", AppGroup.BROWSERS), LaunchApp("com.yandex.browser", "Яндекс Браузер", AppGroup.BROWSERS),
             LaunchApp("org.telegram.messenger", "Telegram", AppGroup.MESSENGERS), LaunchApp("com.google.android.youtube", "YouTube", AppGroup.MEDIA),
             LaunchApp("x.calc", "Калькулятор", AppGroup.OTHER))
-        screen("add-apps-yellow", ThemePrefs.YELLOW, { AddAppsPanel(apps, 12, {}, Modifier.fillMaxSize().padding(top = 12.dp), startOpen = AppGroup.BROWSERS) }) {
+        screen("add-apps-yellow", ThemePrefs.YELLOW, { AddAppsPanel(apps, { _, _ -> }, Modifier.fillMaxSize().padding(top = 12.dp), startOpen = AppGroup.BROWSERS) }) {
             compose.onNodeWithText("Firefox").assertIsDisplayed()
             compose.onNodeWithText("ChatGPT").assertDoesNotExist()
             compose.onNodeWithText("Отметьте приложения").assertIsNotEnabled()
             compose.onNodeWithText("Firefox").performClick()
             compose.onNodeWithText("Chrome").performClick()
-            compose.onNodeWithText("Добавить: 2").assertIsEnabled()
+            compose.onNodeWithText("Одной карточкой").assertIsEnabled()
+            compose.onNodeWithText("По отдельности: 2").assertIsEnabled()
+        }
+        screen("add-apps-stack", 1, { AddAppsPanel(apps, { _, _ -> }, Modifier.fillMaxSize().padding(top = 12.dp), startChosen = apps.take(7)) }) {
+            compose.onNodeWithText("+3").assertExists()
         }
     }
 

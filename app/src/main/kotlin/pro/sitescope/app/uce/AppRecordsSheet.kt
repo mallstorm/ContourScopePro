@@ -91,9 +91,9 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
                 val recorded = routes.filter { it.enabled && it.record }
                 Text(when {
                     recorded.isEmpty() -> "Включите «Запись» в карточках нужных приложений и нажмите «Применить»"
-                    !on -> "Будут записаны: ${recorded.joinToString { it.label }}. Сначала включите маршруты"
+                    !on -> "Будут записаны: ${recorded.flatMap { it.apps }.joinToString { it.label }}. Сначала включите маршруты"
                     AppRoutes.decode(state.applied).none { it.enabled && it.record } -> "Нажмите «Применить», чтобы подключить запись"
-                    else -> "Записываются: ${recorded.joinToString { it.label }}. DNS — только их: запрос попадает в файл, если приложение затем подключилось по полученному адресу или Android показывает, что запрос его"
+                    else -> "Записываются: ${recorded.flatMap { it.apps }.joinToString { it.label }}. DNS — только их: запрос попадает в файл, если приложение затем подключилось по полученному адресу или Android показывает, что запрос его"
                 }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (on && state.tapped && (recorded.isNotEmpty() || state.recording.active)) RecordButton(context, state.recording)
                 if (CaptureHub.converting) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -164,12 +164,12 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SitesSheet(card: AppRoute, server: ServerRecord?, onDismiss: () -> Unit, onSave: (AppRoute) -> Unit, onPick: (AppRoute) -> Unit) {
-    var text by remember(card.pkg) { mutableStateOf(card.sites.joinToString("\n")) }
-    var via by remember(card.pkg) { mutableStateOf(card.siteServer) }
+    var text by remember(card.id) { mutableStateOf(card.sites.joinToString("\n")) }
+    var via by remember(card.id) { mutableStateOf(card.siteServer) }
     fun edited(target: Long = via) = card.copy(sites = AppRoutes.parseSites(text), siteServer = target)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Сайты по другому пути · ${card.label}", style = MaterialTheme.typography.titleMedium)
+            Text("Сайты по другому пути · ${card.title}", style = MaterialTheme.typography.titleMedium)
             Text("Например, сайт открывается только из Европы: впишите его и выберите европейский сервер. Поддомены входят.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(text, { text = it.take(6000) }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 6, label = { Text("Домены, по одному в строке") })

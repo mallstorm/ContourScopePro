@@ -85,6 +85,8 @@ class AppRouteService : VpnService() {
     /** Приложение → метка выхода, которым оно идёт сейчас. */
     private var liveApps: Map<Int, String> = emptyMap()
     @Volatile private var uidPackages: Map<Int, List<String>> = emptyMap()
+    /** Карточки, в счётчики которых идут соединения приложения. */
+    @Volatile private var uidCards: Map<Int, List<String>> = emptyMap()
     /** Адреса серверов живут вместе с туннелем: новый ответ DNS не должен пересоздавать неизменный выход. */
     private val addresses = HashMap<Long, InetAddress?>()
     private val probeOf = HashMap<String, AppProbe>()
@@ -172,26 +174,28 @@ class AppRouteService : VpnService() {
         check(Build.VERSION.SDK_INT >= 29) { "Маршруты по приложениям работают с Android 10" }
         val engine = UceEngine.get(this)
         val applied = AppRoutes.load(engine.db)
-        val previous = if (core == null) emptyMap() else cards.associateBy { it.pkg }
+        val previous = if (core == null) emptyList() else cards
+        val running = HashMap(current)
+        val started = HashMap(since)
         cards = applied.filter { it.enabled && it.assigned }
         check(cards.isNotEmpty()) { "Нет ни одной включённой карточки с сервером" }
         failed.clear(); watch.clear(); limiter.reset()
         val fresh = core == null || tun == null
         if (fresh) { current.clear(); since.clear(); addresses.clear() }
-        current.keys.retainAll(cards.map { it.pkg }.toSet())
+        current.clear(); since.clear()
         cards.forEach { card ->
-            val old = previous[card.pkg]
+            // Новая карточка, выделенная из прежней, наследует её сервер.
+            val old = previous.firstOrNull { it.id == card.id } ?: previous.firstOrNull { card.pkg in it.packages }
             // Карточка с прежним набором серверов остаётся на том, которым идёт сейчас, даже если это запасной.
-            if (old == null || old.chain() != card.chain() || card.pkg !in current) {
-                current[card.pkg] = card.serverId
-                since[card.pkg] = SystemClock.elapsedRealtime()
-            }
+            val keep = old != null && old.chain() == card.chain() && old.id in running
+            current[card.id] = if (keep) running.getValue(old!!.id) else card.serverId
+            since[card.id] = (if (keep) started[old!!.id] else null) ?: SystemClock.elapsedRealtime()
         }
         if (fresh) {
             synchronized(events) { events.clear() }
             _state.update { AppRoutesState(AppRoutesPhase.STARTING, applied = AppRoutes.encode(applied), directIp = it.directIp, recording = it.recording) }
         } else {
-            val kept = cards.map { it.pkg }.toSet()
+            val kept = cards.map { it.id }.toSet()
             _state.update { s -> s.copy(applied = AppRoutes.encode(applied), traffic = s.traffic.filterKeys { it in kept },
                 health = s.health.filterKeys { it in kept }) }
         }
@@ -202,20 +206,25 @@ class AppRouteService : VpnService() {
             while (VpnNetworkCoordinator.snapshot(this).vpnPresent && System.currentTimeMillis() < deadline) Thread.sleep(200)
             check(!VpnNetworkCoordinator.snapshot(this).vpnPresent) { "Сначала выключите другой VPN (в том числе VPN SiteScope и защиту от утечки)" }
         }
-        val wanted = cards.map { it.pkg }.toSet()
+        val wanted = cards.flatMap { it.packages }.filter { installed(it) }.toSet()
+        // Без списка приложений Android завёл бы в туннель весь телефон.
+        check(wanted.isNotEmpty()) { "Приложения из карточек не установлены" }
         if (tun == null || tunApps != wanted) establish(wanted)
         if (cards.none { it.record }) stopRecording()
         sync()
     }
 
-    private fun returnPrimary(pkg: String) {
+    private fun installed(pkg: String) = try { packageManager.getPackageUid(pkg, 0); true }
+        catch (e: PackageManager.NameNotFoundException) { note("$pkg не установлено: пропущено"); false }
+
+    private fun returnPrimary(id: String) {
         if (core == null) return
-        val card = cards.firstOrNull { it.pkg == pkg } ?: return
+        val card = cards.firstOrNull { it.id == id } ?: return
         pauseWatch()
         guarded {
-            note("$pkg: возврат на основной сервер")
-            current[pkg] = card.serverId
-            since[pkg] = SystemClock.elapsedRealtime()
+            note("${card.title}: возврат на основной сервер")
+            current[id] = card.serverId
+            since[id] = SystemClock.elapsedRealtime()
             failed.remove(card.serverId); watch.forget(card.serverId); addresses.remove(card.serverId)
             sync()
         }
@@ -274,7 +283,7 @@ class AppRouteService : VpnService() {
         // В туннель входят только приложения из карточек; SiteScope и остальные идут напрямую.
         apps.forEach { pkg ->
             try { builder.addAllowedApplication(pkg) }
-            catch (e: PackageManager.NameNotFoundException) { error("Приложение «${cards.firstOrNull { it.pkg == pkg }?.label ?: pkg}» не установлено") }
+            catch (e: PackageManager.NameNotFoundException) { error("Приложение $pkg удалено. Нажмите «Применить» ещё раз") }
         }
         val descriptor = builder.establish() ?: error("Android не создал VPN. Разрешите VPN и повторите")
         val old = tun
@@ -288,26 +297,28 @@ class AppRouteService : VpnService() {
     /** Строит выходы по текущему выбору карточек и приводит к ним ядро, запуская его только при необходимости. */
     private fun sync() {
         val engine = UceEngine.get(this)
-        val uidPackage = HashMap<Int, MutableList<String>>()
-        val uidOf = cards.associate { card ->
-            val uid = try { packageManager.getPackageUid(card.pkg, 0) }
-                catch (e: PackageManager.NameNotFoundException) { error("Приложение «${card.label}» не установлено") }
-            uidPackage.getOrPut(uid) { mutableListOf() } += card.pkg
-            card.pkg to uid
+        // Системный идентификатор достаётся первой карточке, где он встретился: у общего UID путь один.
+        val packagesByUid = HashMap<Int, MutableList<String>>()
+        val ownerOf = LinkedHashMap<Int, AppRoute>()
+        cards.forEach { card ->
+            card.packages.forEach { pkg ->
+                val uid = try { packageManager.getPackageUid(pkg, 0) } catch (e: PackageManager.NameNotFoundException) { return@forEach }
+                packagesByUid.getOrPut(uid) { mutableListOf() } += pkg
+                ownerOf.putIfAbsent(uid, card)
+            }
         }
-        // Приложения с общим системным идентификатором получают сервер, расшифровку и исключения первой из своих карточек.
-        val byPackage = cards.associateBy { it.pkg }
-        val rule = HashMap<String, AppRoute>()
-        uidPackage.values.forEach { packages ->
-            val first = current.getValue(packages.first())
-            packages.forEach { current[it] = first; rule[it] = byPackage.getValue(packages.first()) }
-        }
+        check(ownerOf.isNotEmpty()) { "Приложения из карточек не установлены" }
+        val uidsOf = cards.associate { card -> card.id to ownerOf.filter { it.value.id == card.id }.keys.toList() }
+        // Карточка, все приложения которой делят UID с карточкой выше, идёт вместе с ней.
+        val follows = cards.filter { uidsOf.getValue(it.id).isEmpty() }.mapNotNull { card ->
+            ownerOf.entries.firstOrNull { entry -> card.packages.any { it in packagesByUid[entry.key].orEmpty() } }?.let { card.id to it.value.id }
+        }.toMap()
+        follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }
 
-        val groups = cards.groupBy { card ->
-            val shared = rule.getValue(card.pkg)
-            val server = current.getValue(card.pkg)
-            val sites = if (shared.siteRuleActive && shared.siteServer != server) shared.sites to shared.siteServer else emptyList<String>() to 0L
-            Triple(server, shared.decrypt, sites)
+        val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
+            val server = current.getValue(card.id)
+            val sites = if (card.siteRuleActive && card.siteServer != server) card.sites to card.siteServer else emptyList<String>() to 0L
+            Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
         fun exitFor(serverId: Long, uids: List<Int>): AppExit {
@@ -330,22 +341,24 @@ class AppRouteService : VpnService() {
         val siteExits = siteIds.map { id -> AppRouteConfig.named(exitFor(id, emptyList()), "site") }
         val exits = groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
-            AppRouteConfig.named(exitFor(serverId, members.map { uidOf.getValue(it.pkg) }.distinct()).copy(
+            AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }).copy(
                 decrypt = decrypt, sites = sites.first,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
         }
         val number = ++generation
-        val exitCards = groups.map { group -> group.value.map { it.pkg } }
-        val siteCards = siteIds.map { id -> groups.filter { it.key.third.second == id }.flatMap { g -> g.value.map { it.pkg } } }
+        fun withFollowers(ids: List<String>) = ids + follows.filter { it.value in ids }.keys
+        val exitCards = groups.map { group -> withFollowers(group.value.map { it.id }) }
+        val siteCards = siteIds.map { id -> withFollowers(groups.filter { it.key.third.second == id }.flatMap { g -> g.value.map { it.id } }) }
+        fun titles(ids: List<String>) = ids.joinToString("+") { id -> cards.firstOrNull { it.id == id }?.title ?: id }
         _state.update { s -> s.copy(siteHealth = siteIds.indices.flatMap { i ->
             val id = siteIds[i]
             val health = CardHealth(id, if (id in problems) false else null, problems[id] ?: if (id == AppRoutes.DIRECT) "напрямую" else "проверяю…")
             siteCards[i].map { card -> card to (s.siteHealth[card]?.takeIf { it.serverId == id && id !in problems } ?: health) }
         }.toMap()) }
         _state.update { s -> s.copy(health = cards.associate { card ->
-            val id = current.getValue(card.pkg)
+            val id = current.getValue(card.id)
             // Результат проверки неизменного сервера не сбрасывается.
-            card.pkg to (s.health[card.pkg]?.takeIf { it.serverId == id && id !in problems }
+            card.id to (s.health[card.id]?.takeIf { it.serverId == id && id !in problems }
                 ?: CardHealth(id, if (id in problems) false else null, problems[id] ?: "Проверяю сервер в туннеле…"))
         }) }
         val dead = exits.all { it.dead }
@@ -362,11 +375,11 @@ class AppRouteService : VpnService() {
                     exit.tag to mitmPorts.getOrPut(exit.tag) { freePort() to freePort() } }))
         }
         val plan = AppRouteConfig.plan(exits, probes, options, siteExits)
-        note("Применяется: " + exits.indices.joinToString { i -> exitCards[i].joinToString("+") + " → " + exits[i].outbound.optString("protocol") +
+        note("Применяется: " + exits.indices.joinToString { i -> titles(exitCards[i]) + " → " + exits[i].outbound.optString("protocol") +
             (if (exits[i].decrypt) " +расшифровка" else "") + (if (exits[i].sites.isNotEmpty()) " +сайтов ${exits[i].sites.size}" else "") })
         // Пишутся только приложения с включённой записью; у общего UID — все вместе.
-        val recorded = cards.filter { it.record }.map { uidOf.getValue(it.pkg) }.toSet()
-        val tunnelUids = uidOf.values.toSet()
+        val recorded = cards.filter { it.record }.flatMap { uidsOf.getValue(it.id) }.toSet()
+        val tunnelUids = ownerOf.keys.toSet()
         if (recordSet != recorded to tunnelUids) {
             val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             recordFilter = AppPacketFilter(recorded, tunnelUids) { udp, localIp, localPort, remoteIp, remotePort ->
@@ -374,7 +387,8 @@ class AppRouteService : VpnService() {
             }
             recordSet = recorded to tunnelUids
         }
-        uidPackages = uidPackage
+        uidPackages = packagesByUid
+        uidCards = ownerOf.mapValues { entry -> withFollowers(listOf(entry.value.id)) }
         val apps = exits.flatMap { exit -> exit.uids.map { it to exit.tag } }.toMap()
         // DNS и «свои адреса» ядро читает только при запуске.
         if (core != null && signature != coreSettings) { note("Изменены DNS или «свои адреса»: ядро перезапускается"); stopCore(keepNumber = true) }
@@ -395,9 +409,9 @@ class AppRouteService : VpnService() {
                 message = "$reason. Приложения туннеля без сети, напрямую они не выходят. Исправьте карточки и нажмите «Применить» или «Выключить»") }
             foreground("Сеть приложений из карточек закрыта")
         } else {
-            _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${cards.size}, серверов: $remote",
+            _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size}, серверов: $remote",
                 tapped = true, settings = signature) }
-            foreground("Приложений: ${cards.size} · серверов: $remote")
+            foreground("Приложений: ${ownerOf.size} · серверов: $remote")
         }
         startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] })
         startMonitor(number, probes, exits, exitCards, siteExits, siteCards)
@@ -469,7 +483,7 @@ class AppRouteService : VpnService() {
                 val first = synchronized(seen) { seen.put(key, uid) == null }
                 if (first && destinationPort != 53L) {
                     val packages = uidPackages[uid]
-                    count(packages)
+                    count(uidCards[uid])
                     val who = packages?.joinToString("+") ?: "не опознано uid=$uid ${runCatching { packageManager.getPackagesForUid(uid)?.take(3)?.joinToString() }.getOrNull().orEmpty()}"
                     note("$who ${if (udp) "udp" else "tcp"} $destinationIp:$destinationPort")
                 }
@@ -537,6 +551,16 @@ class AppRouteService : VpnService() {
         return ExitCheck(ok, text)
     }
 
+    private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>): Map<Int, ExitCheck> {
+        val wanted = checked.indices.filter { !checked[it].dead && !checked[it].direct && it < probes.size }
+        if (wanted.isEmpty()) return emptyMap()
+        val pool = Executors.newFixedThreadPool(minOf(PARALLEL_CHECKS, wanted.size))
+        return try {
+            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to checkExit(i, probes[i]) } })
+            done.associate { it.get() }
+        } finally { pool.shutdownNow() }
+    }
+
     /** Периодический контроль каждого выхода и замена отказавшего сервера. */
     private fun startMonitor(number: Int, probes: List<AppProbe>, exits: List<AppExit>, exitCards: List<List<String>>,
                              siteExits: List<AppExit>, siteCards: List<List<String>>) {
@@ -550,6 +574,9 @@ class AppRouteService : VpnService() {
                 }
                 while (number == generation) {
                     val down = mutableListOf<Long>()
+                    // Серверов может быть много: проверяются по нескольку сразу, иначе круг затянулся бы.
+                    val results = checkMany(exits + siteExits, probes)
+                    if (number != generation) return@Thread
                     exits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread
                         val id = _state.value.health[exitCards[i].first()]?.serverId ?: return@forEachIndexed
@@ -559,8 +586,7 @@ class AppRouteService : VpnService() {
                                 CardHealth(id, true, "Напрямую, без сервера", System.currentTimeMillis()) }) }
                             return@forEachIndexed
                         }
-                        val result = checkExit(i, probes[i])
-                        if (number != generation) return@Thread
+                        val result = results[i] ?: return@forEachIndexed
                         val before = _state.value.health[exitCards[i].first()]?.ok
                         _state.update { s -> s.copy(health = s.health + exitCards[i].associateWith { CardHealth(id, result.ok, result.text, System.currentTimeMillis()) }) }
                         if (before != result.ok) note("${exitCards[i].joinToString("+")}: ${result.text}")
@@ -569,9 +595,7 @@ class AppRouteService : VpnService() {
                     // Серверы сайтов-исключений только проверяются: замену выбирает пользователь.
                     siteExits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread
-                        if (exit.dead || exit.direct || probes.isEmpty()) return@forEachIndexed
-                        val result = checkExit(exits.size + i, probes[exits.size + i])
-                        if (number != generation) return@Thread
+                        val result = results[exits.size + i] ?: return@forEachIndexed
                         _state.update { s -> s.copy(siteHealth = s.siteHealth + siteCards[i].associateWith { card ->
                             CardHealth(s.siteHealth[card]?.serverId ?: 0, result.ok, result.text, System.currentTimeMillis()) }) }
                     }
@@ -596,7 +620,7 @@ class AppRouteService : VpnService() {
         val checked = HashMap<Long, Boolean>()
         val pool = engine.db.candidates(forApps = true)
         for (card in snapshot) {
-            val active = _state.value.health[card.pkg]?.serverId ?: continue
+            val active = _state.value.health[card.id]?.serverId ?: continue
             if (active !in down || active == AppRoutes.DIRECT) continue
             failed[active] = now + AppReserve.RETRY_MS
             val excluded = failed.filterValues { it > now }.keys
@@ -604,7 +628,7 @@ class AppRouteService : VpnService() {
                 if (number != generation) return false
                 checked.getOrPut(id) { usable(engine, id) }
             }
-            if (next != null) choice[card.pkg] = next
+            if (next != null) choice[card.id] = next
         }
         if (number != generation) return false
         if (choice.isEmpty()) { note("Замены нет: приложения остаются в туннеле и напрямую не выходят"); return false }
@@ -616,7 +640,7 @@ class AppRouteService : VpnService() {
     /** Смена по расписанию между отмеченными серверами. true — запрошен перезапуск ядра. */
     private fun rotate(number: Int, snapshot: List<AppRoute>, down: Set<Long>): Boolean {
         val now = SystemClock.elapsedRealtime()
-        val due = snapshot.filter { it.rotateMinutes > 0 && it.chain().size > 1 && now - (since[it.pkg] ?: now) >= it.rotateMinutes * 60_000L }
+        val due = snapshot.filter { it.rotateMinutes > 0 && it.chain().size > 1 && now - (since[it.id] ?: now) >= it.rotateMinutes * 60_000L }
         if (due.isEmpty()) return false
         val engine = UceEngine.get(this)
         if (!engine.online() || exitIp(null).first == null) return false
@@ -625,14 +649,14 @@ class AppRouteService : VpnService() {
         val checked = HashMap<Long, Boolean>()
         for (card in due) {
             // Если ни один другой сейчас не отвечает, следующая попытка — через тот же промежуток.
-            since[card.pkg] = now
-            val active = _state.value.health[card.pkg]?.serverId ?: continue
+            since[card.id] = now
+            val active = _state.value.health[card.id]?.serverId ?: continue
             if (active in down) continue
             val next = AppReserve.rotation(card.chain(), active, excluded).firstOrNull { id ->
                 if (number != generation) return false
                 checked.getOrPut(id) { usable(engine, id) }
             }
-            if (next != null) choice[card.pkg] = next
+            if (next != null) choice[card.id] = next
         }
         if (number != generation || choice.isEmpty()) return false
         switchTo(number, choice, "смена по расписанию")
@@ -740,6 +764,7 @@ class AppRouteService : VpnService() {
         const val ACTION_RECORD_STOP = "pro.sitescope.app.approutes.RECORD_STOP"
         const val ACTION_INSPECTOR_START = "pro.sitescope.app.approutes.INSPECTOR_START"
         const val ACTION_INSPECTOR_STOP = "pro.sitescope.app.approutes.INSPECTOR_STOP"
+        private const val PARALLEL_CHECKS = 4
         private const val CHANNEL = "sitescope.approutes"
         private const val NOTIFICATION = 4871
         private val _state = MutableStateFlow(AppRoutesState())

@@ -163,6 +163,41 @@ class UceAppRoutesTest {
         java.io.File(folder).apply { mkdirs() }.resolve("xray-plan.json").writeText(sample.toString(1))
     }
 
+    private fun ref(name: String) = AppRef("pkg.$name", name)
+
+    @Test fun thereIsNoLimitOnCards() {
+        val many = (1..60).map { AppRoute("pkg.$it", "$it", it.toLong()) }
+        assertEquals(many, AppRoutes.decode(AppRoutes.encode(many)))
+    }
+
+    @Test fun oneCardHoldsSeveralApps() {
+        val made = AppRoutes.newCards(emptyList(), listOf(ref("a"), ref("b"), ref("c")), together = true)
+        val card = made.single()
+        assertEquals(listOf("pkg.a", "pkg.b", "pkg.c"), card.packages)
+        assertEquals("a, b +1", card.title)
+        assertEquals(made, AppRoutes.decode(AppRoutes.encode(made)))
+        assertEquals(3, AppRoutes.newCards(emptyList(), listOf(ref("a"), ref("b"), ref("c")), together = false).size)
+        assertEquals("приложение из другой карточки не дублируется", listOf("pkg.d"),
+            AppRoutes.newCards(made, listOf(ref("a"), ref("d")), together = true).single().packages)
+        assertEquals(listOf("pkg.a", "pkg.b", "pkg.c", "pkg.d"), AppRoutes.addApps(made, card.id, listOf(ref("d"), ref("b"))).single().packages)
+    }
+
+    @Test fun removingAndSplittingAppsKeepsCardNamesApart() {
+        val start = listOf(AppRoute("pkg.a", "a", 5, record = true, extra = listOf(ref("b"), ref("c"))))
+        val shorter = AppRoutes.removeApp(start, "pkg.a", "pkg.a")
+        assertEquals("имя карточки не меняется, когда убрано первое приложение", "pkg.a", shorter.single().id)
+        assertEquals(listOf("pkg.b", "pkg.c"), shorter.single().packages)
+        // Убранное приложение возвращается отдельной карточкой: её имя не должно совпасть с прежним.
+        val again = shorter + AppRoutes.newCards(shorter, listOf(ref("a")), together = false)
+        assertEquals(2, again.map { it.id }.distinct().size)
+        assertEquals(again, AppRoutes.decode(AppRoutes.encode(again)))
+        val split = AppRoutes.splitApp(start, "pkg.a", "pkg.a")
+        assertEquals(listOf(listOf("pkg.b", "pkg.c"), listOf("pkg.a")), split.map { it.packages })
+        assertEquals(2, split.map { it.id }.distinct().size)
+        assertTrue("настройки переходят в новую карточку", split.all { it.serverId == 5L && it.record })
+        assertEquals(emptyList<AppRoute>(), AppRoutes.removeApp(listOf(AppRoute("pkg.a", "a")), "pkg.a", "pkg.a"))
+    }
+
     @Test fun reportLinesLoseCredentials() {
         val line = "dial vless://11111111-2222-3333-4444-555555555555@vpn.example.com password=hunter2 socks5://user:pw@1.2.3.4:1080"
         val safe = AppRoutes.redact(line)

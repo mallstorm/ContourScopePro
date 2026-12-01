@@ -97,13 +97,13 @@ private const val COLUMNS = 4
 
 /** Добавление приложений: разделы гармошкой, внутри — сетка значков; можно отметить несколько сразу. */
 @Composable
-internal fun AddAppsPanel(apps: List<LaunchApp>, free: Int, onAdd: (List<LaunchApp>) -> Unit, modifier: Modifier = Modifier,
-                          startOpen: AppGroup? = null) {
+internal fun AddAppsPanel(apps: List<LaunchApp>, onAdd: (List<LaunchApp>, Boolean) -> Unit, modifier: Modifier = Modifier,
+                          startOpen: AppGroup? = null, intoCard: String? = null, startChosen: List<LaunchApp> = emptyList()) {
     var search by rememberSaveable { mutableStateOf("") }
     var open by rememberSaveable { mutableStateOf(startOpen) }
-    var chosen by remember { mutableStateOf(listOf<LaunchApp>()) }
+    var chosen by remember { mutableStateOf(startChosen) }
     fun toggle(app: LaunchApp) {
-        chosen = if (chosen.any { it.pkg == app.pkg }) chosen.filter { it.pkg != app.pkg } else if (chosen.size < free) chosen + app else chosen
+        chosen = if (chosen.any { it.pkg == app.pkg }) chosen.filter { it.pkg != app.pkg } else chosen + app
     }
     val query = search.trim()
     val found = if (query.isEmpty()) apps else apps.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
@@ -135,14 +135,23 @@ internal fun AddAppsPanel(apps: List<LaunchApp>, free: Int, onAdd: (List<LaunchA
                 }
             }
         }
-        if (chosen.size >= free) Text(if (free <= 0) "Карточек уже ${AppRoutes.MAX}: удалите ненужную" else "Больше карточек не поместится",
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
-        Button(onClick = { onAdd(chosen) }, enabled = chosen.isNotEmpty(), modifier = Modifier.fillMaxWidth().height(48.dp)) {
-            Text(when {
-                chosen.isEmpty() -> "Отметьте приложения"
-                chosen.size == 1 -> "Добавить «${chosen.first().label}» и выбрать серверы"
-                else -> "Добавить: ${chosen.size}"
-            }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val button = Modifier.fillMaxWidth().height(48.dp)
+        when {
+            chosen.isEmpty() -> Button(onClick = {}, enabled = false, modifier = button) { Text("Отметьте приложения") }
+            intoCard != null -> Button(onClick = { onAdd(chosen, true) }, modifier = button) {
+                Text("Добавить в «$intoCard»: ${chosen.size}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            chosen.size == 1 -> Button(onClick = { onAdd(chosen, false) }, modifier = button) {
+                Text("Добавить «${chosen.first().label}» и выбрать серверы", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            else -> {
+                Button(onClick = { onAdd(chosen, true) }, modifier = button, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                    AppStack(chosen.map { AppRef(it.pkg, it.label) }, 28.dp, 4)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Одной карточкой", maxLines = 1)
+                }
+                OutlinedButton(onClick = { onAdd(chosen, false) }, modifier = button) { Text("По отдельности: ${chosen.size}") }
+            }
         }
     }
 }
