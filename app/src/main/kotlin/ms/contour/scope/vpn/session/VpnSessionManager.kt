@@ -58,8 +58,8 @@ object VpnSessionManager {
 
     // ---------- Hosts / Xray / sing-box ----------
     fun hostsOwner(mode: String?): VpnOwner = when (mode) {
-        "xray" -> VpnOwner.HOSTS_XRAY
-        "singbox" -> VpnOwner.HOSTS_SINGBOX
+        "XRAY" -> VpnOwner.HOSTS_XRAY
+        "SINGBOX" -> VpnOwner.HOSTS_SINGBOX
         else -> VpnOwner.HOSTS_BASIC
     }
 

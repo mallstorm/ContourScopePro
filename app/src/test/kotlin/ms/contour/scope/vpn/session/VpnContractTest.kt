@@ -22,8 +22,8 @@ class VpnContractTest {
         assertEquals(HostsVpnService.EXTRA_FILTER, "filter")
         assertEquals(HostsVpnService.PREFS, VpnContract.HOSTS_PREFS)
         assertEquals(HostsVpnService.KEY_STATE, VpnContract.HOSTS_STATE_KEY)
-        assertEquals(HostsVpnService.MODE_XRAY, "xray")
-        assertEquals(HostsVpnService.MODE_SINGBOX, "singbox")
+        assertEquals(HostsVpnService.MODE_XRAY, "XRAY")
+        assertEquals(HostsVpnService.MODE_SINGBOX, "SINGBOX")
         assertEquals(listOf("STARTING", "ACTIVE", "STOPPING", "ERROR"),
             listOf(HostsVpnService.STATE_STARTING, HostsVpnService.STATE_ACTIVE, HostsVpnService.STATE_STOPPING, HostsVpnService.STATE_ERROR))
         assertEquals(AppRouteService.ACTION_START, VpnContract.APP_ROUTES_START)
