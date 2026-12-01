@@ -1,5 +1,17 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.net.localSubnet
+import ms.contour.scope.nav.AppState
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.BadgeKind
+import ms.contour.scope.design.CompactTitle
+import ms.contour.scope.design.HeaderMenu
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.StatusBadge
+import ms.contour.scope.design.ToolIcon
+import ms.contour.scope.design.open
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.whenText
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,7 +66,7 @@ import kotlinx.coroutines.withContext
 import ms.contour.scope.DataStore
 import ms.contour.scope.DeviceRegistryStore
 import ms.contour.scope.HostsVpnService
-import ms.contour.scope.data.ReportLog
+import ms.contour.scope.core.ReportLog
 import ms.contour.scope.dpi.DpiPhase
 import ms.contour.scope.dpi.DpiRuntime
 import ms.contour.scope.tv.StreamStatus

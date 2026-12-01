@@ -68,9 +68,9 @@ import androidx.media3.ui.PlayerView
 import ms.contour.scope.MulticastRelay
 import ms.contour.scope.CameraPlayback
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
-import ms.contour.scope.ui.AppTheme
-import ms.contour.scope.ui.Dot
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.AppTheme
+import ms.contour.scope.design.Dot
+import ms.contour.scope.design.tones
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

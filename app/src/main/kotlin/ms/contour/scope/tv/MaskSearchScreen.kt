@@ -2,6 +2,15 @@
 
 package ms.contour.scope.tv
 
+import ms.contour.scope.design.Tones
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -50,7 +59,6 @@ import kotlinx.coroutines.withContext
 import ms.contour.scope.MulticastProbe
 import ms.contour.scope.MulticastRelay
 import ms.contour.scope.ScannerEngine
-import ms.contour.scope.ui.*
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean

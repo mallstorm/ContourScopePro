@@ -20,8 +20,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.AppHeader
-import ms.contour.scope.ui.HeaderChips
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.HeaderChips
 
 /** Разделы «Маршрутизации». Порядок совпадает с порядком кнопок в шапке. */
 object RoutingTab {
@@ -100,7 +100,7 @@ internal fun rememberConnector(engine: UceEngine): (UceMode, Long) -> Unit {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val id = pending; pending = null
         if (result.resultCode == Activity.RESULT_OK && id != null) engine.connect(UceMode.VPN, id)
-        else ms.contour.scope.ui.toast(context, "Разрешение VPN не предоставлено")
+        else ms.contour.scope.design.toast(context, "Разрешение VPN не предоставлено")
     }
     return { mode, id ->
         if (mode == UceMode.VPN) {
@@ -128,7 +128,7 @@ internal fun rememberIo(): (() -> String?) -> Unit {
             val message = withContext(Dispatchers.IO) {
                 try { block() } catch (e: IllegalArgumentException) { e.message } catch (e: Exception) { "Ошибка: ${e.javaClass.simpleName}" }
             }
-            if (!message.isNullOrEmpty()) ms.contour.scope.ui.toast(context, message)
+            if (!message.isNullOrEmpty()) ms.contour.scope.design.toast(context, message)
         }
     }
 }

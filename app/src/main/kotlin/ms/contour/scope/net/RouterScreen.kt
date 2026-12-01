@@ -1,5 +1,7 @@
 package ms.contour.scope.net
 
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -15,7 +17,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import ms.contour.scope.*
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

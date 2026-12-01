@@ -38,7 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.tones
 
 /** Общие элементы «гармошки» маршрутизации: секция, значок приложения, номер сервера, полоски задержки. */
 

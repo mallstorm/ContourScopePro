@@ -1,0 +1,55 @@
+package ms.contour.scope.network
+
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URL
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class SafeHttpTest {
+    private class Fake(url: URL, val code: Int, val body: String = "", val location: String? = null) : HttpURLConnection(url) {
+        override fun connect() {}
+        override fun disconnect() {}
+        override fun usingProxy() = false
+        override fun getResponseCode() = code
+        override fun getHeaderField(name: String?) = if (name == "Location") location else null
+        override fun getInputStream() = ByteArrayInputStream(body.toByteArray())
+        override fun getContentType() = "text/plain"
+    }
+
+    private val dns = mapOf("public.test" to "93.184.216.34", "lan.test" to "192.168.1.1")
+    private fun client(pages: (URL) -> Pair<Int, String>) = SafeHttp(
+        resolver = { arrayOf(InetAddress.getByName(dns[it] ?: it)) },
+        open = { url -> pages(url).let { (code, value) -> Fake(url, code, value, value.takeIf { code in 300..399 }) } })
+
+    private fun request(url: String, user: Boolean = false) = SafeHttp.Request(url, user, maxBytes = 8, maxRedirects = 2)
+
+    @Test fun readsBody() = assertEquals("ok", String(client { 200 to "ok" }.get(request("https://public.test/")).body))
+
+    @Test fun publicSourceCannotReachLan() =
+        assertEquals(SafeHttp.Failure.BLOCKED, client { 200 to "x" }.get(request("https://lan.test/")).failure)
+
+    @Test fun redirectToLoopbackIsBlockedEvenForUserAddress() = assertEquals(SafeHttp.Failure.BLOCKED,
+        client { if (it.host == "public.test") 302 to "http://127.0.0.1/" else 200 to "x" }.get(request("https://public.test/", true)).failure)
+
+    @Test fun userMayOpenOwnLan() = assertEquals(SafeHttp.Failure.NONE, client { 200 to "x" }.get(request("http://lan.test/", true)).failure)
+
+    @Test fun redirectLoopIsLimited() = assertEquals(SafeHttp.Failure.TOO_MANY_REDIRECTS,
+        client { 302 to "https://public.test/again" }.get(request("https://public.test/")).failure)
+
+    @Test fun sizeLimit() {
+        val http = client { 200 to "0123456789" }
+        assertEquals(SafeHttp.Failure.TOO_LARGE, http.get(request("https://public.test/")).failure)
+        assertEquals("01234567", String(http.get(request("https://public.test/").copy(truncate = true)).body))
+    }
+
+    @Test(expected = InterruptedException::class) fun cancel() {
+        client { 200 to "x" }.get(request("https://public.test/")) { true }
+    }
+
+    @Test fun badSchemeAndUserInfo() {
+        assertEquals(SafeHttp.Failure.BAD_URL, client { 200 to "x" }.get(request("file:///etc/passwd")).failure)
+        assertEquals(SafeHttp.Failure.BAD_URL, client { 200 to "x" }.get(request("https://a:b@public.test/")).failure)
+    }
+}

@@ -1,5 +1,6 @@
 package ms.contour.scope;
 
+import ms.contour.scope.storage.SecureStore;
 import android.content.Context;
 import android.content.SharedPreferences;
 

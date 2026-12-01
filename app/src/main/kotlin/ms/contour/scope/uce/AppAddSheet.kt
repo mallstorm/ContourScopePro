@@ -26,7 +26,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.ui.BigField
+import ms.contour.scope.design.BigField
 
 /** Разделы списка приложений в порядке показа. */
 internal enum class AppGroup(val title: String) {

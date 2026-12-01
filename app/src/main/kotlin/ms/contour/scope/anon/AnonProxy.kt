@@ -1,5 +1,6 @@
 package ms.contour.scope.anon
 
+import ms.contour.scope.network.Socks5
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException

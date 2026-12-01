@@ -25,8 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.SectionTitle
-import ms.contour.scope.ui.SoftCard
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

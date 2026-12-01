@@ -20,11 +20,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
-import ms.contour.scope.radio.Chips
+import ms.contour.scope.design.clock
+import ms.contour.scope.design.Chips
 import ms.contour.scope.radio.SignalChart
 import ms.contour.scope.radio.signalColor
-import ms.contour.scope.ui.EmptyState
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.EmptyState
+import ms.contour.scope.design.tones
 
 /** One scroll surface keeps nearby networks reachable on smaller displays. */
 @Composable
@@ -97,7 +98,7 @@ fun WifiScreen() {
                         }
                         Text("${n.bssid}${if(n.isMine)" · подключено" else ""}",style=MaterialTheme.typography.labelSmall)
                         Text("${n.frequency} МГц · CH ${n.channel} · ${n.width} МГц · ${n.security}",style=MaterialTheme.typography.bodySmall)
-                        if(n.measured>0)Text("Замер ${ms.contour.scope.radio.clock(n.measured)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(n.measured>0)Text("Замер ${clock(n.measured)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

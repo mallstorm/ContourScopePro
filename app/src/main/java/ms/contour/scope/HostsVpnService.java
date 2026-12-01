@@ -597,7 +597,7 @@ public final class HostsVpnService extends VpnService {
     }
 
     private Notification notification(String text) {
-        Intent open = new Intent(this, ms.contour.scope.ui.ToolActivity.class).putExtra("screen", "vpn");
+        Intent open = ms.contour.scope.core.Screens.tool(this).putExtra("screen", "vpn");
         PendingIntent pending = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
         b.setContentTitle("ContourScope Hosts / Xray").setContentText(text).setSmallIcon(android.R.drawable.stat_sys_download_done)

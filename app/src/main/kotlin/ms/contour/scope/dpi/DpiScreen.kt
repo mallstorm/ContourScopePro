@@ -2,6 +2,15 @@
 
 package ms.contour.scope.dpi
 
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.MiniChip
+import ms.contour.scope.design.MonoBlock
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
@@ -32,8 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
-import ms.contour.scope.HostsVpnService
-import ms.contour.scope.ui.*
 
 private val tabs = listOf("Старт", "Подбор", "Стратегия", "Приложения", "Журнал")
 

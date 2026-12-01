@@ -15,7 +15,7 @@ import ms.contour.scope.CrawlerEngine
 import ms.contour.scope.DataStore
 import ms.contour.scope.Models
 import ms.contour.scope.SearchMetricsEngine
-import ms.contour.scope.SecureStore
+import ms.contour.scope.storage.SecureStore
 import ms.contour.scope.core.TaskCenter
 
 class SiteHistoryItem(val target: String, val host: String, val score: Int, val time: Long, val full: Boolean)

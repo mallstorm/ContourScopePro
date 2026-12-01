@@ -2,6 +2,14 @@
 
 package ms.contour.scope.anon
 
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.MiniChip
+import ms.contour.scope.design.MonoBlock
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -24,12 +32,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import ms.contour.scope.WebClientActivity
-import ms.contour.scope.ui.*
 import java.io.File
 
 private fun browser(context: Context, configure: Intent.() -> Unit) {
-    context.startActivity(Intent(context, WebClientActivity::class.java).apply(configure))
+    context.startActivity(ms.contour.scope.core.Screens.webClient(context).apply(configure))
 }
 
 private fun openAddress(context: Context, input: String) {

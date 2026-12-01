@@ -1,9 +1,7 @@
-package ms.contour.scope.ui
+package ms.contour.scope.design
 
 import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
-import ms.contour.scope.net.findLocalLan
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -29,9 +27,3 @@ internal fun whenText(time: Long, now: Long, zone: ZoneId): String {
         else -> then.format(DateTimeFormatter.ofPattern(if (today.year == then.year) "d MMM, HH:mm" else "d MMM yyyy, HH:mm", locale))
     }
 }
-
-/** IPv4-подсеть того же локального подключения, которое показывает «Моя сеть». */
-fun localSubnet(context: Context): String =
-    context.getSystemService(ConnectivityManager::class.java)?.let { manager ->
-        runCatching { findLocalLan(manager)?.subnet }.getOrNull()
-    }.orEmpty()

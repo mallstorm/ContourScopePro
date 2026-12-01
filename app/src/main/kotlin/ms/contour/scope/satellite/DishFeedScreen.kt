@@ -21,8 +21,8 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import ms.contour.scope.radio.Chips
-import ms.contour.scope.radio.clock
+import ms.contour.scope.design.Chips
+import ms.contour.scope.design.clock
 import java.net.URI
 
 @Composable

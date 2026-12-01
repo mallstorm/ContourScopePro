@@ -20,7 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.data.writeDocument
+import ms.contour.scope.core.writeDocument
 import ms.contour.scope.site.SiteMonitor
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit

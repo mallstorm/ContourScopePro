@@ -27,9 +27,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.SoftCard
-import ms.contour.scope.ui.tones
-import ms.contour.scope.ui.toast
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.tones
+import ms.contour.scope.design.toast
 import ms.contour.scope.vpn.Mitm
 import kotlinx.coroutines.delay
 

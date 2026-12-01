@@ -1,6 +1,6 @@
 package ms.contour.scope.tv
 
-import ms.contour.scope.ui.AppSlider
+import ms.contour.scope.design.AppSlider
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*

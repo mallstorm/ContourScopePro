@@ -4,7 +4,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ms.contour.scope.core.SmartInput
 import ms.contour.scope.ip.IpTools
-import ms.contour.scope.ip.Subnet
+import ms.contour.scope.core.Subnet
 import ms.contour.scope.site.*
 import ms.contour.scope.tv.*
 

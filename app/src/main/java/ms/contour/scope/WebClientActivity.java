@@ -1,5 +1,6 @@
 package ms.contour.scope;
 
+import ms.contour.scope.storage.SecureStore;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.app.AlertDialog;
@@ -860,7 +861,7 @@ public final class WebClientActivity extends Activity {
                         android.webkit.WebStorage.getInstance().deleteAllData();
                         for (Tab t : tabs) if (t.view != null) t.view.clearCache(true);
                         Toast.makeText(WebClientActivity.this, "Cookies и данные сайтов удалены", Toast.LENGTH_SHORT).show();
-                    } else startActivity(new Intent(WebClientActivity.this, ms.contour.scope.ui.ToolActivity.class).putExtra("screen", "anon"));
+                    } else startActivity(ms.contour.scope.core.Screens.tool(WebClientActivity.this).putExtra("screen", "anon"));
                 }
             }).show();
     }

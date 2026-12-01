@@ -1,7 +1,7 @@
 package ms.contour.scope.uce
 
 import android.content.Context
-import ms.contour.scope.SecureStore
+import ms.contour.scope.storage.SecureStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec

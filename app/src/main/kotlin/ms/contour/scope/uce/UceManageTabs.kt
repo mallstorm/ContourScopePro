@@ -10,8 +10,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.ui.SoftCard
-import ms.contour.scope.ui.copyText
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.copyText
 import java.util.UUID
 
 @Composable

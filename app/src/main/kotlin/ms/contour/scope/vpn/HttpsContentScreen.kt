@@ -1,5 +1,7 @@
 package ms.contour.scope.vpn
 
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -17,7 +19,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.*
 import java.io.File
 
 /** Manual, locally processed PCAPNG view. No HTTP payload is written back to disk. */

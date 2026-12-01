@@ -2,6 +2,13 @@
 
 package ms.contour.scope.ui
 
+import ms.contour.scope.nav.AppState
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.BadgeKind
+import ms.contour.scope.design.HeaderMenu
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.StatusBadge
+import ms.contour.scope.design.ToolIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll

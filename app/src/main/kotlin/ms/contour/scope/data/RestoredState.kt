@@ -7,14 +7,14 @@ import ms.contour.scope.site.SiteMonitor
 import ms.contour.scope.tv.TvCheckWorker
 import ms.contour.scope.tv.TvStore
 import ms.contour.scope.tv.TvViewModel
-import ms.contour.scope.ui.ThemePrefs
+import ms.contour.scope.design.ThemePrefs
 import java.util.concurrent.TimeUnit
 
 /** Refresh process caches and reconcile persisted monitoring choices after import/startup. */
 object RestoredState {
     @JvmStatic fun reload(context: Context) {
         ThemePrefs.load(context)
-        ms.contour.scope.ui.UiPrefs.load(context)
+        ms.contour.scope.design.UiPrefs.load(context)
         TvViewModel.externalChange++
         try {
             SiteMonitor.reschedule(context)

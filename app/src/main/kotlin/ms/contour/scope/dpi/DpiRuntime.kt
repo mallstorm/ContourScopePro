@@ -197,7 +197,7 @@ object DpiRuntime {
         return s == "ACTIVE" || s == "STARTING"
     }
 
-    fun startService(context: Context, config: DpiConfig) { ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, config) }
+    fun startService(context: Context, config: DpiConfig) { ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, config.isVpn) }
 
     fun stopService(context: Context) { ms.contour.scope.vpn.session.VpnSessionManager.stopDpi(context) }
 

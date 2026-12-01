@@ -1,5 +1,6 @@
-package ms.contour.scope.ui
+package ms.contour.scope.net
 
+import ms.contour.scope.design.InfoRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text

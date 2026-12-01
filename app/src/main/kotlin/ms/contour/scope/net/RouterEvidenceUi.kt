@@ -1,5 +1,7 @@
 package ms.contour.scope.net
 
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -14,7 +16,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import ms.contour.scope.*
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

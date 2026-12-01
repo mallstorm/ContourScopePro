@@ -12,7 +12,6 @@ import android.view.View
 import android.widget.*
 import org.json.JSONArray
 import ms.contour.scope.R
-import ms.contour.scope.ui.ToolActivity
 import java.text.DateFormat
 import java.util.Date
 
@@ -144,7 +143,7 @@ class RadioWidget : AppWidgetProvider() {
                 }
                 view.setImageViewBitmap(R.id.survey_graphic, bitmap)
             }
-            val intent = Intent(context, ToolActivity::class.java).putExtra("screen", "radio").putExtra("tab", if (style == 4) 3 else 0)
+            val intent = ms.contour.scope.core.Screens.tool(context).putExtra("screen", "radio").putExtra("tab", if (style == 4) 3 else 0)
             view.setOnClickPendingIntent(R.id.survey_root, PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             manager.updateAppWidget(id, view)
         }

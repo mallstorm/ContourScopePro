@@ -2,6 +2,15 @@
 
 package ms.contour.scope.site
 
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.Dot
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.LoadingCard
+import ms.contour.scope.design.ScoreRing
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -23,8 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ms.contour.scope.DataStore
 import ms.contour.scope.SearchMetricsEngine
-import ms.contour.scope.SecureStore
-import ms.contour.scope.ui.*
+import ms.contour.scope.storage.SecureStore
 import java.util.Locale
 
 /** Как сайт видят поисковики: скорость по Google PageSpeed, показы и клики из Search Console, ИКС из Яндекс Вебмастера. */

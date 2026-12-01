@@ -2,6 +2,30 @@
 
 package ms.contour.scope.ip
 
+import ms.contour.scope.nav.AppState
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.Dot
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.HeaderChips
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.LoadingCard
+import ms.contour.scope.design.MiniChip
+import ms.contour.scope.design.MonoBlock
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.TechDetails
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.open
+import ms.contour.scope.design.shareText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
+import ms.contour.scope.design.whenText
+import ms.contour.scope.core.Subnet
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Canvas
@@ -33,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import ms.contour.scope.ui.*
 
 private val pages = listOf("Найти", "Подсети", "Мой адрес", "База IP")
 
@@ -198,7 +221,7 @@ private fun InfoView(vm: IpViewModel, info: IpInfo, state: AppState, openRoute: 
             val s = vm.services ?: emptyList()
             if (s.isEmpty()) Text("Популярные порты закрыты или узел их скрывает", style = MaterialTheme.typography.bodyMedium)
             else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { for ((port, name) in s) Pill("$name · $port", tones.net, tones.netSoft) }
-            TextButton(onClick = { open(context, ToolActivity::class.java) { putExtra("screen", "network"); putExtra("tab", 1); putExtra("targets", info.ip) } }, contentPadding = PaddingValues(0.dp)) { Text("Открыть полный сканер") }
+            TextButton(onClick = { runCatching { context.startActivity(ms.contour.scope.core.Screens.tool(context).apply { putExtra("screen", "network"); putExtra("tab", 1); putExtra("targets", info.ip) }) } }, contentPadding = PaddingValues(0.dp)) { Text("Открыть полный сканер") }
         }
         if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Проверка сервисов") },
             text = { Text("Проверяйте только свои узлы или те, на проверку которых у вас есть разрешение владельца.") },
@@ -719,7 +742,7 @@ private fun IpDashboard(vm: IpViewModel, info: IpInfo, state: AppState, openRout
                 try { ms.contour.scope.DataStore(context.applicationContext).upsertProject("IP", info.ip, info.ip, -1, listOf(info.holder, info.place).filter { it.isNotEmpty() }.joinToString(" · ").ifEmpty { "IP-адрес" }); toast(context, "Добавлено в «Данные → Проекты»") }
                 catch (e: Exception) { toast(context, "Не удалось сохранить") }
             }, Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 6.dp)) { Icon(Icons.Rounded.BookmarkAdd, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("В проекты", maxLines = 1, style = MaterialTheme.typography.labelLarge) }
-            OutlinedButton(onClick = { open(context, ToolActivity::class.java) { putExtra("screen", "network"); putExtra("tab", 1); putExtra("targets", info.ip) } }, Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 6.dp)) { Icon(Icons.Rounded.NetworkCheck, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Сканер портов", maxLines = 1, style = MaterialTheme.typography.labelLarge) }
+            OutlinedButton(onClick = { runCatching { context.startActivity(ms.contour.scope.core.Screens.tool(context).apply { putExtra("screen", "network"); putExtra("tab", 1); putExtra("targets", info.ip) }) } }, Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 6.dp)) { Icon(Icons.Rounded.NetworkCheck, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Сканер портов", maxLines = 1, style = MaterialTheme.typography.labelLarge) }
         }
     }
     RecentQueries(vm)

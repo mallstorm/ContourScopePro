@@ -1,5 +1,6 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.nav.AppState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Calculate

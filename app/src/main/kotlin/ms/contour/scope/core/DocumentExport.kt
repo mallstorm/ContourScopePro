@@ -1,4 +1,4 @@
-package ms.contour.scope.data
+package ms.contour.scope.core
 
 import android.content.Context
 import android.net.Uri

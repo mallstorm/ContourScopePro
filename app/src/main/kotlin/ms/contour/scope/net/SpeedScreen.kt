@@ -2,6 +2,13 @@
 
 package ms.contour.scope.net
 
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.ConfirmDialog
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.tones
 import android.app.Application
 import android.content.Intent
 import android.os.Handler
@@ -41,7 +48,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

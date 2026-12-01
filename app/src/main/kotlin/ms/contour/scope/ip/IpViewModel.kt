@@ -1,5 +1,6 @@
 package ms.contour.scope.ip
 
+import ms.contour.scope.core.Subnet
 import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager

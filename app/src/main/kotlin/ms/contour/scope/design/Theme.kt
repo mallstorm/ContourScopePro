@@ -1,4 +1,4 @@
-package ms.contour.scope.ui
+package ms.contour.scope.design
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -163,12 +163,12 @@ object UiPrefs {
     private fun snap(v: Float): Float = (MIN + Math.round((v.coerceIn(MIN, MAX) - MIN) / STEP) * STEP).let { Math.round(it * 100f) / 100f }.coerceIn(MIN, MAX)
 
     fun load(context: android.content.Context) {
-        scale = snap(context.getSharedPreferences(ms.contour.scope.SettingsStore.PREFS, android.content.Context.MODE_PRIVATE).getFloat(KEY, DEFAULT))
+        scale = snap(context.getSharedPreferences(ThemePrefs.PREFS, android.content.Context.MODE_PRIVATE).getFloat(KEY, DEFAULT))
     }
 
     fun set(context: android.content.Context, value: Float) {
         scale = snap(value)
-        context.getSharedPreferences(ms.contour.scope.SettingsStore.PREFS, android.content.Context.MODE_PRIVATE).edit().putFloat(KEY, scale).apply()
+        context.getSharedPreferences(ThemePrefs.PREFS, android.content.Context.MODE_PRIVATE).edit().putFloat(KEY, scale).apply()
     }
 }
 

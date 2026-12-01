@@ -2,6 +2,23 @@
 
 package ms.contour.scope.vpn
 
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.Dot
+import ms.contour.scope.design.EmptyState
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.LoadingCard
+import ms.contour.scope.design.MonoBlock
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.TextDialog
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.open
+import ms.contour.scope.design.shareText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Activity
 import android.app.Application
 import android.content.ClipboardManager
@@ -48,7 +65,6 @@ import ms.contour.scope.VpnNetworkCoordinator
 import ms.contour.scope.VpnStateRecovery
 import ms.contour.scope.XrayProfilePreflight
 import ms.contour.scope.XrayProfileStore
-import ms.contour.scope.ui.*
 import java.io.File
 
 /** Режим, который выбирает человек: только свои адреса, через сервер или без сервера (для записи трафика). */

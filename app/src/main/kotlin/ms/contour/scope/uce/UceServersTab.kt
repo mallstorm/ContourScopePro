@@ -10,7 +10,7 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
-import ms.contour.scope.ui.BigField
+import ms.contour.scope.design.BigField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -26,12 +26,12 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
-import ms.contour.scope.ui.InfoRow
-import ms.contour.scope.ui.Pill
-import ms.contour.scope.ui.SoftCard
-import ms.contour.scope.ui.copyText
-import ms.contour.scope.ui.toast
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 
 private const val PAGE = 100
 

@@ -2,6 +2,15 @@
 
 package ms.contour.scope.tv
 
+import ms.contour.scope.net.ScanTuningControls
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.content.Context
 import android.net.wifi.WifiManager
 import androidx.compose.foundation.layout.*
@@ -29,7 +38,6 @@ import ms.contour.scope.Models
 import ms.contour.scope.ScannerEngine
 import ms.contour.scope.SettingsStore
 import ms.contour.scope.net.NetViewModel
-import ms.contour.scope.ui.*
 
 /** Телевидение от провайдера в домашней сети: поиск шлюза udpxy и каналов, которые сеть объявляет сама (SAP). */
 @Composable
@@ -106,7 +114,7 @@ fun TvLanScreen(net: NetViewModel = viewModel()) {
         Text("Локальные и разрешённые публичные IPTV-источники. SAP/UDP-мультикаст работает только внутри сети провайдера, а HTTP/HTTPS можно проверять через поиск по маске.", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
 
-        Button(onClick = { context.startActivity(android.content.Intent(context, ms.contour.scope.ui.ToolActivity::class.java).putExtra("screen", "tvmask")) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+        Button(onClick = { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "tvmask")) }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
             Icon(Icons.Rounded.ManageSearch, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Поиск потока по маске ссылки")
         }
 

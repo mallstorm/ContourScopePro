@@ -1,5 +1,11 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.nav.AppState
+import ms.contour.scope.data.DataScreen
+import ms.contour.scope.design.AppTheme
+import ms.contour.scope.design.BackHeader
+import ms.contour.scope.design.LocalBackAction
+import ms.contour.scope.design.open
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,7 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import ms.contour.scope.data.DataScreen
 import ms.contour.scope.ip.IpDbScreen
 import ms.contour.scope.net.NetworkScreen
 import ms.contour.scope.site.BatchScreen
@@ -78,7 +83,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
                 var fullscreen by rememberSaveable { mutableStateOf(false) }
                 if (!fullscreen) BackHeader("Радиомонитор", onBack)
                 Column(if (fullscreen) Modifier.statusBarsPadding() else Modifier) {
-                    ms.contour.scope.radio.RadioScreen(tab) { fullscreen = it }
+                    ms.contour.scope.radio.RadioScreen(tab, wifi = { WifiScreen() }) { fullscreen = it }
                 }
             }
             "wifi" -> { BackHeader("Диагностика Wi-Fi", onBack); WifiScreen() }

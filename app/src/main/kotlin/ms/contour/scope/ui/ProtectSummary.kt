@@ -1,5 +1,12 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.BadgeKind
+import ms.contour.scope.design.Metric
+import ms.contour.scope.design.MetricStrip
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.StatusBadge
+import ms.contour.scope.design.ToolIcon
+import ms.contour.scope.design.tones
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement

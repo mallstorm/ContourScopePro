@@ -1,6 +1,6 @@
 package ms.contour.scope.dpi
 
-import ms.contour.scope.anon.Socks5
+import ms.contour.scope.network.Socks5
 import java.net.Socket
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket

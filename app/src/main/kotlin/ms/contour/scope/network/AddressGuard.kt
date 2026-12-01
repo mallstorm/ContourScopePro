@@ -1,4 +1,4 @@
-package ms.contour.scope.uce
+package ms.contour.scope.network
 
 import java.io.IOException
 import java.net.Inet4Address

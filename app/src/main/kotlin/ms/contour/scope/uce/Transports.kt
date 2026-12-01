@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.AddressGuard
 import android.content.Context
 import android.content.Intent
 import kotlinx.coroutines.Dispatchers

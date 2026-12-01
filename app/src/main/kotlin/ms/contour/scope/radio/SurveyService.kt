@@ -10,7 +10,6 @@ import android.telephony.ServiceState
 import android.telephony.TelephonyManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
-import ms.contour.scope.ui.ToolActivity
 import java.util.Calendar
 
 class SurveyService:Service() {
@@ -35,7 +34,7 @@ class SurveyService:Service() {
     private var previousConditions=emptySet<String>()
     private val mgr get()=getSystemService(NotificationManager::class.java)
     private val prefs get()=getSharedPreferences("radio-options",0)
-    private fun page():PendingIntent=PendingIntent.getActivity(this,901,Intent(this,ToolActivity::class.java).putExtra("screen","radio"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun page():PendingIntent=PendingIntent.getActivity(this,901,ms.contour.scope.core.Screens.tool(this).putExtra("screen","radio"),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     override fun onBind(intent:Intent?):IBinder?=null
     override fun onCreate() {
         super.onCreate()

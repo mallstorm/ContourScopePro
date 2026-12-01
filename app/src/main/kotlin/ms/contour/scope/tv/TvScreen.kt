@@ -2,6 +2,25 @@
 
 package ms.contour.scope.tv
 
+import ms.contour.scope.nav.AppState
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.CompactTitle
+import ms.contour.scope.design.Dot
+import ms.contour.scope.design.EmptyState
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.LoadingCard
+import ms.contour.scope.design.MiniChip
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.TechDetails
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -37,7 +56,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -472,7 +490,7 @@ private fun AddSheet(vm: TvViewModel, prefill: String, onClose: () -> Unit) {
                 FilterChip(
                     selected = false,
                     onClick = {
-                        context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", "tvmask"))
+                        context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "tvmask"))
                         onClose()
                     },
                     label = { Text("По маске", maxLines = 1, softWrap = false) },
@@ -600,7 +618,7 @@ private fun ManageSheet(vm: TvViewModel, onClose: () -> Unit) {
             SectionTitle("Для локальной сети")
             OutlinedTextField(vm.udpxy, { vm.udpxy = it }, label = { Text("Адрес udpxy (необязательно)") }, placeholder = { Text("192.168.1.1:4022") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
             Text("Нужен, если каналы провайдера идут как udp:// или rtp://, а смотреть нужно через роутер.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-            TextButton(onClick = { open(context, ToolActivity::class.java) { putExtra("screen", "tvlan") } }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Поиск udpxy и анонсов SAP в сети") }
+            TextButton(onClick = { runCatching { context.startActivity(ms.contour.scope.core.Screens.tool(context).apply { putExtra("screen", "tvlan") }) } }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Поиск udpxy и анонсов SAP в сети") }
         }
     }
 }

@@ -2,6 +2,18 @@
 
 package ms.contour.scope.client
 
+import ms.contour.scope.design.AppTheme
+import ms.contour.scope.design.BackHeader
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.TechDetails
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.shareText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -44,7 +56,6 @@ import ms.contour.scope.ProtocolRouter
 import ms.contour.scope.ServiceEndpoint
 import ms.contour.scope.UpnpDescriptionParser
 import ms.contour.scope.proto.Upnp
-import ms.contour.scope.ui.*
 import java.net.InetSocketAddress
 import java.net.Socket
 
@@ -203,9 +214,9 @@ fun PanelScreen(ep: ServiceEndpoint, onOpen: (ServiceEndpoint) -> Unit) {
             }
             ActionLine(Icons.Rounded.OpenInNew, "Открыть в другом приложении", "Если у вас есть свой клиент для " + (kind?.title ?: ep.protocol)) { if (activity != null) try { ProtocolRouter.openExternal(activity, ep) } catch (e: Exception) { } }
             ActionLine(Icons.Rounded.BookmarkAdd, "Сохранить в подключения", "Будет под рукой в разделе «Подключения»") { try { ConnectionProfileStore.save(context, ep); toast(context, "Сохранено") } catch (e: Exception) { toast(context, "Не удалось сохранить") } }
-            ActionLine(Icons.Rounded.NetworkCheck, "Полная проверка портов", "Все сервисы на этом адресе") { context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", "network").putExtra("tab", 1).putExtra("targets", ep.host)) }
+            ActionLine(Icons.Rounded.NetworkCheck, "Полная проверка портов", "Все сервисы на этом адресе") { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "network").putExtra("tab", 1).putExtra("targets", ep.host)) }
             ActionLine(Icons.Rounded.Public, "Сведения об адресе", "Провайдер, страна, сеть") {
-                context.startActivity(Intent(context, ShellActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ep.host).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                context.startActivity(ms.contour.scope.core.Screens.shell(context).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, ep.host).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
             }
             ActionLine(Icons.Rounded.ContentCopy, "Копировать адрес", address) { copyText(context, address) }
             ActionLine(Icons.Rounded.Share, "Поделиться", "Отправить адрес коллеге") { shareText(context, (ep.displayName.ifEmpty { ep.host }) + "\n" + address) }

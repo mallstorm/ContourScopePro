@@ -1,6 +1,5 @@
 package ms.contour.scope.core
 
-import ms.contour.scope.ip.Subnet
 
 /** Определяет, что вставил пользователь, чтобы открыть нужный инструмент. */
 object SmartInput {

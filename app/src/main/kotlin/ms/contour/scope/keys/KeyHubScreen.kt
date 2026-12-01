@@ -1,5 +1,17 @@
 package ms.contour.scope.keys
 
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.HeaderChips
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.MiniChip
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.shareText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Application
 import android.app.Activity
 import android.content.Intent
@@ -41,7 +53,6 @@ import kotlinx.coroutines.withContext
 import ms.contour.scope.XrayProfileStore
 import ms.contour.scope.HostsVpnService
 import kotlin.coroutines.coroutineContext
-import ms.contour.scope.ui.*
 import ms.contour.scope.vpn.Countries
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap

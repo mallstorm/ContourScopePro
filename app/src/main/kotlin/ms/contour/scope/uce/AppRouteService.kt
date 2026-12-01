@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.AddressGuard
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.drop
@@ -778,6 +779,7 @@ class AppRouteService : VpnService() {
         val state = _state.asStateFlow()
 
         init {
+            ms.contour.scope.vpn.session.VpnSessionManager.appRoutesRunning = { active }
             // Менеджер сеансов узнаёт о каждой смене фазы маршрутов.
             CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).launch {
                 _state.map { it.phase to it.message }.distinctUntilChanged().drop(1).collect { (phase, message) ->
