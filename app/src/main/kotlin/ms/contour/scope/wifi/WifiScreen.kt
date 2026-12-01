@@ -98,7 +98,7 @@ fun WifiScreen() {
                         }
                         Text("${n.bssid}${if(n.isMine)" · подключено" else ""}",style=MaterialTheme.typography.labelSmall)
                         Text("${n.frequency} МГц · CH ${n.channel} · ${n.width} МГц · ${n.security}",style=MaterialTheme.typography.bodySmall)
-                        if(n.measured>0)Text("Замер ${ms.contour.scope.radio.clock(n.measured)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        if(n.measured>0)Text("Замер ${clock(n.measured)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
