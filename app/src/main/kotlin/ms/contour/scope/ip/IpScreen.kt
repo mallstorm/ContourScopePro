@@ -33,8 +33,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import ms.contour.scope.IpIntelligenceActivity
-import ms.contour.scope.ScannerActivity
 import ms.contour.scope.ui.*
 
 private val pages = listOf("Найти", "Подсети", "Мой адрес", "База IP")

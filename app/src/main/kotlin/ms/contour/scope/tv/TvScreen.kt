@@ -37,7 +37,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import ms.contour.scope.IptvActivity
 import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date

@@ -123,28 +123,8 @@
             </intent-filter>
         </receiver>
         <activity android:name=".PlayerActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay" />
-        <activity android:name=".IptvActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".SeoActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".ProjectsActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".HistoryActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".SearchMetricsActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".IpIntelligenceActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".IpEngineeringActivity" android:exported="false" android:screenOrientation="unspecified" />
         <activity android:name=".HostsActivity" android:exported="false" android:launchMode="singleTop" android:screenOrientation="unspecified" />
-        <activity android:name=".ScannerActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".DiscoveryActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".SettingsActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".ConnectionsActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".InventoryActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".ServiceActionActivity" android:exported="false" android:screenOrientation="unspecified" />
         <activity android:name=".WebClientActivity" android:exported="false" android:screenOrientation="unspecified" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|fontScale" />
-        <activity android:name=".SshClientActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".NativeFileClientActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".VncClientActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".SnmpClientActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".MqttClientActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".OnvifClientActivity" android:exported="false" android:screenOrientation="unspecified" />
-        <activity android:name=".DlnaBrowserActivity" android:exported="false" android:screenOrientation="unspecified" />
         <activity android:name=".MainActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay" />
         <activity
             android:name=".ui.ShellActivity"
