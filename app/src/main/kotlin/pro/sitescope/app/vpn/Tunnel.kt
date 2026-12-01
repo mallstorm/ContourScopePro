@@ -161,6 +161,11 @@ class TunTee @JvmOverloads constructor(
     @Volatile private var running = false
     private var up: Thread? = null
     private var down: Thread? = null
+    @Volatile private var device: FileDescriptor = tun.fileDescriptor
+    /** Номер интерфейса; оба потока отмечают, какой номер уже увидели. */
+    @Volatile private var epoch = 0
+    @Volatile private var seenUp = 0
+    @Volatile private var seenDown = 0
     lateinit var tunnelSide: ParcelFileDescriptor; private set
 
     fun start() {
@@ -171,9 +176,20 @@ class TunTee @JvmOverloads constructor(
         }
         tunnelSide = ParcelFileDescriptor.dup(theirs)
         running = true
-        val tunFd = tun.fileDescriptor
-        up = Thread({ pump(tunFd, ours) }, "SiteScopeTeeUp").apply { start() }
-        down = Thread({ pump(ours, tunFd) }, "SiteScopeTeeDown").apply { start() }
+        up = Thread({ pump(true) }, "SiteScopeTeeUp").apply { start() }
+        down = Thread({ pump(false) }, "SiteScopeTeeDown").apply { start() }
+    }
+
+    /**
+     * Переводит перехватчик на новый интерфейс, не трогая сторону ядра: его соединения сохраняются.
+     * Возвращается, когда оба потока перестали пользоваться прежним интерфейсом и его можно закрыть.
+     */
+    fun swap(next: ParcelFileDescriptor) {
+        device = next.fileDescriptor
+        val wanted = ++epoch
+        val deadline = System.currentTimeMillis() + 1500
+        while (running && (seenUp < wanted && up?.isAlive == true || seenDown < wanted && down?.isAlive == true) &&
+            System.currentTimeMillis() < deadline) Thread.sleep(10)
     }
 
     private fun wait(fd: FileDescriptor, events: Int): Boolean {
@@ -181,17 +197,26 @@ class TunTee @JvmOverloads constructor(
         return try { Os.poll(arrayOf(p), 400) > 0 } catch (e: ErrnoException) { false }
     }
 
-    private fun pump(from: FileDescriptor, to: FileDescriptor) {
+    private fun pump(upward: Boolean) {
         val buffer = ByteArray(65536)
         try {
             while (running) {
+                val now = epoch
+                if (upward) seenUp = now else seenDown = now
+                val current = device
+                val from = if (upward) current else ours
+                val to = if (upward) ours else current
                 if (!wait(from, OsConstants.POLLIN)) continue
-                val n = try { Os.read(from, buffer, 0, buffer.size) } catch (e: ErrnoException) { if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR) continue else throw e }
+                // Пока ждали, интерфейс могли заменить: прежний больше не читается.
+                if (upward && epoch != now) continue
+                val n = try { Os.read(from, buffer, 0, buffer.size) } catch (e: ErrnoException) {
+                    if (e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR || upward && epoch != now) continue else throw e
+                }
                 if (n <= 0) continue
                 tap(buffer, n)
                 var attempts = 0
                 while (running) {
-                    try { Os.write(to, buffer, 0, n); break } catch (e: ErrnoException) {
+                    try { Os.write(if (upward) to else device, buffer, 0, n); break } catch (e: ErrnoException) {
                         if ((e.errno == OsConstants.EAGAIN || e.errno == OsConstants.EINTR || e.errno == OsConstants.ENOBUFS) && ++attempts < 50) wait(to, OsConstants.POLLOUT) else break
                     }
                 }

@@ -163,7 +163,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onSites = { sitesOf = route.pkg },
                     checkTitle = if (scan.running && !live) "Проверка…" else "Проверить",
                     onCheck = check,
-                    onReturnPrimary = { launch() })
+                    onReturnPrimary = { if (changed) launch() else AppRouteService.returnPrimary(context, route.pkg) })
             }
         }
     }

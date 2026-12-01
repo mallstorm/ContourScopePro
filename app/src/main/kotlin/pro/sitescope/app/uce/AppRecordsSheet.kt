@@ -92,7 +92,7 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
                 Text(when {
                     recorded.isEmpty() -> "Включите «Запись» в карточках нужных приложений и нажмите «Применить»"
                     !on -> "Будут записаны: ${recorded.joinToString { it.label }}. Сначала включите маршруты"
-                    !state.tapped -> "Нажмите «Применить», чтобы подключить запись"
+                    AppRoutes.decode(state.applied).none { it.enabled && it.record } -> "Нажмите «Применить», чтобы подключить запись"
                     else -> "Записываются: ${recorded.joinToString { it.label }}. DNS — только их: запрос попадает в файл, если приложение затем подключилось по полученному адресу или Android показывает, что запрос его"
                 }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (on && state.tapped && (recorded.isNotEmpty() || state.recording.active)) RecordButton(context, state.recording)
@@ -131,7 +131,6 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
                         AppRouteService.command(context, if (v) AppRouteService.ACTION_INSPECTOR_START else AppRouteService.ACTION_INSPECTOR_STOP)
                     }, enabled = on)
                 }
-                if (on && !state.tapped) Text("Включение инспектора на секунду перезапустит туннель.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -39,11 +39,12 @@ class UceAppRoutesTest {
         for (i in 0 until dns.length()) {
             val entry = dns.getJSONObject(i)
             assertTrue(entry.getString("address").startsWith("https://"))
-            assertTrue(rules(json).any { it.optJSONArray("inboundTag")?.optString(0) == entry.getString("tag") && it.getString("outboundTag").startsWith("app-exit-") })
+            assertTrue(rules(json).any { it.inboundTag() == entry.getString("tag") && it.getString("outboundTag").startsWith("app-dns-via-") })
         }
         val inbound = root.getJSONArray("inbounds").getJSONObject(0)
         assertEquals("tun", inbound.getString("protocol"))
-        assertFalse("без сайтов-исключений имя сайта не читается", inbound.has("sniffing"))
+        assertTrue("ядро не перезапускается, поэтому имя сайта читается всегда и только для выбора пути",
+            inbound.getJSONObject("sniffing").getBoolean("routeOnly"))
         assertEquals("AsIs", root.getJSONObject("routing").getString("domainStrategy"))
     }
 
@@ -57,9 +58,10 @@ class UceAppRoutesTest {
 
     @Test fun dnsStartsWithTheFastestExitAndKeepsStaleAnswers() {
         val exits = twoExits().mapIndexed { i, e -> e.copy(latencyMs = if (i == 0) 1300L else 300L) }
-        val dns = JSONObject(AppRouteConfig.build(exits)).getJSONObject("dns")
-        assertEquals("app-dns-1", dns.getJSONArray("servers").getJSONObject(0).getString("tag"))
-        assertEquals(AppRouteConfig.dnsUrl(1), dns.getJSONArray("servers").getJSONObject(0).getString("address"))
+        val json = AppRouteConfig.build(exits)
+        val dns = JSONObject(json).getJSONObject("dns")
+        assertEquals(AppRouteConfig.dnsUrl(0), dns.getJSONArray("servers").getJSONObject(0).getString("address"))
+        assertEquals("первый DNS идёт через самый быстрый выход", bare(exits[1].outbound), dnsTargets(json).first())
         assertTrue(dns.getBoolean("serveStale"))
         assertEquals(3600, dns.getInt("serveExpiredTTL"))
     }
@@ -96,9 +98,69 @@ class UceAppRoutesTest {
             val inbound = inbounds.getJSONObject(i)
             assertEquals("127.0.0.1", inbound.getString("listen"))
             assertEquals("password", inbound.getJSONObject("settings").getString("auth"))
-            assertTrue(rules(json).any { it.optJSONArray("inboundTag")?.optString(0) == inbound.getString("tag") && it.getString("outboundTag") == "app-exit-${i - 1}" })
+            assertEquals("app-probe-app-exit-${i - 1}", inbound.getString("tag"))
+            assertTrue(rules(json).any { it.inboundTag() == inbound.getString("tag") && it.getString("outboundTag") == "app-exit-${i - 1}" })
         }
         assertEquals(AppRouteConfig.BLOCK, rules(json).last().getString("outboundTag"))
+    }
+
+    private fun described(server: String, uids: List<Int>, port: Int = 1080, decrypt: Boolean = false, sites: List<String> = emptyList()) =
+        AppRouteConfig.named(AppExit(server, AppRouteConfig.outbound(server("socks5://11.0.0.$server:$port"), null), uids,
+            decrypt = decrypt, sites = sites), "exit")
+
+    @Test fun anotherCardsChangeKeepsTheExitAndItsTag() {
+        val a = described("1", listOf(10101))
+        val b = described("2", listOf(10202))
+        assertEquals("приложение добавлено в карточку: выход тот же", a.tag, described("1", listOf(10101, 10404)).tag)
+        assertNotEquals(a.tag, described("3", listOf(10101)).tag)
+        assertNotEquals(a.tag, described("1", listOf(10101), decrypt = true).tag)
+        assertNotEquals(a.tag, described("1", listOf(10101), sites = listOf("europe.example")).tag)
+
+        val before = AppRouteConfig.plan(listOf(a, b.copy(latencyMs = 900)))
+        val after = AppRouteConfig.plan(listOf(described("3", listOf(10101)), b.copy(latencyMs = 900)))
+        assertTrue("выход второй карточки остаётся", b.tag in before.outbounds && b.tag in after.outbounds)
+        assertFalse("прежний выход первой убирается вместе с соединениями", a.tag in after.outbounds)
+        assertEquals(before.outbounds.getValue(b.tag).toString(), after.outbounds.getValue(b.tag).toString())
+        // Копии выходов для DNS названы по содержимому: прежний сервер не остаётся у DNS под той же меткой.
+        before.outbounds.keys.intersect(after.outbounds.keys).forEach {
+            assertEquals(before.outbounds.getValue(it).toString(), after.outbounds.getValue(it).toString())
+        }
+    }
+
+    @Test fun onlyMovedOrRemovedAppsAreCut() {
+        val before = mapOf(10101 to "a", 10202 to "b", 10303 to "b")
+        assertEquals(emptyList<Int>(), AppDiff.moved(before, before + (10404 to "c")))
+        assertEquals(listOf(10101), AppDiff.moved(before, before + (10101 to "c")))
+        assertEquals(listOf(10303), AppDiff.moved(before, before - 10303))
+    }
+
+    @Test fun theCoreStartsClosedAndCardsArriveLater() {
+        val base = JSONObject(AppRouteConfig.base())
+        assertEquals("blackhole", base.items("outbounds").first().getString("protocol"))
+        assertEquals(listOf(AppRouteConfig.BLOCK, AppRouteConfig.DNS_OUT), base.items("outbounds").map { it.getString("tag") })
+        assertEquals(1, base.items("inbounds").size)
+        assertEquals(listOf(AppRouteConfig.BLOCK), rules(base.toString()).map { it.getString("outboundTag") })
+    }
+
+    /** Образец для Go-проверки библиотеки: настоящий Xray должен принять всё, что строит приложение. */
+    @Test fun sampleForTheLibraryCheckIsWritten() {
+        val folder = System.getProperty("sitescope.ui.snapshots") ?: return
+        val exits = listOf(
+            described("1", listOf(10101), sites = listOf("europe.example")).copy(decrypt = true),
+            AppRouteConfig.named(AppExit("-1", AppExit.directOutbound(), listOf(10202), 0), "exit"),
+            AppRouteConfig.named(AppExit("2", twoExits()[1].outbound, listOf(10303)), "exit"),
+            AppRouteConfig.named(AppExit("3", AppRouteConfig.outbound(server("https://proxy.example.com:8443"), ip), listOf(10404)), "exit"),
+            AppRouteConfig.named(AppExit.blocked("4", listOf(10505)), "exit"))
+        val via = AppRouteConfig.named(AppExit("5", AppRouteConfig.outbound(server("http://u:p@11.0.0.9:80"), null), emptyList()), "site")
+        val wired = exits.map { if (it.sites.isEmpty()) it else it.copy(sitesVia = via.tag) }
+        val options = AppRouteOptions(hosts = mapOf("a.example" to listOf("203.0.113.7")),
+            mitm = MitmSetup("CERT", "KEY", "KEYLOG", mapOf(wired[0].tag to (41001 to 41002))))
+        val probes = (wired + via).mapIndexed { i, _ -> AppProbe(42001 + i, "probe", "secret") }
+        val plan = AppRouteConfig.plan(wired, probes, options, listOf(via))
+        val sample = JSONObject().put("base", JSONObject(AppRouteConfig.base(options)))
+            .put("outbounds", org.json.JSONArray(plan.outbounds.values.toList()))
+            .put("inbounds", org.json.JSONArray(plan.inbounds.values.toList())).put("routing", plan.routing)
+        java.io.File(folder).apply { mkdirs() }.resolve("xray-plan.json").writeText(sample.toString(1))
     }
 
     @Test fun reportLinesLoseCredentials() {
@@ -176,12 +238,13 @@ class UceAppRoutesTest {
         val json = AppRouteConfig.build(exits)
         val rules = rules(json)
         assertEquals("app-exit-0", rules.first { it.optJSONArray("process")?.optString(0) == "10101" }.getString("outboundTag"))
-        assertTrue(rules.filter { it.optJSONArray("inboundTag")?.optString(0)?.startsWith("app-dns-") == true && it.has("outboundTag") && !it.has("port") }
-            .all { it.getString("outboundTag") == "app-exit-1" })
+        assertEquals(setOf(bare(exits[1].outbound)), dnsTargets(json).toSet())
         val outbounds = JSONObject(json).getJSONArray("outbounds")
         assertEquals("blackhole", outbounds.getJSONObject(0).getString("protocol"))
         for (i in 0 until outbounds.length()) assertNotEquals("freedom", outbounds.getJSONObject(i).getString("protocol"))
-        assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.build(listOf(AppExit.blocked("x", listOf(1)))) }
+        val allDead = AppRouteConfig.build(listOf(AppExit.blocked("x", listOf(1))))
+        assertEquals("все серверы отказали: ядро работает, но DNS и приложения закрыты", listOf(AppRouteConfig.BLOCK),
+            rules(allDead).filter { it.inboundTag().startsWith("app-dns-") }.map { it.getString("outboundTag") }.distinct())
     }
 
     @Test fun backupsSurviveStorageAndOldCardsStillLoad() {
@@ -193,25 +256,33 @@ class UceAppRoutesTest {
     private fun directExit(tag: String = "app-exit-0", uid: Int = 10101) = AppExit(tag, AppExit.directOutbound(), listOf(uid), 0)
     private fun JSONObject.items(name: String) = getJSONArray(name).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
     private fun JSONObject.inboundTag() = optJSONArray("inboundTag")?.optString(0).orEmpty()
-    private fun dnsOutbounds(json: String) = rules(json).filter { it.inboundTag().startsWith("app-dns-") && !it.has("port") }.map { it.getString("outboundTag") }.toSet()
+    private fun bare(outbound: JSONObject) = JSONObject(outbound.toString()).apply { remove("tag") }.toString()
+    /** Куда по очереди ведёт каждый из DNS ядра: содержимое выхода без метки. */
+    private fun dnsTargets(json: String): List<String> {
+        val outbounds = JSONObject(json).items("outbounds")
+        return rules(json).filter { it.inboundTag().startsWith("app-dns-") && !it.has("port") }
+            .sortedBy { it.inboundTag() }.map { r -> bare(outbounds.first { it.getString("tag") == r.getString("outboundTag") }) }
+    }
 
     @Test fun directCardResolvesThroughTheCoreSoOwnAddressesApply() {
         val json = AppRouteConfig.build(listOf(directExit()), options = AppRouteOptions(hosts = mapOf("site.example" to listOf("203.0.113.7")), dns = listOf("9.9.9.9")))
         val root = JSONObject(json)
-        val exit = root.items("outbounds").first()
+        val exit = root.items("outbounds").first { it.getString("tag") == "app-exit-0" }
         assertEquals("freedom", exit.getString("protocol"))
         assertEquals("UseIPv4", exit.getJSONObject("settings").getString("domainStrategy"))
         assertEquals("203.0.113.7", root.getJSONObject("dns").getJSONObject("hosts").getString("site.example"))
-        assertEquals("9.9.9.9", root.getJSONObject("dns").items("servers").first().getString("address"))
-        assertEquals(setOf("app-exit-0"), dnsOutbounds(json))
+        assertEquals("tcp://9.9.9.9", root.getJSONObject("dns").items("servers").first().getString("address"))
+        assertEquals(setOf(bare(exit)), dnsTargets(json).toSet())
         assertEquals(AppRouteConfig.BLOCK, rules(json).last().getString("outboundTag"))
     }
 
     @Test fun dnsNeverGoesDirectWhileAnyCardUsesAServer() {
         val proxied = twoExits()[1]
-        assertEquals(setOf("app-exit-1"), dnsOutbounds(AppRouteConfig.build(listOf(directExit(), proxied))))
+        assertEquals(setOf(bare(proxied.outbound)), dnsTargets(AppRouteConfig.build(listOf(directExit(), proxied))).toSet())
         val dead = AppExit.blocked("app-exit-1", listOf(10202))
-        assertEquals("серверы отказали: DNS закрыт, а не открыт напрямую", setOf("app-exit-1"), dnsOutbounds(AppRouteConfig.build(listOf(directExit(), dead))))
+        val closed = AppRouteConfig.build(listOf(directExit(), dead))
+        assertEquals("серверы отказали: DNS закрыт, а не открыт напрямую", setOf(bare(AppExit.blocked("", emptyList()).outbound)),
+            dnsTargets(closed).toSet())
     }
 
     @Test fun userDnsCannotBypassTheTunnelRules() {
@@ -228,12 +299,11 @@ class UceAppRoutesTest {
         val root = JSONObject(json)
         val sniffing = root.items("inbounds").first().getJSONObject("sniffing")
         assertTrue(sniffing.getBoolean("routeOnly"))
+        assertEquals("DNS ядра не зависит от списка сайтов: иначе его смена требовала бы перезапуска", 4,
+            root.getJSONObject("dns").items("servers").size)
         val own = rules(json).filter { it.optJSONArray("process")?.optString(0) == "10101" }
         assertEquals(listOf("app-site-0", "app-exit-0"), own.map { it.getString("outboundTag") })
         assertEquals("domain:europe.example", own.first().getJSONArray("domain").getString(0))
-        val siteDns = root.getJSONObject("dns").items("servers").first { it.getString("tag") == "app-dns-site-0" }
-        assertTrue(siteDns.getBoolean("skipFallback"))
-        assertTrue(rules(json).any { it.inboundTag() == "app-dns-site-0" && it.getString("outboundTag") == "app-site-0" })
         val closed = AppRouteConfig.build(listOf(app), siteExits = listOf(AppExit.blocked("app-site-0", emptyList())))
         assertEquals("blackhole", JSONObject(closed).items("outbounds").first { it.getString("tag") == "app-site-0" }.getString("protocol"))
     }
