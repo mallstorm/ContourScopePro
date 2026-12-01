@@ -18,7 +18,7 @@ class SafeHttpTest {
         override fun getContentType() = "text/plain"
     }
 
-    private val dns = mapOf("public.test" to "93.184.216.34", "lan.test" to "192.168.1.1")
+    private val dns = mapOf("public.test" to "93.184.216.34", "lan.test" to "192.168.1.1", "sub_domain.public.test" to "93.184.216.34")
     private fun client(pages: (URL) -> Pair<Int, String>) = SafeHttp(
         resolver = { arrayOf(InetAddress.getByName(dns[it] ?: it)) },
         open = { url -> pages(url).let { (code, value) -> Fake(url, code, value, value.takeIf { code in 300..399 }) } })
@@ -31,7 +31,7 @@ class SafeHttpTest {
         assertEquals(SafeHttp.Failure.BLOCKED, client { 200 to "x" }.get(request("https://lan.test/")).failure)
 
     @Test fun redirectToLoopbackIsBlockedEvenForUserAddress() = assertEquals(SafeHttp.Failure.BLOCKED,
-        client { if (it.host == "public.test") 302 to "http://127.0.0.1/" else 200 to "x" }.get(request("https://public.test/", true)).failure)
+        client { if (it.host == "public.test") 302 to "https://127.0.0.1/" else 200 to "x" }.get(request("https://public.test/", true)).failure)
 
     @Test fun userMayOpenOwnLan() = assertEquals(SafeHttp.Failure.NONE, client { 200 to "x" }.get(request("http://lan.test/", true)).failure)
 
