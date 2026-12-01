@@ -7,9 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** Копия, сделанная до переименования, остаётся способом перенести данные. */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class BackupLegacyTest {
     @Test fun oldBackupIsRenamedOnImport() {
         val old = "site" + "scope"
