@@ -154,9 +154,17 @@ object AppRoutes {
     /** Убирает из строк журнала то, что похоже на учётные данные. */
     fun redact(line: String): String = secrets.fold(line) { text, (pattern, mask) -> pattern.replace(text, mask) }
 
-    /** Протоколы, из которых Xray строит выход напрямую. Остальным нужен отдельный движок. */
-    fun supported(protocol: Protocol) = protocol.engine == Engine.XRAY ||
-        protocol == Protocol.HTTP || protocol == Protocol.HTTPS || protocol == Protocol.SOCKS5
+    /** Протоколы, к которым Xray идёт через локальный посредник [AppRelays]. */
+    fun relayed(protocol: Protocol) = protocol == Protocol.SOCKS4 || protocol == Protocol.SOCKS4A
+
+    /** Протоколы, которые работают в карточках: профили Xray и обычные прокси. Остальным нужен отдельный движок. */
+    fun supported(protocol: Protocol) = protocol.engine == Engine.XRAY || protocol.classic
+
+    /**
+     * SOCKS4 не передаёт имена сайтов. Расшифровка меняет адрес назначения на имя, и его узнал бы
+     * обычный DNS телефона, поэтому такое сочетание не запускается.
+     */
+    fun worksWithDecrypt(protocol: Protocol) = protocol != Protocol.SOCKS4
 
     /**
      * Годится ли сервер приложению. Приложениям нужен HTTPS, поэтому прокси должен пройти проверку HTTPS:
@@ -206,7 +214,8 @@ object AppRouteConfig {
     const val VPN_DNS = "10.10.16.2"
     const val MTU = 1500
 
-    fun outbound(server: ServerRecord, address: InetAddress?): JSONObject {
+    /** [relay] — вход локального посредника; обязателен для [AppRoutes.relayed]. */
+    fun outbound(server: ServerRecord, address: InetAddress?, relay: AppProbe? = null): JSONObject {
         require(AppRoutes.supported(server.protocol)) { "${server.protocol.title} пока не поддерживается в карточках приложений" }
         require(server.link.isNotEmpty()) { "Секрет сервера недоступен (Keystore)" }
         if (server.engine == Engine.XRAY) {
@@ -218,6 +227,12 @@ object AppRouteConfig {
                 "Профиль с цепочкой серверов в карточках пока не поддерживается"
             }
             return outbound
+        }
+        if (AppRoutes.relayed(server.protocol)) {
+            val local = requireNotNull(relay) { "${server.protocol.title} работает только через локальный посредник" }
+            return JSONObject().put("protocol", "socks").put("settings", JSONObject().put("servers", JSONArray().put(
+                JSONObject().put("address", "127.0.0.1").put("port", local.port)
+                    .put("users", JSONArray().put(JSONObject().put("user", local.user).put("pass", local.password))))))
         }
         val up = Upstream.fromLink(server.link, address)
         val entry = JSONObject().put("address", address?.hostAddress ?: up.host).put("port", up.port)

@@ -47,37 +47,6 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 
-enum class AppRoutesPhase(val title: String) { OFF("Выключено"), STARTING("Запускается"), ON("Работает"), BLOCKED("Сеть приложений закрыта"), ERROR("Ошибка") }
-
-/** Состояние сервера, которым карточка пользуется сейчас. ok = null — ещё не проверен. */
-data class CardHealth(val serverId: Long, val ok: Boolean? = null, val text: String = "", val checkedAt: Long = 0)
-
-/** Запись сессий туннеля карточек. */
-data class AppRecording(val active: Boolean = false, val written: Long = 0, val bytes: Long = 0)
-
-data class AppTraffic(val connections: Int = 0, val up: Long = 0, val down: Long = 0)
-
-data class AppRoutesState(
-    val phase: AppRoutesPhase = AppRoutesPhase.OFF,
-    val message: String = "",
-    val traffic: Map<String, AppTraffic> = emptyMap(),
-    /** Соединения, приложение которых Android не назвал: они блокируются. */
-    val unknown: Int = 0,
-    /** Карточки, с которыми запущен туннель: по ним видно, есть ли неприменённые изменения. */
-    val applied: String = "",
-    /** Сервер каждой карточки и результат его последней проверки внутри туннеля. */
-    val health: Map<String, CardHealth> = emptyMap(),
-    /** IP телефона без туннеля: «Контур» в этот VPN не входит. */
-    val directIp: String = "",
-    val recording: AppRecording = AppRecording(),
-    /** Пакеты идут через перехватчик: можно записывать и наблюдать TLS. */
-    val tapped: Boolean = false,
-    /** Отпечаток «своих адресов» и DNS, с которыми запущен туннель. */
-    val settings: String = "",
-    /** Состояние серверов для сайтов-исключений по приложениям. */
-    val siteHealth: Map<String, CardHealth> = emptyMap()
-)
-
 /** VPN, в котором каждое приложение идёт через свой сервер. Один туннель Android, несколько выходов Xray. */
 class AppRouteService : VpnService() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -98,6 +67,7 @@ class AppRouteService : VpnService() {
     /** Адреса серверов живут вместе с туннелем: новый ответ DNS не должен пересоздавать неизменный выход. */
     private val addresses = HashMap<Long, InetAddress?>()
     private val probeOf = HashMap<String, AppProbe>()
+    private val relays = AppRelays()
     private val mitmPorts = HashMap<String, Pair<Int, Int>>()
     private var recordSet: Pair<Set<Int>, Set<Int>>? = null
     private var poller: Thread? = null
@@ -167,6 +137,7 @@ class AppRouteService : VpnService() {
     /** Туннель остаётся поднятым без ядра: пакеты приложений карточек никуда не уходят. */
     private fun block(reason: String) {
         dropTee()
+        relays.clear()
         running = true
         _state.update { it.copy(phase = AppRoutesPhase.BLOCKED,
             message = "$reason. Приложения туннеля без сети, напрямую они не выходят. Исправьте карточки и нажмите «Применить» или «Выключить»", tapped = false) }
@@ -329,7 +300,8 @@ class AppRouteService : VpnService() {
             Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
-        fun exitFor(serverId: Long, uids: List<Int>): AppExit {
+        val relayedNow = HashSet<Long>()
+        fun exitFor(serverId: Long, uids: List<Int>, decrypt: Boolean): AppExit {
             val tag = "$serverId"
             if (serverId == AppRoutes.DIRECT) return AppExit(tag, AppExit.directOutbound(), uids, 0)
             return try {
@@ -338,7 +310,14 @@ class AppRouteService : VpnService() {
                 // Адрес из публичного списка не должен вести внутрь устройства или локальной сети.
                 val address = if (serverId in addresses) addresses[serverId]
                     else AddressGuard.resolve(server.host, server.userProvided).also { addresses[serverId] = it }
-                AppExit(tag, AppRouteConfig.outbound(server, if (server.engine == Engine.NATIVE) address else null), uids, server.latencyMs.toLong())
+                check(!decrypt || AppRoutes.worksWithDecrypt(server.protocol)) {
+                    "SOCKS4 не подходит для расшифровки: имена сайтов узнал бы обычный DNS телефона. Выключите расшифровку или выберите другой сервер"
+                }
+                val relay = if (!AppRoutes.relayed(server.protocol)) null else {
+                    check(server.link.isNotEmpty()) { "Секрет сервера недоступен (Keystore)" }
+                    relays.endpoint(serverId, Upstream.fromLink(server.link, address)).also { relayedNow += serverId }
+                }
+                AppExit(tag, AppRouteConfig.outbound(server, if (server.engine == Engine.NATIVE) address else null, relay), uids, server.latencyMs.toLong())
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName
                 AppExit.blocked(tag, uids)
@@ -346,10 +325,13 @@ class AppRouteService : VpnService() {
         }
         // Отдельный выход на каждый сервер сайтов-исключений. Неисправный закрывает эти сайты, а не выпускает их мимо.
         val siteIds = groups.map { it.key.third.second }.filter { it != 0L }.distinct()
-        val siteExits = siteIds.map { id -> AppRouteConfig.named(exitFor(id, emptyList()), "site") }
+        val siteExits = siteIds.map { id ->
+            val decrypted = groups.any { it.key.second && it.key.third.second == id }
+            AppRouteConfig.named(exitFor(id, emptyList(), decrypted), "site")
+        }
         val exits = groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
-            AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }).copy(
+            AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt).copy(
                 decrypt = decrypt, sites = sites.first,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
         }
@@ -408,6 +390,8 @@ class AppRouteService : VpnService() {
             startCore(options, signature)
             load(plan, apps)
         }
+        // Посредники прежних серверов закрываются только после замены правил.
+        relays.retain(relayedNow)
         val controller = core ?: error("Ядро остановлено")
         running = true
         val remote = (exits + siteExits).count { e -> !e.dead && !e.direct }
@@ -731,6 +715,7 @@ class AppRouteService : VpnService() {
         dropTee()
         recordFilter = null
         recordSet = null
+        relays.clear()
         runCatching { tun?.close() }
         tun = null
         tunApps = emptySet()

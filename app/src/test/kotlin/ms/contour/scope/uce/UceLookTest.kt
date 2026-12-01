@@ -102,7 +102,8 @@ class UceLookTest {
         add("socks5://11.0.0.3:1080", "US", 100, true)
         add("http://11.0.0.4:80", "US", 10, false)
         add("socks5://11.0.0.5:1080", "", 50, true)
-        assertEquals(listOf(CountryCount("US", 1, 100), CountryCount("DE", 2, 200), CountryCount("", 1, 50)),
+        assertEquals("серверы без страны стоят по своей задержке, а не в конце",
+            listOf(CountryCount("", 1, 50), CountryCount("US", 1, 100), CountryCount("DE", 2, 200)),
             db.countries(Category.WORKING, sort = SortOrder.LATENCY, forApps = true))
         assertEquals(listOf("11.0.0.2", "11.0.0.1"), db.page(Category.WORKING, sort = SortOrder.LATENCY, forApps = true, country = "DE").map { it.host })
         assertEquals(listOf("11.0.0.5"), db.page(Category.WORKING, forApps = true, country = "").map { it.host })

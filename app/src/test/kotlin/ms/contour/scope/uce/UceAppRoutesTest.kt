@@ -80,7 +80,6 @@ class UceAppRoutesTest {
     }
 
     @Test fun unsupportedAndConflictingCardsAreRefused() {
-        assertFalse(AppRoutes.supported(Protocol.SOCKS4))
         assertFalse(AppRoutes.supported(Protocol.HYSTERIA2))
         assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.outbound(server("socks4://1.2.3.4:1080"), ip) }
         assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.build(emptyList()) }
@@ -88,6 +87,42 @@ class UceAppRoutesTest {
         assertThrows(IllegalArgumentException::class.java) {
             AppRouteConfig.build(listOf(AppExit("a", outbound, listOf(10101)), AppExit("b", outbound, listOf(10101))))
         }
+    }
+
+    @Test fun socks4GoesThroughALocalPasswordProtectedRelay() {
+        val record = server("socks4://11.2.3.4:4145")
+        val outbound = AppRouteConfig.outbound(record, ip, AppProbe(40100, "card", "relay-secret"))
+        assertEquals("socks", outbound.getString("protocol"))
+        val entry = outbound.getJSONObject("settings").getJSONArray("servers").getJSONObject(0)
+        assertEquals("127.0.0.1", entry.getString("address"))
+        assertEquals(40100, entry.getInt("port"))
+        assertEquals("relay-secret", entry.getJSONArray("users").getJSONObject(0).getString("pass"))
+        assertTrue(AppRoutes.supported(Protocol.SOCKS4A))
+        assertFalse(AppRoutes.worksWithDecrypt(Protocol.SOCKS4))
+        assertTrue(AppRoutes.worksWithDecrypt(Protocol.SOCKS4A))
+    }
+
+    @Test fun relaysCarrySocks4KeepTheirPortAndCloseWhenUnused() {
+        FakeWeb { _, _ -> 200 to "via-card-relay" }.start().use { web -> FakeProxy(FakeProxy.Kind.SOCKS4).start().use { outer ->
+            val relays = AppRelays()
+            try {
+                val upstream = Upstream(Protocol.SOCKS4, "127.0.0.1", outer.port)
+                val first = relays.endpoint(1, upstream)
+                assertEquals("тот же сервер — тот же вход", first, relays.endpoint(1, upstream))
+                val second = relays.endpoint(2, upstream)
+                assertNotEquals(first.port, second.port)
+                assertNotEquals(first.password, second.password)
+                fun through(entry: AppProbe, password: String = entry.password) = ProxyClient.fetch(
+                    Upstream(Protocol.SOCKS5, "127.0.0.1", entry.port, entry.user, password), "http://11.9.9.9:${web.port}/", 3000).body
+                assertEquals("via-card-relay", through(first))
+                assertThrows(java.io.IOException::class.java) { through(first, "wrong-password") }
+                relays.retain(setOf(2L))
+                assertThrows(java.io.IOException::class.java) { through(first) }
+                assertEquals("via-card-relay", through(second))
+                relays.clear()
+                assertThrows(java.io.IOException::class.java) { through(second) }
+            } finally { relays.clear() }
+        } }
     }
 
     @Test fun selfTestEntriesAreLocalAuthenticatedAndBoundToTheirExit() {
@@ -235,10 +270,11 @@ class UceAppRoutesTest {
         add("http://11.0.0.7:80", true, false)
         val all = db.page(Category.ALL, limit = 20)
         val offered = db.page(Category.ALL, limit = 20, forApps = true)
-        assertEquals(setOf("11.0.0.2", "11.0.0.4", "11.0.0.6"), offered.map { it.host }.toSet())
+        assertEquals(setOf("11.0.0.2", "11.0.0.4", "11.0.0.5", "11.0.0.6"), offered.map { it.host }.toSet())
         assertEquals("запрос и правило карточки совпадают", all.filter { AppRoutes.usable(it) }.map { it.id }.toSet(), offered.map { it.id }.toSet())
-        assertEquals(3, db.count(Category.ALL, forApps = true))
-        assertEquals(setOf("11.0.0.2"), db.candidates(forApps = true).map { it.host }.toSet())
+        assertEquals(4, db.count(Category.ALL, forApps = true))
+        assertEquals(HiddenServers(unproven = 3, unsupported = 0), db.hiddenFromApps(Category.ALL))
+        assertEquals(setOf("11.0.0.2", "11.0.0.5"), db.candidates(forApps = true).map { it.host }.toSet())
         db.close()
     }
 

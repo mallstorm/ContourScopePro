@@ -182,6 +182,15 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
         return where to arrayOf(like, like, like)
     }
 
+    /** Что из выбранного фильтра не предлагается приложениям: нет проверки HTTPS или неподходящий протокол. */
+    internal fun hiddenFromApps(category: Category, search: String = "", now: Long = System.currentTimeMillis()): HiddenServers {
+        val (where, args) = filter(category, search, now)
+        val supported = Protocol.entries.filter { AppRoutes.supported(it) }.joinToString(",") { "'${it.name}'" }
+        return readableDatabase.rawQuery("SELECT SUM(CASE WHEN protocol IN ($supported) AND NOT COALESCE($appsOnly, 0) THEN 1 ELSE 0 END), " +
+            "SUM(CASE WHEN protocol NOT IN ($supported) THEN 1 ELSE 0 END) FROM connection_servers WHERE $where", args)
+            .use { it.moveToFirst(); HiddenServers(it.getInt(0), it.getInt(1)) }
+    }
+
     fun page(category: Category, search: String = "", sort: SortOrder = SortOrder.SCORE, limit: Int = 100, offset: Int = 0,
              now: Long = System.currentTimeMillis(), forApps: Boolean = false, country: String? = null): List<ServerRecord> {
         var (where, args) = filter(category, search, now, forApps)
@@ -201,7 +210,7 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
         // Задержка берётся только у работающих: у отказавших она устарела.
         return readableDatabase.rawQuery("SELECT country, COUNT(*) AS total, MIN(CASE WHEN latency>=0 AND status IN ('VERIFIED','SLOW','DEGRADED') THEN latency END) AS best, " +
             "MAX(score) AS top, MAX(checked_at) AS fresh, MAX(discovered_at) AS newest FROM connection_servers WHERE $where " +
-            "GROUP BY country ORDER BY country='', $order, country", args).use { c ->
+            "GROUP BY country ORDER BY $order, country='', country", args).use { c ->
             val out = ArrayList<CountryCount>(c.count)
             while (c.moveToNext()) out += CountryCount(c.getString(0), c.getInt(1), if (c.isNull(2)) -1L else c.getLong(2))
             out
