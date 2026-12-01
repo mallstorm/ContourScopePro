@@ -17,7 +17,8 @@ func TestPlanBuiltByTheAppIsAccepted(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := t.TempDir()
-	certificate, key := cert.MustGenerate(nil, cert.Authority(true)).ToPEM()
+	authority, _ := cert.MustGenerate(nil, cert.Authority(true))
+	certificate, key := authority.ToPEM()
 	paths := map[string]string{"CERT": filepath.Join(folder, "ca.crt"), "KEY": filepath.Join(folder, "ca.key"), "KEYLOG": filepath.Join(folder, "keys.log")}
 	must(t, os.WriteFile(paths["CERT"], certificate, 0o600))
 	must(t, os.WriteFile(paths["KEY"], key, 0o600))
