@@ -186,7 +186,7 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
     internal fun hiddenFromApps(category: Category, search: String = "", now: Long = System.currentTimeMillis()): HiddenServers {
         val (where, args) = filter(category, search, now)
         val supported = Protocol.entries.filter { AppRoutes.supported(it) }.joinToString(",") { "'${it.name}'" }
-        return readableDatabase.rawQuery("SELECT SUM(CASE WHEN protocol IN ($supported) AND NOT $appsOnly THEN 1 ELSE 0 END), " +
+        return readableDatabase.rawQuery("SELECT SUM(CASE WHEN protocol IN ($supported) AND NOT COALESCE($appsOnly, 0) THEN 1 ELSE 0 END), " +
             "SUM(CASE WHEN protocol NOT IN ($supported) THEN 1 ELSE 0 END) FROM connection_servers WHERE $where", args)
             .use { it.moveToFirst(); HiddenServers(it.getInt(0), it.getInt(1)) }
     }
