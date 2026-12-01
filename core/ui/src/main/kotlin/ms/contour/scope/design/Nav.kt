@@ -15,7 +15,7 @@ fun open(context: Context, target: Class<*>, configure: Intent.() -> Unit = {}) 
 /** «Сегодня, 14:27», «Вчера, 22:18» или «19 нояб., 09:05». */
 fun whenText(time: Long): String = whenText(time, System.currentTimeMillis(), ZoneId.systemDefault())
 
-internal fun whenText(time: Long, now: Long, zone: ZoneId): String {
+fun whenText(time: Long, now: Long, zone: ZoneId): String {
     if (time <= 0L) return ""
     val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val then = Instant.ofEpochMilli(time).atZone(zone)

@@ -57,7 +57,7 @@ private val DarkTones = Tones(
 )
 
 /** Блёкло-жёлтое оформление: светлая соломенная шапка с тёмным текстом, кремовые карточки. */
-internal val YellowTones = Tones(
+val YellowTones = Tones(
     good = Color(0xFF1B7044), goodSoft = Color(0xFFE2EFD2), warn = Color(0xFF85560A), warnSoft = Color(0xFFFBE6AC),
     bad = Color(0xFFAC372A), badSoft = Color(0xFFFADDD3), info = Color(0xFF2A5385), infoSoft = Color(0xFFE5EAE6),
     site = Color(0xFF0B6A73), siteSoft = Color(0xFFDDEEDF), ip = Color(0xFF2C639C), ipSoft = Color(0xFFE2E9E4),
@@ -94,7 +94,7 @@ private val DarkColors = darkColorScheme(
     error = Color(0xFFFF8A7D), errorContainer = Color(0xFF5C1A14), onErrorContainer = Color(0xFFFFDAD5)
 )
 
-internal val YellowColors = lightColorScheme(
+val YellowColors = lightColorScheme(
     primary = Color(0xFF75590A), onPrimary = Color.White, primaryContainer = Color(0xFFF3E5A8), onPrimaryContainer = Color(0xFF2B2100),
     secondary = Color(0xFF6B5F35), onSecondary = Color.White, secondaryContainer = Color(0xFFEFE5B9), onSecondaryContainer = Color(0xFF292206),
     tertiary = Color(0xFF85561A), onTertiary = Color.White, tertiaryContainer = Color(0xFFF8E1BB), onTertiaryContainer = Color(0xFF311B00),

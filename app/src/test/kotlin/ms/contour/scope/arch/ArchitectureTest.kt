@@ -11,6 +11,14 @@ import org.junit.Test
  * App.kt — место сборки приложения и из подсчёта связей исключён.
  */
 class ArchitectureTest {
+    private companion object {
+        /** Каталог модуля и разрешённые ему зависимости от других модулей проекта. */
+        val MODULES = mapOf(
+            "core/common" to emptySet(), "core/network" to emptySet(), "core/storage" to emptySet(),
+            "core/ui" to setOf(":core:common")
+        )
+    }
+
     /** Взаимные зависимости: число файлов в каждую сторону, больше стать не может. */
     private val knownCycles = mapOf(
         "data<->root" to Pair(3, 1),
@@ -54,10 +62,12 @@ class ArchitectureTest {
         "core" to emptySet<String>(), "nav" to setOf("core"), "design" to setOf("core"), "network" to setOf("core"), "storage" to setOf("core")
     )
 
+    private val moduleDependencies get() = MODULES
+
     private class Source(val name: String, val top: String, val text: String, val lines: Int)
 
     private val sources: List<Source> by lazy {
-        listOf("src/main/java/ms", "src/main/kotlin/ms").flatMap { root ->
+        (listOf("src") + moduleDependencies.keys.map { "../$it/src" }).flatMap { listOf("$it/main/java/ms", "$it/main/kotlin/ms") }.flatMap { root ->
             File(root).walkTopDown().filter { it.extension == "kt" || it.extension == "java" }.map { file ->
                 val raw = file.readText()
                 val pkg = Regex("""(?m)^package\s+([\w.]+)""").find(raw)!!.groupValues[1]
@@ -80,6 +90,15 @@ class ArchitectureTest {
             if (target != s.top) result.getOrPut(s.top to target) { HashSet() }.add(s.name)
         }
         result
+    }
+
+    @Test fun modulesDependOnlyAsAllowed() {
+        val reference = Regex("""project\("(:[^"]+)"\)""")
+        for ((module, allowed) in moduleDependencies) {
+            val script = File("../$module/build.gradle.kts")
+            assertTrue("нет $script", script.isFile)
+            assertEquals(module, allowed, reference.findAll(script.readText()).map { it.groupValues[1] }.toSet())
+        }
     }
 
     @Test fun sourcesAreFound() = assertTrue(sources.size > 200)
