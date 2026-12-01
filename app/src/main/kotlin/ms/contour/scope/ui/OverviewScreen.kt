@@ -1,5 +1,6 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.net.localSubnet
 import ms.contour.scope.nav.AppState
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.BadgeKind

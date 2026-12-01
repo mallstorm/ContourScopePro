@@ -1,5 +1,15 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.open
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.shareText
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.Metric
+import ms.contour.scope.design.MetricStrip
 import ms.contour.scope.design.tones
 import ms.contour.scope.uce.AppRouteService
 import ms.contour.scope.uce.AppRoutes

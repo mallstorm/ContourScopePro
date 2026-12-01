@@ -2,7 +2,6 @@ package ms.contour.scope.ui
 
 import ms.contour.scope.nav.AppState
 import ms.contour.scope.nav.Tab
-import ms.contour.scope.data.DataHub
 import ms.contour.scope.design.AppTheme
 import ms.contour.scope.design.LocalBackAction
 import ms.contour.scope.design.LocalQrScan
