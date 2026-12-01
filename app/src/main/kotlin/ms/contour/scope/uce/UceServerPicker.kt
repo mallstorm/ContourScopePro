@@ -24,14 +24,24 @@ import ms.contour.scope.design.BigField
 import ms.contour.scope.design.toast
 
 private const val COUNTRY_PAGE = 40
-private val PICK_CATEGORIES = listOf(Category.WORKING, Category.ALL, Category.FAVORITE, Category.VPN, Category.SOCKS5, Category.HTTP)
+private val PICK_CATEGORIES = listOf(Category.WORKING, Category.ALL, Category.HTTPS, Category.ELITE, Category.ANONYMOUS,
+    Category.SOCKS4, Category.SOCKS5, Category.HTTP, Category.VPN, Category.FAVORITE)
+
+/** Сколько серверов фильтра скрыто от приложений и почему. */
+internal data class HiddenServers(val unproven: Int = 0, val unsupported: Int = 0) {
+    val total get() = unproven + unsupported
+    fun text() = "Скрыто серверов: $total. " + listOfNotNull(
+        if (unproven > 0) "без пройденной проверки HTTPS — $unproven" else null,
+        if (unsupported > 0) "протокол не работает в карточках — $unsupported" else null).joinToString(", ")
+}
 
 /** Всё, что показывает экран выбора. Сам экран базу не читает. */
 internal data class PickerModel(
     val title: String, val forSites: Boolean, val category: Category, val sort: SortOrder, val search: String,
     val countries: List<CountryCount>, val openCountry: String?, val openServers: List<ServerRecord>,
     val chosen: List<Long>, val picked: Map<Long, ServerRecord>,
-    val rotate: Int, val reserve: Boolean, val anyCountry: Boolean, val checking: Boolean
+    val rotate: Int, val reserve: Boolean, val anyCountry: Boolean, val checking: Boolean,
+    val hidden: HiddenServers = HiddenServers()
 )
 
 internal interface PickerEvents {
@@ -78,6 +88,7 @@ internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onC
     val scan by engine.scan.collectAsState()
 
     val countries by engine.query(emptyList<CountryCount>(), category, search, sort) { db.countries(category, search, sort, forApps = true) }
+    val hidden by engine.query(HiddenServers(), category, search) { db.hiddenFromApps(category, search) }
     // Единственный раздел раскрыт сразу.
     val openCountry = if (!touched && countries.size == 1) countries.first().code else opened
     val openServers by engine.query(emptyList<ServerRecord>(), category, search, sort, openCountry ?: "-", shown) {
@@ -134,7 +145,7 @@ internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onC
         override fun cancel() = onClose()
     }
     PickerView(PickerModel(if (forSites) "Сервер для сайтов «${card.title}»" else "Серверы для «${card.title}»", forSites, category, sort, search,
-        countries, openCountry, openServers, chosen.toList(), picked, rotate, reserve, anyCountry, scan.running), events,
+        countries, openCountry, openServers, chosen.toList(), picked, rotate, reserve, anyCountry, scan.running, hidden), events,
         icon = { AppStack(card.apps, 32.dp, 3) })
     if (importing) ImportDialog(engine) { importing = false }
 }
@@ -155,6 +166,10 @@ internal fun PickerView(m: PickerModel, e: PickerEvents, icon: @Composable () ->
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(key = "own") { OwnAddress(ownOpen, { ownOpen = !ownOpen }, e::addOwn, e::otherImport) }
+            if (m.hidden.total > 0) item(key = "hidden") {
+                Text(m.hidden.text(), Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (m.countries.isEmpty()) item(key = "empty") {
                 Text("Подходящих серверов нет. Выберите «Все», проверьте базу в сканере или добавьте свой адрес. Прокси без HTTPS здесь не показываются.",
                     Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

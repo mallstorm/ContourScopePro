@@ -19,6 +19,7 @@ object AppReserve {
         val known = route.chain().toSet()
         val extra = pool.asSequence()
             .filter { it.id !in known && it.id !in failed && !it.blocked && it.status.working && AppRoutes.usable(it) }
+            .filter { !route.decrypt || AppRoutes.worksWithDecrypt(it.protocol) }
             .filter { route.anyCountry || it.country.equals(country, true) }
             .sortedWith(compareByDescending<ServerRecord> { it.reserve }.thenByDescending { it.favorite }.thenByDescending { it.score }
                 .thenBy { if (it.latencyMs < 0) Long.MAX_VALUE else it.latencyMs }.thenBy { it.id })
