@@ -52,4 +52,33 @@ class SafeHttpTest {
         assertEquals(SafeHttp.Failure.BAD_URL, client { 200 to "x" }.get(request("file:///etc/passwd")).failure)
         assertEquals(SafeHttp.Failure.BAD_URL, client { 200 to "x" }.get(request("https://a:b@public.test/")).failure)
     }
+
+    @Test fun lenientUrlsFromPublicSourcesAreAccepted() {
+        for (u in listOf("https://sub_domain.public.test/a", "https://public.test/list?x=a|b", "https://public.test/p{1}/q r",
+            "https://пример.рф/sub", "https://public.test:8443/x"))
+            assertEquals(u, true, SafeHttp.validUrl(u, true))
+    }
+
+    @Test fun badUrlsAreRejected() {
+        for (u in listOf("file:///etc/passwd", "ftp://public.test/", "https://user:pw@public.test/", "https:///x", "not a url", ""))
+            assertEquals(u, false, SafeHttp.validUrl(u, false))
+        assertEquals(false, SafeHttp.validUrl("http://public.test/", true))
+    }
+
+    @Test fun underscoreHostIsFetched() =
+        assertEquals("ok", String(client { 200 to "ok" }.get(request("https://sub_domain.public.test/x")).body))
+
+    @Test fun httpsToHttpRedirectIsRefused() {
+        var hits = 0
+        val r = client { hits++; if (it.protocol == "https") 302 to "http://public.test/plain" else 200 to "secret" }
+            .get(request("https://public.test/"))
+        assertEquals(SafeHttp.Failure.INSECURE_REDIRECT, r.failure)
+        assertEquals(1, hits)
+    }
+
+    @Test fun httpsToHttpsRedirectWithUnencodedLocationWorks() =
+        assertEquals("ok", String(client { if (it.path == "/a") 302 to "https://public.test/b|c" else 200 to "ok" }.get(request("https://public.test/a")).body))
+
+    @Test fun relativeRedirectWorks() =
+        assertEquals("ok", String(client { if (it.path == "/a") 302 to "/b" else 200 to "ok" }.get(request("https://public.test/a")).body))
 }

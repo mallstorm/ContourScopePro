@@ -184,6 +184,7 @@ class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private va
             SafeHttp.Failure.BAD_URL -> "Недопустимый адрес"
             SafeHttp.Failure.BLOCKED -> r.detail
             SafeHttp.Failure.TOO_MANY_REDIRECTS -> "Слишком много перенаправлений"
+            SafeHttp.Failure.INSECURE_REDIRECT -> "Перенаправление с HTTPS на HTTP отклонено"
             SafeHttp.Failure.NO_LOCATION -> "Редирект без адреса"
             SafeHttp.Failure.HTTP -> "HTTP ${r.status}"
             SafeHttp.Failure.TOO_LARGE -> "Ответ больше ${maxBytes / 1024 / 1024} МБ"

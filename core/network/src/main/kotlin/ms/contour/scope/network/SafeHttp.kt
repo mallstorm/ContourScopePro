@@ -4,7 +4,6 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
-import java.net.URI
 import java.net.URL
 
 /**
@@ -36,7 +35,7 @@ class SafeHttp(
         val acceptType: (String) -> Boolean = { true }
     )
 
-    enum class Failure { NONE, BAD_URL, BLOCKED, TOO_MANY_REDIRECTS, NO_LOCATION, HTTP, TYPE, TOO_LARGE, TIMEOUT, IO }
+    enum class Failure { NONE, BAD_URL, BLOCKED, TOO_MANY_REDIRECTS, INSECURE_REDIRECT, NO_LOCATION, HTTP, TYPE, TOO_LARGE, TIMEOUT, IO }
 
     class Response(val status: Int, val body: ByteArray, val failure: Failure = Failure.NONE, val detail: String = "") {
         val ok get() = failure == Failure.NONE
@@ -50,10 +49,10 @@ class SafeHttp(
         try {
             for (hop in 0..request.maxRedirects) {
                 checkCancel(cancelled)
-                if (!validUrl(current, request.requireHttps)) return fail(Failure.BAD_URL)
+                val target = parse(current, request.requireHttps) ?: return fail(Failure.BAD_URL)
                 val allowPrivate = request.userProvided && (hop == 0 || request.privateRedirects)
-                AddressGuard.resolve(URI(current).host, allowPrivate, resolver)
-                val c = open(URL(current))
+                AddressGuard.resolve(target.host, allowPrivate, resolver)
+                val c = open(target)
                 connection = c
                 c.connectTimeout = request.connectTimeoutMs; c.readTimeout = request.readTimeoutMs
                 c.instanceFollowRedirects = false; c.useCaches = false
@@ -61,7 +60,10 @@ class SafeHttp(
                 val code = c.responseCode
                 if (code in 300..399) {
                     val location = c.getHeaderField("Location") ?: return fail(Failure.NO_LOCATION, code)
-                    current = URI(current).resolve(location).toString()
+                    val next = runCatching { URL(target, location.trim()) }.getOrNull() ?: return fail(Failure.BAD_URL, code)
+                    // Переход с HTTPS на HTTP не выполняется: он открыл бы содержимое и адрес сети.
+                    if (target.protocol.equals("https", true) && !next.protocol.equals("https", true)) return fail(Failure.INSECURE_REDIRECT, code)
+                    current = next.toString()
                     c.disconnect()
                     continue
                 }
@@ -99,10 +101,17 @@ class SafeHttp(
     }
 
     companion object {
-        fun validUrl(url: String, requireHttps: Boolean): Boolean = runCatching {
-            val uri = URI(url)
-            val scheme = uri.scheme?.lowercase()
-            (scheme == "https" || (!requireHttps && scheme == "http")) && !uri.host.isNullOrBlank() && uri.userInfo == null
-        }.getOrDefault(false)
+        /**
+         * Разбор терпим к ссылкам из публичных источников: `_` в имени узла, национальные домены и
+         * незакодированные `| { }` или пробелы допустимы, как в java.net.URL. Схема, узел и отсутствие
+         * пароля в адресе проверяются строго.
+         */
+        fun parse(url: String, requireHttps: Boolean): URL? = runCatching {
+            val u = URL(url.trim())
+            val scheme = u.protocol.lowercase()
+            if ((scheme == "https" || (!requireHttps && scheme == "http")) && u.host.isNotBlank() && u.userInfo == null) u else null
+        }.getOrNull()
+
+        fun validUrl(url: String, requireHttps: Boolean): Boolean = parse(url, requireHttps) != null
     }
 }
