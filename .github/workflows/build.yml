@@ -1,0 +1,198 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main, 'work/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Robolectric 4.14.1 uses framework SDK 28, 33, and 35 in these tests.
+      # Fetch verified jars once, then let each test JVM use only local copies.
+      - name: Cache Robolectric runtime Android images
+        uses: actions/cache@v4
+        with:
+          path: .robolectric-sdk-cache
+          key: robolectric-4.14.1-sdk-28-33-35-i7-v1
+
+      - name: Prefetch Robolectric SDK 28, 33, 35 with verified checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .robolectric-sdk-cache
+          versions=(
+            9-robolectric-4913185-2-i7
+            13-robolectric-9030017-i7
+            15-robolectric-12650502-i7
+          )
+          mirrors=(
+            https://maven-central.storage-download.googleapis.com/maven2
+            https://repo.maven.apache.org/maven2
+          )
+          for version in "${versions[@]}"; do
+            name="android-all-instrumented-$version.jar"
+            dest=".robolectric-sdk-cache/$name"
+            if [[ -s "$dest" ]] && unzip -tqq "$dest" >/dev/null 2>&1; then
+              echo "Cached $name"
+              continue
+            fi
+            rm -f "$dest"
+            ok=0
+            for mirror in "${mirrors[@]}"; do
+              url="$mirror/org/robolectric/android-all-instrumented/$version/$name"
+              tmp="$dest.tmp"
+              rm -f "$tmp"
+              echo "Fetching $name from $mirror"
+              if curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 300 "$url" -o "$tmp"; then
+                expected="$(curl -fsSL --retry 4 --retry-all-errors --retry-delay 3 --connect-timeout 20 --max-time 30 "$url.sha1" | tr -d '\r\n ' || true)"
+                if [[ "$expected" =~ ^[0-9a-fA-F]{40}$ ]] && echo "$expected  $tmp" | sha1sum -c - && unzip -tqq "$tmp" >/dev/null 2>&1; then
+                  mv "$tmp" "$dest"
+                  ok=1
+                  break
+                fi
+              fi
+              rm -f "$tmp"
+            done
+            if [[ "$ok" != 1 ]]; then
+              echo "::error::Failed to fetch verified Robolectric runtime $name"
+              exit 1
+            fi
+          done
+          du -sh .robolectric-sdk-cache
+
+      - name: Restore signing key
+        env:
+          P12_B64: ${{ secrets.CONTOUR_SIGNING_P12_BASE64 }}
+        run: |
+          if [ -n "$P12_B64" ]; then
+            echo "$P12_B64" | base64 -d > "$RUNNER_TEMP/release.p12"
+            echo "CONTOUR_SIGNING_P12=$RUNNER_TEMP/release.p12" >> "$GITHUB_ENV"
+          fi
+
+      - name: Bundle pinned sing-box 1.14.4 Android ARM64 core
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/sing-box-android-arm64.tar.gz"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-android-arm64.tar.gz" \
+            -o "$archive"
+          echo "fb3a6c5197f4044f82c8fd75e01ce14c28b6abdd4c3df84bb987d41a962a320f  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/singbox-unpack"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/singbox-unpack"
+          executable="$(find "$RUNNER_TEMP/singbox-unpack" -type f -name sing-box -print -quit)"
+          test -n "$executable"
+          install -m 755 "$executable" app/src/main/jniLibs/arm64-v8a/libsingbox_exec.so
+          file app/src/main/jniLibs/arm64-v8a/libsingbox_exec.so
+          echo "Bundled native sing-box CLI; official release SHA256 verified"
+
+      - name: Test and build
+        env:
+          CONTOUR_SIGNING_PASSWORD: ${{ secrets.CONTOUR_SIGNING_PASSWORD }}
+        run: |
+          set -o pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace testReleaseUnitTest lintRelease assembleRelease 2>&1 | tee build.log
+
+      - name: Publish test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ContourScopePro-checks
+          path: |
+            app/build/reports/
+            app/build/test-results/
+            build.log
+          if-no-files-found: warn
+
+      - name: Verify APK (apksigner, aapt2, zipalign)
+        if: always()
+        run: |
+          apk=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          {
+            echo "apk=$apk build-tools=$bt"
+            if [ -n "$apk" ] && [ -n "$bt" ]; then
+              echo "--- apksigner verify"; "$bt/apksigner" verify --verbose --print-certs "$apk" 2>&1 | head -n 30
+              echo "--- zipalign"; "$bt/zipalign" -c -P 16 -v 4 "$apk" 2>&1 | tail -n 5
+              echo "--- aapt2 badging"; "$bt/aapt2" dump badging "$apk" 2>&1 | grep -E "^package|sdkVersion|targetSdk|native-code|uses-permission" | head -n 40
+            fi
+          } > "$GITHUB_WORKSPACE/apk-check.txt" 2>&1 || true
+
+      - name: Publish build log (рабочие ветки)
+        if: always() && github.ref_name != 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs" && cd "$RUNNER_TEMP/logs"
+          cp "$GITHUB_WORKSPACE/build.log" build.log 2>/dev/null || echo "no log" > build.log
+          grep -nE "^e: |^w: .*error|error:|FAILED|What went wrong|Unresolved|Exception" -A4 build.log | head -n 600 > errors.log || true
+          tail -n 250 build.log > tail.log
+          cp "$GITHUB_WORKSPACE/apk-check.txt" apk-check.txt 2>/dev/null || true
+          echo "$GITHUB_SHA ${{ job.status }}" > status.txt
+          rm -f build.log
+          # Сводка тестов и времена нагрузочного теста из XML-отчётов JUnit.
+          python3 - "$GITHUB_WORKSPACE/app/build/test-results" > tests.txt <<'PY' || true
+          import glob, sys, xml.etree.ElementTree as E
+          total = failed = skipped = 0
+          for path in sorted(glob.glob(sys.argv[1] + '/**/TEST-*.xml', recursive=True)):
+              r = E.parse(path).getroot()
+              n, f, k = int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped'))
+              total += n; failed += f; skipped += k
+              if '.uce.' in r.get('name'):
+                  print(r.get('name'), 'tests', n, 'failed', f, 'seconds', r.get('time'))
+              for line in (r.findtext('system-out') or '').splitlines():
+                  if line.startswith('UCE_LOAD'): print(line)
+          print('ALL tests', total, 'failed', failed, 'skipped', skipped)
+          PY
+          cp -r "$GITHUB_WORKSPACE/app/build/ui-snapshots" ui 2>/dev/null || true
+          git init -q && git checkout -q -b ci-logs
+          git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "CI log for $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-logs
+
+      - name: Collect APK
+        run: |
+          mkdir -p dist
+          cp apk-check.txt dist/apk-check.txt
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          version=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          suffix=""
+          case "$apk" in *unsigned*) suffix="-unsigned" ;; esac
+          cp "$apk" "dist/ContourScopePro-$version$suffix.apk"
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SUFFIX=$suffix" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with: { name: ContourScopePro-apk, path: dist/ }
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Подписанная сборка из main — релиз v<версия>; всё остальное — черновая сборка latest-build.
+          if [ -z "$SUFFIX" ] && [ "$GITHUB_REF_NAME" = main ]; then
+            tag="v$VERSION"; title="Contour Scope Pro $VERSION"; kind="--latest"
+            signer="$(grep -m1 'certificate DN' apk-check.txt | sed 's/.*DN: /Подписант: /')"
+          else
+            tag="latest-build"; title="Contour Scope Pro — сборка без подписи или из рабочей ветки"; kind="--prerelease"
+            signer="${SUFFIX:+APK не подписан и не устанавливается без подписи}"
+          fi
+          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$tag" dist/* $kind --target "$GITHUB_SHA" --title "$title" \
+            --notes "Сборка из ветки ${GITHUB_REF_NAME} (${GITHUB_SHA::7}), arm64-v8a. $signer. SHA-256 APK: $(cut -d' ' -f1 dist/SHA256SUMS.txt)"

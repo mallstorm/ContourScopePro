@@ -1,0 +1,2 @@
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android" android:minWidth="110dp" android:minHeight="110dp" android:minResizeHeight="48dp" android:minResizeWidth="80dp" android:initialLayout="@layout/survey_widget" android:configure="ms.contour.scope.radio.RadioWidgetSetup" android:resizeMode="horizontal|vertical" android:updatePeriodMillis="1800000" android:widgetFeatures="reconfigurable" android:widgetCategory="home_screen" />
+
