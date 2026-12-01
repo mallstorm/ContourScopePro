@@ -71,16 +71,26 @@ internal fun typeLook(type: String): Triple<ImageVector, Color, Color> = when (t
 
 internal fun typeTitle(type: String) = when (type) { "IP" -> "Сеть"; "IPTV" -> "ТВ"; else -> "Сайт" }
 
+/** Содержимое раздела: одно и то же во вкладке «Данные» и на экране «Мои данные». Название и переключатель — снаружи. */
+internal val DATA_TABS = listOf("Проекты", "История", "Отчёты")
+
+@Composable
+internal fun DataBody(tab: Int) {
+    var creating by remember { mutableStateOf(false) }
+    LaunchedEffect(tab) { creating = false }
+    when (tab) {
+        0 -> ProjectsTab()
+        1 -> HistoryTab()
+        else -> if (creating) { BackHandler { creating = false }; ReportsScreen() } else SavedReports(onNew = { creating = true })
+    }
+}
+
 @Composable
 fun DataScreen(startTab: Int = 0) {
-    var tab by remember { mutableIntStateOf(startTab) }
+    var tab by remember { mutableIntStateOf(startTab.coerceIn(0, 2)) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = tab == 0, onClick = { tab = 0 }, label = { Text("Проекты") })
-            FilterChip(selected = tab == 1, onClick = { tab = 1 }, label = { Text("История") })
-            FilterChip(selected = tab == 2, onClick = { tab = 2 }, label = { Text("Отчёты") })
-        }
-        when (tab) { 0 -> ProjectsTab(); 1 -> HistoryTab(); else -> ReportsScreen() }
+        SegmentedTabs(DATA_TABS, tab, { tab = it }, icons = listOf(Icons.Rounded.FolderOpen, Icons.Rounded.History, Icons.Rounded.Description), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) { DataBody(tab) }
     }
 }
 
@@ -106,7 +116,7 @@ internal fun ProjectsTab() {
             (query.isBlank() || (p.name + " " + p.target + " " + p.tags + " " + p.notes).contains(query.trim(), true))
     }.sortedWith(compareByDescending<Models.Project> { it.pinned }.thenByDescending { it.updatedAt })
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("ALL" to "Все", "SEO" to "Сайты", "IP" to "Сеть", "IPTV" to "ТВ", "ARCHIVED" to "Архив").forEach { (id, title) ->
@@ -212,10 +222,10 @@ internal fun HistoryTab() {
     }
     val shown = rows.filter { filter == "ALL" || it.type == filter }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("ALL" to "Всё", "SEO" to "Сайты", "IP" to "Сеть", "IPTV" to "ТВ").forEach { (id, title) ->
+                listOf("ALL" to "Все", "SEO" to "Сайты", "IP" to "Сеть", "IPTV" to "ТВ").forEach { (id, title) ->
                     FilterChip(selected = filter == id, onClick = { filter = id }, label = { Text(title) })
                 }
             }

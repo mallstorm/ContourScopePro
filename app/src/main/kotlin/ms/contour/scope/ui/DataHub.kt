@@ -47,35 +47,18 @@ import ms.contour.scope.net.PortRow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import ms.contour.scope.data.DataOverview
-import ms.contour.scope.data.SavedReports
-import ms.contour.scope.data.ReportsScreen
-import ms.contour.scope.data.ProjectsTab
-import ms.contour.scope.data.HistoryTab
+import ms.contour.scope.data.DATA_TABS
+import ms.contour.scope.data.DataBody
 
-/** Вкладка «Данные» в оболочке: тёмная шапка, сегменты «Проекты / История / Отчёты» и содержимое с прокруткой внутри списка. */
+/** Вкладка «Данные»: три раздела без повторов — проекты (объекты), история запусков и отчёты. Каждый показывает только своё. */
 @Composable
 fun DataHub(state: AppState, startTab: Int = 0) {
     var tab by remember { mutableIntStateOf(startTab.coerceIn(0, 2)) }
-    var fullProjects by remember { mutableStateOf(false) }
-    var reportMode by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Данные", "Проекты, история и отчёты", logo = true,
             actions = { HeaderMenu(listOf("Сессии радиоизмерений" to { state.openRoute("radio", 1) }, "Настройки и резервная копия" to { state.openRoute("settings") })) }
         ) { StatusPills(state) }
-        SegmentedTabs(listOf("Проекты", "История", "Отчёты"), tab, { tab = it; fullProjects = false }, icons = listOf(Icons.Rounded.FolderOpen, Icons.Rounded.History, Icons.Rounded.Description), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                0 -> if (fullProjects) { BackHandler { fullProjects = false }; ProjectsTab() } else DataOverview(onTab = { if (it == 3) { tab = 2; reportMode = 1 } else { tab = it; if (it == 2) reportMode = 0 } }, onAllProjects = { fullProjects = true })
-                1 -> HistoryTab()
-                else -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MiniChip("Сохранённые", reportMode == 0) { reportMode = 0 }
-                        MiniChip("Новый отчёт", reportMode == 1) { reportMode = 1 }
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()) { if (reportMode == 0) SavedReports(onNew = { reportMode = 1 }) else ReportsScreen() }
-                }
-            }
-        }
+        SegmentedTabs(DATA_TABS, tab, { tab = it }, icons = listOf(Icons.Rounded.FolderOpen, Icons.Rounded.History, Icons.Rounded.Description), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) { DataBody(tab) }
     }
 }
