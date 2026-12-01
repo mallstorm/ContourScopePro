@@ -1,5 +1,13 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.HeaderMenu
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.SmartSearchBar
+import ms.contour.scope.design.ToolIcon
+import ms.contour.scope.design.open
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*

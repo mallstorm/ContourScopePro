@@ -24,12 +24,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import ms.contour.scope.WebClientActivity
-import ms.contour.scope.ui.*
 import java.io.File
 
 private fun browser(context: Context, configure: Intent.() -> Unit) {
-    context.startActivity(Intent(context, WebClientActivity::class.java).apply(configure))
+    context.startActivity(ms.contour.scope.core.Screens.webClient(context).apply(configure))
 }
 
 private fun openAddress(context: Context, input: String) {

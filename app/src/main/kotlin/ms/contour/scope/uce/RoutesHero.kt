@@ -12,7 +12,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.tones
 
 /** Верхняя панель маршрутов: состояние туннеля и главная кнопка. */
 @Composable

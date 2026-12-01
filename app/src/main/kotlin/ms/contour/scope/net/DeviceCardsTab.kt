@@ -28,7 +28,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.DeviceRegistryStore
 import ms.contour.scope.ProtocolRouter
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

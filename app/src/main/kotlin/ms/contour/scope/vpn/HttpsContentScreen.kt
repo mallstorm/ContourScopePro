@@ -17,7 +17,6 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.*
 import java.io.File
 
 /** Manual, locally processed PCAPNG view. No HTTP payload is written back to disk. */

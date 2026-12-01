@@ -1,4 +1,4 @@
-package ms.contour.scope.ip
+package ms.contour.scope.core
 
 import java.math.BigInteger
 import java.net.InetAddress

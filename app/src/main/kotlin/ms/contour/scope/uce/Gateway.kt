@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.AddressGuard
 import java.io.DataInputStream
 import java.io.IOException
 import java.io.InputStream

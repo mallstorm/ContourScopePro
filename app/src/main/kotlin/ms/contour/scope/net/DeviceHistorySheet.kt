@@ -13,8 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ms.contour.scope.DeviceHistoryStore
-import ms.contour.scope.ui.ErrorCard
-import ms.contour.scope.ui.SoftCard
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.SoftCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

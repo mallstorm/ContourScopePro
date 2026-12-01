@@ -1,5 +1,6 @@
 package ms.contour.scope.anon
 
+import ms.contour.scope.network.Socks5
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

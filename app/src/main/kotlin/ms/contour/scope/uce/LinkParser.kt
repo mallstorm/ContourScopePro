@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.AddressGuard
 import org.json.JSONArray
 import org.json.JSONObject
 import ms.contour.scope.XrayProfileParser

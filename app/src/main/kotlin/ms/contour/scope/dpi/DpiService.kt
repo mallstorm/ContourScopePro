@@ -9,13 +9,12 @@ import android.content.Context
 import android.content.Intent
 import android.os.IBinder
 import ms.contour.scope.R
-import ms.contour.scope.ui.ToolActivity
 
 internal fun dpiNotification(context: Context, text: String): Notification {
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (nm.getNotificationChannel("contour_dpi") == null)
         nm.createNotificationChannel(NotificationChannel("contour_dpi", "Обход DPI", NotificationManager.IMPORTANCE_LOW))
-    val open = PendingIntent.getActivity(context, 0, Intent(context, ToolActivity::class.java).putExtra("screen", "dpi"), PendingIntent.FLAG_IMMUTABLE)
+    val open = PendingIntent.getActivity(context, 0, ms.contour.scope.core.Screens.tool(context).putExtra("screen", "dpi"), PendingIntent.FLAG_IMMUTABLE)
     val stop = PendingIntent.getService(context, 1, Intent(context, DpiService::class.java).setAction(DpiService.ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
     return Notification.Builder(context, "contour_dpi").setSmallIcon(R.drawable.ic_launcher).setContentTitle("Обход DPI").setContentText(text)
         .setContentIntent(open).setOngoing(true).addAction(@Suppress("DEPRECATION") Notification.Action.Builder(0, "Остановить", stop).build()).build()

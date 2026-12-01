@@ -1,8 +1,16 @@
-package ms.contour.scope.vpn
+package ms.contour.scope.ui
 
+import ms.contour.scope.uce.AppRouteService
+import ms.contour.scope.uce.AppRoutes
+import ms.contour.scope.uce.AppRoutesPhase
+import ms.contour.scope.uce.Fingerprint
+import ms.contour.scope.vpn.CaptureHub
+import ms.contour.scope.vpn.Mitm
+import ms.contour.scope.vpn.TlsHandshake
+import ms.contour.scope.vpn.TlsInspectorHub
+import ms.contour.scope.vpn.VpnSettings
 import android.content.Context
 import android.content.Intent
-import ms.contour.scope.ui.ToolActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -21,10 +29,6 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import ms.contour.scope.HostsVpnService
-import ms.contour.scope.uce.AppRouteService
-import ms.contour.scope.uce.AppRoutes
-import ms.contour.scope.uce.AppRoutesPhase
-import ms.contour.scope.ui.*
 import ms.contour.scope.site.SiteExtras
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
@@ -178,8 +182,8 @@ fun TlsInspectorScreen() {
             }
             item {
                 HttpsCard(caInstalled, mitmEnabled, recording, captureBytes,
-                    onConfigure = { context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", if (cards) "keys" else "vpn").putExtra("tab", if (cards) 0 else 4)) },
-                    onOpen = { context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", "https-content")) })
+                    onConfigure = { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", if (cards) "keys" else "vpn").putExtra("tab", if (cards) 0 else 4)) },
+                    onOpen = { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "https-content")) })
             }
             item { QuicCard(lastQuic, cards || mitmEnabled && quicBlocked) }
         }

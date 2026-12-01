@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import ms.contour.scope.radio.*
 import ms.contour.scope.satellite.*
-import ms.contour.scope.ui.AppTheme
+import ms.contour.scope.design.AppTheme
 import java.io.File
 
 /** Tests changing measurement source, unknown values and the satellite catalogue entry path. */

@@ -15,7 +15,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlinx.coroutines.*
 import ms.contour.scope.*
-import ms.contour.scope.ui.*
 
 private suspend fun <T> request(client: CameraClient, action: () -> T): T = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation { Thread({ client.close() }, "Camera-cancel").apply { isDaemon = true }.start() }

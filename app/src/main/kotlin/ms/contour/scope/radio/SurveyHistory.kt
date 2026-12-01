@@ -1,5 +1,7 @@
 package ms.contour.scope.radio
 
+import ms.contour.scope.design.clock
+import ms.contour.scope.design.Chips
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -20,8 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
-import ms.contour.scope.data.ReportLog
-import ms.contour.scope.ui.toast
+import ms.contour.scope.core.ReportLog
+import ms.contour.scope.design.toast
 import java.io.OutputStream
 
 internal suspend fun saveReport(ctx:Context,uri:Uri,format:String,write:(OutputStream)->Unit){

@@ -1,11 +1,10 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.SafeHttp
+import ms.contour.scope.network.AddressGuard
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
 import java.net.URI
-import java.net.URL
 import java.security.KeyFactory
 import java.security.Signature
 import java.security.spec.X509EncodedKeySpec
@@ -171,47 +170,26 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
 class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private val maxRedirects: Int = 4) {
     data class Result(val status: Int, val body: String, val bytes: ByteArray, val elapsedMs: Long, val error: String = "")
 
+    private val http = SafeHttp()
+
     fun fetch(url: String, userProvided: Boolean): Result {
         val started = System.currentTimeMillis()
         fun done(status: Int, bytes: ByteArray, error: String = "") =
             Result(status, bytes.toString(Charsets.UTF_8), bytes, System.currentTimeMillis() - started, error)
-        var current = url
-        var connection: HttpURLConnection? = null
-        try {
-            repeat(maxRedirects + 1) {
-                if (!validUrl(current, requireHttps = !userProvided)) return done(0, ByteArray(0), "Недопустимый адрес")
-                AddressGuard.resolve(URI(current).host, userProvided)
-                val c = URL(current).openConnection() as HttpURLConnection
-                connection = c
-                c.connectTimeout = 8_000; c.readTimeout = 12_000; c.instanceFollowRedirects = false; c.useCaches = false
-                c.setRequestProperty("User-Agent", "ContourScope-UCE/1")
-                val code = c.responseCode
-                if (code in 300..399) {
-                    val location = c.getHeaderField("Location") ?: return done(code, ByteArray(0), "Редирект без адреса")
-                    current = URI(current).resolve(location).toString()
-                    c.disconnect()
-                    return@repeat
-                }
-                if (code !in 200..299) return done(code, ByteArray(0), "HTTP $code")
-                val out = ByteArrayOutputStream()
-                val deadline = started + 45_000
-                c.inputStream.use { input ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                        if (System.currentTimeMillis() > deadline) return done(code, ByteArray(0), "Превышено время загрузки")
-                        val n = input.read(buffer); if (n < 0) break
-                        if (out.size() + n > maxBytes) return done(code, ByteArray(0), "Ответ больше ${maxBytes / 1024 / 1024} МБ")
-                        out.write(buffer, 0, n)
-                    }
-                }
-                return done(code, out.toByteArray())
-            }
-            return done(0, ByteArray(0), "Слишком много перенаправлений")
-        } catch (e: InterruptedException) { throw e
-        } catch (e: Exception) {
-            return done(0, ByteArray(0), if (e is AddressGuard.BlockedAddress) e.message.orEmpty() else e.javaClass.simpleName)
-        } finally { connection?.disconnect() }
+        if (!validUrl(url, requireHttps = !userProvided)) return done(0, ByteArray(0), "Недопустимый адрес")
+        val r = http.get(SafeHttp.Request(url.trim(), userProvided, privateRedirects = userProvided, requireHttps = !userProvided,
+            maxBytes = maxBytes, maxRedirects = maxRedirects, headers = mapOf("User-Agent" to "ContourScope-UCE/1")))
+        return done(r.status, r.body, when (r.failure) {
+            SafeHttp.Failure.NONE -> ""
+            SafeHttp.Failure.BAD_URL -> "Недопустимый адрес"
+            SafeHttp.Failure.BLOCKED -> r.detail
+            SafeHttp.Failure.TOO_MANY_REDIRECTS -> "Слишком много перенаправлений"
+            SafeHttp.Failure.NO_LOCATION -> "Редирект без адреса"
+            SafeHttp.Failure.HTTP -> "HTTP ${r.status}"
+            SafeHttp.Failure.TOO_LARGE -> "Ответ больше ${maxBytes / 1024 / 1024} МБ"
+            SafeHttp.Failure.TIMEOUT -> "Превышено время загрузки"
+            SafeHttp.Failure.TYPE, SafeHttp.Failure.IO -> r.detail
+        })
     }
 
     companion object {

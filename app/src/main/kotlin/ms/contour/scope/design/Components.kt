@@ -1,6 +1,6 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
-package ms.contour.scope.ui
+package ms.contour.scope.design
 
 import android.content.ClipData
 import android.content.ClipboardManager

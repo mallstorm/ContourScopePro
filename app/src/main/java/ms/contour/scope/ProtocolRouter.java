@@ -10,6 +10,8 @@ import android.net.Uri;
 import android.widget.Toast;
 
 public final class ProtocolRouter {
+    /** Нативный клиент открывается по имени: маршрутизатор протоколов не зависит от его экранов. */
+    static final String CLIENT_ACTIVITY = "ms.contour.scope.client.ClientActivity";
     private ProtocolRouter() { }
 
     public static void open(Activity activity, Models.PortResult result) {
@@ -65,7 +67,7 @@ public final class ProtocolRouter {
             return;
         }
         if (inApp(endpoint.protocol)) {
-            Intent intent = new Intent(activity, ms.contour.scope.client.ClientActivity.class);
+            Intent intent = new Intent().setClassName(activity, CLIENT_ACTIVITY);
             endpoint.put(intent);
             activity.startActivity(intent);
             return;
@@ -74,7 +76,7 @@ public final class ProtocolRouter {
     }
 
     public static void openActionPanel(Activity activity, ServiceEndpoint endpoint) {
-        Intent intent = new Intent(activity, ms.contour.scope.client.ClientActivity.class);
+        Intent intent = new Intent().setClassName(activity, CLIENT_ACTIVITY);
         endpoint.put(intent);
         intent.putExtra("panel", true);
         activity.startActivity(intent);

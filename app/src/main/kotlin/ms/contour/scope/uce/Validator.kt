@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.AddressGuard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.Dispatchers

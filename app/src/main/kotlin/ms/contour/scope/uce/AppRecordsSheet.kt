@@ -22,8 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.ui.ToolActivity
-import ms.contour.scope.ui.toast
+import ms.contour.scope.design.toast
 import ms.contour.scope.vpn.CaptureHub
 import ms.contour.scope.vpn.Mitm
 import ms.contour.scope.vpn.TlsInspectorHub
@@ -80,7 +79,7 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
     val saveCertificate = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-x509-ca-cert")) { uri ->
         if (uri != null) write(uri, { Mitm.ensureCa(context) }, "Сертификат сохранён. Установите его в настройках как «Сертификат ЦС»")
     }
-    fun open(screen: String) = context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", screen))
+    fun open(screen: String) = context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", screen))
     val on = state.phase == AppRoutesPhase.ON
 
     ModalBottomSheet(onDismissRequest = onDismiss) {

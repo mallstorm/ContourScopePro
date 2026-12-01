@@ -1,4 +1,4 @@
-package ms.contour.scope.anon
+package ms.contour.scope.network
 
 import java.io.DataInputStream
 import java.io.IOException

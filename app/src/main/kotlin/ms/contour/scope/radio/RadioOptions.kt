@@ -1,5 +1,6 @@
 package ms.contour.scope.radio
 
+import ms.contour.scope.design.clock
 import android.content.*
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -14,8 +15,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 import ms.contour.scope.net.SpeedEngine
-import ms.contour.scope.ui.ToolActivity
-import ms.contour.scope.ui.toast
+import ms.contour.scope.design.toast
 import java.net.URL
 
 @Composable
@@ -52,7 +52,7 @@ fun RadioOptions(p:SharedPreferences){
                     ctx.getSharedPreferences("radio-widget",0).edit().putString("latency",s.ping.takeIf{it>=0}?.toInt()?.toString()).putLong("latency-time",tested).apply();RadioWidget.refresh(ctx)
                 }finally{busy=false}
             }},enabled=!busy){Text(if(busy)"Измерение…" else "Измерить задержку")}
-            TextButton({ctx.startActivity(Intent(ctx,ToolActivity::class.java).putExtra("screen","network").putExtra("tab",3))}){Text("Тест скорости")}
+            TextButton({ctx.startActivity(ms.contour.scope.core.Screens.tool(ctx).putExtra("screen","network").putExtra("tab",3))}){Text("Тест скорости")}
         }
         if(latency.isNotBlank())Text(latency)
         TextButton({

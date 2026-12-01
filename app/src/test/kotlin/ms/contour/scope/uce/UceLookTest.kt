@@ -23,8 +23,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import ms.contour.scope.ui.AppTheme
-import ms.contour.scope.ui.ThemePrefs
+import ms.contour.scope.design.AppTheme
+import ms.contour.scope.design.ThemePrefs
 import java.io.File
 
 /** Гармошка маршрутизации: итоговые строки, разделы приложений, страны и вид экранов (со снимками). */

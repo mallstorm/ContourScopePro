@@ -41,7 +41,6 @@ import kotlinx.coroutines.withContext
 import ms.contour.scope.XrayProfileStore
 import ms.contour.scope.HostsVpnService
 import kotlin.coroutines.coroutineContext
-import ms.contour.scope.ui.*
 import ms.contour.scope.vpn.Countries
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap

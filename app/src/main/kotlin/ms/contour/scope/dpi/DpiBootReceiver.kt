@@ -11,6 +11,6 @@ class DpiBootReceiver : BroadcastReceiver() {
         val cfg = DpiStore.load(context)
         if (!cfg.autostart || !DpiEngine.available(context)) return
         if (cfg.isVpn && DpiRuntime.vpnConsent(context) != null) return
-        try { ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, cfg, ms.contour.scope.vpn.session.VpnOrigin.AUTOMATIC) } catch (_: Exception) { }
+        try { ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, cfg.isVpn, ms.contour.scope.vpn.session.VpnOrigin.AUTOMATIC) } catch (_: Exception) { }
     }
 }

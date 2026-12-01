@@ -37,7 +37,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -472,7 +471,7 @@ private fun AddSheet(vm: TvViewModel, prefill: String, onClose: () -> Unit) {
                 FilterChip(
                     selected = false,
                     onClick = {
-                        context.startActivity(Intent(context, ToolActivity::class.java).putExtra("screen", "tvmask"))
+                        context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "tvmask"))
                         onClose()
                     },
                     label = { Text("По маске", maxLines = 1, softWrap = false) },
@@ -600,7 +599,7 @@ private fun ManageSheet(vm: TvViewModel, onClose: () -> Unit) {
             SectionTitle("Для локальной сети")
             OutlinedTextField(vm.udpxy, { vm.udpxy = it }, label = { Text("Адрес udpxy (необязательно)") }, placeholder = { Text("192.168.1.1:4022") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
             Text("Нужен, если каналы провайдера идут как udp:// или rtp://, а смотреть нужно через роутер.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-            TextButton(onClick = { open(context, ToolActivity::class.java) { putExtra("screen", "tvlan") } }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Поиск udpxy и анонсов SAP в сети") }
+            TextButton(onClick = { runCatching { context.startActivity(ms.contour.scope.core.Screens.tool(context).apply { putExtra("screen", "tvlan") }) } }, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("Поиск udpxy и анонсов SAP в сети") }
         }
     }
 }

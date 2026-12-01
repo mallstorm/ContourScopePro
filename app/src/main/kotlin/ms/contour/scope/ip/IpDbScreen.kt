@@ -29,7 +29,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ms.contour.scope.IpDataStore
 import ms.contour.scope.RipeStatClient
-import ms.contour.scope.ui.*
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream

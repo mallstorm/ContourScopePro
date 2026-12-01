@@ -1,4 +1,4 @@
-package ms.contour.scope.ui
+package ms.contour.scope.design
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons

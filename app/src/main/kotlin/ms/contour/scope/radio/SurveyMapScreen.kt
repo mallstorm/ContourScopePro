@@ -1,5 +1,7 @@
 package ms.contour.scope.radio
 
+import ms.contour.scope.design.clock
+import ms.contour.scope.design.Chips
 import android.Manifest
 import android.hardware.GeomagneticField
 import android.location.Location
@@ -19,7 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.SecureStore
+import ms.contour.scope.storage.SecureStore
 import ms.contour.scope.satellite.attitude
 import ms.contour.scope.satellite.degrees
 

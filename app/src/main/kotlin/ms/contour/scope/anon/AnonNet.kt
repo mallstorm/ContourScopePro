@@ -1,5 +1,6 @@
 package ms.contour.scope.anon
 
+import ms.contour.scope.network.Socks5
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent

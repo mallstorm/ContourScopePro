@@ -10,7 +10,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import ms.contour.scope.ui.ToolActivity
 
 /** Держит запись на переднем плане, чтобы Android не остановил её, когда приложение свёрнуто. */
 class TvRecordService : Service() {
@@ -34,7 +33,7 @@ class TvRecordService : Service() {
     }
 
     private fun notification(): Notification {
-        val open = Intent(this, ToolActivity::class.java).putExtra("screen", "tvlan")
+        val open = ms.contour.scope.core.Screens.tool(this).putExtra("screen", "tvlan")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val contentIntent = PendingIntent.getActivity(this, 21, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 22, Intent(this, TvRecordService::class.java).setAction(ACTION_STOP),

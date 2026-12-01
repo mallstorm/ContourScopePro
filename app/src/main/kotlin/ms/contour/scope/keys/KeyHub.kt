@@ -151,24 +151,19 @@ object KeyCrawler {
     private val HINTS = listOf("vless", "vmess", "trojan", "vpn", "key", "kluch", "proxy", "config", "sub", "free", "v2ray", "xray", "raw", "list", "mirror", "subscription", "sing")
     private val BLOCKED_HOSTS = listOf("google.", "bing.com", "duckduckgo.", "yandex.", "facebook.", "instagram.", "youtube.", "youtu.be", "twitter.", "x.com", "wikipedia.", "microsoft.", "apple.com", "amazon.", "tiktok.", "vk.com", "reddit.com/r/", "play.google")
 
-    fun fetch(url: String): String? {
-        var c: HttpURLConnection? = null
-        return try {
-            val deadline = System.nanoTime() + 30_000_000_000L
-            c = URL(url.replaceFirst("http://", "https://")).openConnection() as HttpURLConnection
-            c.connectTimeout = 7000; c.readTimeout = 9000; c.instanceFollowRedirects = true
-            c.setRequestProperty("User-Agent", UA); c.setRequestProperty("Accept-Language", "en,ru;q=0.8")
-            if (c.responseCode !in 200..299) { try { c.errorStream?.close() } catch (e: Exception) { }; return null }
-            val ct = c.contentType.orEmpty().lowercase()
-            if (ct.isNotEmpty() && !(ct.startsWith("text") || ct.contains("json") || ct.contains("xml") || ct.contains("octet") || ct.contains("yaml"))) return null
-            val out = java.io.ByteArrayOutputStream()
-            c.inputStream.use { st ->
-                val buf = ByteArray(16384); var n: Int
-                while (out.size() < MAX_BYTES && System.nanoTime() < deadline) { n = st.read(buf); if (n <= 0) break; out.write(buf, 0, n) }
-            }
-            out.toString("UTF-8")
-        } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null } finally { try { c?.disconnect() } catch (e: Exception) { } }
-    }
+    private val http = ms.contour.scope.network.SafeHttp()
+
+    /**
+     * Страница или подписка. [userProvided] — адрес из списка источников, выбранный пользователем;
+     * ссылки, найденные на страницах и в поиске, не могут вести в локальную сеть.
+     */
+    fun fetch(url: String, userProvided: Boolean = false): String? = try {
+        val r = http.get(ms.contour.scope.network.SafeHttp.Request(url.replaceFirst("http://", "https://"), userProvided,
+            maxBytes = MAX_BYTES, truncate = true, maxRedirects = 5, connectTimeoutMs = 7_000, readTimeoutMs = 9_000, deadlineMs = 30_000,
+            headers = mapOf("User-Agent" to UA, "Accept-Language" to "en,ru;q=0.8"),
+            acceptType = { ct -> ct.isEmpty() || ct.startsWith("text") || ct.contains("json") || ct.contains("xml") || ct.contains("octet") || ct.contains("yaml") }))
+        if (r.ok) r.body.toString(Charsets.UTF_8) else null
+    } catch (e: InterruptedException) { Thread.currentThread().interrupt(); null } catch (e: OutOfMemoryError) { null }
 
     fun unescape(s: String): String {
         if (s.indexOf('&') < 0 && s.indexOf('\\') < 0) return s
@@ -248,7 +243,7 @@ object KeyCrawler {
             coroutineContext.ensureActive()
             val (url, d) = queue.removeFirst()
             if (KeyGuard.low()) { System.gc(); kotlinx.coroutines.delay(400); if (KeyGuard.low()) return }
-            val body = withContext(Dispatchers.IO) { fetch(url) } ?: continue
+            val body = withContext(Dispatchers.IO) { fetch(url, userProvided = d == 0) } ?: continue
             count++; onPage(count)
             val keys = cpuGate.withPermit { withContext(Dispatchers.Default) { extract(body, kinds, proxyTypes) } }
             if (keys.isNotEmpty()) onKeys(keys)

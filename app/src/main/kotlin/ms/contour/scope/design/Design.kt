@@ -1,4 +1,4 @@
-package ms.contour.scope.ui
+package ms.contour.scope.design
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -73,7 +73,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.HostsVpnService
 
 /** Запуск QR-сканера; задаётся оболочкой, пока null — значок сканирования не показывается. */
 val LocalQrScan = compositionLocalOf<(() -> Unit)?> { null }
@@ -152,18 +151,6 @@ fun HeaderPill(text: String, icon: ImageVector, active: Boolean, modifier: Modif
     }
 }
 
-/** Три пилюли: маршрутизация, сеть и задачи. Нажатие открывает соответствующий экран. */
-@Composable
-fun StatusPills(state: AppState, modifier: Modifier = Modifier) {
-    val routing by rememberRoutingStatus()
-    val net by rememberNetLabel()
-    val count = rememberActiveTaskCount()
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        HeaderPill(routing.text, if (routing.on) Icons.Rounded.VerifiedUser else Icons.Rounded.Shield, routing.on, Modifier.weight(1.3f)) { state.openRoute(routing.route, routing.tab) }
-        HeaderPill(net.text, if (net.connected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff, false, Modifier.weight(1f)) { state.openRoute("wifi") }
-        HeaderPill(if (count == 0) "Задачи: нет" else "Задачи: $count ${activeWord(count)}", Icons.Rounded.Checklist, count > 0, Modifier.weight(1.3f)) { state.selectTab(Tab.TASKS) }
-    }
-}
 
 /** Ряд вкладок-чипов в шапке; выбранный чип — аквамариновый. Прокручивается по горизонтали, если не помещается. */
 @Composable
@@ -348,32 +335,6 @@ fun HubCard(icon: ImageVector, title: String, subtitle: String, stats: List<Pair
     }
 }
 
-/** Нижняя панель из четырёх вкладок на тёмном скруглённом основании. */
-@Composable
-fun BottomBar4(selected: Tab, taskCount: Int, onSelect: (Tab) -> Unit) {
-    val t = tones
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp))
-            .background(Brush.linearGradient(listOf(t.headerStart, t.headerEnd))).navigationBarsPadding().padding(horizontal = 8.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        for (tab in Tab.entries.filter { it != Tab.TASKS }) {
-            val on = tab == selected
-            Column(
-                Modifier.weight(1f).heightIn(min = 46.dp).clip(RoundedCornerShape(16.dp))
-                    .then(if (on) Modifier.background(Brush.linearGradient(listOf(t.navStart, t.navEnd))) else Modifier)
-                    .clickable { onSelect(tab) }.padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center
-            ) {
-                if (tab == Tab.TASKS && taskCount > 0) {
-                    BadgedBox(badge = { Badge { Text(taskCount.toString()) } }) { Icon(tab.icon, null, tint = LocalTones.current.onHeader, modifier = Modifier.size(21.dp)) }
-                } else Icon(tab.icon, null, tint = if (on) LocalTones.current.onHeader else LocalTones.current.onHeaderDim, modifier = Modifier.size(21.dp))
-                Text(tab.title, color = if (on) LocalTones.current.onHeader else LocalTones.current.onHeaderDim, style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
-            }
-        }
-    }
-}
 
 /** Компактная плашка-фильтр высотой 28 dp (группы каналов, статусы). Необязательная цветная точка слева. */
 @Composable

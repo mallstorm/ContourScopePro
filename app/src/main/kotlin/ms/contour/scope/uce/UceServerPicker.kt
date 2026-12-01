@@ -20,8 +20,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.ui.BigField
-import ms.contour.scope.ui.toast
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.toast
 
 private const val COUNTRY_PAGE = 40
 private val PICK_CATEGORIES = listOf(Category.WORKING, Category.ALL, Category.FAVORITE, Category.VPN, Category.SOCKS5, Category.HTTP)

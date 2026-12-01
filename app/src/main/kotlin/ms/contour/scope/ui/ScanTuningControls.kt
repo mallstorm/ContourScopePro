@@ -1,5 +1,6 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.AppSlider
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.material3.MaterialTheme

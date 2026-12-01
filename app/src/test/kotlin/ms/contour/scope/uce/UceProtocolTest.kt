@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.network.AddressGuard
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException

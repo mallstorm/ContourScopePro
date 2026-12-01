@@ -65,8 +65,8 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import ms.contour.scope.ui.tones
-import ms.contour.scope.ui.toast
+import ms.contour.scope.design.tones
+import ms.contour.scope.design.toast
 
 /** Полноэкранный сканер QR-кодов: камера, фонарик и распознавание из картинки галереи. Распознавание — на устройстве (ML Kit). */
 @Composable

@@ -1,5 +1,6 @@
 package ms.contour.scope.anon
 
+import ms.contour.scope.network.Socks5
 import java.net.URI
 
 /** Куда направить запрос браузера: напрямую, через Tor или через I2P. Чистая логика, без Android. */

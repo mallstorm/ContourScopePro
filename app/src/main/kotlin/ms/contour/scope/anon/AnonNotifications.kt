@@ -7,7 +7,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import ms.contour.scope.R
-import ms.contour.scope.ui.ToolActivity
 
 internal const val ANON_CHANNEL = "contour_anon"
 
@@ -16,7 +15,7 @@ internal fun anonNotification(context: Context, title: String, text: String, pro
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     if (nm.getNotificationChannel(ANON_CHANNEL) == null)
         nm.createNotificationChannel(NotificationChannel(ANON_CHANNEL, "Tor и I2P", NotificationManager.IMPORTANCE_LOW))
-    val open = PendingIntent.getActivity(context, requestCode, Intent(context, ToolActivity::class.java).putExtra("screen", "anon"), PendingIntent.FLAG_IMMUTABLE)
+    val open = PendingIntent.getActivity(context, requestCode, ms.contour.scope.core.Screens.tool(context).putExtra("screen", "anon"), PendingIntent.FLAG_IMMUTABLE)
     val stop = PendingIntent.getService(context, requestCode + 10, Intent(context, stopService).setAction(stopAction), PendingIntent.FLAG_IMMUTABLE)
     return Notification.Builder(context, ANON_CHANNEL).setSmallIcon(R.drawable.ic_launcher).setContentTitle(title).setContentText(text)
         .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setProgress(100, progress.coerceIn(0, 100), progress <= 0)

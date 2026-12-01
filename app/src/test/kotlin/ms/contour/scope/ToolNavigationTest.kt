@@ -6,7 +6,7 @@ import ms.contour.scope.ui.AppState
 import ms.contour.scope.ui.Tab
 import ms.contour.scope.ui.ToolCategory
 import ms.contour.scope.ui.ToolRegistry
-import ms.contour.scope.ui.whenText
+import ms.contour.scope.design.whenText
 import java.time.Instant
 import java.time.ZoneId
 

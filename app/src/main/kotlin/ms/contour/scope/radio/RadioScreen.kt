@@ -1,5 +1,7 @@
 package ms.contour.scope.radio
 
+import ms.contour.scope.design.clock
+import ms.contour.scope.design.Chips
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -26,21 +28,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
-import ms.contour.scope.wifi.WifiScreen
 import java.text.DateFormat
 import java.util.Date
 
-internal fun clock(ms:Long)=if(ms>0) DateFormat.getDateTimeInstance(DateFormat.SHORT,DateFormat.MEDIUM).format(Date(ms)) else "—"
-
 @Composable
-internal fun Chips(options:List<String>,selected:String,select:(String)->Unit){
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-        options.forEach{FilterChip(it==selected,{select(it)},{Text(it)})}
-    }
-}
-
-@Composable
-fun RadioScreen(startTab: Int = 0, onFullscreen: (Boolean) -> Unit = {}) {
+fun RadioScreen(startTab: Int = 0, wifi: @Composable () -> Unit = {}, onFullscreen: (Boolean) -> Unit = {}) {
     val ctx=LocalContext.current
     val owner=LocalLifecycleOwner.current
     val view=androidx.compose.ui.platform.LocalView.current
@@ -71,7 +63,7 @@ fun RadioScreen(startTab: Int = 0, onFullscreen: (Boolean) -> Unit = {}) {
     val position by SurveyService.position.collectAsState()
     val error by SurveyService.failure.collectAsState()
     var startAfterGrant by rememberSaveable {mutableStateOf(false)}
-    fun start(){runCatching{ctx.startForegroundService(Intent(ctx,SurveyService::class.java))}.onFailure{ms.contour.scope.ui.toast(ctx,"Не удалось начать запись")}}
+    fun start(){runCatching{ctx.startForegroundService(Intent(ctx,SurveyService::class.java))}.onFailure{ms.contour.scope.design.toast(ctx,"Не удалось начать запись")}}
     val perms=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){
         refresh++
         if(startAfterGrant && ctx.allowed(Manifest.permission.ACCESS_FINE_LOCATION))start()
@@ -122,7 +114,7 @@ fun RadioScreen(startTab: Int = 0, onFullscreen: (Boolean) -> Unit = {}) {
                 }
                 3 -> SurveyMapScreen(current, position, active, live?.time, record, grant, { page = 6 },
                     permissionRevision = refresh, fullscreen = fullscreen, onFullscreen = { fullMap = !fullMap })
-                4->WifiScreen()
+                4->wifi()
                 5->Column(Modifier.padding(horizontal=12.dp)) {RadioOptions(prefs)}
                 6->Column(Modifier.padding(horizontal=12.dp)) {
                     Row(verticalAlignment=Alignment.CenterVertically) {

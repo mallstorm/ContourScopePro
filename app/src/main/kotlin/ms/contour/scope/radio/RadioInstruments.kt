@@ -15,7 +15,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.tones
 import kotlin.math.*
 
 @Composable

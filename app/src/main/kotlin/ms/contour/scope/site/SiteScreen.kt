@@ -43,9 +43,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.data.ReportLog
-import ms.contour.scope.data.writeDocument
-import ms.contour.scope.ui.*
+import ms.contour.scope.core.ReportLog
+import ms.contour.scope.core.writeDocument
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

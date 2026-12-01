@@ -14,7 +14,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.json.JSONObject
 import ms.contour.scope.ExposureStore
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale

@@ -7,11 +7,12 @@ import org.junit.Test
 
 /** VPN-сервисы запускаются и останавливаются только менеджером (и ими самими). */
 class VpnEntryPointsTest {
-    private val allowed = setOf("VpnSessionManager.kt", "HostsVpnService.java", "AppRouteService.kt", "DpiVpnService.kt")
+    private val allowed = setOf("VpnSessionManager.kt", "VpnContract.kt", "HostsVpnService.java", "AppRouteService.kt", "DpiVpnService.kt")
     private val forbidden = listOf(
         Regex("""HostsVpnService(\.class|::class)"""), Regex("""DpiVpnService(\.class|::class)"""),
         Regex("""AppRouteService(\.class|::class)"""), Regex("""AppRouteService\.(start|stop)\("""),
-        Regex("""VpnService\.prepare\(""")
+        Regex("""VpnService\.prepare\("""),
+        Regex("""VpnContract\.(HOSTS|APP_ROUTES|DPI_VPN|DPI_PROXY)_SERVICE""")
     )
 
     @Test fun noStartOrStopOutsideManager() {

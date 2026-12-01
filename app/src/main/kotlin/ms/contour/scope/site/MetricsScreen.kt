@@ -23,8 +23,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ms.contour.scope.DataStore
 import ms.contour.scope.SearchMetricsEngine
-import ms.contour.scope.SecureStore
-import ms.contour.scope.ui.*
+import ms.contour.scope.storage.SecureStore
 import java.util.Locale
 
 /** Как сайт видят поисковики: скорость по Google PageSpeed, показы и клики из Search Console, ИКС из Яндекс Вебмастера. */

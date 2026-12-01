@@ -43,7 +43,7 @@ class UceService : Service() {
     private fun notification(engine: UceEngine): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Подключения и сканер", NotificationManager.IMPORTANCE_LOW))
-        val open = PendingIntent.getActivity(this, 0, Intent(this, ms.contour.scope.ui.ToolActivity::class.java).putExtra("screen", "keys"),
+        val open = PendingIntent.getActivity(this, 0, ms.contour.scope.core.Screens.tool(this).putExtra("screen", "keys"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 1, Intent(this, UceService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val connection = engine.connections.state.value

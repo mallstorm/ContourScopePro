@@ -2,6 +2,13 @@
 
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.ConfirmDialog
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.ThemePrefs
+import ms.contour.scope.design.UiPrefs
+import ms.contour.scope.design.toast
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -29,17 +36,6 @@ import ms.contour.scope.SettingsStore
 import kotlin.math.roundToInt
 
 /** Выбор оформления: 0 — как в системе, 1 — светлое, 2 — тёмное, 3 — жёлтое. */
-object ThemePrefs {
-    const val YELLOW = 3
-    var mode by mutableIntStateOf(0)
-        private set
-
-    fun load(context: Context) { mode = context.getSharedPreferences(SettingsStore.PREFS, Context.MODE_PRIVATE).getInt("theme_mode", 0) }
-    fun set(context: Context, value: Int) {
-        mode = value
-        context.getSharedPreferences(SettingsStore.PREFS, Context.MODE_PRIVATE).edit().putInt("theme_mode", value).apply()
-    }
-}
 
 @Composable
 fun SettingsScreen() {

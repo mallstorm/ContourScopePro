@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import ms.contour.scope.design.Chips
+import ms.contour.scope.design.clock
 import ms.contour.scope.radio.*
 import java.io.File
 import java.io.InputStream
@@ -402,7 +404,7 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
             Row(verticalAlignment=Alignment.CenterVertically) {Text("Сглаживание компаса",Modifier.weight(1f));Switch(smooth,{smooth=it})}
             if(smooth) {
                 Text("Фильтр: %.1f · 0.1 — сильное, 1.0 — без сглаживания".format(lowPass),style=MaterialTheme.typography.bodySmall)
-                ms.contour.scope.ui.AppSlider(lowPass,{lowPass=it},valueRange=0.1f..1f,steps=8)
+                ms.contour.scope.design.AppSlider(lowPass,{lowPass=it},valueRange=0.1f..1f,steps=8)
             }
             Text("Магнитное склонение рассчитывается по точке установки. Ручная поправка добавляется к показанию датчика.",style=MaterialTheme.typography.bodySmall)
             FilledTonalButton({settingsOpen=false},Modifier.fillMaxWidth()){Text("Готово")}

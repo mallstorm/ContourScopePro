@@ -20,11 +20,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
-import ms.contour.scope.radio.Chips
+import ms.contour.scope.design.Chips
 import ms.contour.scope.radio.SignalChart
 import ms.contour.scope.radio.signalColor
-import ms.contour.scope.ui.EmptyState
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.EmptyState
+import ms.contour.scope.design.tones
 
 /** One scroll surface keeps nearby networks reachable on smaller displays. */
 @Composable

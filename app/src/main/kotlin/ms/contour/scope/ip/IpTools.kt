@@ -1,5 +1,6 @@
 package ms.contour.scope.ip
 
+import ms.contour.scope.core.Subnet
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress

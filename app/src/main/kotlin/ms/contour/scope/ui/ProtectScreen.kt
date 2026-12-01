@@ -1,5 +1,7 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.HeaderChips
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.anon.AnonScreen
 import ms.contour.scope.dpi.DpiScreen
-import ms.contour.scope.vpn.TlsInspectorScreen
 import ms.contour.scope.vpn.VpnScreen
 
 /**

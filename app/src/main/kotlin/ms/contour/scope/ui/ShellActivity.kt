@@ -1,5 +1,11 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.AppTheme
+import ms.contour.scope.design.LocalBackAction
+import ms.contour.scope.design.LocalQrScan
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.open
+import ms.contour.scope.design.toast
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity

@@ -46,10 +46,9 @@ import kotlinx.coroutines.withContext
 import ms.contour.scope.ConnectionProfileStore
 import ms.contour.scope.PlayerActivity
 import ms.contour.scope.ProtocolRouter
-import ms.contour.scope.SecureStore
+import ms.contour.scope.storage.SecureStore
 import ms.contour.scope.ServiceEndpoint
 import ms.contour.scope.proto.*
-import ms.contour.scope.ui.*
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 

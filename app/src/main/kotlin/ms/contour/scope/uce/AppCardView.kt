@@ -18,8 +18,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.ui.SegmentedTabs
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.SegmentedTabs
+import ms.contour.scope.design.tones
 
 /** Что известно о карточке в работающем туннеле. */
 internal data class LiveCard(val health: CardHealth?, val site: CardHealth?, val traffic: AppTraffic)

@@ -21,8 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import ms.contour.scope.data.writeDocument
-import ms.contour.scope.ui.*
+import ms.contour.scope.core.writeDocument
 
 @Composable
 fun BatchScreen(vm: BatchViewModel = viewModel()) {

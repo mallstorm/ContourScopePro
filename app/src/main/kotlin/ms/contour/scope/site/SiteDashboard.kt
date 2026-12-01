@@ -27,7 +27,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.SearchMetricsEngine
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import kotlinx.coroutines.withContext

@@ -29,7 +29,6 @@ import ms.contour.scope.DataStore
 import ms.contour.scope.Models
 import ms.contour.scope.ProtocolRouter
 import ms.contour.scope.net.PortRow
-import ms.contour.scope.ui.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -40,7 +39,7 @@ internal fun dateText(time: Long): String = if (time <= 0) "" else SimpleDateFor
 internal fun openTarget(context: Context, type: String, target: String) {
     val intent = when (type) {
         "IPTV" -> Intent(context, ShellActivity::class.java).putExtra("tab", "tv")
-        "IP" -> Intent(context, ToolActivity::class.java).putExtra("screen", "network").putExtra("tab", 1).putExtra("targets", target)
+        "IP" -> ms.contour.scope.core.Screens.tool(context).putExtra("screen", "network").putExtra("tab", 1).putExtra("targets", target)
         else -> Intent(context, ShellActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, target)
     }
     if (type != "IP") intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)

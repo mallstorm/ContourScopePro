@@ -32,8 +32,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
-import ms.contour.scope.HostsVpnService
-import ms.contour.scope.ui.*
 
 private val tabs = listOf("Старт", "Подбор", "Стратегия", "Приложения", "Журнал")
 

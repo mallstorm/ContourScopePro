@@ -13,14 +13,15 @@ import androidx.activity.ComponentActivity
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        ms.contour.scope.vpn.session.VpnSessionManager.staleRepair = { VpnStateRecovery.recoverIfStale(it) }
         // Процесс :i2pcore держит только встроенный I2P: остальная инициализация приложения ему не нужна.
         if (Application.getProcessName().endsWith(":i2pcore")) return
         ms.contour.scope.vpn.CrashLog.install(this)
         // Раздача по локальной сети удалена: сохранённые для неё устройства с паролями стираются.
         deleteSharedPreferences("vpn_share")
         registerActivityLifecycleCallbacks(LegacyInsets)
-        ms.contour.scope.ui.ThemePrefs.load(this)
-        ms.contour.scope.ui.UiPrefs.load(this)
+        ms.contour.scope.design.ThemePrefs.load(this)
+        ms.contour.scope.design.UiPrefs.load(this)
         ms.contour.scope.uce.ToolRoutes.init(this) {
             val tor = ms.contour.scope.anon.AnonNet.state.value.tor
             val i2p = ms.contour.scope.anon.AnonNet.state.value.i2p

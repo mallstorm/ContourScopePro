@@ -1,5 +1,9 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.design.AppTheme
+import ms.contour.scope.design.BackHeader
+import ms.contour.scope.design.LocalBackAction
+import ms.contour.scope.design.open
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -78,7 +82,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
                 var fullscreen by rememberSaveable { mutableStateOf(false) }
                 if (!fullscreen) BackHeader("Радиомонитор", onBack)
                 Column(if (fullscreen) Modifier.statusBarsPadding() else Modifier) {
-                    ms.contour.scope.radio.RadioScreen(tab) { fullscreen = it }
+                    ms.contour.scope.radio.RadioScreen(tab, wifi = { WifiScreen() }) { fullscreen = it }
                 }
             }
             "wifi" -> { BackHeader("Диагностика Wi-Fi", onBack); WifiScreen() }

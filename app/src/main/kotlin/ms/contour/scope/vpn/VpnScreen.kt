@@ -48,7 +48,6 @@ import ms.contour.scope.VpnNetworkCoordinator
 import ms.contour.scope.VpnStateRecovery
 import ms.contour.scope.XrayProfilePreflight
 import ms.contour.scope.XrayProfileStore
-import ms.contour.scope.ui.*
 import java.io.File
 
 /** Режим, который выбирает человек: только свои адреса, через сервер или без сервера (для записи трафика). */

@@ -1,5 +1,6 @@
 package ms.contour.scope;
 
+import ms.contour.scope.storage.SecureStore;
 import android.content.*;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;

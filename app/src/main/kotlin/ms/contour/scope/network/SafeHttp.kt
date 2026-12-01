@@ -1,0 +1,108 @@
+package ms.contour.scope.network
+
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
+import java.net.URL
+
+/**
+ * Общая загрузка по HTTP(S): тайм-ауты, ограничение объёма, времени и числа перенаправлений, отмена,
+ * стандартная проверка TLS и политика адресов на каждом переходе.
+ *
+ * [Request.userProvided] — адрес задан самим пользователем: тогда он может вести в локальную сеть.
+ * Адреса из публичных источников не могут. Проверяется результат DNS перед подключением; HttpURLConnection
+ * разрешает имя повторно, поэтому подмена ответа DNS между проверкой и подключением этим не исключается.
+ */
+class SafeHttp(
+    private val resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
+    private val open: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
+) {
+    data class Request(
+        val url: String,
+        val userProvided: Boolean,
+        /** Разрешать ли пользовательскому адресу перенаправить в локальную сеть. */
+        val privateRedirects: Boolean = false,
+        val requireHttps: Boolean = false,
+        val maxBytes: Int = 2 * 1024 * 1024,
+        /** true — вернуть первые [maxBytes], false — считать превышение ошибкой. */
+        val truncate: Boolean = false,
+        val maxRedirects: Int = 4,
+        val connectTimeoutMs: Int = 8_000,
+        val readTimeoutMs: Int = 12_000,
+        val deadlineMs: Long = 45_000,
+        val headers: Map<String, String> = emptyMap(),
+        val acceptType: (String) -> Boolean = { true }
+    )
+
+    enum class Failure { NONE, BAD_URL, BLOCKED, TOO_MANY_REDIRECTS, NO_LOCATION, HTTP, TYPE, TOO_LARGE, TIMEOUT, IO }
+
+    class Response(val status: Int, val body: ByteArray, val failure: Failure = Failure.NONE, val detail: String = "") {
+        val ok get() = failure == Failure.NONE
+    }
+
+    fun get(request: Request, cancelled: () -> Boolean = { false }): Response {
+        val started = System.currentTimeMillis()
+        fun fail(f: Failure, status: Int = 0, detail: String = "") = Response(status, ByteArray(0), f, detail)
+        var current = request.url
+        var connection: HttpURLConnection? = null
+        try {
+            for (hop in 0..request.maxRedirects) {
+                checkCancel(cancelled)
+                if (!validUrl(current, request.requireHttps)) return fail(Failure.BAD_URL)
+                val allowPrivate = request.userProvided && (hop == 0 || request.privateRedirects)
+                AddressGuard.resolve(URI(current).host, allowPrivate, resolver)
+                val c = open(URL(current))
+                connection = c
+                c.connectTimeout = request.connectTimeoutMs; c.readTimeout = request.readTimeoutMs
+                c.instanceFollowRedirects = false; c.useCaches = false
+                request.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+                val code = c.responseCode
+                if (code in 300..399) {
+                    val location = c.getHeaderField("Location") ?: return fail(Failure.NO_LOCATION, code)
+                    current = URI(current).resolve(location).toString()
+                    c.disconnect()
+                    continue
+                }
+                if (code !in 200..299) { runCatching { c.errorStream?.close() }; return fail(Failure.HTTP, code) }
+                if (!request.acceptType(c.contentType.orEmpty().lowercase())) return fail(Failure.TYPE, code)
+                val out = ByteArrayOutputStream()
+                c.inputStream.use { input ->
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        checkCancel(cancelled)
+                        if (System.currentTimeMillis() - started > request.deadlineMs) {
+                            if (request.truncate) break
+                            return fail(Failure.TIMEOUT, code)
+                        }
+                        val n = input.read(buffer); if (n < 0) break
+                        if (out.size() + n > request.maxBytes) {
+                            if (!request.truncate) return fail(Failure.TOO_LARGE, code)
+                            out.write(buffer, 0, request.maxBytes - out.size()); break
+                        }
+                        out.write(buffer, 0, n)
+                    }
+                }
+                return Response(code, out.toByteArray())
+            }
+            return fail(Failure.TOO_MANY_REDIRECTS)
+        } catch (e: InterruptedException) { throw e
+        } catch (e: AddressGuard.BlockedAddress) { return fail(Failure.BLOCKED, detail = e.message.orEmpty())
+        } catch (e: IOException) { return fail(Failure.IO, detail = e.javaClass.simpleName)
+        } catch (e: RuntimeException) { return fail(Failure.IO, detail = e.javaClass.simpleName)
+        } finally { connection?.disconnect() }
+    }
+
+    private fun checkCancel(cancelled: () -> Boolean) {
+        if (cancelled() || Thread.currentThread().isInterrupted) throw InterruptedException()
+    }
+
+    companion object {
+        fun validUrl(url: String, requireHttps: Boolean): Boolean = runCatching {
+            val uri = URI(url)
+            val scheme = uri.scheme?.lowercase()
+            (scheme == "https" || (!requireHttps && scheme == "http")) && !uri.host.isNullOrBlank() && uri.userInfo == null
+        }.getOrDefault(false)
+    }
+}

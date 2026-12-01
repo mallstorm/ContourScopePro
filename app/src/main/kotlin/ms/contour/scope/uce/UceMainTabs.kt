@@ -14,9 +14,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
-import ms.contour.scope.ui.Pill
-import ms.contour.scope.ui.SoftCard
-import ms.contour.scope.ui.tones
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.tones
 
 @Composable
 private fun Metric(label: String, value: String, modifier: Modifier) = SoftCard(modifier, padding = 8.dp) {
