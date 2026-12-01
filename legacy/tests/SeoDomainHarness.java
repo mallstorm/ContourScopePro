@@ -1,4 +1,4 @@
-package pro.sitescope.app;
+package ms.contour.scope;
 
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;

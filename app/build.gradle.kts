@@ -4,37 +4,30 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-// Подпись. Если заданы переменные SITESCOPE_SIGNING_P12 / SITESCOPE_KEYSTORE_PASSWORD (как в прежнем
-// build-direct-release.sh) — APK подписывается исходным ключом и ставится поверх 0.39.
-// Иначе используется бета-ключ из репозитория, а приложение получает отдельный id и ставится рядом.
-val originalKey: String? = System.getenv("SITESCOPE_SIGNING_P12")?.takeIf { it.isNotBlank() && file(it).exists() }
+// Подпись. Релиз подписывается только секретным ключом из переменных CONTOUR_SIGNING_P12 / CONTOUR_SIGNING_PASSWORD
+// (ключа в репозитории нет). Без них собирается неподписанный APK: его нельзя установить, пока он не подписан.
+val releaseKey: String? = System.getenv("CONTOUR_SIGNING_P12")?.takeIf { it.isNotBlank() && file(it).exists() }
 
 android {
-    namespace = "pro.sitescope.app"
+    namespace = "ms.contour.scope"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "pro.sitescope.app"
+        applicationId = "ms.contour.scope"
         minSdk = 28
         targetSdk = 36
-        // Номер сборки CI добавляется к коду версии: каждая новая сборка выше предыдущей, обновление ставится поверх без конфликтов.
-        versionCode = 1_020_000 + (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 0)
-        versionName = "2.0.0-alpha31"
+        // Номер сборки CI служит кодом версии: каждая новая сборка выше предыдущей, обновление ставится поверх.
+        versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionName = "1.0.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 
     signingConfigs {
-        create("beta") {
-            storeFile = rootProject.file("signing/beta.keystore")
-            storePassword = "sitescope-beta"; keyAlias = "beta"; keyPassword = "sitescope-beta"
-            storeType = "PKCS12"
-            enableV1Signing = true; enableV2Signing = true; enableV3Signing = true
-        }
-        if (originalKey != null) create("original") {
-            storeFile = file(originalKey)
-            storePassword = System.getenv("SITESCOPE_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("SITESCOPE_KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "unifiedcore"
-            keyPassword = System.getenv("SITESCOPE_KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: System.getenv("SITESCOPE_KEYSTORE_PASSWORD")
+        if (releaseKey != null) create("release") {
+            storeFile = file(releaseKey)
+            storePassword = System.getenv("CONTOUR_SIGNING_PASSWORD")
+            keyAlias = "contour"
+            keyPassword = System.getenv("CONTOUR_SIGNING_PASSWORD")
             storeType = "PKCS12"
             enableV1Signing = true; enableV2Signing = true; enableV3Signing = true
         }
@@ -44,13 +37,7 @@ android {
         release {
             // R8 выключен намеренно: нативные Xray/HEV вызывают Java-классы по именам.
             isMinifyEnabled = false
-            if (originalKey != null) {
-                signingConfig = signingConfigs.getByName("original")
-            } else {
-                signingConfig = signingConfigs.getByName("beta")
-                applicationIdSuffix = ".next"
-                versionNameSuffix = "-side"
-            }
+            if (releaseKey != null) signingConfig = signingConfigs.getByName("release")
         }
         debug { applicationIdSuffix = ".debug" }
     }
@@ -79,7 +66,7 @@ tasks.withType<Test>().configureEach {
     // Robolectric's TLS server fixture on JDK 17 uses InetAddress through reflection.
     jvmArgs("--add-opens=java.base/java.net=ALL-UNNAMED")
     // Снимки экранов из тестов интерфейса: CI кладёт их рядом с журналом сборки.
-    systemProperty("sitescope.ui.snapshots", layout.buildDirectory.dir("ui-snapshots").get().asFile.absolutePath)
+    systemProperty("contour.ui.snapshots", layout.buildDirectory.dir("ui-snapshots").get().asFile.absolutePath)
     // CI prefetches SDK images with retries and checksum verification.
     // Robolectric's default runtime fetcher otherwise hits repo1.maven.org
     // for every test JVM and may return HTTP 429 / 5xx even when Gradle

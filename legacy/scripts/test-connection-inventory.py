@@ -1,6 +1,6 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-app=root/'android-direct/src/pro/sitescope/app'
+app=root/'android-direct/src/ms/contour/scope'
 profiles=(app/'ConnectionProfileStore.java').read_text()
 sessions=(app/'ConnectionSessionStore.java').read_text()
 probe=(app/'EndpointProbe.java').read_text()

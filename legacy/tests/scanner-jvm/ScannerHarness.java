@@ -1,4 +1,4 @@
-package pro.sitescope.app;
+package ms.contour.scope;
 import java.util.*;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;

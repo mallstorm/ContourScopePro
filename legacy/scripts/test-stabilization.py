@@ -1,6 +1,6 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-app=(root/'android-direct/src/pro/sitescope/app')
+app=(root/'android-direct/src/ms/contour/scope')
 manifest=(root/'android-direct/AndroidManifest.xml').read_text()
 assert '0.39.0-alpha37' in manifest
 for activity in ['IpEngineeringActivity','ScannerActivity','DiscoveryActivity']:
@@ -20,11 +20,11 @@ main=(app/'MainActivity.java').read_text()
 projects=(app/'ProjectsActivity.java').read_text()
 history=(app/'HistoryActivity.java').read_text()
 seo=(app/'SeoActivity.java').read_text()
-base=(app/'BaseSiteScopeActivity.java').read_text()
+base=(app/'BaseContourScopeActivity.java').read_text()
 assert 'ProjectAdapter extends BaseAdapter' in projects
 assert 'HistoryAdapter extends BaseAdapter' in history
 assert 'startActivity(new Intent(MainActivity.this, IpEngineeringActivity.class))' in main
-assert 'class SeoActivity extends BaseSiteScopeActivity' in seo
+assert 'class SeoActivity extends BaseContourScopeActivity' in seo
 assert 'bottomNavigation' in base and 'ProjectsActivity.class' in base and 'HistoryActivity.class' in base
 
 scan=(app/'ScanService.java').read_text()

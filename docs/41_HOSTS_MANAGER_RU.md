@@ -52,12 +52,12 @@ SQLite содержит:
 
 ## Управляемый блок
 
-SiteScope Pro изменяет только собственный блок:
+Contour Scope Pro изменяет только собственный блок:
 
 ```text
-# BEGIN SITESCOPE PRO MANAGED HOSTS
+# BEGIN CONTOUR SCOPE PRO MANAGED HOSTS
 ...
-# END SITESCOPE PRO MANAGED HOSTS
+# END CONTOUR SCOPE PRO MANAGED HOSTS
 ```
 
 Строки производителя, прошивки и других инструментов вне блока сохраняются. При повторном применении старый управляемый блок заменяется атомарно, а не добавляется повторно.
@@ -83,7 +83,7 @@ SiteScope Pro изменяет только собственный блок:
 При наличии root и Magisk создаётся модуль:
 
 ```text
-/data/adb/modules/sitescope_hosts/
+/data/adb/modules/contour_hosts/
 ├── module.prop
 └── system/etc/hosts
 ```

@@ -1,4 +1,4 @@
-package pro.sitescope.app.ipintel;
+package ms.contour.scope.ipintel;
 
 import java.math.BigInteger;
 import java.util.List;

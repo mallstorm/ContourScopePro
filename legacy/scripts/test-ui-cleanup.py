@@ -1,6 +1,6 @@
 from pathlib import Path
 root=Path(__file__).resolve().parents[1]
-app=root/"android-direct/src/pro/sitescope/app"
+app=root/"android-direct/src/ms/contour/scope"
 main=(app/"MainActivity.java").read_text()
 assert "homeHeader" in main
 assert "headerGradient" in main

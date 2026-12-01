@@ -1,6 +1,6 @@
 # Hosts + Xray — единый комбинированный VPN
 
-Версия реализации: **SiteScope Pro 0.32.0-alpha30**  
+Версия реализации: **Contour Scope Pro 0.32.0-alpha30**  
 Дата: **4 августа 2026 года**
 
 ## Назначение
@@ -31,7 +31,7 @@ hev-socks5-tunnel
         └── all other traffic ──► selected Xray outbound
 ```
 
-UID самого SiteScope Pro исключается из TUN через `addDisallowedApplication()`. Это предотвращает повторное попадание исходящих соединений Xray core в собственный VPN.
+UID самого Contour Scope Pro исключается из TUN через `addDisallowedApplication()`. Это предотвращает повторное попадание исходящих соединений Xray core в собственный VPN.
 
 ## Поддерживаемые профили
 
@@ -56,7 +56,7 @@ Direct-only JSON, содержащий только `freedom`, `blackhole` ил�
 
 ## Hosts внутри Xray
 
-Активные записи Hosts Manager преобразуются в `dns.hosts`. Существующие записи из полного JSON сохраняются, после чего добавляются правила активного профиля SiteScope.
+Активные записи Hosts Manager преобразуются в `dns.hosts`. Существующие записи из полного JSON сохраняются, после чего добавляются правила активного профиля ContourScope.
 
 Raw DNS-трафик из private SOCKS inbound с портом 53 первым правилом направляется в Xray DNS outbound. Следующим правилом весь оставшийся трафик private SOCKS inbound принудительно направляется в выбранный proxy outbound.
 

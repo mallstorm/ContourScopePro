@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
-ENVROOT="${SITESCOPE_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
+ENVROOT="${CONTOUR_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
 source "$ENVROOT/env.sh"
-TMP="$(mktemp -d /tmp/sitescope-mdns-test-XXXX)"
+TMP="$(mktemp -d /tmp/contour-mdns-test-XXXX)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/src/pro/sitescope/app" "$TMP/classes"
-cp "$PROJ/android-direct/src/pro/sitescope/app/MdnsPacketParser.java" "$TMP/src/pro/sitescope/app/"
-cp "$PROJ/android-direct/src/pro/sitescope/app/MdnsServiceMapper.java" "$TMP/src/pro/sitescope/app/"
-cat > "$TMP/src/pro/sitescope/app/MdnsHarness.java" <<'JAVA'
-package pro.sitescope.app;
+mkdir -p "$TMP/src/ms/contour/scope" "$TMP/classes"
+cp "$PROJ/android-direct/src/ms/contour/scope/MdnsPacketParser.java" "$TMP/src/ms/contour/scope/"
+cp "$PROJ/android-direct/src/ms/contour/scope/MdnsServiceMapper.java" "$TMP/src/ms/contour/scope/"
+cat > "$TMP/src/ms/contour/scope/MdnsHarness.java" <<'JAVA'
+package ms.contour.scope;
 import java.io.ByteArrayOutputStream;
 import java.util.*;
 public final class MdnsHarness {
@@ -40,4 +40,4 @@ public final class MdnsHarness {
 }
 JAVA
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 8 -target 8 -d "$TMP/classes" $(find "$TMP/src" -name '*.java')
-"$JAVA_HOME/bin/java" -cp "$TMP/classes" pro.sitescope.app.MdnsHarness
+"$JAVA_HOME/bin/java" -cp "$TMP/classes" ms.contour.scope.MdnsHarness

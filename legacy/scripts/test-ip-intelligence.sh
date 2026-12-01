@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
-ENVROOT="${SITESCOPE_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
+ENVROOT="${CONTOUR_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
 source "$ENVROOT/env.sh"
-TMP="/tmp/sitescope-ip-intelligence-test-$$"
-mkdir -p "$TMP/classes" "$TMP/src/pro/sitescope/app"
-cp "$PROJ/android-direct/src/pro/sitescope/app/IpMath.java" "$TMP/src/pro/sitescope/app/"
-cp "$PROJ/android-direct/src/pro/sitescope/app/IpDataStore.java" "$TMP/src/pro/sitescope/app/"
-cat > "$TMP/src/pro/sitescope/app/IpIntelligenceHarness.java" <<'JAVA'
-package pro.sitescope.app;
+TMP="/tmp/contour-ip-intelligence-test-$$"
+mkdir -p "$TMP/classes" "$TMP/src/ms/contour/scope"
+cp "$PROJ/android-direct/src/ms/contour/scope/IpMath.java" "$TMP/src/ms/contour/scope/"
+cp "$PROJ/android-direct/src/ms/contour/scope/IpDataStore.java" "$TMP/src/ms/contour/scope/"
+cat > "$TMP/src/ms/contour/scope/IpIntelligenceHarness.java" <<'JAVA'
+package ms.contour.scope;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,5 +46,5 @@ JAVA
 "$JAVA_HOME/bin/javac" -encoding UTF-8 -source 8 -target 8 \
   -cp "$ANDROID_HOME/platforms/android-36/android.jar" \
   -d "$TMP/classes" $(find "$TMP/src" -name '*.java' -print)
-"$JAVA_HOME/bin/java" -cp "$TMP/classes:$ANDROID_HOME/platforms/android-36/android.jar" pro.sitescope.app.IpIntelligenceHarness
+"$JAVA_HOME/bin/java" -cp "$TMP/classes:$ANDROID_HOME/platforms/android-36/android.jar" ms.contour.scope.IpIntelligenceHarness
 rm -rf "$TMP"

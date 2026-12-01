@@ -1,4 +1,4 @@
-# Анализ suip.biz и ip.osnova.news для SiteScope Pro
+# Анализ suip.biz и ip.osnova.news для Contour Scope Pro
 
 ## Итоговое решение
 
@@ -6,7 +6,7 @@
 
 ## Сводная матрица
 
-| Возможность | suip.biz | ip.osnova.news | SiteScope Pro 0.18 |
+| Возможность | suip.biz | ip.osnova.news | Contour Scope Pro 0.18 |
 |---|---:|---:|---:|
 | Lookup IPv4 | Да | Да | Да |
 | Lookup IPv6 | Да | Ограниченно | Да |

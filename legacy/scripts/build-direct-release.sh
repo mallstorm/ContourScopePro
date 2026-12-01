@@ -2,17 +2,17 @@
 set -euo pipefail
 
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
-ENVROOT="${SITESCOPE_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
+ENVROOT="${CONTOUR_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
 source "$ENVROOT/env.sh"
 
 SRC="$PROJ/android-direct"
 BUILD="$PROJ/build-direct-release"
 DIST="$PROJ/dist"
 VERSION="0.39.0-alpha37"
-APK_UNALIGNED="$BUILD/SiteScopePro-$VERSION-unsigned-unaligned.apk"
-APK_WITH_DEX="$BUILD/SiteScopePro-$VERSION-with-dex.apk"
-APK_UNSIGNED="$DIST/SiteScopePro-$VERSION-unsigned-aligned.apk"
-APK_SIGNED="$DIST/SiteScopePro-$VERSION-release.apk"
+APK_UNALIGNED="$BUILD/ContourScopePro-$VERSION-unsigned-unaligned.apk"
+APK_WITH_DEX="$BUILD/ContourScopePro-$VERSION-with-dex.apk"
+APK_UNSIGNED="$DIST/ContourScopePro-$VERSION-unsigned-aligned.apk"
+APK_SIGNED="$DIST/ContourScopePro-$VERSION-release.apk"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/res" "$BUILD/classes" "$BUILD/dex" "$DIST"
@@ -44,14 +44,14 @@ if [[ -d "$SRC/lib" ]]; then (cd "$SRC" && zip -q -r "$APK_WITH_DEX" lib); fi
 "$ANDROID_HOME/build-tools/36.0.0/zipalign" -p -f 4 "$APK_WITH_DEX" "$APK_UNSIGNED"
 
 SIGNED=0
-if [[ -n "${SITESCOPE_SIGNING_P12:-}" && -f "${SITESCOPE_SIGNING_P12}" ]]; then
-  : "${SITESCOPE_KEYSTORE_PASSWORD:?SITESCOPE_KEYSTORE_PASSWORD is required}"
-  ALIAS="${SITESCOPE_KEY_ALIAS:-unifiedcore}"
-  KEYPASS="${SITESCOPE_KEY_PASSWORD:-$SITESCOPE_KEYSTORE_PASSWORD}"
+if [[ -n "${CONTOUR_SIGNING_P12:-}" && -f "${CONTOUR_SIGNING_P12}" ]]; then
+  : "${CONTOUR_KEYSTORE_PASSWORD:?CONTOUR_KEYSTORE_PASSWORD is required}"
+  ALIAS="${CONTOUR_KEY_ALIAS:-unifiedcore}"
+  KEYPASS="${CONTOUR_KEY_PASSWORD:-$CONTOUR_KEYSTORE_PASSWORD}"
   "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
     --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-    --ks "$SITESCOPE_SIGNING_P12" --ks-type PKCS12 --ks-key-alias "$ALIAS" \
-    --ks-pass "pass:$SITESCOPE_KEYSTORE_PASSWORD" --key-pass "pass:$KEYPASS" \
+    --ks "$CONTOUR_SIGNING_P12" --ks-type PKCS12 --ks-key-alias "$ALIAS" \
+    --ks-pass "pass:$CONTOUR_KEYSTORE_PASSWORD" --key-pass "pass:$KEYPASS" \
     --out "$APK_SIGNED" "$APK_UNSIGNED"
   SIGNED=1
 else

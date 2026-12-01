@@ -1,7 +1,7 @@
 # Анализ вечного STARTING и самопроизвольного закрытия VPN
 
 Дата: 2026-08-05  
-Исходная версия: SiteScope Pro 0.38.0-alpha36
+Исходная версия: Contour Scope Pro 0.38.0-alpha36
 
 ## Что подтверждено журналом
 
@@ -40,7 +40,7 @@ Xray к одной из двух внешних целей (`www.gstatic.com` и
 ## Дополнительная проблема process-wide binding
 
 0.38 временно применяла `ConnectivityManager.bindProcessToNetwork()` ко всему
-процессу SiteScope. Это затрагивало не только Xray, но и Activity, UI-потоки и
+процессу ContourScope. Это затрагивало не только Xray, но и Activity, UI-потоки и
 локальное соединение к `127.0.0.1`. В журнале появлялись повторные
 `VPN_PROCESS_UNBOUND`, потому что снятие binding выполнялось из нескольких путей.
 
@@ -63,13 +63,13 @@ SharedPreferences сохранялось старое `STARTING`. После п�
 - Health probe запускается отдельно и не блокирует startup.
 - Ошибка/timeout health probe не закрывает VPN.
 - Удалён process-wide `bindProcessToNetwork()`.
-- Сохраняются `setUnderlyingNetworks()` и исключение пакета SiteScope из TUN,
+- Сохраняются `setUnderlyingNetworks()` и исключение пакета ContourScope из TUN,
   необходимые для защиты от VPN-loop.
 - Добавлена проверка, что Android видит именно VPN текущего UID/его TUN-адреса.
 - Добавлен heartbeat самой службы каждые 1,5 секунды.
 - При stale `STARTING/ACTIVE/STOPPING` старше 9 секунд состояние восстанавливается
   в ERROR и кнопки разблокируются.
-- Если процесс был перезапущен и Android вернул пользователя на главную SiteScope,
+- Если процесс был перезапущен и Android вернул пользователя на главную ContourScope,
   приложение автоматически снова открывает Hosts Manager.
 
 ## Новая последовательность

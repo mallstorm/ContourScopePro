@@ -1,19 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
-TMP="$(mktemp -d /tmp/sitescope-protocol-test-XXXX)"
+TMP="$(mktemp -d /tmp/contour-protocol-test-XXXX)"
 trap 'rm -rf "$TMP"' EXIT
-mkdir -p "$TMP/src/pro/sitescope/app" "$TMP/classes"
-cp "$PROJ/android-direct/src/pro/sitescope/app/ServiceEndpoint.java" "$TMP/src/pro/sitescope/app/"
-cat > "$TMP/src/pro/sitescope/app/Models.java" <<'JAVA'
-package pro.sitescope.app;
+mkdir -p "$TMP/src/ms/contour/scope" "$TMP/classes"
+cp "$PROJ/android-direct/src/ms/contour/scope/ServiceEndpoint.java" "$TMP/src/ms/contour/scope/"
+cat > "$TMP/src/ms/contour/scope/Models.java" <<'JAVA'
+package ms.contour.scope;
 public final class Models {
   public static final class PortResult { public String target="", ip="", service="", resourceType="", evidence="", banner="", tlsSubject="", confidence="", description=""; public int port; public long latencyMs; }
   public static final class DiscoveredDevice { public String ip="", protocol="", deviceType="", name="", hostname="", location="", services="", evidence="", confidence=""; public int port; public long latencyMs; }
 }
 JAVA
-cat > "$TMP/src/pro/sitescope/app/ProtocolHarness.java" <<'JAVA'
-package pro.sitescope.app;
+cat > "$TMP/src/ms/contour/scope/ProtocolHarness.java" <<'JAVA'
+package ms.contour.scope;
 public final class ProtocolHarness {
   private static void eq(String expected, String actual) { if (!expected.equals(actual)) throw new AssertionError(expected+" != "+actual); }
   public static void main(String[] args) {
@@ -41,4 +41,4 @@ cat > "$TMP/src/android/net/Uri.java" <<'JAVA'
 package android.net; public class Uri { }
 JAVA
 javac -encoding UTF-8 -source 8 -target 8 -d "$TMP/classes" $(find "$TMP/src" -name '*.java')
-java -cp "$TMP/classes" pro.sitescope.app.ProtocolHarness
+java -cp "$TMP/classes" ms.contour.scope.ProtocolHarness

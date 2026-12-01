@@ -11,7 +11,7 @@ async def fetch_url(url: str) -> tuple[httpx.Response, int, list[str]]:
     chain=[]
     current=url
     started=time.perf_counter()
-    async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), headers={"User-Agent":"SiteScopeProBot/0.1 (+authorized-audit)"}, follow_redirects=False) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12.0), headers={"User-Agent":"ContourScopeProBot/0.1 (+authorized-audit)"}, follow_redirects=False) as client:
         for _ in range(6):
             validate_public_url(current)
             response=await client.get(current)

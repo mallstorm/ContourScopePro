@@ -1,7 +1,7 @@
 from http.server import BaseHTTPRequestHandler,HTTPServer
 PORT=18765
 PAGES={
-'/':'<html><head><title>Главная страница тестового сайта</title><meta name="description" content="Уникальное описание главной страницы для тестирования автономного SEO crawler приложения SiteScope Pro."><link rel="canonical" href="/"></head><body><h1>Главная</h1><p>'+('полезный контент '*50)+'</p><a href="/a">A</a><a href="/b">B</a><a href="/broken">Broken</a><img src="x.jpg"></body></html>',
+'/':'<html><head><title>Главная страница тестового сайта</title><meta name="description" content="Уникальное описание главной страницы для тестирования автономного SEO crawler приложения Contour Scope Pro."><link rel="canonical" href="/"></head><body><h1>Главная</h1><p>'+('полезный контент '*50)+'</p><a href="/a">A</a><a href="/b">B</a><a href="/broken">Broken</a><img src="x.jpg"></body></html>',
 '/a':'<html><head><title>Одинаковый заголовок страницы</title><meta name="description" content="Одинаковое описание двух страниц для обнаружения дублей в отчете crawler."><link rel="canonical" href="/a"></head><body><h1>A</h1><p>'+('одинаковый текст дубля '*30)+'</p><a href="/noindex">N</a></body></html>',
 '/b':'<html><head><title>Одинаковый заголовок страницы</title><meta name="description" content="Одинаковое описание двух страниц для обнаружения дублей в отчете crawler."><link rel="canonical" href="/b"></head><body><h1>B</h1><p>'+('одинаковый текст дубля '*30)+'</p></body></html>',
 '/noindex':'<html><head><title>Noindex test page title</title><meta name="robots" content="noindex,nofollow"></head><body><h1>Noindex</h1><p>small</p></body></html>',

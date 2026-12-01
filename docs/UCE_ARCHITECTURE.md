@@ -1,6 +1,6 @@
 # UCE: архитектура
 
-Код: `app/src/main/kotlin/pro/sitescope/app/uce/`.
+Код: `app/src/main/kotlin/ms/contour/scope/uce/`.
 
 | Файл | Назначение |
 |---|---|

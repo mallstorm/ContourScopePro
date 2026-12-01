@@ -1,6 +1,6 @@
-import pro.sitescope.app.HostsEntry;
-import pro.sitescope.app.HostsParser;
-import pro.sitescope.app.HostsVpnPacket;
+import ms.contour.scope.HostsEntry;
+import ms.contour.scope.HostsParser;
+import ms.contour.scope.HostsVpnPacket;
 import java.io.ByteArrayOutputStream;
 import java.net.InetAddress;
 import java.util.*;

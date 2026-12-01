@@ -1,4 +1,4 @@
-package pro.sitescope.app;
+package ms.contour.scope;
 import java.util.*;
 public class IptvHarness {
  public static void main(String[] args) throws Exception {

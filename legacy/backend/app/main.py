@@ -4,7 +4,7 @@ from .service import analyze_page, crawl, audit
 from .providers import ProviderRegistry
 from .security import UnsafeTarget
 
-app=FastAPI(title="SiteScope Pro API",version="0.17.0-alpha15",description="SEO audit baseline with guarded public-target fetching")
+app=FastAPI(title="Contour Scope Pro API",version="0.17.0-alpha15",description="SEO audit baseline with guarded public-target fetching")
 
 @app.get("/health")
 def health(): return {"status":"ok","version":"0.17.0-alpha15"}

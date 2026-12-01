@@ -1,4 +1,4 @@
-# SiteScope Pro 0.39.0-alpha37 — отчёт реализации
+# Contour Scope Pro 0.39.0-alpha37 — отчёт реализации
 
 ## Неблокирующая активация XRAY
 
@@ -9,7 +9,7 @@
 - Android TUN создан;
 - Xray-core работает;
 - HEV работает;
-- Android видит собственную VPN-сеть SiteScope.
+- Android видит собственную VPN-сеть ContourScope.
 
 После этих проверок служба сразу устанавливает:
 
@@ -20,7 +20,7 @@
 
 ### Необязательная health-проверка
 
-`XrayRuntime.probeOutbound()` запускается в `SiteScopeXrayHealthProbe` после
+`XrayRuntime.probeOutbound()` запускается в `ContourScopeXrayHealthProbe` после
 активации сессии.
 
 Успех:
@@ -58,9 +58,9 @@
 `VPN_NETWORK_CHECK` теперь проверяет:
 
 - owner UID на Android 10+;
-- либо наличие TUN-адресов SiteScope в LinkProperties.
+- либо наличие TUN-адресов ContourScope в LinkProperties.
 
-Чужой оставшийся VPN больше не может ошибочно считаться VPN SiteScope.
+Чужой оставшийся VPN больше не может ошибочно считаться VPN ContourScope.
 
 ## Восстановление после прерывания процесса
 
@@ -86,7 +86,7 @@ VPN-сессию.
 
 ## Версия
 
-- package: `pro.sitescope.app`
+- package: `ms.contour.scope`
 - versionName: `0.39.0-alpha37`
 - versionCode: `390037`
 - minSdk: 28

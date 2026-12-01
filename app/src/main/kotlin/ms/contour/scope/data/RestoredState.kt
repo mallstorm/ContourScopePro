@@ -1,0 +1,33 @@
+package ms.contour.scope.data
+
+import android.content.Context
+import android.util.Log
+import androidx.work.*
+import ms.contour.scope.site.SiteMonitor
+import ms.contour.scope.tv.TvCheckWorker
+import ms.contour.scope.tv.TvStore
+import ms.contour.scope.tv.TvViewModel
+import ms.contour.scope.ui.ThemePrefs
+import java.util.concurrent.TimeUnit
+
+/** Refresh process caches and reconcile persisted monitoring choices after import/startup. */
+object RestoredState {
+    @JvmStatic fun reload(context: Context) {
+        ThemePrefs.load(context)
+        ms.contour.scope.ui.UiPrefs.load(context)
+        TvViewModel.externalChange++
+        try {
+            SiteMonitor.reschedule(context)
+            ms.contour.scope.satellite.DishFeeds.configure(context)
+            TvStore.load(context)
+            val manager = WorkManager.getInstance(context)
+            if (TvStore.autoCheck) manager.enqueueUniquePeriodicWork("tv-check", ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<TvCheckWorker>(24, TimeUnit.HOURS)
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build()).build())
+            else manager.cancelUniqueWork("tv-check")
+        } catch (e: IllegalStateException) {
+            // WorkManager may not be initialized in isolated tests; retry on the next app startup.
+            Log.w("ContourScope", "Monitoring schedules will be reconciled at startup", e)
+        }
+    }
+}

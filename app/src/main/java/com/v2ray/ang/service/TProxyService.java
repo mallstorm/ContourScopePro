@@ -29,7 +29,7 @@ public final class TProxyService {
 
     public void startTun2Socks() throws Exception {
         synchronized (this) { if (started) return; }
-        File file = new File(context.getFilesDir(), "sitescope-hev-socks5-tunnel.yaml");
+        File file = new File(context.getFilesDir(), "contour-hev-socks5-tunnel.yaml");
         String config = "tunnel:\n" +
             "  mtu: 1500\n" +
             "  ipv4: 10.10.14.1\n" +

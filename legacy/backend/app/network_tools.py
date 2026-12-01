@@ -135,7 +135,7 @@ def _classify_banner(banner: str):
 async def _probe_http(host: str, port: int, timeout: float):
     try:
         reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
-        writer.write(f"HEAD / HTTP/1.0\r\nHost: {host}\r\nUser-Agent: SiteScopePro/0.4\r\nConnection: close\r\n\r\n".encode())
+        writer.write(f"HEAD / HTTP/1.0\r\nHost: {host}\r\nUser-Agent: ContourScopePro/0.4\r\nConnection: close\r\n\r\n".encode())
         await writer.drain()
         data = await asyncio.wait_for(reader.read(1000), timeout)
         writer.close()

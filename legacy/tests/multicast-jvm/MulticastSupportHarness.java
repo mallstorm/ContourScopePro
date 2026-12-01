@@ -1,4 +1,4 @@
-package pro.sitescope.app;
+package ms.contour.scope;
 
 public final class MulticastSupportHarness {
     public static void main(String[] args) throws Exception {

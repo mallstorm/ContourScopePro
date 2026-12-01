@@ -1,4 +1,4 @@
-package pro.sitescope.app;
+package ms.contour.scope;
 public final class Models {
  public static final class IptvChannel {
   public String id="",name="",group="",logoUrl="",sourceUrl="",playbackUrl="",sourceType="",status="",serviceName="",providerName="",videoCodec="",audioCodec="",container="",evidence="",error="";

@@ -21,5 +21,5 @@ dependencyResolutionManagement {
         maven { url = uri("https://jitpack.io"); content { includeGroup("cz.adaptech.tesseract4android") } }
     }
 }
-rootProject.name = "SiteScopePro"
+rootProject.name = "ContourScopePro"
 include(":app")

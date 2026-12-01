@@ -5,7 +5,7 @@
 
 ## Формат backup
 - JSON UTF-8;
-- идентификатор `SiteScopeProBackup`;
+- идентификатор `ContourScopeProBackup`;
 - версия схемы;
 - дата создания;
 - версия приложения;
@@ -13,10 +13,10 @@
 - типизированные значения SharedPreferences.
 
 ## Переносимые разделы
-- `sitescope_data_v1`;
-- `sitescope_iptv`;
+- `contour_data_v1`;
+- `contour_iptv`;
 - `ip_intelligence`;
-- `sitescope_settings_v1`.
+- `contour_settings_v1`.
 
 ## Исключения
 - secure storage;

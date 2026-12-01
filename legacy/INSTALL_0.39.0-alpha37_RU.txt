@@ -1,4 +1,4 @@
-SiteScope Pro 0.39.0-alpha37
+Contour Scope Pro 0.39.0-alpha37
 
 Установка:
 1. Установите APK поверх версии 0.38.
@@ -7,7 +7,7 @@ SiteScope Pro 0.39.0-alpha37
 
 Проверка:
 1. Отключите другой VPN и дождитесь исчезновения его значка.
-2. Откройте SiteScope → IP Engineering → Hosts Manager.
+2. Откройте ContourScope → IP Engineering → Hosts Manager.
 3. Нажмите «Применить» → XRAY один раз.
 4. После XRAY_READY кнопка «Применить» должна стать неактивной с текстом
    «VPN активен», а «Отключить VPN» — активной.

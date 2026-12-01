@@ -1,4 +1,4 @@
-SiteScope Pro 0.39.0-alpha37
+Contour Scope Pro 0.39.0-alpha37
 OVERALL=PASS
 
 Change set: ACTIVE before non-fatal health probe; removed process-wide network binding; own-VPN detection; stale-service recovery and automatic return to Hosts Manager.
@@ -25,7 +25,7 @@ warning: [options] target value 8 is obsolete and will be removed in a future re
 warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
 Note: Some input files use or override a deprecated API.
 Note: Recompile with -Xlint:deprecation for details.
-Note: /mnt/data/sitescope_work/SiteScopePro_0.39.0-alpha37/android-direct/src/pro/sitescope/app/DnsAnalyzer.java uses unchecked or unsafe operations.
+Note: /mnt/data/contour_work/ContourScopePro_0.39.0-alpha37/android-direct/src/ms/contour/scope/DnsAnalyzer.java uses unchecked or unsafe operations.
 Note: Recompile with -Xlint:unchecked for details.
 4 warnings
 Hosts + Xray Java compile contract PASS
@@ -45,7 +45,7 @@ warning: [options] bootstrap class path not set in conjunction with -source 8
 warning: [options] source value 8 is obsolete and will be removed in a future release
 warning: [options] target value 8 is obsolete and will be removed in a future release
 warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
-Note: /tmp/sitescope-scanner-test-3268/src/pro/sitescope/app/ScannerHarness.java uses unchecked or unsafe operations.
+Note: /tmp/contour-scanner-test-3268/src/ms/contour/scope/ScannerHarness.java uses unchecked or unsafe operations.
 Note: Recompile with -Xlint:unchecked for details.
 4 warnings
 PASS: CIDR /30
@@ -79,7 +79,7 @@ warning: [options] bootstrap class path not set in conjunction with -source 8
 warning: [options] source value 8 is obsolete and will be removed in a future release
 warning: [options] target value 8 is obsolete and will be removed in a future release
 warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
-Note: /tmp/sitescope-discovery-test-g0Ce/src/pro/sitescope/app/NetworkDiscoveryEngine.java uses or overrides a deprecated API.
+Note: /tmp/contour-discovery-test-g0Ce/src/ms/contour/scope/NetworkDiscoveryEngine.java uses or overrides a deprecated API.
 Note: Recompile with -Xlint:deprecation for details.
 4 warnings
 PASS: SSDP LOCATION
@@ -96,7 +96,7 @@ warning: [options] bootstrap class path not set in conjunction with -source 8
 warning: [options] source value 8 is obsolete and will be removed in a future release
 warning: [options] target value 8 is obsolete and will be removed in a future release
 warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
-Note: /tmp/sitescope-ip-intelligence-test-3475/src/pro/sitescope/app/IpDataStore.java uses or overrides a deprecated API.
+Note: /tmp/contour-ip-intelligence-test-3475/src/ms/contour/scope/IpDataStore.java uses or overrides a deprecated API.
 Note: Recompile with -Xlint:deprecation for details.
 4 warnings
 PASS: CIDR network
@@ -125,7 +125,7 @@ warning: [options] bootstrap class path not set in conjunction with -source 8
 warning: [options] source value 8 is obsolete and will be removed in a future release
 warning: [options] target value 8 is obsolete and will be removed in a future release
 warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
-Note: /tmp/sitescope-iptv-test-3592/src/pro/sitescope/app/IptvEngine.java uses or overrides a deprecated API.
+Note: /tmp/contour-iptv-test-3592/src/ms/contour/scope/IptvEngine.java uses or overrides a deprecated API.
 Note: Recompile with -Xlint:deprecation for details.
 4 warnings
 PASS M3U count
@@ -207,7 +207,7 @@ RESULT: PASS ui-cleanup
 warning: [options] source value 8 is obsolete and will be removed in a future release
 warning: [options] target value 8 is obsolete and will be removed in a future release
 warning: [options] To suppress warnings about obsolete options, use -Xlint:-options.
-Note: /mnt/data/sitescope_work/SiteScopePro_0.39.0-alpha37/android-direct/src/pro/sitescope/app/DnsAnalyzer.java uses unchecked or unsafe operations.
+Note: /mnt/data/contour_work/ContourScopePro_0.39.0-alpha37/android-direct/src/ms/contour/scope/DnsAnalyzer.java uses unchecked or unsafe operations.
 Note: Recompile with -Xlint:unchecked for details.
 3 warnings
 SEO domain harness PASS: CMS=WordPress 99% ? DNS records=3

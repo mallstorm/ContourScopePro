@@ -2,10 +2,12 @@ name: Xray library
 
 on:
   push:
-    branches: [xray-hot]
+    branches: [main, 'work/**']
+    paths: ['native/xray-hot/**', '.github/workflows/xray-lib.yml']
+  workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -13,7 +15,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch pinned AndroidLibXrayLite and add SiteScope sources
+      - name: Fetch pinned AndroidLibXrayLite and add ContourScope sources
         run: |
           set -euo pipefail
           git clone -q https://github.com/2dust/AndroidLibXrayLite "$RUNNER_TEMP/alx"
@@ -39,17 +41,15 @@ jobs:
           gomobile init
           gomobile bind -target=android/arm64 -androidapi 24 -trimpath -ldflags='-s -w -buildid= -checklinkname=0' ./ 2>&1 | tee "$GITHUB_WORKSPACE/bind.log"
           cp libv2ray.aar "$GITHUB_WORKSPACE/"
-      - name: Publish result
+      - name: Checksum
+        run: sha256sum libv2ray.aar > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
         if: always()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          out="$RUNNER_TEMP/out"; mkdir -p "$out"; cd "$out"
-          cp "$GITHUB_WORKSPACE/go-test.log" "$GITHUB_WORKSPACE/bind.log" . 2>/dev/null || true
-          cp "$GITHUB_WORKSPACE/libv2ray.aar" . 2>/dev/null || true
-          if [ -f libv2ray.aar ]; then sha256sum libv2ray.aar > SHA256SUMS.txt; fi
-          echo "$GITHUB_SHA ${{ job.status }}" > status.txt
-          git init -q && git checkout -q -b ci-xray-lib
-          git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add . && git commit -q -m "Xray library for $GITHUB_SHA"
-          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-xray-lib
+        with:
+          name: xray-library
+          path: |
+            libv2ray.aar
+            SHA256SUMS.txt
+            go-test.log
+            bind.log
+          if-no-files-found: warn

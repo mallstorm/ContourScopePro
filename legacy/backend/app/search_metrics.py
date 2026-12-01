@@ -9,7 +9,7 @@ import httpx
 
 
 TIMEOUT = 30.0
-UA = "SiteScopePro/0.17.0-alpha15 ModernSearchMetrics"
+UA = "ContourScopePro/0.17.0-alpha15 ModernSearchMetrics"
 
 
 @dataclass

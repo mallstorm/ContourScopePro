@@ -54,7 +54,7 @@ async def _robots(origin:str)->RobotsPolicy:
             if ":" not in line:continue
             key,value=[x.strip() for x in line.split(":",1)]
             key=key.lower()
-            if key=="user-agent":active=value=="*" or "sitescope" in value.lower()
+            if key=="user-agent":active=value=="*" or "contour" in value.lower()
             elif key=="allow" and active:policy.allow.append(value)
             elif key=="disallow" and active and value:policy.disallow.append(value)
             elif key=="sitemap" and value:policy.sitemaps.append(value)

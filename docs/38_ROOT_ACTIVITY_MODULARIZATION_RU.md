@@ -13,7 +13,7 @@ MainActivity
 ├── ProjectsActivity
 └── HistoryActivity
 
-BaseSiteScopeActivity
+BaseContourScopeActivity
 └── общий UI и нижняя навигация
 ```
 

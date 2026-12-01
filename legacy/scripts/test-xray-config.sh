@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 PROJ="$(cd "$(dirname "$0")/.." && pwd)"
-ENVROOT="${SITESCOPE_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
+ENVROOT="${CONTOUR_OFFLINE_ENV:-/mnt/data/offline-build-runtime/APKForge-Offline-Dev-Linux-x86_64}"
 source "$ENVROOT/env.sh"
 OUT="$PROJ/build-xray-config-test"
 JSONSRC="$ANDROID_HOME/sources/android-36/org/json"
@@ -22,7 +22,7 @@ done
   "$OUT/src/org/json/JSON.java" "$OUT/src/org/json/JSONArray.java" "$OUT/src/org/json/JSONException.java" \
   "$OUT/src/org/json/JSONObject.java" "$OUT/src/org/json/JSONStringer.java" "$OUT/src/org/json/JSONTokener.java" \
   "$PROJ/tests/xray-jvm/android/util/Base64.java" \
-  "$PROJ/android-direct/src/pro/sitescope/app/XrayProfileParser.java" \
-  "$PROJ/android-direct/src/pro/sitescope/app/XrayConfigBuilder.java" \
-  "$PROJ/tests/xray-jvm/pro/sitescope/app/XrayConfigHarness.java"
-"$JAVA_HOME/bin/java" -cp "$OUT/classes" pro.sitescope.app.XrayConfigHarness
+  "$PROJ/android-direct/src/ms/contour/scope/XrayProfileParser.java" \
+  "$PROJ/android-direct/src/ms/contour/scope/XrayConfigBuilder.java" \
+  "$PROJ/tests/xray-jvm/ms/contour/scope/XrayConfigHarness.java"
+"$JAVA_HOME/bin/java" -cp "$OUT/classes" ms.contour.scope.XrayConfigHarness
