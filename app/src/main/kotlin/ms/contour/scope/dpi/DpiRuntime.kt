@@ -190,25 +190,19 @@ object DpiRuntime {
         activeConfig = null
     }
 
-    /** Занят ли VPN-слот приложением «Контур» (Hosts/Xray). */
+    /** Занят ли VPN-слот приложением «Контур» (Hosts/Xray), включая удержание защитой. */
     fun contourScopeVpnBusy(context: Context): Boolean {
+        if (ms.contour.scope.vpn.session.VpnSessionManager.slot.busy(ms.contour.scope.vpn.session.VpnFamily.HOSTS)) return true
         val s = context.getSharedPreferences("hosts_manager_state", Context.MODE_PRIVATE).getString("lifecycleState", "OFF")
         return s == "ACTIVE" || s == "STARTING"
     }
 
-    fun startService(context: Context, config: DpiConfig) {
-        val cls = if (config.isVpn) DpiVpnService::class.java else DpiService::class.java
-        val intent = Intent(context, cls).setAction(DpiService.ACTION_START)
-        context.startForegroundService(intent)
-    }
+    fun startService(context: Context, config: DpiConfig) { ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, config) }
 
-    fun stopService(context: Context) {
-        context.startService(Intent(context, DpiService::class.java).setAction(DpiService.ACTION_STOP))
-        context.startService(Intent(context, DpiVpnService::class.java).setAction(DpiService.ACTION_STOP))
-    }
+    fun stopService(context: Context) { ms.contour.scope.vpn.session.VpnSessionManager.stopDpi(context) }
 
     /** Нужно ли системное разрешение VPN (null — не нужно или уже выдано). */
-    fun vpnConsent(context: Context): Intent? = VpnService.prepare(context)
+    fun vpnConsent(context: Context): Intent? = ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context)
 }
 
 /** Цепочка внутри VPN «Контур»: Xray ходит наружу через byedpi. */

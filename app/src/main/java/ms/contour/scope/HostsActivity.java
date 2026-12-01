@@ -78,7 +78,7 @@ public final class HostsActivity extends Activity {
     } };
 
     @Override public void onCreate(Bundle state){
-        VpnStateRecovery.recoverIfStale(this);
+        ms.contour.scope.vpn.session.VpnSessionManager.recover(this);
         super.onCreate(state);getWindow().setStatusBarColor(Color.WHITE);getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         store=new HostsStore(this);xrayProfiles=new XrayProfileStore(this);profile=store.activeProfile();buildUi();detectAndLoad();
     }
@@ -145,7 +145,7 @@ public final class HostsActivity extends Activity {
     private void detectAndLoad(){stateTitle.setText("Проверка доступа…");stateDetails.setText("Определяю root, Magisk и системный hosts");new Thread(()->{HostsRootManager.Capability c=HostsRootManager.detect();String text="";try{text=HostsRootManager.readCurrent(c);}catch(Exception ignored){}String finalText=text;runOnUiThread(()->{capability=c;if(finalText.length()>0)systemText=finalText;refreshState();});},"HostsCapability").start();}
 
     private void refreshState(){
-        VpnStateRecovery.recoverIfStale(this);
+        ms.contour.scope.vpn.session.VpnSessionManager.recover(this);
         android.content.SharedPreferences prefs=getSharedPreferences(HostsVpnService.PREFS,MODE_PRIVATE);
         boolean vpn=prefs.getBoolean("active",false);
         String lifecycle=prefs.getString(HostsVpnService.KEY_STATE,vpn?HostsVpnService.STATE_ACTIVE:HostsVpnService.STATE_OFF);
@@ -254,7 +254,7 @@ public final class HostsActivity extends Activity {
     }
 
     private void prepareAndStartVpn(String mode){
-        pendingVpnMode=mode;Intent prepare=VpnService.prepare(this);
+        pendingVpnMode=mode;Intent prepare=ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(this);
         if(prepare!=null){pendingVpnStart=true;startActivityForResult(prepare,REQUEST_VPN);}else startVpn(mode);
     }
 
@@ -269,14 +269,13 @@ public final class HostsActivity extends Activity {
         getSharedPreferences(HostsVpnService.PREFS,MODE_PRIVATE).edit().putString(HostsVpnService.KEY_STATE,HostsVpnService.STATE_STARTING)
             .putBoolean("active",false).putString("mode",mode).putString("message","Запуск "+mode+"…")
             .putString("profileId",HostsVpnService.MODE_XRAY.equals(mode)?selected.id:"").putLong("changedAt",System.currentTimeMillis()).putLong("heartbeatAt",0L).apply();
-        Intent intent=new Intent(this,HostsVpnService.class).setAction(HostsVpnService.ACTION_START).putExtra(HostsVpnService.EXTRA_MODE,mode);
-        if(Build.VERSION.SDK_INT>=26)startForegroundService(intent);else startService(intent);
+        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(this,mode);
         Toast.makeText(this,(HostsVpnService.MODE_XRAY.equals(mode)?"Hosts + Xray":"Hosts BASIC")+" запускается",Toast.LENGTH_SHORT).show();refreshState();
     }
     private void stopVpn(){
         String lifecycle=vpnLifecycle();if(!HostsVpnService.STATE_ACTIVE.equals(lifecycle)&&!HostsVpnService.STATE_STARTING.equals(lifecycle))return;
         getSharedPreferences(HostsVpnService.PREFS,MODE_PRIVATE).edit().putString(HostsVpnService.KEY_STATE,HostsVpnService.STATE_STOPPING).putBoolean("active",false).putString("message","Остановка VPN…").putLong("changedAt",System.currentTimeMillis()).apply();
-        startService(new Intent(this,HostsVpnService.class).setAction(HostsVpnService.ACTION_STOP));Toast.makeText(this,"VPN останавливается",Toast.LENGTH_SHORT).show();refreshState();
+        ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(this);Toast.makeText(this,"VPN останавливается",Toast.LENGTH_SHORT).show();refreshState();
     }
 
     private void showBackups(){List<HostsStore.Backup> list=store.backups();if(list.isEmpty()){Toast.makeText(this,"Резервных копий пока нет",Toast.LENGTH_SHORT).show();return;}String[] labels=new String[list.size()];SimpleDateFormat format=new SimpleDateFormat("dd.MM.yyyy HH:mm:ss",Locale.getDefault());for(int i=0;i<list.size();i++){HostsStore.Backup b=list.get(i);labels[i]=format.format(new Date(b.timestamp))+" · "+b.mode+" · "+b.size+" байт";}new AlertDialog.Builder(this).setTitle("Резервные копии hosts").setItems(labels,(d,which)->backupActions(list.get(which))).setNegativeButton("Закрыть",null).show();}
@@ -403,6 +402,6 @@ public final class HostsActivity extends Activity {
     }
 
     private void entryMenu(HostsEntry entry){String[] actions={"Редактировать","Дублировать","Копировать строку","Удалить"};new AlertDialog.Builder(this).setTitle(entry.primaryHost()).setItems(actions,(d,w)->{if(w==0)editEntry(entry);else if(w==1){HostsEntry copy=copy(entry);copy.id=0;copy.comment=(copy.comment+" копия").trim();store.saveEntry(copy);adapter.reload();}else if(w==2){android.content.ClipboardManager cm=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);cm.setPrimaryClip(android.content.ClipData.newPlainText("hosts",entry.canonicalLine()));Toast.makeText(this,"Строка скопирована",Toast.LENGTH_SHORT).show();}else new AlertDialog.Builder(this).setTitle("Удалить запись?").setMessage(entry.canonicalLine()).setNegativeButton("Отмена",null).setPositiveButton("Удалить",(x,y)->{store.deleteEntry(entry.id,profile.id);adapter.reload();}).show();}).show();}
-    private void reloadVpn(){Intent i=new Intent(this,HostsVpnService.class).setAction(HostsVpnService.ACTION_RELOAD);if(Build.VERSION.SDK_INT>=26)startForegroundService(i);else startService(i);}
+    private void reloadVpn(){ms.contour.scope.vpn.session.VpnSessionManager.reloadHosts(this);}
     private static final class FileLabel{final String name;FileLabel(String path){int p=path==null?-1:path.lastIndexOf('/');name=p>=0?path.substring(p+1):path;}}
 }

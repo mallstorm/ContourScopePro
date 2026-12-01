@@ -104,7 +104,7 @@ internal fun rememberConnector(engine: UceEngine): (UceMode, Long) -> Unit {
     }
     return { mode, id ->
         if (mode == UceMode.VPN) {
-            val intent = runCatching { VpnService.prepare(context) }.getOrNull()
+            val intent = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) }.getOrNull()
             if (intent != null) { pending = id; launcher.launch(intent) } else engine.connect(mode, id)
         } else engine.connect(mode, id)
     }

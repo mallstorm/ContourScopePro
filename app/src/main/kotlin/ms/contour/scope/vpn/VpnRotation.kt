@@ -140,8 +140,8 @@ object VpnRotation {
     fun switchTo(c: Context, id: String, name: String) {
         XrayProfileStore(c).select(id)
         c.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE).edit().putString("profileId", id).putString("profile", name).apply()
-        val i = Intent(c, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_RELOAD)
-        try { c.startService(i) } catch (e: Exception) { try { c.startForegroundService(i) } catch (_: Exception) { } }
+        val sessions = ms.contour.scope.vpn.session.VpnSessionManager
+        try { sessions.hostsCommand(c, HostsVpnService.ACTION_RELOAD) } catch (e: Exception) { try { sessions.reloadHosts(c) } catch (_: Exception) { } }
     }
 
     private fun probe(endpoint: String): Long {

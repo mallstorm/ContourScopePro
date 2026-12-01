@@ -173,14 +173,15 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
     private var xray = false
 
     override suspend fun start(server: ServerRecord) {
-        check(android.net.VpnService.prepare(context) == null) { "Нет разрешения Android VPN: подключитесь из центра подключений" }
+        check(ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) == null) { "Нет разрешения Android VPN: подключитесь из центра подключений" }
         val prefs = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
-        val intent = Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_START)
+        val mode: String
+        var singBoxId: String? = null
         startedAt = System.currentTimeMillis()
         prefs.edit().remove("uceVerifiedId").remove("uceVerifiedAt").apply()
         if (server.engine == Engine.SINGBOX) {
             xray = false; expected = "uce:" + server.id
-            intent.putExtra(HostsVpnService.EXTRA_MODE, HostsVpnService.MODE_SINGBOX).putExtra(HostsVpnService.EXTRA_SINGBOX_ID, expected)
+            mode = HostsVpnService.MODE_SINGBOX; singBoxId = expected
         } else {
             xray = true
             val link = when {
@@ -195,9 +196,9 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
             val profile = store.importFromCatalogue(link, BooleanArray(1))
             store.select(profile.id)
             expected = profile.id
-            intent.putExtra(HostsVpnService.EXTRA_MODE, HostsVpnService.MODE_XRAY)
+            mode = HostsVpnService.MODE_XRAY
         }
-        context.startForegroundService(intent)
+        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, mode, singBoxId)
     }
 
     override suspend fun verify(): CheckResult {
@@ -238,7 +239,7 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
     }
 
     override suspend fun stop() {
-        context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_STOP))
+        ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
         relay?.stop(); relay = null
     }
 }

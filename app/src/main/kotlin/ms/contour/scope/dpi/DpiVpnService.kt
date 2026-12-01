@@ -17,11 +17,13 @@ class DpiVpnService : VpnService() {
         startForeground(DpiService.NOTIFICATION_ID, dpiNotification(this, "Запуск VPN…"))
         if (starting || tun != null) return START_STICKY
         starting = true
-        ms.contour.scope.uce.AppRouteService.stop(this)
+        ms.contour.scope.vpn.session.VpnSessionManager.acquire(this, ms.contour.scope.vpn.session.VpnOwner.DPI_VPN)
+        failed = false
         Thread({
             try { start() } catch (e: Exception) {
                 DpiRuntime.stop()
                 DpiRuntimeFail.set(e.message ?: e.javaClass.simpleName)
+                fail(e.message ?: e.javaClass.simpleName)
                 shutdown()
             } finally { starting = false }
         }, "dpi-vpn-start").start()
@@ -47,6 +49,7 @@ class DpiVpnService : VpnService() {
         val b = TProxyService(this, fd, port)
         b.startTun2Socks()
         bridge = b
+        ms.contour.scope.vpn.session.VpnSessionManager.report(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ms.contour.scope.vpn.session.VpnPhase.ACTIVE)
         // Если движок окончательно упал, VPN нельзя оставлять включённым: весь трафик ушёл бы в «пустоту». Выключаем VPN и сообщаем причину.
         Thread({
             while (tun != null) {
@@ -54,6 +57,7 @@ class DpiVpnService : VpnService() {
                 val st = DpiRuntime.state.value
                 if (tun != null && st.phase == DpiPhase.ERROR) {
                     DpiRuntimeFail.set("Обход остановился: " + st.message)
+                    fail("Обход остановился: " + st.message)
                     shutdown()
                     break
                 }
@@ -68,12 +72,21 @@ class DpiVpnService : VpnService() {
         else -> "все приложения"
     }
 
+    @Volatile private var failed = false
+
+    private fun fail(reason: String) {
+        failed = true
+        ms.contour.scope.vpn.session.VpnSessionManager.report(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ms.contour.scope.vpn.session.VpnPhase.ERROR, reason)
+    }
+
     private fun shutdown() {
         try { bridge?.stopTun2Socks() } catch (_: Throwable) { }
         bridge = null
         try { tun?.close() } catch (_: Exception) { }
         tun = null
         DpiRuntime.stopIfOwner("vpn")
+        // После сбоя причина остаётся в состоянии до нового запуска.
+        if (!failed) ms.contour.scope.vpn.session.VpnSessionManager.report(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ms.contour.scope.vpn.session.VpnPhase.IDLE)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
