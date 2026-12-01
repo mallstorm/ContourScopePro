@@ -30,13 +30,13 @@ class AppState : ViewModel() {
     val routeTab get() = routes.lastOrNull()?.tab ?: 0
     val routeTargets get() = routes.lastOrNull()?.targets
     val routeNonce get() = routes.lastOrNull()?.id ?: 0
-    internal val routeKeys get() = routes.map { "route-${it.id}" }.toSet()
+    val routeKeys get() = routes.map { "route-${it.id}" }.toSet()
     var dataTab by mutableIntStateOf(0)
     var dataNonce by mutableIntStateOf(0)
     var siteRequest by mutableStateOf<String?>(null)
-    internal var siteCrawlRequest by mutableStateOf<Boolean?>(null)
-    internal var tvSourcesRequest by mutableStateOf(false)
-    internal var tvCheckRequest by mutableStateOf(false)
+    var siteCrawlRequest by mutableStateOf<Boolean?>(null)
+    var tvSourcesRequest by mutableStateOf(false)
+    var tvCheckRequest by mutableStateOf(false)
     var ipRequest by mutableStateOf<String?>(null)
     var subnetRequest by mutableStateOf<String?>(null)
     var playlistRequest by mutableStateOf<String?>(null)

@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild("build-logic")
     repositories { google(); mavenCentral(); gradlePluginPortal() }
 }
 dependencyResolutionManagement {
@@ -22,4 +23,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "ContourScopePro"
-include(":app")
+include(":app", ":core:common", ":core:ui", ":core:network", ":core:storage")

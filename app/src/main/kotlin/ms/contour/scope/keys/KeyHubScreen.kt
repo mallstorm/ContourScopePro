@@ -493,7 +493,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
                                     var own = 0
                                     try {
                                         KeyCrawler.crawl(src.url, pagesCap, depth, types, KeySources.proxyTypesFor(src.url, types), followSubs, subSeen,
-                                            { cPages.incrementAndGet(); publish() }) { keys ->
+                                            { cPages.incrementAndGet(); publish() }, userSource = src.kind == "own") { keys ->
                                             for (link in keys) {
                                                 if (cKeys.get() >= maxCollect) break
                                                 val rawFp = KeyBlocklistStore.fingerprint(link)

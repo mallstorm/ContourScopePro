@@ -235,7 +235,7 @@ object KeyCrawler {
     fun hostOf(url: String) = try { URI(url).host.orEmpty().removePrefix("www.").lowercase() } catch (e: Exception) { "" }
 
     /** Обход одного сайта в ширину: не больше [pages] страниц и [depth] уровней ссылок. */
-    suspend fun crawl(start: String, pages: Int, depth: Int, kinds: Set<String>, proxyTypes: Set<String>, followSubs: Boolean, subSeen: MutableSet<String>, onPage: (Int) -> Unit, onKeys: (List<String>) -> Unit) {
+    suspend fun crawl(start: String, pages: Int, depth: Int, kinds: Set<String>, proxyTypes: Set<String>, followSubs: Boolean, subSeen: MutableSet<String>, onPage: (Int) -> Unit, userSource: Boolean = false, onKeys: (List<String>) -> Unit) {
         val seen = HashSet<String>(); val queue = ArrayDeque<Pair<String, Int>>()
         queue.add(start to 0); seen += start
         var count = 0
@@ -243,7 +243,7 @@ object KeyCrawler {
             coroutineContext.ensureActive()
             val (url, d) = queue.removeFirst()
             if (KeyGuard.low()) { System.gc(); kotlinx.coroutines.delay(400); if (KeyGuard.low()) return }
-            val body = withContext(Dispatchers.IO) { fetch(url, userProvided = d == 0) } ?: continue
+            val body = withContext(Dispatchers.IO) { fetch(url, userProvided = userSource && d == 0) } ?: continue
             count++; onPage(count)
             val keys = cpuGate.withPermit { withContext(Dispatchers.Default) { extract(body, kinds, proxyTypes) } }
             if (keys.isNotEmpty()) onKeys(keys)

@@ -116,6 +116,8 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+            core/*/build/reports/
+            core/*/build/test-results/
             build.log
           if-no-files-found: warn
 
@@ -146,10 +148,10 @@ jobs:
           echo "$GITHUB_SHA ${{ job.status }}" > status.txt
           rm -f build.log
           # Сводка тестов и времена нагрузочного теста из XML-отчётов JUnit.
-          python3 - "$GITHUB_WORKSPACE/app/build/test-results" > tests.txt <<'PY' || true
+          python3 - "$GITHUB_WORKSPACE" > tests.txt <<'PY' || true
           import glob, sys, xml.etree.ElementTree as E
           total = failed = skipped = 0
-          for path in sorted(glob.glob(sys.argv[1] + '/**/TEST-*.xml', recursive=True)):
+          for path in sorted(glob.glob(sys.argv[1] + '/**/build/test-results/**/TEST-*.xml', recursive=True)):
               r = E.parse(path).getroot()
               n, f, k = int(r.get('tests')), int(r.get('failures')) + int(r.get('errors')), int(r.get('skipped'))
               total += n; failed += f; skipped += k

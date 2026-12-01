@@ -18,7 +18,7 @@ android {
         targetSdk = 36
         // Номер сборки CI служит кодом версии: каждая новая сборка выше предыдущей, обновление ставится поверх.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.3.0"
+        versionName = "1.4.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -107,6 +107,11 @@ android.sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("c
 tasks.named("preBuild") { dependsOn(buildCiadpi) }
 
 dependencies {
+    implementation(project(":core:common"))
+    implementation(project(":core:ui"))
+    implementation(project(":core:network"))
+    implementation(project(":core:storage"))
+
     implementation("org.osmdroid:osmdroid-android:6.1.20")
     implementation("org.jsoup:jsoup:1.19.1")
     implementation(files("libs/jsch-0.2.16.jar", "libs/libv2ray.jar"))
