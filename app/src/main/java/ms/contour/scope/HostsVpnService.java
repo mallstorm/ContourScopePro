@@ -164,8 +164,8 @@ public final class HostsVpnService extends VpnService {
         synchronized (startupLock) {
             try {
                 ensureStartCurrent(request);
-                // VPN в Android один: маршруты по приложениям освобождают слот.
-                ms.contour.scope.uce.AppRouteService.stop(this);
+                // VPN в Android один: слот выдаёт менеджер сеансов, он же освобождает его от других режимов.
+                ms.contour.scope.vpn.session.VpnSessionManager.acquire(this, ms.contour.scope.vpn.session.VpnSessionManager.INSTANCE.hostsOwner(requested));
                 if (running || tunnel != null || xrayRuntime != null || singBoxRuntime != null) {
                     // Защита поднимается до закрытия прежнего туннеля, поэтому промежутка с прямым выходом нет.
                     if (!MODE_BASIC.equals(requested) && !MODE_BASIC.equals(activeMode)) raiseBlocker();
@@ -626,6 +626,7 @@ public final class HostsVpnService extends VpnService {
             .putString("endpoint", endpoint == null ? "" : endpoint).putString("coreVersion", coreVersion == null ? "" : coreVersion)
             .putLong("changedAt", now).putLong("heartbeatAt", active ? now : 0L)
             .putLong("serviceHeartbeatAt", now).putInt("servicePid", android.os.Process.myPid()).apply();
+        ms.contour.scope.vpn.session.VpnSessionManager.reportHosts(lifecycle == null ? STATE_OFF : lifecycle, mode == null ? "" : mode, message == null ? "" : message, blocker != null);
     }
 
     private void startBasicHeartbeat(final int token) {

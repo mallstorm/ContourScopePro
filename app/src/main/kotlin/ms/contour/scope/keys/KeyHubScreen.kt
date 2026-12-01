@@ -524,13 +524,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connectSingBox(key: KeyItem) {
         if (running || key.type !in SingBoxConfig.types || !key.alive) return
-        val intent = Intent(context, HostsVpnService::class.java)
-            .setAction(HostsVpnService.ACTION_START)
-            .putExtra(HostsVpnService.EXTRA_MODE, HostsVpnService.MODE_SINGBOX)
-            .putExtra(HostsVpnService.EXTRA_SINGBOX_ID, key.id)
-        context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
-            .edit().putString(HostsVpnService.EXTRA_SINGBOX_ID, key.id).apply()
-        context.startForegroundService(intent)
+        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, HostsVpnService.MODE_SINGBOX, key.id)
     }
 
     data class ServerImport(val added: Int, val existing: Int, val skipped: Int, val onlyId: String?)
@@ -585,7 +579,7 @@ fun KeyHubScreen(onBack: () -> Unit, onVpnServer: (String) -> Unit, vm: KeyHubVi
     }
     fun connect(key: KeyItem) {
         pending = key
-        val prepare = try { VpnService.prepare(context) } catch (e: Exception) {
+        val prepare = try { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) } catch (e: Exception) {
             toast(context, "Не удалось запросить разрешение VPN")
             return
         }

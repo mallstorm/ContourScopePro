@@ -123,7 +123,7 @@ class ShellActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Если системный процесс VPN был перезапущен — возвращаем пользователя в Hosts Manager, как в 0.39.
-        val recovered = try { VpnStateRecovery.recoverIfStale(this) } catch (e: Throwable) { false }
+        val recovered = try { ms.contour.scope.vpn.session.VpnSessionManager.recover(this) } catch (e: Throwable) { false }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)

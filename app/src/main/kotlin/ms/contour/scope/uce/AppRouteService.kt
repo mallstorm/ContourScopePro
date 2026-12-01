@@ -1,5 +1,12 @@
 package ms.contour.scope.uce
 
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -769,6 +776,23 @@ class AppRouteService : VpnService() {
         private const val NOTIFICATION = 4871
         private val _state = MutableStateFlow(AppRoutesState())
         val state = _state.asStateFlow()
+
+        init {
+            // Менеджер сеансов узнаёт о каждой смене фазы маршрутов.
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined).launch {
+                _state.map { it.phase to it.message }.distinctUntilChanged().drop(1).collect { (phase, message) ->
+                    ms.contour.scope.vpn.session.VpnSessionManager.report(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, slotPhase(phase), message)
+                }
+            }
+        }
+
+        internal fun slotPhase(phase: AppRoutesPhase) = when (phase) {
+            AppRoutesPhase.OFF -> ms.contour.scope.vpn.session.VpnPhase.IDLE
+            AppRoutesPhase.STARTING -> ms.contour.scope.vpn.session.VpnPhase.STARTING
+            AppRoutesPhase.ON -> ms.contour.scope.vpn.session.VpnPhase.ACTIVE
+            AppRoutesPhase.BLOCKED -> ms.contour.scope.vpn.session.VpnPhase.BLOCKED
+            AppRoutesPhase.ERROR -> ms.contour.scope.vpn.session.VpnPhase.ERROR
+        }
         @Volatile private var running = false
 
         private val events = ArrayDeque<String>()

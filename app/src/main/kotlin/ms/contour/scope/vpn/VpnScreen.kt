@@ -116,7 +116,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            try { VpnStateRecovery.recoverIfStale(context) } catch (e: Throwable) { }
+            try { ms.contour.scope.vpn.session.VpnSessionManager.recover(context) } catch (e: Throwable) { }
             dnsServers = VpnSettings.dnsServers(context).joinToString(", "); basicUpstream = VpnSettings.basicUpstream(context)
             appThroughTunnel = VpnSettings.appThroughTunnel(context)
             mitm = VpnSettings.mitm(context); blockQuic = VpnSettings.blockQuic(context); targets = VpnSettings.targetApps(context); targetsExcluded = VpnSettings.targetsExcluded(context)
@@ -136,7 +136,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun poll() = withContext(Dispatchers.IO) {
-        try { VpnStateRecovery.recoverIfStale(context) } catch (e: Throwable) { }
+        try { ms.contour.scope.vpn.session.VpnSessionManager.recover(context) } catch (e: Throwable) { }
         val p = state
         lifecycle = p.getString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_OFF) ?: HostsVpnService.STATE_OFF
         runningMode = p.getString("mode", "") ?: ""; message = p.getString("message", "") ?: ""
@@ -167,20 +167,20 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             .putString("message", "Запуск…").putString("profileId", if (mode == VpnMode.SERVER) selectedServer else "")
             .putLong("changedAt", System.currentTimeMillis()).putLong("heartbeatAt", 0L).putLong("serviceHeartbeatAt", System.currentTimeMillis()).apply()
         lifecycle = HostsVpnService.STATE_STARTING
-        context.startForegroundService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_START).putExtra(HostsVpnService.EXTRA_MODE, service))
+        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service)
     }
 
     fun stop() {
         state.edit().putString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_STOPPING).putBoolean("active", false).putString("message", "Остановка…")
             .putLong("changedAt", System.currentTimeMillis()).apply()
         lifecycle = HostsVpnService.STATE_STOPPING
-        context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_STOP))
+        ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
     }
 
     /** Применяет изменённые адреса и DNS к работающему VPN, не разрывая его. */
     fun applyLive() {
         if (!active) { appliedNote = "Сохранено. Начнёт действовать при включении."; return }
-        context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_RELOAD))
+        ms.contour.scope.vpn.session.VpnSessionManager.reloadHosts(context)
         appliedNote = if (runningMode == HostsVpnService.MODE_SINGBOX) "sing-box переподключается для применения изменений" else "Применено на лету, VPN не прерывался."
     }
 
@@ -294,8 +294,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     fun appLabel(pkg: String): String = apps.firstOrNull { it.first == pkg }?.second ?: pkg
 
     // ---------- запись ----------
-    fun startCapture() { context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_CAPTURE_START).putExtra(HostsVpnService.EXTRA_FILTER, filter.trim())); seen = 0; written = 0; writtenBytes = 0; flows = emptyList() }
-    fun stopCapture() { context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_CAPTURE_STOP)) }
+    fun startCapture() { ms.contour.scope.vpn.session.VpnSessionManager.hostsCommand(context, HostsVpnService.ACTION_CAPTURE_START, filter.trim()); seen = 0; written = 0; writtenBytes = 0; flows = emptyList() }
+    fun stopCapture() { ms.contour.scope.vpn.session.VpnSessionManager.hostsCommand(context, HostsVpnService.ACTION_CAPTURE_STOP) }
     fun deleteFile(file: File) { try { file.delete() } catch (e: Exception) { }; files = CaptureHub.files(captureDir) }
     fun copyFile(file: File, target: Uri, done: (Boolean) -> Unit) = viewModelScope.launch {
         val ok = withContext(Dispatchers.IO) { try { context.contentResolver.openOutputStream(target)?.use { out -> file.inputStream().use { it.copyTo(out) } }; true } catch (e: Exception) { false } }
@@ -434,7 +434,7 @@ fun VpnScreen(initialTab: Int = 0, importLink: String? = null, onImportDone: () 
             toast(context, "Сначала выберите проверенный ключ в разделе «Ключи»")
             onKeys(); return
         }
-        val prepare = try { VpnService.prepare(context) } catch (e: Exception) { null }
+        val prepare = try { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) } catch (e: Exception) { null }
         if (prepare != null) permission.launch(prepare) else vm.start()
     }
     LaunchedEffect(requestedServer) { vm.refreshServers() }

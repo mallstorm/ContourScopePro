@@ -44,7 +44,7 @@ fun HomeScreen(state: AppState) {
 
             val appRoutes by ms.contour.scope.uce.AppRouteService.state.collectAsStateWithLifecycle()
             if (appRoutes.phase != ms.contour.scope.uce.AppRoutesPhase.OFF && appRoutes.phase != ms.contour.scope.uce.AppRoutesPhase.ERROR)
-                AppRoutesHero(appRoutes, onOpen = { state.openRoute("keys") }, onStop = { ms.contour.scope.uce.AppRouteService.stop(context) })
+                AppRoutesHero(appRoutes, onOpen = { state.openRoute("keys") }, onStop = { ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) })
 
             val tiles = listOf(
                 Scenario(Icons.Rounded.AltRoute, "Маршрутизация", "Приложения, VPN и серверы") { state.openRoute("keys") },

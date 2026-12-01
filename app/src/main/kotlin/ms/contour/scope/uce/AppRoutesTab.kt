@@ -56,13 +56,13 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     fun save(next: List<AppRoute>) { routes = next; AppRoutes.save(engine.db, next) }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) AppRouteService.start(context) else toast(context, "Разрешение VPN не предоставлено")
+        if (it.resultCode == Activity.RESULT_OK) ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context) else { ms.contour.scope.vpn.session.VpnSessionManager.consentDenied(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES); toast(context, "Разрешение VPN не предоставлено") }
     }
     fun launch() {
         // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
         if (engine.connectionActive) { engine.disconnect(); toast(context, "Подключение с вкладки «Один сервер» выключено") }
-        val request = runCatching { VpnService.prepare(context) }.getOrNull()
-        if (request != null) permission.launch(request) else AppRouteService.start(context)
+        val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
+        if (request != null) permission.launch(request) else ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context)
     }
 
     val scope = rememberCoroutineScope()
@@ -103,8 +103,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 else -> "Включить"
             },
             primaryEnabled = if (on || state.phase == AppRoutesPhase.STARTING) true else ready && Build.VERSION.SDK_INT >= 29,
-            onPrimary = { if ((on || state.phase == AppRoutesPhase.STARTING) && !ready) AppRouteService.stop(context) else launch() },
-            onStop = { AppRouteService.stop(context) },
+            onPrimary = { if ((on || state.phase == AppRoutesPhase.STARTING) && !ready) ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) else launch() },
+            onStop = { ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) },
             onRecords = { recordsOpen = true },
             menu = {
                 Box {

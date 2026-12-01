@@ -69,7 +69,7 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
         confirmButton = {
             TextButton({
                 conflict = false
-                context.startService(Intent(context, HostsVpnService::class.java).setAction(HostsVpnService.ACTION_STOP))
+                ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
                 val intent = DpiRuntime.vpnConsent(context)
                 if (intent != null) consent.launch(intent) else launch()
             }) { Text("Остановить и включить") }

@@ -99,7 +99,7 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
             if (holding) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Защита держит трафик: прямого выхода нет", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = t.bad)
                 TextButton(onClick = {
-                    context.startService(android.content.Intent(context, ms.contour.scope.HostsVpnService::class.java).setAction(ms.contour.scope.HostsVpnService.ACTION_STOP))
+                    ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
                     engine.disconnect(); holding = false
                 }) { Text("Снять") }
             }

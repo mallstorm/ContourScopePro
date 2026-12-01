@@ -113,7 +113,7 @@ fun TlsInspectorScreen() {
                 }
                 Switch(checked = enabled, onCheckedChange = {
                     if (cards) AppRouteService.command(context, if (enabled) AppRouteService.ACTION_INSPECTOR_STOP else AppRouteService.ACTION_INSPECTOR_START)
-                    else context.startService(Intent(context, HostsVpnService::class.java).setAction(if (enabled) HostsVpnService.ACTION_INSPECTOR_STOP else HostsVpnService.ACTION_INSPECTOR_START))
+                    else ms.contour.scope.vpn.session.VpnSessionManager.hostsCommand(context, if (enabled) HostsVpnService.ACTION_INSPECTOR_STOP else HostsVpnService.ACTION_INSPECTOR_START)
                 }, enabled = enabled || cards || vpnActive && mode == HostsVpnService.MODE_XRAY)
             }
         }
