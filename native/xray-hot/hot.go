@@ -14,6 +14,7 @@ import (
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
 	core "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/inbound"
 	"github.com/xtls/xray-core/features/outbound"
 	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/infra/conf"
@@ -50,7 +51,8 @@ var uidOfConnection = func(ctx context.Context) int {
 		return -1
 	}
 	target := outbounds[len(outbounds)-1].OriginalTarget
-	if !target.IsValid() || !target.Address.Family().IsIP() || !inbound.Source.Address.Family().IsIP() {
+	if !target.IsValid() || !target.Address.Family().IsIP() || !inbound.Source.Address.Family().IsIP() ||
+		inbound.Source.Address.IP().IsLoopback() {
 		return -1
 	}
 	network := "tcp"
@@ -186,6 +188,39 @@ func (x *CoreController) CloseUidConnections(tag string, uid int) (int, error) {
 		return 0, err
 	}
 	return exit.abortWhere(uid, false), nil
+}
+
+// AddEntry добавляет локальный вход (самопроверка, расшифровка) из JSON одного inbound.
+func (x *CoreController) AddEntry(inboundJSON string) error {
+	x.coreMutex.Lock()
+	defer x.coreMutex.Unlock()
+	instance, err := x.running()
+	if err != nil {
+		return err
+	}
+	var detour conf.InboundDetourConfig
+	if err := json.Unmarshal([]byte(inboundJSON), &detour); err != nil {
+		return err
+	}
+	if detour.Tag == "" {
+		return errors.New("entry needs a tag")
+	}
+	config, err := detour.Build()
+	if err != nil {
+		return err
+	}
+	return core.AddInboundHandler(instance, config)
+}
+
+// RemoveEntry закрывает локальный вход.
+func (x *CoreController) RemoveEntry(tag string) error {
+	x.coreMutex.Lock()
+	defer x.coreMutex.Unlock()
+	instance, err := x.running()
+	if err != nil {
+		return err
+	}
+	return instance.GetFeature(inbound.ManagerType()).(inbound.Manager).RemoveHandler(context.Background(), tag)
 }
 
 type ruleReloader interface {

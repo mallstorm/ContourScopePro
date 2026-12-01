@@ -190,3 +190,20 @@ func TestConnectionsOfOneAppOnASharedExit(t *testing.T) {
 		t.Fatal("the exit must keep working")
 	}
 }
+
+func TestHotEntries(t *testing.T) {
+	echo := echoServer(t)
+	controller, _, _ := start(t)
+	port := freePort(t)
+	must(t, controller.AddExit(exit("e1")))
+	must(t, controller.AddEntry(fmt.Sprintf(`{"tag":"probe","listen":"127.0.0.1","port":%d,"protocol":"socks","settings":{"auth":"noauth"}}`, port)))
+	must(t, controller.ReplaceRules(rules("probe", "e1")))
+	if !alive(open(t, port, echo)) {
+		t.Fatal("the added entry does not work")
+	}
+	must(t, controller.RemoveEntry("probe"))
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second); err == nil {
+		c.Close()
+		t.Fatal("the removed entry still listens")
+	}
+}
