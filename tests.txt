@@ -1,0 +1,11 @@
+pro.sitescope.app.uce.UceAppRoutesTest tests 35 failed 0 seconds 1.575
+pro.sitescope.app.uce.UceLookTest tests 6 failed 0 seconds 5.818
+pro.sitescope.app.uce.UcePolicyTest tests 14 failed 0 seconds 0.147
+pro.sitescope.app.uce.UceProtocolTest tests 19 failed 0 seconds 3.701
+pro.sitescope.app.uce.UceRoutesTest tests 11 failed 0 seconds 0.102
+pro.sitescope.app.uce.UceStorageTest tests 23 failed 0 seconds 15.671
+UCE_LOAD records=1000 insertDeltaMs=369 pageAndCountMs=7
+UCE_LOAD records=10000 insertDeltaMs=1316 pageAndCountMs=26
+UCE_LOAD records=50000 insertDeltaMs=3776 pageAndCountMs=119
+UCE_LOAD records=100000 insertDeltaMs=4364 pageAndCountMs=354
+ALL tests 623 failed 0 skipped 0
