@@ -1,0 +1,77 @@
+go: downloading github.com/apernet/quic-go v0.59.1-0.20260425001925-6c6cc9bcb716
+go: downloading github.com/xtls/xray-core v1.260327.1-0.20260601021109-94ffd50060f1
+go: downloading golang.org/x/mobile v0.0.0-20260529142300-ecb4cd65260a
+go: downloading golang.org/x/net v0.55.0
+go: downloading golang.org/x/sys v0.45.0
+go: downloading google.golang.org/protobuf v1.36.11
+go: downloading github.com/ghodss/yaml v1.0.1-0.20220118164431-d8423dcdf344
+go: downloading github.com/robfig/cron/v3 v3.0.1
+go: downloading github.com/pelletier/go-toml v1.9.5
+go: downloading github.com/sagernet/sing-shadowsocks v0.2.9
+go: downloading github.com/sagernet/sing v0.8.10
+go: downloading github.com/gorilla/websocket v1.5.3
+go: downloading golang.org/x/crypto v0.52.0
+go: downloading go4.org/netipx v0.0.0-20231129151722-fdeea329fbba
+go: downloading github.com/pires/go-proxyproto v0.12.0
+go: downloading google.golang.org/grpc v1.81.1
+go: downloading github.com/refraction-networking/utls v1.8.3-0.20260301010127-aa6edf4b11af
+go: downloading golang.org/x/sync v0.20.0
+go: downloading gopkg.in/yaml.v2 v2.4.0
+go: downloading github.com/cloudflare/circl v1.6.3
+go: downloading lukechampine.com/blake3 v1.4.1
+go: downloading github.com/vishvananda/netlink v1.3.1
+go: downloading golang.zx2c4.com/wireguard v0.0.0-20260522210424-ecfc5a8d5446
+go: downloading gvisor.dev/gvisor v0.0.0-20260122175437-89a5d21be8f0
+go: downloading github.com/xtls/reality v0.0.0-20260322125925-9234c772ba8f
+go: downloading github.com/miekg/dns v1.1.72
+go: downloading github.com/klauspost/cpuid/v2 v2.3.0
+go: downloading github.com/pion/stun/v3 v3.1.2
+go: downloading golang.org/x/exp v0.0.0-20260527015227-08cc5374adb3
+go: downloading github.com/andybalholm/brotli v1.2.1
+go: downloading github.com/klauspost/compress v1.18.6
+go: downloading google.golang.org/genproto/googleapis/rpc v0.0.0-20260526163538-3dc84a4a5aaa
+go: downloading github.com/vishvananda/netns v0.0.5
+go: downloading github.com/google/btree v1.1.3
+go: downloading golang.org/x/time v0.15.0
+go: downloading github.com/quic-go/qpack v0.6.0
+go: downloading github.com/juju/ratelimit v1.0.2
+go: downloading golang.org/x/text v0.37.0
+go: downloading github.com/pion/dtls/v3 v3.1.2
+go: downloading github.com/pion/transport/v4 v4.0.1
+go: downloading github.com/wlynxg/anet v0.0.5
+go: downloading github.com/pion/logging v0.2.4
+=== RUN   TestHotChangesLeaveOtherConnectionsAlone
+2026/12/01 01:14:12 initializing core...
+2026/12/01 01:14:12 starting core...
+2026/12/01 01:14:12 Starting core successfully
+[Warning] core: Xray 26.6.1 started
+from tcp:127.0.0.1:40474 accepted tcp:127.0.0.1:40377 [in-a -> block]
+from tcp:127.0.0.1:40490 accepted tcp:127.0.0.1:40377 [in-a -> a1]
+from tcp:127.0.0.1:38204 accepted tcp:127.0.0.1:40377 [in-b -> b1]
+from tcp:127.0.0.1:40496 accepted tcp:127.0.0.1:40377 [in-a -> a2]
+from tcp:127.0.0.1:38218 accepted tcp:127.0.0.1:40377 [in-b -> block]
+--- PASS: TestHotChangesLeaveOtherConnectionsAlone (0.00s)
+=== RUN   TestConnectionsOfOneAppOnASharedExit
+2026/12/01 01:14:12 initializing core...
+2026/12/01 01:14:12 starting core...
+2026/12/01 01:14:12 Starting core successfully
+[Warning] core: Xray 26.6.1 started
+from tcp:127.0.0.1:49834 accepted tcp:127.0.0.1:38209 [in-a -> shared]
+from tcp:127.0.0.1:40498 accepted tcp:127.0.0.1:38209 [in-b -> shared]
+from tcp:127.0.0.1:49848 accepted tcp:127.0.0.1:38209 [in-a -> shared]
+--- PASS: TestConnectionsOfOneAppOnASharedExit (0.00s)
+=== RUN   TestHotEntries
+2026/12/01 01:14:12 initializing core...
+2026/12/01 01:14:12 starting core...
+2026/12/01 01:14:12 Starting core successfully
+[Warning] core: Xray 26.6.1 started
+from tcp:127.0.0.1:36032 accepted tcp:127.0.0.1:38075 [probe -> e1]
+--- PASS: TestHotEntries (0.00s)
+=== RUN   TestPlanBuiltByTheAppIsAccepted
+2026/12/01 01:14:12 initializing core...
+2026/12/01 01:14:12 starting core...
+2026/12/01 01:14:12 Starting core successfully
+[Warning] core: Xray 26.6.1 started
+--- PASS: TestPlanBuiltByTheAppIsAccepted (0.03s)
+PASS
+ok  	github.com/2dust/AndroidLibXrayLite	0.043s
