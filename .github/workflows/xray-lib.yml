@@ -1,0 +1,55 @@
+name: Xray library
+
+on:
+  push:
+    branches: [xray-hot]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned AndroidLibXrayLite and add SiteScope sources
+        run: |
+          set -euo pipefail
+          git clone -q https://github.com/2dust/AndroidLibXrayLite "$RUNNER_TEMP/alx"
+          git -C "$RUNNER_TEMP/alx" checkout -q 74e47ac
+          cp native/xray-hot/*.go "$RUNNER_TEMP/alx/"
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26.4', cache: false }
+      - name: Test hot changes
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/alx"
+          go test -ldflags=-checklinkname=0 -run 'Hot|Shared' -v ./ 2>&1 | tee "$GITHUB_WORKSPACE/go-test.log"
+      - name: Build Android library (arm64)
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/alx"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          echo y | "$sdkmanager" --install "ndk;29.0.14206865" >/dev/null
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          go install "golang.org/x/mobile/cmd/gomobile@$version" "golang.org/x/mobile/cmd/gobind@$version"
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          gomobile init
+          gomobile bind -target=android/arm64 -androidapi 24 -trimpath -ldflags='-s -w -buildid= -checklinkname=0' ./ 2>&1 | tee "$GITHUB_WORKSPACE/bind.log"
+          cp libv2ray.aar "$GITHUB_WORKSPACE/"
+      - name: Publish result
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"; cd "$out"
+          cp "$GITHUB_WORKSPACE/go-test.log" "$GITHUB_WORKSPACE/bind.log" . 2>/dev/null || true
+          cp "$GITHUB_WORKSPACE/libv2ray.aar" . 2>/dev/null || true
+          if [ -f libv2ray.aar ]; then sha256sum libv2ray.aar > SHA256SUMS.txt; fi
+          echo "$GITHUB_SHA ${{ job.status }}" > status.txt
+          git init -q && git checkout -q -b ci-xray-lib
+          git config user.name "github-actions[bot]" && git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add . && git commit -q -m "Xray library for $GITHUB_SHA"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" ci-xray-lib
