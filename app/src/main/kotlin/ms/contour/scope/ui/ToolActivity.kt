@@ -1,5 +1,6 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.data.DataScreen
 import ms.contour.scope.design.AppTheme
 import ms.contour.scope.design.BackHeader
 import ms.contour.scope.design.LocalBackAction
@@ -23,7 +24,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import ms.contour.scope.data.DataScreen
 import ms.contour.scope.ip.IpDbScreen
 import ms.contour.scope.net.NetworkScreen
 import ms.contour.scope.site.BatchScreen

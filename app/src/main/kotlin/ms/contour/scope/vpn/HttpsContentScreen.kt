@@ -1,5 +1,7 @@
 package ms.contour.scope.vpn
 
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState

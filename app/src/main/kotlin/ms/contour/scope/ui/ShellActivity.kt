@@ -1,5 +1,6 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.data.DataHub
 import ms.contour.scope.design.AppTheme
 import ms.contour.scope.design.LocalBackAction
 import ms.contour.scope.design.LocalQrScan
@@ -54,7 +55,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.ViewModel
 import ms.contour.scope.VpnStateRecovery
 import ms.contour.scope.core.SmartInput
-import ms.contour.scope.data.DataHub
 import ms.contour.scope.ip.IpScreen
 import ms.contour.scope.site.SiteScreen
 import ms.contour.scope.tv.TvScreen

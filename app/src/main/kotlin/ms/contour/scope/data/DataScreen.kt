@@ -2,6 +2,22 @@
 
 package ms.contour.scope.data
 
+import ms.contour.scope.design.AppHeader
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.ConfirmDialog
+import ms.contour.scope.design.EmptyState
+import ms.contour.scope.design.HeaderMenu
+import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.MiniChip
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SegmentedTabs
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.TextDialog
+import ms.contour.scope.design.open
+import ms.contour.scope.design.scoreColor
+import ms.contour.scope.design.shareText
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -38,9 +54,9 @@ internal fun dateText(time: Long): String = if (time <= 0) "" else SimpleDateFor
 /** Открывает цель проекта или записи истории в нужном разделе приложения. */
 internal fun openTarget(context: Context, type: String, target: String) {
     val intent = when (type) {
-        "IPTV" -> Intent(context, ShellActivity::class.java).putExtra("tab", "tv")
+        "IPTV" -> ms.contour.scope.core.Screens.shell(context).putExtra("tab", "tv")
         "IP" -> ms.contour.scope.core.Screens.tool(context).putExtra("screen", "network").putExtra("tab", 1).putExtra("targets", target)
-        else -> Intent(context, ShellActivity::class.java).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, target)
+        else -> ms.contour.scope.core.Screens.shell(context).setAction(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, target)
     }
     if (type != "IP") intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     context.startActivity(intent)
@@ -68,37 +84,10 @@ fun DataScreen(startTab: Int = 0) {
     }
 }
 
-/** Вкладка «Данные» в оболочке: тёмная шапка, сегменты «Проекты / История / Отчёты» и содержимое с прокруткой внутри списка. */
-@Composable
-fun DataHub(state: AppState, startTab: Int = 0) {
-    var tab by remember { mutableIntStateOf(startTab.coerceIn(0, 2)) }
-    var fullProjects by remember { mutableStateOf(false) }
-    var reportMode by remember { mutableIntStateOf(0) }
-    Column(Modifier.fillMaxSize()) {
-        AppHeader("Данные", "Проекты, история и отчёты", logo = true,
-            actions = { HeaderMenu(listOf("Сессии радиоизмерений" to { state.openRoute("radio", 1) }, "Настройки и резервная копия" to { state.openRoute("settings") })) }
-        ) { StatusPills(state) }
-        SegmentedTabs(listOf("Проекты", "История", "Отчёты"), tab, { tab = it; fullProjects = false }, icons = listOf(Icons.Rounded.FolderOpen, Icons.Rounded.History, Icons.Rounded.Description), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            when (tab) {
-                0 -> if (fullProjects) { BackHandler { fullProjects = false }; ProjectsTab() } else DataOverview(onTab = { if (it == 3) { tab = 2; reportMode = 1 } else { tab = it; if (it == 2) reportMode = 0 } }, onAllProjects = { fullProjects = true })
-                1 -> HistoryTab()
-                else -> Column(Modifier.fillMaxSize()) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        MiniChip("Сохранённые", reportMode == 0) { reportMode = 0 }
-                        MiniChip("Новый отчёт", reportMode == 1) { reportMode = 1 }
-                    }
-                    Box(Modifier.weight(1f).fillMaxWidth()) { if (reportMode == 0) SavedReports(onNew = { reportMode = 1 }) else ReportsScreen() }
-                }
-            }
-        }
-    }
-}
-
 // ------------------------------------------------------------------ Проекты
 
 @Composable
-private fun ProjectsTab() {
+internal fun ProjectsTab() {
     val context = LocalContext.current
     val store = remember { DataStore(context.applicationContext) }
     var version by remember { mutableIntStateOf(0) }
@@ -200,7 +189,7 @@ private fun ProjectsTab() {
 private class HistoryRow(val type: String, val time: Long, val audit: Models.AuditResult? = null, val scan: Models.ScanSession? = null, val tv: Models.IptvSnapshot? = null)
 
 @Composable
-private fun HistoryTab() {
+internal fun HistoryTab() {
     val context = LocalContext.current
     val activity = context as? Activity
     val store = remember { DataStore(context.applicationContext) }

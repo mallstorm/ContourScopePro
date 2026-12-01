@@ -1,5 +1,7 @@
 package ms.contour.scope.net
 
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll

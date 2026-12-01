@@ -2,6 +2,7 @@
 
 package ms.contour.scope.ui
 
+import ms.contour.scope.net.ScanTuningControls
 import ms.contour.scope.design.AppSlider
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.SectionTitle

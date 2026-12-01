@@ -1,6 +1,13 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package ms.contour.scope.client
 
+import ms.contour.scope.design.InfoRow
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.copyText
+import ms.contour.scope.design.open
+import ms.contour.scope.design.toast
+import ms.contour.scope.net.DeviceIdentityDetails
 import android.app.Activity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn

@@ -2,6 +2,14 @@
 
 package ms.contour.scope.tv
 
+import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.BigField
+import ms.contour.scope.design.ErrorCard
+import ms.contour.scope.design.Pill
+import ms.contour.scope.design.SectionTitle
+import ms.contour.scope.design.SoftCard
+import ms.contour.scope.design.toast
+import ms.contour.scope.design.tones
 import android.app.Application
 import android.content.ClipData
 import android.content.ClipboardManager

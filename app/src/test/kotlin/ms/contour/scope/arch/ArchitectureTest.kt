@@ -43,9 +43,9 @@ class ArchitectureTest {
         "AppRouteService.kt" to 827,
         "HostsVpnService.java" to 875,
         "IpDataStore.java" to 808,
-        "KeyHubScreen.kt" to 1115,
+        "KeyHubScreen.kt" to 1127,
         "ScannerEngine.java" to 1050,
-        "VpnScreen.kt" to 1078,
+        "VpnScreen.kt" to 1095,
         "WebClientActivity.java" to 1165
     )
 

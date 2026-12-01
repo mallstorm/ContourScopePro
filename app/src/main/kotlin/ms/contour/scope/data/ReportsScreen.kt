@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 package ms.contour.scope.data
 
+import ms.contour.scope.design.SoftCard
 import ms.contour.scope.core.ReportLog
 import android.os.CancellationSignal
 import androidx.activity.compose.rememberLauncherForActivityResult

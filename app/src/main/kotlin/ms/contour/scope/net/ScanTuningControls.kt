@@ -1,4 +1,4 @@
-package ms.contour.scope.ui
+package ms.contour.scope.net
 
 import ms.contour.scope.design.AppSlider
 import android.content.Context
