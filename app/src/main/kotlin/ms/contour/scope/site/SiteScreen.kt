@@ -2,6 +2,7 @@
 
 package ms.contour.scope.site
 
+import ms.contour.scope.nav.AppState
 import ms.contour.scope.design.ActionRow
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.AppSlider

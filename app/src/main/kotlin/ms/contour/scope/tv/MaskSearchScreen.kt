@@ -2,6 +2,7 @@
 
 package ms.contour.scope.tv
 
+import ms.contour.scope.design.Tones
 import ms.contour.scope.design.AppSlider
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.ErrorCard

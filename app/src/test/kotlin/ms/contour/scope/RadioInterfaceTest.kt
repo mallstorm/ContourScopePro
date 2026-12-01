@@ -98,7 +98,7 @@ class RadioInterfaceTest {
     fun radioInShellUsesOneNavigationBarAndOpensCellsAndJournalOnNarrowDisplay() {
         val activity=Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         try {
-            val state=ms.contour.scope.ui.AppState().apply{openRoute("radio")}
+            val state=ms.contour.scope.nav.AppState().apply{openRoute("radio")}
             activity.get().setContent {AppTheme(dark=false){ms.contour.scope.ui.Shell(state)}}
             compose.onNodeWithText("Главная").assertDoesNotExist()
             compose.onNodeWithText("Соты").performClick()

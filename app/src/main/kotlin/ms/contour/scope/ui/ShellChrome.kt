@@ -1,5 +1,7 @@
 package ms.contour.scope.ui
 
+import ms.contour.scope.nav.AppState
+import ms.contour.scope.nav.Tab
 import ms.contour.scope.design.HeaderPill
 import ms.contour.scope.design.LocalTones
 import ms.contour.scope.design.tones

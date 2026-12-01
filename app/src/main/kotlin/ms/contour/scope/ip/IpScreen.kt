@@ -2,6 +2,7 @@
 
 package ms.contour.scope.ip
 
+import ms.contour.scope.nav.AppState
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.AppSlider
 import ms.contour.scope.design.BigField

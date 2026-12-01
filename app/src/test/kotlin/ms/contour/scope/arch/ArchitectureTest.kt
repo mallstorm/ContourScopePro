@@ -51,7 +51,7 @@ class ArchitectureTest {
 
     /** Нижние слои: от каких пакетов проекта им разрешено зависеть. */
     private val leafLayers = mapOf(
-        "core" to emptySet<String>(), "design" to setOf("core"), "network" to setOf("core"), "storage" to setOf("core")
+        "core" to emptySet<String>(), "nav" to setOf("core"), "design" to setOf("core"), "network" to setOf("core"), "storage" to setOf("core")
     )
 
     private class Source(val name: String, val top: String, val text: String, val lines: Int)
