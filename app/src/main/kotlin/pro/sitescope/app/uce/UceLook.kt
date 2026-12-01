@@ -151,7 +151,7 @@ internal fun countryName(country: String): String {
 internal fun AppStack(apps: List<AppRef>, size: Dp, shown: Int = 4) {
     if (apps.size == 1) { AppIcon(apps.first().pkg, apps.first().label, size); return }
     val ring = MaterialTheme.colorScheme.surfaceContainerLowest
-    val step = size * 0.46f
+    val step = size * 0.62f
     val visible = apps.take(shown)
     val rest = apps.size - visible.size
     val count = visible.size + if (rest > 0) 1 else 0

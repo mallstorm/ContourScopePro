@@ -65,8 +65,8 @@ internal fun AppCardView(
     val dot = when (tone) { CardTone.GOOD -> t.good; CardTone.WAIT -> t.warn; CardTone.BAD -> t.bad; CardTone.IDLE -> MaterialTheme.colorScheme.outline }
 
     AccordionSection(open, onToggle, header = {
-        Box(Modifier.height(44.dp).widthIn(min = 44.dp)) {
-            Box(Modifier.alpha(if (route.enabled) 1f else 0.4f).padding(end = 2.dp)) { AppStack(route.apps, 42.dp, 3) }
+        Box(Modifier.height(44.dp).widthIn(min = 44.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.alpha(if (route.enabled) 1f else 0.4f).padding(end = 2.dp)) { AppStack(route.apps, if (route.apps.size > 1) 36.dp else 42.dp, 3) }
             Box(Modifier.align(Alignment.BottomEnd).size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(2.dp)
                 .clip(CircleShape).background(dot))
         }

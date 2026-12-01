@@ -135,7 +135,7 @@ class UceLookTest {
             compose.onNodeWithText("Изменить серверы").assertDoesNotExist()
         }
         screen("cards-group-yellow", ThemePrefs.YELLOW, { CardsScreen("com.google.android.youtube") }) {
-            compose.onNodeWithText("YouTube, Telegram X +4").assertIsDisplayed()
+            compose.onNodeWithText("YouTube +5").assertIsDisplayed()
             compose.onNodeWithText("Instagram").assertExists()
         }
         for ((suffix, theme) in listOf("yellow" to ThemePrefs.YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {

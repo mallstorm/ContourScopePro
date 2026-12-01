@@ -35,7 +35,7 @@ data class AppRoute(
     val title: String get() = when (val n = apps.size) {
         1 -> label
         2 -> "$label, ${extra[0].label}"
-        else -> "$label, ${extra[0].label} +${n - 2}"
+        else -> "$label +${n - 1}"
     }
     /** Та же карточка с другим составом; имя карточки сохраняется. */
     fun withApps(list: List<AppRef>): AppRoute {

@@ -174,7 +174,7 @@ class UceAppRoutesTest {
         val made = AppRoutes.newCards(emptyList(), listOf(ref("a"), ref("b"), ref("c")), together = true)
         val card = made.single()
         assertEquals(listOf("pkg.a", "pkg.b", "pkg.c"), card.packages)
-        assertEquals("a, b +1", card.title)
+        assertEquals("a +2", card.title)
         assertEquals(made, AppRoutes.decode(AppRoutes.encode(made)))
         assertEquals(3, AppRoutes.newCards(emptyList(), listOf(ref("a"), ref("b"), ref("c")), together = false).size)
         assertEquals("приложение из другой карточки не дублируется", listOf("pkg.d"),
