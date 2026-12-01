@@ -18,14 +18,14 @@ jobs:
           set -euo pipefail
           git clone -q https://github.com/2dust/AndroidLibXrayLite "$RUNNER_TEMP/alx"
           git -C "$RUNNER_TEMP/alx" checkout -q 74e47ac
-          cp native/xray-hot/*.go "$RUNNER_TEMP/alx/"
+          cp -r native/xray-hot/*.go native/xray-hot/testdata "$RUNNER_TEMP/alx/"
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.4', cache: false }
       - name: Test hot changes
         run: |
           set -o pipefail
           cd "$RUNNER_TEMP/alx"
-          go test -ldflags=-checklinkname=0 -run 'Hot|Shared' -v ./ 2>&1 | tee "$GITHUB_WORKSPACE/go-test.log"
+          go test -ldflags=-checklinkname=0 -run 'Hot|Shared|Plan' -v ./ 2>&1 | tee "$GITHUB_WORKSPACE/go-test.log"
       - name: Build Android library (arm64)
         run: |
           set -o pipefail
