@@ -206,6 +206,12 @@ object CaptureHub {
     }
     @JvmStatic fun active(): Boolean = session != null
 
+    /** Сколько байт ключей TLS добавлено в журнал с начала текущей записи (0, если записи нет). */
+    @JvmStatic fun keyLogBytes(): Long = try {
+        val file = keyLog
+        if (session == null || file == null || !file.isFile) 0L else maxOf(0L, file.length() - keyOffset)
+    } catch (_: Exception) { 0L }
+
     @Volatile private var keyLog: File? = null
     @Volatile private var keyOffset = 0L
     @Volatile var converting = false; private set

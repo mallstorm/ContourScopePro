@@ -17,7 +17,10 @@ import ms.contour.scope.uce.AppRoutesPhase
 import ms.contour.scope.uce.Fingerprint
 import ms.contour.scope.vpn.CaptureHub
 import ms.contour.scope.vpn.Mitm
+import ms.contour.scope.vpn.TlsDecryption
+import ms.contour.scope.vpn.TlsDecryptionStatus
 import ms.contour.scope.vpn.TlsHandshake
+import ms.contour.scope.vpn.TlsKeyIndex
 import ms.contour.scope.vpn.TlsInspectorHub
 import ms.contour.scope.vpn.VpnSettings
 import android.content.Context
@@ -36,7 +39,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import ms.contour.scope.HostsVpnService
@@ -64,6 +69,8 @@ fun TlsInspectorScreen() {
     var caInstalled by remember { mutableStateOf(false) }
     var recording by remember { mutableStateOf(CaptureHub.active()) }
     var cards by remember { mutableStateOf(false) }
+    var keyBytes by remember { mutableStateOf(0L) }
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
         while (true) {
             val p = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
@@ -77,6 +84,9 @@ fun TlsInspectorScreen() {
             mitmEnabled = if (cards) AppRoutes.decode(routes.applied).any { it.enabled && it.decrypt } else VpnSettings.mitm(context)
             quicBlocked = VpnSettings.blockQuic(context)
             caInstalled = Mitm.caInstalled(context)
+            withContext(Dispatchers.IO) { TlsKeyIndex.poll(Mitm.keyLogFile(context)) }
+            keyBytes = CaptureHub.keyLogBytes()
+            now = System.currentTimeMillis()
             delay(650)
         }
     }
@@ -84,6 +94,8 @@ fun TlsInspectorScreen() {
         events.filter { filter.isBlank() || it.fingerprint.serverName.contains(filter, true) ||
             it.remote.contains(filter, true) || it.fingerprint.ja3.contains(filter, true) }
     }
+    val statuses = events.associateWith { TlsDecryptionStatus.of(it, TlsKeyIndex.has(it.fingerprint.clientRandom), mitmEnabled, now) }
+    val advice = TlsDecryptionStatus.advice(statuses.values.toList(), mitmEnabled, recording, caInstalled, keyBytes)
     val tls13 = events.count { it.fingerprint.version.contains("1.3") }
     val quic = events.count { it.transport.contains("QUIC", true) }
     val ech = events.count { it.fingerprint.echOffered }
@@ -150,6 +162,7 @@ fun TlsInspectorScreen() {
             }
         }
         androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 10.dp)) {
+            if (advice.isNotEmpty()) item { AdviceCard(advice) }
             if (filtered.isEmpty()) item {
                 Text((if (events.isEmpty()) "Событий пока нет. Запустите анализ и откройте HTTPS-сайт. " else "Совпадений не найдено. ") + "QUIC v1/v2: анализируются только Initial CRYPTO и ClientHello; ECH может скрывать реальный SNI.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -181,6 +194,7 @@ fun TlsInspectorScreen() {
                                         Text("ALPN: " + (fp.alpn.firstOrNull() ?: "—"), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     }
                                     Text("JA3: " + shortHash(fp.ja3), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                    DecryptionPill(statuses[item] ?: TlsDecryption.OFF)
                                 }
                                 Icon(if (on) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -189,10 +203,10 @@ fun TlsInspectorScreen() {
                         if (filtered.size > 5) TextButton(onClick = { showAll = !showAll }, modifier = Modifier.fillMaxWidth()) { Text(if (showAll) "Свернуть" else "Все соединения (${filtered.size})") }
                     }
                 }
-                selected?.let { item -> item { HandshakeCard(item, probes, scope, context) } }
+                selected?.let { item -> item { HandshakeCard(item, statuses[item] ?: TlsDecryption.OFF, probes, scope, context) } }
             }
             item {
-                HttpsCard(caInstalled, mitmEnabled, recording, captureBytes,
+                HttpsCard(caInstalled, mitmEnabled, recording, captureBytes, keyBytes, TlsKeyIndex.sessions(),
                     onConfigure = { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", if (cards) "keys" else "vpn").putExtra("tab", if (cards) 0 else 4)) },
                     onOpen = { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "https-content")) })
             }
@@ -211,7 +225,7 @@ private fun connIcon(host: String): androidx.compose.ui.graphics.vector.ImageVec
 }
 
 @Composable
-private fun HandshakeCard(item: TlsHandshake, probes: MutableMap<String, SiteExtras.TlsInfo?>, scope: kotlinx.coroutines.CoroutineScope, context: Context) {
+private fun HandshakeCard(item: TlsHandshake, status: TlsDecryption, probes: MutableMap<String, SiteExtras.TlsInfo?>, scope: kotlinx.coroutines.CoroutineScope, context: Context) {
     val fp = item.fingerprint
     var more by remember(item.timestamp) { mutableStateOf(false) }
     val host = fp.serverName
@@ -228,6 +242,11 @@ private fun HandshakeCard(item: TlsHandshake, probes: MutableMap<String, SiteExt
             Icon(if (more) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown, null, modifier = Modifier.clickable { more = !more })
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Расшифровка", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            DecryptionPill(status)
+            if (status == TlsDecryption.DECRYPTED) TextButton(onClick = { context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", "https-content")) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Что внутри") }
+        }
         Row {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Detail(Icons.Rounded.Description, "ClientHello", verOf)
@@ -301,7 +320,7 @@ private fun Detail(icon: androidx.compose.ui.graphics.vector.ImageVector, label:
 }
 
 @Composable
-private fun HttpsCard(caInstalled: Boolean, mitm: Boolean, recording: Boolean, bytes: Long, onConfigure: () -> Unit, onOpen: () -> Unit) {
+private fun HttpsCard(caInstalled: Boolean, mitm: Boolean, recording: Boolean, bytes: Long, keyBytes: Long, keySessions: Int, onConfigure: () -> Unit, onOpen: () -> Unit) {
     SoftCard(padding = 10.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(Icons.Rounded.Lock, MaterialTheme.colorScheme.onPrimary, MaterialTheme.colorScheme.primary, 40.dp)
@@ -325,6 +344,11 @@ private fun HttpsCard(caInstalled: Boolean, mitm: Boolean, recording: Boolean, b
                 Text("Запись PCAPNG", style = MaterialTheme.typography.titleSmall)
                 if (recording) Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Rounded.Circle, null, tint = tones.good, modifier = Modifier.size(8.dp)); Spacer(Modifier.width(4.dp)); Text("Ведётся (" + fmtMb(bytes) + ")", style = MaterialTheme.typography.labelMedium) }
                 else Text("Выключена", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Column(Modifier.weight(1f)) {
+                Text("Ключи TLS", style = MaterialTheme.typography.titleSmall)
+                if (keyBytes > 0 || keySessions > 0 && mitm) Text(if (keySessions > 0) "$keySessions сеансов" else fmtMb(keyBytes), style = MaterialTheme.typography.labelMedium, color = tones.good)
+                else Text("нет", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -358,6 +382,31 @@ private fun QuicCard(q: TlsHandshake?, blocked: Boolean) {
                     Text("ALPN: " + (q.fingerprint.alpn.firstOrNull() ?: "—") + " · SNI: " + q.fingerprint.serverName.ifEmpty { "—" } + " · JA3: " + shortHash(q.fingerprint.ja3), style = MaterialTheme.typography.bodySmall)
                     Text("Версия: " + (if (q.quicVersion.contains("2")) "2 (RFC 9369)" else "1 (RFC 9000)") + " · ECH: " + (if (q.fingerprint.echOffered) "да" else "нет"), style = MaterialTheme.typography.bodySmall)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DecryptionPill(status: TlsDecryption) {
+    val label = TlsDecryptionStatus.label(status)
+    when (status) {
+        TlsDecryption.DECRYPTED -> Pill(label, tones.good, tones.goodSoft, icon = Icons.Rounded.LockOpen)
+        TlsDecryption.WAITING -> Pill(label, tones.info, tones.infoSoft)
+        TlsDecryption.OFF, TlsDecryption.QUIC -> Pill(label, MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, icon = Icons.Rounded.Lock)
+        TlsDecryption.ECH_NO_KEY, TlsDecryption.NO_KEY -> Pill(label, tones.warn, tones.warnSoft, icon = Icons.Rounded.Lock)
+    }
+}
+
+/** Что мешает расшифровке и что сделать: показывается только если есть что сказать. */
+@Composable
+private fun AdviceCard(lines: List<String>) {
+    SoftCard(padding = 10.dp) {
+        Row(verticalAlignment = Alignment.Top) {
+            Icon(Icons.Rounded.Info, null, tint = tones.warn, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Расшифровка", style = MaterialTheme.typography.titleSmall)
+                lines.forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         }
     }

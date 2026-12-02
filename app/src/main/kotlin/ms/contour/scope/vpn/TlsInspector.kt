@@ -8,7 +8,9 @@ data class TlsFingerprint(
     val serverName: String, val alpn: List<String>, val version: String,
     val legacyVersion: Int, val cipherSuites: List<Int>, val extensions: List<Int>,
     val groups: List<Int>, val pointFormats: List<Int>, val ja3: String,
-    val ja3Raw: String, val echOffered: Boolean
+    val ja3Raw: String, val echOffered: Boolean,
+    /** Случайное число ClientHello (hex): по нему запись в журнале ключей сопоставляется с соединением. */
+    val clientRandom: String = ""
 )
 data class TlsHandshake(
     val timestamp: Long, val source: String, val sourcePort: Int,
@@ -36,7 +38,7 @@ object TlsClientHelloParser {
             val r = Reader(bytes)
             if (r.u8() != 1 || r.u24() != r.left()) return null
             val legacy = r.u16()
-            r.skip(32)
+            val random = r.take(32).joinToString("") { "%02x".format(Locale.US, it.toInt() and 255) }
             r.skip(r.u8())
             val suiteBytes = r.u16()
             require(suiteBytes >= 2 && suiteBytes % 2 == 0 && suiteBytes <= r.left())
@@ -113,7 +115,7 @@ object TlsClientHelloParser {
                 0x0301 -> "TLS 1.0"
                 else -> "TLS ?"
             }
-            TlsFingerprint(sni, alpn, version, legacy, suites, ext, groups, formats, ja3, raw, ech)
+            TlsFingerprint(sni, alpn, version, legacy, suites, ext, groups, formats, ja3, raw, ech, random)
         } catch (_: Exception) { null }
     }
 
