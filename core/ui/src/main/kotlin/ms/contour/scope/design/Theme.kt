@@ -10,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -45,6 +46,7 @@ private val LightTones = Tones(
     tileStart = Color(0xFF0A2A38), tileEnd = Color(0xFF0E6B75),
     onHeader = Color.White, onHeaderDim = Color(0xC7FFFFFF)
 )
+internal val DarkTonesPublic: Tones get() = DarkTones
 private val DarkTones = Tones(
     good = Color(0xFF6FD3A3), goodSoft = Color(0xFF14382A), warn = Color(0xFFF2B95C), warnSoft = Color(0xFF3F2E10),
     bad = Color(0xFFFF8A7D), badSoft = Color(0xFF451C17), info = Color(0xFF9CC3E6), infoSoft = Color(0xFF1B2D3D),
@@ -128,10 +130,12 @@ private val AppTypography = Typography(
 )
 
 @Composable
-fun AppTheme(dark: Boolean = when (ThemePrefs.mode) { 1, ThemePrefs.YELLOW -> false; 2 -> true; else -> isSystemInDarkTheme() }, content: @Composable () -> Unit) {
+fun AppTheme(dark: Boolean = when (ThemePrefs.mode) { 1, ThemePrefs.YELLOW -> false; 2 -> true; ThemePrefs.CUSTOM -> ThemePrefs.customDark; else -> isSystemInDarkTheme() }, content: @Composable () -> Unit) {
+    val custom = ThemePrefs.mode == ThemePrefs.CUSTOM
     val yellow = !dark && ThemePrefs.mode == ThemePrefs.YELLOW
-    val palette = if (dark) DarkTones else if (yellow) YellowTones else LightTones
-    val scheme = if (dark) DarkColors else if (yellow) YellowColors else LightColors
+    val generated = if (custom) remember(ThemePrefs.hue, ThemePrefs.customDark) { ThemePalette.build(ThemePrefs.hue, ThemePrefs.customDark) } else null
+    val palette = generated?.tones ?: if (dark) DarkTones else if (yellow) YellowTones else LightTones
+    val scheme = generated?.scheme ?: if (dark) DarkColors else if (yellow) YellowColors else LightColors
     val view = androidx.compose.ui.platform.LocalView.current
     if (!view.isInEditMode) androidx.compose.runtime.SideEffect {
         val window = (view.context as? android.app.Activity)?.window

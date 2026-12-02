@@ -4,6 +4,7 @@ package ms.contour.scope.ui
 
 import ms.contour.scope.net.ScanTuningControls
 import ms.contour.scope.design.AppSlider
+import ms.contour.scope.design.HueSlider
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.SectionTitle
 import ms.contour.scope.design.SoftCard
@@ -71,9 +72,18 @@ fun SettingsScreen() {
         SoftCard {
             @OptIn(ExperimentalLayoutApi::class)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Как в системе", "Светлое", "Тёмное", "Жёлтое").forEachIndexed { i, title ->
+                listOf("Как в системе", "Светлое", "Тёмное", "Жёлтое", "Свой оттенок").forEachIndexed { i, title ->
                     FilterChip(selected = ThemePrefs.mode == i, onClick = { ThemePrefs.set(context, i) }, label = { Text(title) })
                 }
+            }
+            var hue by remember { mutableFloatStateOf(ThemePrefs.hue) }
+            LaunchedEffect(ThemePrefs.hue) { hue = ThemePrefs.hue }
+            Text("Оттенок", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleSmall)
+            Text("Двигайте ползунок: цвет оформления плавно переходит от красного к жёлтому, зелёному, бирюзовому, синему и пурпурному.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            HueSlider(value = hue, onValueChange = { hue = it; ThemePrefs.setHue(context, it, save = false) }, onValueChangeFinished = { ThemePrefs.setHue(context, hue) })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !ThemePrefs.customDark, onClick = { ThemePrefs.setCustomDark(context, false) }, label = { Text("Светлый фон") })
+                FilterChip(selected = ThemePrefs.customDark, onClick = { ThemePrefs.setCustomDark(context, true) }, label = { Text("Тёмный фон") })
             }
             // Во время перетаскивания масштаб не меняем (иначе ползунок «убегает» из-под пальца): применяем при отпускании.
             var pending by remember { mutableFloatStateOf(UiPrefs.scale) }
