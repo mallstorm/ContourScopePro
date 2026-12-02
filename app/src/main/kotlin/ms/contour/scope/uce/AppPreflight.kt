@@ -21,7 +21,7 @@ internal object AppPreflight {
      * (свои запасные, затем общий резерв). Меняет [current] и [failed]; возвращает записи для журнала.
      */
     fun heal(engine: UceEngine, cards: List<AppRoute>, current: MutableMap<String, Long>, failed: MutableMap<Long, Long>,
-             usable: (Long) -> Boolean, now: Long = System.currentTimeMillis()): List<String> {
+             now: Long = System.currentTimeMillis(), usable: (Long) -> Boolean): List<String> {
         val ids = cards.filter { it.enabled }.mapNotNull { current[it.id] }.filter { it > 0 }.distinct().filter { stale(engine.server(it), now) }
         if (ids.isEmpty()) return emptyList()
         val pool = Executors.newFixedThreadPool(minOf(PARALLEL, ids.size))
