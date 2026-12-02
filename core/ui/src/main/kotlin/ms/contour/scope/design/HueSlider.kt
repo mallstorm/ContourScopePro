@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
 package ms.contour.scope.design
 
 import androidx.compose.foundation.Canvas
