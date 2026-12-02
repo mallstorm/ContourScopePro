@@ -154,7 +154,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 }
                 fun change(transform: (AppRoute) -> AppRoute) = save(routes.map { if (it.id == route.id) transform(it) else it })
                 AppCardView(route, servers,
-                    live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic()) else null,
+                    live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic(), state.suggest[route.id] ?: 0L) else null,
                     pending = on && route.enabled && route.assigned && appliedCard != route,
                     open = openCard == route.id,
                     onToggle = { onOpenCard(if (openCard == route.id) "" else route.id) },
@@ -167,6 +167,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onSites = { sitesOf = route.id },
                     checkTitle = if (scan.running && !live) "Проверка…" else "Проверить",
                     onCheck = check,
+                    onSuggest = { id -> change { it.copy(serverId = id, reserve = emptyList()) }; toast(context, "Сервер выбран. Нажмите «Применить» вверху") },
                     onReturnPrimary = { if (changed) launch() else AppRouteService.returnPrimary(context, route.id) },
                     onAddApps = { addInto = route.id; addApp = true },
                     onSplitApp = { pkg -> save(AppRoutes.splitApp(routes, route.id, pkg)) },
@@ -241,10 +242,11 @@ private fun appRoutesReport(engine: UceEngine, routes: List<AppRoute>): String {
 
 internal fun serverLine(s: ServerRecord) = listOfNotNull(
     s.status.title,
+    s.protocol.title,
     when { s.engine != Engine.NATIVE -> null; s.https == true -> "HTTPS ✓"; s.https == false -> "без HTTPS"; else -> "HTTPS не проверен" },
     if (s.latencyMs >= 0) "${s.latencyMs} мс" else null,
+    if (s.checkedAt > 0) "проверен ${stamp(s.checkedAt)}" else null,
     s.country.ifBlank { null },
     if (s.exitIp.isNotBlank()) "выход ${s.exitIp}" else null,
-    if (s.checkedAt > 0) "проверен ${stamp(s.checkedAt)}" else null,
     if (s.protocol == Protocol.HTTP || s.protocol == Protocol.HTTPS) "без UDP" else null
 ).joinToString(" · ")

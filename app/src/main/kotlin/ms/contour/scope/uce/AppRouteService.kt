@@ -222,10 +222,7 @@ class AppRouteService : VpnService() {
         return next.tunnelSide
     }
 
-    private fun dropTee() {
-        tee?.stop()
-        tee = null
-    }
+    private fun dropTee() { tee?.stop(); tee = null }
 
     private fun startRecording() {
         if (ownCapture) return
@@ -248,11 +245,7 @@ class AppRouteService : VpnService() {
         note("Запись остановлена")
     }
 
-    private fun switchInspector(on: Boolean) {
-        if (inspector == on) return
-        inspector = on
-        TlsInspectorHub.setEnabled(on)
-    }
+    private fun switchInspector(on: Boolean) { if (inspector != on) { inspector = on; TlsInspectorHub.setEnabled(on) } }
 
     /** Android заменяет собственный активный интерфейс новым без промежутка без VPN. */
     private fun establish(apps: Set<String>) {
@@ -292,7 +285,7 @@ class AppRouteService : VpnService() {
         val follows = cards.filter { uidsOf.getValue(it.id).isEmpty() }.mapNotNull { card ->
             ownerOf.entries.firstOrNull { entry -> card.packages.any { it in packagesByUid[entry.key].orEmpty() } }?.let { card.id to it.value.id }
         }.toMap()
-        follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }
+        follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }; AppPreflight.heal(engine, cards, current, failed) { usable(engine, it) }.forEach(::note)
 
         val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
             val server = current.getValue(card.id)
@@ -401,8 +394,7 @@ class AppRouteService : VpnService() {
                 message = "$reason. Приложения туннеля без сети, напрямую они не выходят. Исправьте карточки и нажмите «Применить» или «Выключить»") }
             foreground("Сеть приложений из карточек закрыта")
         } else {
-            _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size}, серверов: $remote",
-                tapped = true, settings = signature) }
+            _state.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size}, серверов: $remote", tapped = true, settings = signature, suggest = emptyMap()) }
             foreground("Приложений: ${ownerOf.size} · серверов: $remote")
         }
         startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] })
@@ -623,7 +615,11 @@ class AppRouteService : VpnService() {
             if (next != null) choice[card.id] = next
         }
         if (number != generation) return false
-        if (choice.isEmpty()) { note("Замены нет: приложения остаются в туннеле и напрямую не выходят"); return false }
+        if (choice.isEmpty()) {
+            note("Замены нет: приложения остаются в туннеле и напрямую не выходят")
+            AppPreflight.suggest(engine, snapshot, current, failed.filterValues { it > now }.keys) { usable(engine, it) }.let { offer -> if (number == generation) _state.update { it.copy(suggest = offer) } }
+            return false
+        }
         limiter.attempt()
         switchTo(number, choice, "замена сервера") { down.forEach { watch.forget(it) } }
         return true

@@ -38,13 +38,16 @@ object AppReserve {
 /** Отказ засчитывается только после нескольких неудач подряд: одна потерянная проверка сервер не меняет. */
 class FailureWatch(private val threshold: Int = 2) {
     private val misses = HashMap<Long, Int>()
+    private val seen = HashSet<Long>()
+    /** Сервер, не ответивший на самой первой проверке, считается отказавшим сразу, без второй попытки. */
     @Synchronized fun report(id: Long, ok: Boolean): Boolean {
+        val firstRound = seen.add(id)
         if (ok) { misses.remove(id); return false }
         val count = (misses[id] ?: 0) + 1
         misses[id] = count
-        return count >= threshold
+        return count >= threshold || firstRound
     }
     @Synchronized fun suspicious(): Boolean = misses.isNotEmpty()
     @Synchronized fun forget(id: Long) { misses.remove(id) }
-    @Synchronized fun clear() = misses.clear()
+    @Synchronized fun clear() { misses.clear(); seen.clear() }
 }

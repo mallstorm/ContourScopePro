@@ -28,5 +28,7 @@ data class AppRoutesState(
     /** Отпечаток «своих адресов» и DNS, с которыми запущен туннель. */
     val settings: String = "",
     /** Состояние серверов для сайтов-исключений по приложениям. */
-    val siteHealth: Map<String, CardHealth> = emptyMap()
+    val siteHealth: Map<String, CardHealth> = emptyMap(),
+    /** Рабочий сервер из любой страны для карточки, которой замены нет: применяется только по кнопке. */
+    val suggest: Map<String, Long> = emptyMap()
 )

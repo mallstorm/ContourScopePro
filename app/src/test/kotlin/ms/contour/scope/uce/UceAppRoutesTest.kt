@@ -298,10 +298,25 @@ class UceAppRoutesTest {
 
     @Test fun oneLostCheckDoesNotSwitchTheServer() {
         val watch = FailureWatch()
+        assertFalse(watch.report(1, true))
         assertFalse(watch.report(1, false))
         assertFalse(watch.report(1, true))
         assertFalse(watch.report(1, false))
         assertTrue(watch.report(1, false))
+    }
+
+    @Test fun serverSilentOnTheVeryFirstCheckFailsAtOnce() {
+        val watch = FailureWatch()
+        assertTrue(watch.report(7, false))
+        assertFalse(watch.report(8, true))
+    }
+
+    @Test fun staleOnlyForPlainServersNotCheckedRecently() {
+        val now = 10_000_000L
+        val s = ServerRecord(1, "f", Protocol.SOCKS5, "1.2.3.4", 1080, link = "socks5://1.2.3.4:1080", checkedAt = now - AppPreflight.FRESH_MS - 1)
+        assertTrue(AppPreflight.stale(s, now))
+        assertFalse(AppPreflight.stale(s.copy(checkedAt = now - 1000), now))
+        assertFalse(AppPreflight.stale(null, now))
     }
 
     @Test fun deadExitStaysInsideTheTunnelAndServesNoDns() {

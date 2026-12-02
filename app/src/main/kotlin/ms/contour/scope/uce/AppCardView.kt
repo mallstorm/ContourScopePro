@@ -22,7 +22,7 @@ import ms.contour.scope.design.SegmentedTabs
 import ms.contour.scope.design.tones
 
 /** Что известно о карточке в работающем туннеле. */
-internal data class LiveCard(val health: CardHealth?, val site: CardHealth?, val traffic: AppTraffic)
+internal data class LiveCard(val health: CardHealth?, val site: CardHealth?, val traffic: AppTraffic, val suggest: Long = 0)
 
 internal enum class CardTone { GOOD, WAIT, BAD, IDLE }
 
@@ -53,7 +53,7 @@ internal fun AppCardView(
     route: AppRoute, servers: Map<Long, ServerRecord>, live: LiveCard?, pending: Boolean, open: Boolean,
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit,
     onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
-    checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?,
+    checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
     onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}
 ) {
     val health = live?.health
@@ -108,6 +108,17 @@ internal fun AppCardView(
             if (pending) Text("Ещё не применено. Нажмите «Применить» вверху", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             if (live != null) {
                 health?.let { Note(it.text + if (it.checkedAt > 0) " · ${stamp(it.checkedAt)}" else "", error = it.ok == false) }
+                if (health?.ok == false) servers[live.suggest]?.let { s ->
+                    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.primaryContainer).padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Замены из этой страны нет. Рабочий сервер из другой:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                            Text("${flagEmoji(s.country)} ${s.endpoint}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(serverLine(s), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        FilledTonalButton(onClick = { onSuggest(s.id) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Взять") }
+                    }
+                }
                 Note("Через туннель: соединений ${live.traffic.connections} · получено ${bytesText(live.traffic.down)} · отправлено ${bytesText(live.traffic.up)}" +
                     if (live.traffic.connections == 0) ". Закройте приложение полностью и откройте снова" else "")
             }
@@ -192,7 +203,7 @@ private fun RouteRail(route: AppRoute, servers: Map<Long, ServerRecord>, activeI
                     Column(Modifier.weight(1f)) {
                         Text(s?.let { "${flagEmoji(it.country)} ${it.endpoint}" } ?: "Сервер удалён из базы", color = color,
                             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (s != null) Text(serverLine(s), color = color, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (s != null) Text(serverLine(s), color = color, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (s != null) LatencyBars(if (s.status.working && !(active && health?.ok == false)) s.latencyMs else -1)
                 }
