@@ -87,10 +87,10 @@ object ThemePalette {
             tileStart = hsl(h, 0.60f, 0.12f), tileEnd = hsl(h, 0.55f, 0.22f),
             onHeader = onHeader, onHeaderDim = hsl(h, 0.18f, 0.74f),
             headerAccent = lift(h, 0.85f, 0.60f, 0.34f), headerLine = Color.White.copy(alpha = 0.30f), headerFill = Color.White.copy(alpha = 0.06f),
-            navStart = hsl(h, 0.55f, 0.30f), navEnd = hsl(h, 0.55f, 0.24f), lightHeader = false
+            navStart = hsl(h, 0.55f, 0.26f), navEnd = hsl(h, 0.55f, 0.21f), lightHeader = false
         )
         val scheme = darkColorScheme(
-            primary = lift(h, 0.70f, 0.66f, 0.30f), onPrimary = hsl(h, 0.85f, 0.10f), primaryContainer = hsl(h, 0.55f, 0.24f), onPrimaryContainer = hsl(h, 0.40f, 0.90f),
+            primary = lift(h, 0.70f, 0.66f, 0.30f), onPrimary = hsl(h, 0.85f, 0.10f), primaryContainer = hsl(h, 0.55f, 0.20f), onPrimaryContainer = hsl(h, 0.40f, 0.94f),
             secondary = hsl(h, 0.28f, 0.76f), onSecondary = hsl(h, 0.50f, 0.12f), secondaryContainer = hsl(h, 0.30f, 0.26f), onSecondaryContainer = hsl(h, 0.40f, 0.90f),
             tertiary = hsl(h + 35f, 0.55f, 0.74f), onTertiary = hsl(h + 35f, 0.60f, 0.12f), tertiaryContainer = hsl(h + 35f, 0.45f, 0.28f), onTertiaryContainer = hsl(h + 35f, 0.40f, 0.90f),
             background = hsl(h, 0.35f, 0.075f), onBackground = hsl(h, 0.18f, 0.90f), surface = hsl(h, 0.35f, 0.075f), onSurface = hsl(h, 0.18f, 0.90f),
