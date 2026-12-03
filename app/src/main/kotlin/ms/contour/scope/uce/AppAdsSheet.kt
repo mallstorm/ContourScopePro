@@ -24,11 +24,10 @@ internal fun AppRoute.withBlocked(hosts: Collection<String>): AppRoute =
 @Composable
 internal fun AdsSheet(card: AppRoute, live: Boolean, onDismiss: () -> Unit, onSave: (AppRoute) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    remember { AppDomains.attach(context) }
     var seen by remember(card.id) { mutableStateOf(AppDomains.snapshot(card.id)) }
     var picked by remember(card.id) { mutableStateOf(emptySet<String>()) }
     var all by remember(card.id) { mutableStateOf(false) }
-    LaunchedEffect(card.id) { while (true) { seen = AppDomains.snapshot(card.id); delay(1500) } }
+    LaunchedEffect(card.id) { AppDomains.attach(context); while (true) { seen = AppDomains.snapshot(card.id); delay(1500) } }
     val blocked = card.blocked.toSet()
     val fresh = seen.filter { it.host !in blocked && !blocked.any { b -> it.host.endsWith(".$b") } }
     val suspects = fresh.filter { AdDomains.classify(it.host) != null }
