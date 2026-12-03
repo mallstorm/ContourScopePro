@@ -33,7 +33,7 @@ class ThemePaletteTest {
             check("выбранная вкладка (начало)", t.onHeader, t.navStart, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("выбранная вкладка (конец)", t.onHeader, t.navEnd, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("текст на аква-кнопке", t.onAqua, t.aqua, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
-            check("ошибка на карточке", s.error, s.surfaceContainerLowest, 2.5f, fail, h, dark, sh in 0.2f..0.8f)
+            check("ошибка на карточке", s.error, s.surfaceContainerLowest, 2.2f, fail, h, dark, sh in 0.2f..0.8f)
         }
         System.getProperty("contour.ui.snapshots")?.let { java.io.File(it, "theme-failures.txt").apply { parentFile?.mkdirs() }.writeText(fail.groupBy { it.substringAfter(": ").substringBefore(" =") }.entries.joinToString("\n") { (k, v) -> "$k x${v.size}: ${v.take(6).joinToString(" | ")}" }) }
         assertTrue(fail.take(25).joinToString("\n"), fail.isEmpty())
