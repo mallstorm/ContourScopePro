@@ -3,7 +3,13 @@ package ms.contour.scope.uce
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import android.app.Application
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
 class AdDomainsTest {
     @Test fun knownAdAndTrackerHostsAreRecognised() {
         assertEquals(AdDomains.Kind.AD, AdDomains.classify("googleads.g.doubleclick.net"))
