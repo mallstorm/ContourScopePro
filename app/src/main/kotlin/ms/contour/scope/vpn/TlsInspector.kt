@@ -128,6 +128,8 @@ object TlsClientHelloParser {
 object TlsInspectorHub {
     private const val MAX_BYTES = 131072
     @Volatile private var enabled = false
+    /** Второй слушатель: список узлов приложений работает и при выключенном инспекторе. */
+    @Volatile @JvmStatic var listener: ((TlsHandshake) -> Unit)? = null
     private val pending = LinkedHashMap<String, Stream>()
     private val results = ArrayDeque<TlsHandshake>()
     private class Stream(var next: Long, var at: Long) { val out = ByteArrayOutputStream() }
@@ -142,7 +144,13 @@ object TlsInspectorHub {
     @JvmStatic @Synchronized fun snapshot(): List<TlsHandshake> = results.toList().asReversed()
 
     @JvmStatic @Synchronized fun observe(p: ByteArray, len: Int, at: Long = System.currentTimeMillis()) {
-        if (!enabled || len > p.size || len < 40) return
+        if ((!enabled && listener == null) || len > p.size || len < 40) return
+        // Быстрый отказ: обычный TCP-пакет без начала рукопожатия, когда ничего не собирается.
+        if (len > 60 && (p[0].toInt() shr 4) == 4 && p[9].toInt() == 6 && pending.isEmpty()) {
+            val l4 = (p[0].toInt() and 15) * 4
+            val offset = l4 + ((p[l4 + 12].toInt() and 0xf0) shr 2)
+            if (offset < len && p[offset].toInt() != 22) return
+        }
         val info = PacketInfo.parse(p, len) ?: return
         if (!(info.src.startsWith("10.10.14.") || info.src.startsWith("10.10.16.") ||
                     info.src.startsWith("10.203.0.") || info.src.startsWith("fc00:"))) return
@@ -164,9 +172,7 @@ object TlsInspectorHub {
             val key = info.src + ":" + info.srcPort + ">" + info.dst + ":" + info.dstPort +
                 "/" + initial.version + "/" + initial.dcid
             val hello = QuicHandshakeReassembler.accept(key, initial, at) ?: return
-            results.addLast(TlsHandshake(at, info.src, info.srcPort, info.dst, info.dstPort, hello,
-                "UDP/QUIC", initial.version, initial.dcid))
-            if (results.size > 300) results.removeFirst()
+            emit(TlsHandshake(at, info.src, info.srcPort, info.dst, info.dstPort, hello, "UDP/QUIC", initial.version, initial.dcid))
             return
         }
         if (info.protocol != 6 || l4 + 20 > len || info.payloadOffset <= l4 || info.payloadOffset > len) return
@@ -193,9 +199,13 @@ object TlsInspectorHub {
         if (size > MAX_BYTES - state.out.size()) { pending.remove(key); return }
         state.out.write(p, info.payloadOffset, size)
         val parsed = fromRecords(state.out.toByteArray()) ?: return
-        results.addLast(TlsHandshake(at, info.src, info.srcPort, info.dst, info.dstPort, parsed))
-        if (results.size > 300) results.removeFirst()
+        emit(TlsHandshake(at, info.src, info.srcPort, info.dst, info.dstPort, parsed))
         pending.remove(key)
+    }
+
+    private fun emit(h: TlsHandshake) {
+        if (enabled) { results.addLast(h); if (results.size > 300) results.removeFirst() }
+        try { listener?.invoke(h) } catch (_: Throwable) { }
     }
 
     private fun fromRecords(tcp: ByteArray): TlsFingerprint? {

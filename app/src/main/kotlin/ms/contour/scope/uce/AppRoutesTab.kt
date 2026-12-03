@@ -47,6 +47,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     var protect by remember { mutableStateOf(AppRoutes.protect(engine.db)) }
     var recordsOpen by remember { mutableStateOf(false) }
     var sitesOf by remember { mutableStateOf<String?>(null) }
+    var adsOf by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     val apps by produceState(emptyList<LaunchApp>()) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
     val activeIds = state.health.values.map { it.serverId }.distinct()
@@ -165,6 +166,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onRecord = { change { it.copy(record = !it.record) } },
                     onDecrypt = { change { it.copy(decrypt = !it.decrypt) } },
                     onSites = { sitesOf = route.id },
+                    onAds = { adsOf = route.id },
                     checkTitle = if (scan.running && !live) "Проверка…" else "Проверить",
                     onCheck = check,
                     onSuggest = { id -> change { it.copy(serverId = id, reserve = emptyList()) }; toast(context, "Сервер выбран. Нажмите «Применить» вверху") },
@@ -195,6 +197,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     }
 
     if (recordsOpen) RecordsSheet(state, routes, certificateMissing) { recordsOpen = false }
+
+    routes.firstOrNull { it.id == adsOf }?.let { card ->
+        AdsSheet(card, live = on && state.tapped, onDismiss = { adsOf = null }, onSave = { next -> save(routes.map { if (it.id == next.id) next else it }) })
+    }
 
     routes.firstOrNull { it.id == sitesOf }?.let { card ->
         SitesSheet(card, servers[card.siteServer], onDismiss = { sitesOf = null },

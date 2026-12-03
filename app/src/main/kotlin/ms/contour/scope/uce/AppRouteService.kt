@@ -213,16 +213,18 @@ class AppRouteService : VpnService() {
     private fun newTee(): ParcelFileDescriptor {
         val descriptor = tun ?: error("Интерфейс VPN закрыт")
         dropTee()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        TlsInspectorHub.listener = { h -> AppDomains.onHello(h, uidCards[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]) }
         val next = TunTee(descriptor, this) { packet, length ->
             if (ownCapture) recordFilter?.offer(packet, length, System.currentTimeMillis()) { data, size, time -> CaptureHub.record(data, size, time) }
-            if (inspector) CaptureHub.inspect(packet, length)
+            TlsInspectorHub.observe(packet, length)
         }
         next.start()
         tee = next
         return next.tunnelSide
     }
 
-    private fun dropTee() { tee?.stop(); tee = null }
+    private fun dropTee() { tee?.stop(); tee = null; TlsInspectorHub.listener = null }
 
     private fun startRecording() {
         if (ownCapture) return
@@ -289,7 +291,7 @@ class AppRouteService : VpnService() {
 
         val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
             val server = current.getValue(card.id)
-            val sites = if (card.siteRuleActive && card.siteServer != server) card.sites to card.siteServer else emptyList<String>() to 0L
+            val sites = if (card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked)
             Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
@@ -325,7 +327,7 @@ class AppRouteService : VpnService() {
         val exits = groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
             AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt).copy(
-                decrypt = decrypt, sites = sites.first,
+                decrypt = decrypt, sites = sites.first, blocked = sites.blocked,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
         }
         val number = ++generation

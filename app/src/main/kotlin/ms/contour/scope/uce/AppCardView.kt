@@ -52,7 +52,7 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
 internal fun AppCardView(
     route: AppRoute, servers: Map<Long, ServerRecord>, live: LiveCard?, pending: Boolean, open: Boolean,
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit,
-    onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
+    onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit, onAds: () -> Unit = {},
     checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
     onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}
 ) {
@@ -128,6 +128,8 @@ internal fun AppCardView(
                 ActionTile(Icons.Rounded.Language, "Сайты", route.sites.isNotEmpty(), Modifier.weight(1f), onClick = onSites)
                 ActionTile(Icons.Rounded.Speed, checkTitle, false, Modifier.weight(1f), enabled = onCheck != null) { onCheck?.invoke() }
             }
+            ActionTile(Icons.Rounded.Block, if (route.blocked.isEmpty()) "Реклама и слежка: найти и заблокировать" else "Реклама и слежка · закрыто узлов: ${route.blocked.size}",
+                route.blocked.isNotEmpty(), Modifier.fillMaxWidth(), onClick = onAds)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (spare && onReturnPrimary != null) TextButton(onClick = onReturnPrimary) { Text("Вернуть основной") }
                 Spacer(Modifier.weight(1f))

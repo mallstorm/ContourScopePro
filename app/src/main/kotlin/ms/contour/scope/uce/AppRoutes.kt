@@ -27,7 +27,9 @@ data class AppRoute(
     /** Остальные приложения карточки: настройки у них общие с первым. */
     val extra: List<AppRef> = emptyList(),
     /** Постоянное имя карточки, когда оно не совпадает с [pkg]: первое приложение можно убрать. */
-    val key: String = ""
+    val key: String = "",
+    /** Узлы, которые приложениям карточки запрещено открывать (реклама, слежка). Поддомены входят. */
+    val blocked: List<String> = emptyList()
 ) {
     val id: String get() = key.ifEmpty { pkg }
     val apps: List<AppRef> get() = listOf(AppRef(pkg, label)) + extra
@@ -115,7 +117,7 @@ object AppRoutes {
     fun encode(routes: List<AppRoute>): String = JSONArray().also { a ->
         routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
             .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)
-            .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes).put("id", it.key)
+            .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes).put("id", it.key).put("blocked", JSONArray(it.blocked))
             .put("apps", JSONArray(it.extra.map { app -> JSONObject().put("pkg", app.pkg).put("label", app.label) }))) }
     }.toString()
 
@@ -134,7 +136,8 @@ object AppRoutes {
                 o.optJSONArray("apps")?.let { list -> (0 until list.length()).mapNotNull { n ->
                     val app = list.getJSONObject(n)
                     app.optString("pkg").takeIf { it.isNotEmpty() }?.let { AppRef(it, app.optString("label", it)) }
-                } } ?: emptyList(), o.optString("id"))
+                } } ?: emptyList(), o.optString("id"),
+                o.optJSONArray("blocked")?.let { list -> parseSites((0 until list.length()).joinToString(" ") { list.getString(it) }) } ?: emptyList())
         }.let(::normalize)
     }.getOrDefault(emptyList())
 
@@ -179,7 +182,9 @@ data class AppExit(
     val tag: String, val outbound: JSONObject, val uids: List<Int>, val latencyMs: Long = -1,
     val decrypt: Boolean = false,
     /** Сайты, которые у приложений этого выхода идут через выход [sitesVia]. */
-    val sites: List<String> = emptyList(), val sitesVia: String = ""
+    val sites: List<String> = emptyList(), val sitesVia: String = "",
+    /** Узлы, которые приложениям выхода закрыты. */
+    val blocked: List<String> = emptyList()
 ) {
     /** Выход без пригодного сервера: приложения остаются в туннеле и не получают сеть. */
     val dead: Boolean get() = outbound.optString("protocol") == "blackhole"
@@ -288,7 +293,7 @@ object AppRouteConfig {
      * не трогаются. До этого в [exit] меткой стоит номер сервера. Список приложений в метку не входит.
      */
     fun named(exit: AppExit, kind: String) = exit.copy(tag = "app-$kind-" +
-        digest(listOf(exit.outbound.toString(), exit.decrypt, exit.sites, exit.sitesVia, exit.tag).joinToString("|")))
+        digest(listOf(exit.outbound.toString(), exit.decrypt, exit.sites, exit.sitesVia, exit.blocked, exit.tag).joinToString("|")))
 
     /**
      * Неизменная часть: туннель, закрытый выход по умолчанию и DNS. Ядро запускается с ней один раз,
@@ -398,6 +403,7 @@ object AppRouteConfig {
         exits.filter { it.uids.isNotEmpty() }.forEach { exit ->
             val uidList = JSONArray(exit.uids.map { it.toString() })
             fun appRule() = rule().put("inboundTag", tags(TUN_TAG)).put("process", uidList)
+            if (exit.blocked.isNotEmpty()) rules.put(appRule().put("domain", domains(exit.blocked)).put("outboundTag", BLOCK))
             if (exit.decrypt && !exit.dead) {
                 // Сайты со «своим адресом» идут мимо расшифровки, иначе подмена адреса потерялась бы.
                 if (ownAddresses.isNotEmpty()) rules.put(appRule().put("ip", JSONArray(ownAddresses)).put("outboundTag", exit.tag))

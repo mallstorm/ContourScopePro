@@ -32,3 +32,6 @@ data class AppRoutesState(
     /** Рабочий сервер из любой страны для карточки, которой замены нет: применяется только по кнопке. */
     val suggest: Map<String, Long> = emptyMap()
 )
+
+/** Ключ группы выхода: сайты по другому пути и запрещённые узлы. */
+internal data class SiteKey(val first: List<String>, val second: Long, val blocked: List<String>)
