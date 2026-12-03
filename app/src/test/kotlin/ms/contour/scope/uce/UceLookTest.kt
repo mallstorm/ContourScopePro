@@ -28,11 +28,11 @@ import ms.contour.scope.design.ThemePrefs
 import java.io.File
 
 /** Гармошка маршрутизации: итоговые строки, разделы приложений, страны и вид экранов (со снимками). */
+private const val YELLOW = 3
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w393dp-h700dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-private const val YELLOW = 3
-
 class UceLookTest {
     @get:Rule val compose = createEmptyComposeRule()
 
