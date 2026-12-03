@@ -286,7 +286,7 @@ class UceEngine private constructor(internal val context: Context) {
     // ---------- импорт ----------
     /** Текст импорта: если это ссылка на подписку, содержимое сначала загружается безопасным клиентом. */
     private fun resolve(text: String): String {
-        val url = SubscriptionImport.urlOf(text) ?: return text
+        val url = SubscriptionImport.urlOf(text)?.substringBefore('#') ?: return text
         var result = fetcher.fetch(url, true)
         // Панели подписок отдают список только знакомым клиентам: при пустом разборе повторяем запрос как обычный клиент.
         if (result.error.isEmpty() && LinkParser.extract(result.body, Protocol.HTTP, 1).firstOrNull() == null)

@@ -65,6 +65,7 @@ object LinkParser {
     fun parse(link: String, sourceId: String, userProvided: Boolean): ServerRecord? {
         val raw = link.trim()
         if (raw.length > MAX_LINK) return null
+        if (raw.startsWith("{")) return parseXrayJson(raw, sourceId, userProvided)
         val protocol = Protocol.of(raw.substringBefore("://", "")) ?: return null
         if (protocol.classic) {
             val p = parseProxy(raw) ?: return null
@@ -165,6 +166,17 @@ object LinkParser {
         return canonical(Proxy(protocol, host, number, user, password, ""))
     }
 
+    private fun parseXrayJson(raw: String, sourceId: String, userProvided: Boolean): ServerRecord? = try {
+        val parsed = XrayProfileParser.parse(raw)
+        val protocol = Protocol.of(parsed.type.lowercase())
+        val host = parsed.endpoint.substringBeforeLast(':').trim('[', ']')
+        val port = parsed.endpoint.substringAfterLast(':', "").toIntOrNull() ?: 0
+        val remarks = JSONObject(raw).optString("remarks")
+        if (protocol == null || protocol.engine != Engine.XRAY || port !in 1..65535 || !validHost(host) || (!userProvided && privateLiteral(host))) null
+        else ServerRecord(fingerprint = KeyBlocklistStore.fingerprint(raw), protocol = protocol, host = host.lowercase(), port = port,
+            name = remarks.ifBlank { host }.take(120), link = raw, sourceId = sourceId, userProvided = userProvided)
+    } catch (e: Exception) { null }
+
     private fun json(text: String, fallback: Protocol?): List<String> {
         val out = ArrayList<String>()
         fun walk(value: Any?, depth: Int) {
@@ -172,6 +184,14 @@ object LinkParser {
             when (value) {
                 is JSONArray -> for (i in 0 until value.length()) walk(value.opt(i), depth + 1)
                 is JSONObject -> {
+                    // Полный конфиг Xray (так отдают подписки в JSON): из него берём только прокси-выход и название.
+                    val outbounds = value.optJSONArray("outbounds")
+                    if (outbounds != null) {
+                        runCatching { XrayProfileParser.findProxyOutbound(outbounds) }.getOrNull()?.let { proxy ->
+                            out += JSONObject().put("remarks", value.optString("remarks")).put("outbounds", JSONArray().put(proxy)).toString()
+                        }
+                        return
+                    }
                     val direct = listOf("link", "url", "uri", "proxy").map { value.optString(it) }.firstOrNull { it.contains("://") }
                     if (direct != null) { out += direct; return }
                     val host = value.optString("ip").ifEmpty { value.optString("host").ifEmpty { value.optString("address") } }

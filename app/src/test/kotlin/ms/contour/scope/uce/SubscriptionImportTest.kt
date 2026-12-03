@@ -37,3 +37,21 @@ class SubscriptionImportTest {
         assertTrue(text.contains("sni")); assertTrue(text.contains("flow"))
     }
 }
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
+class XrayJsonSubscriptionTest {
+    private val body = """[
+      {"remarks":"DE 1","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"de.example.org","port":28,"users":[{"id":"00000000-0000-4000-8000-000000000000","encryption":"none"}]}]},
+        "streamSettings":{"network":"grpc","security":"reality","realitySettings":{"serverName":"front.example.org","publicKey":"k"},"grpcSettings":{"serviceName":"s"}}},{"protocol":"freedom"}]},
+      {"remarks":"US 1","outbounds":[{"protocol":"freedom"},{"protocol":"vmess","settings":{"vnext":[{"address":"us.example.org","port":443,"users":[{"id":"00000000-0000-4000-8000-000000000001"}]}]}}]}
+    ]"""
+
+    @Test fun everyConfigBecomesOneServer() {
+        val servers = LinkParser.extract(body, null).mapNotNull { LinkParser.parse(it, "import", true) }.toList()
+        assertEquals(2, servers.size)
+        assertEquals(listOf("DE 1", "US 1"), servers.map { it.name })
+        assertEquals(listOf("de.example.org", "us.example.org"), servers.map { it.host })
+        assertTrue(servers.all { it.engine == Engine.XRAY })
+    }
+}
