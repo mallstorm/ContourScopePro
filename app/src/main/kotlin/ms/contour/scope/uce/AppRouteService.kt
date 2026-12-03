@@ -215,7 +215,7 @@ class AppRouteService : VpnService() {
         val descriptor = tun ?: error("Интерфейс VPN закрыт")
         dropTee()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        TlsInspectorHub.listener = { h -> AppDomains.onHello(h, uidCards[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]) }
+        AppDomains.attach(this); TlsInspectorHub.listener = { h -> AppDomains.onHello(h, uidCards[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]) }
         val next = TunTee(descriptor, this) { packet, length ->
             if (ownCapture) recordFilter?.offer(packet, length, System.currentTimeMillis()) { data, size, time -> CaptureHub.record(data, size, time) }
             TlsInspectorHub.observe(packet, length)
@@ -721,7 +721,7 @@ class AppRouteService : VpnService() {
     }
 
     private fun finish(message: String) {
-        stopCore(); closeTunnel(); running = false; AppRouteAutostart.set(this, false)
+        stopCore(); closeTunnel(); running = false; AppRouteAutostart.set(this, false); AppDomains.flush()
         _state.value = AppRoutesState(AppRoutesPhase.OFF, message)
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }

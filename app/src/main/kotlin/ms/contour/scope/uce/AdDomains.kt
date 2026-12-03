@@ -63,11 +63,38 @@ object AdDomains {
     }
 }
 
-/** Узлы, к которым приложения карточек обращались за время работы туннеля (по имени в TLS-соединении). Только в памяти. */
+/**
+ * Узлы, к которым приложения карточек обращались через туннель (по имени в TLS-соединении).
+ * Список хранится в закрытой папке приложения вне резервных копий: перезапуск не стирает то, что уже накопилось.
+ */
 object AppDomains {
     class Seen(val host: String, var count: Int, var lastAt: Long)
     private const val LIMIT = 300
+    private const val SAVE_EVERY_MS = 15_000L
     private val perCard = ConcurrentHashMap<String, LinkedHashMap<String, Seen>>()
+    @Volatile private var file: java.io.File? = null
+    @Volatile private var dirty = false
+    @Volatile private var savedAt = 0L
+
+    /** Подключает файл и один раз читает сохранённое; повторные вызовы ничего не делают. */
+    @Synchronized fun attach(context: android.content.Context) {
+        if (file != null) return
+        val target = java.io.File(context.applicationContext.noBackupFilesDir, "app_domains.json")
+        file = target
+        runCatching {
+            val root = org.json.JSONObject(target.takeIf { it.isFile && it.length() < 2_000_000 }?.readText() ?: return)
+            root.keys().forEach { card ->
+                val list = root.getJSONArray(card)
+                val map = LinkedHashMap<String, Seen>()
+                for (i in 0 until minOf(list.length(), LIMIT)) {
+                    val row = list.getJSONArray(i)
+                    val host = AdDomains.normalize(row.getString(0)) ?: continue
+                    map[host] = Seen(host, row.getInt(1).coerceAtLeast(1), row.getLong(2))
+                }
+                if (map.isNotEmpty()) perCard.putIfAbsent(card, map)
+            }
+        }
+    }
 
     fun record(cards: List<String>?, host: String, now: Long = System.currentTimeMillis()) {
         if (cards.isNullOrEmpty()) return
@@ -83,6 +110,8 @@ object AppDomains {
                 }
             }
         }
+        dirty = true
+        if (now - savedAt > SAVE_EVERY_MS) flush(now)
     }
 
     fun onHello(h: TlsHandshake, cards: List<String>?) = record(cards, h.fingerprint.serverName)
@@ -93,6 +122,27 @@ object AppDomains {
         return synchronized(map) { map.values.map { Seen(it.host, it.count, it.lastAt) } }.sortedByDescending { it.count }
     }
 
-    fun clear(card: String) { perCard.remove(card) }
-    fun clearAll() = perCard.clear()
+    internal fun clearMemoryForTest() { perCard.clear(); file = null }
+    internal fun reloadForTest(context: android.content.Context) = attach(context)
+
+    fun clear(card: String) { perCard.remove(card); dirty = true; flush() }
+    fun clearAll() { perCard.clear(); dirty = true; flush() }
+
+    /** Записывает список на диск, если он менялся. Вызывается редко и при остановке службы. */
+    @Synchronized fun flush(now: Long = System.currentTimeMillis()) {
+        val target = file ?: return
+        if (!dirty) return
+        dirty = false; savedAt = now
+        runCatching {
+            val root = org.json.JSONObject()
+            perCard.forEach { (card, map) ->
+                val rows = org.json.JSONArray()
+                synchronized(map) { map.values.forEach { rows.put(org.json.JSONArray().put(it.host).put(it.count).put(it.lastAt)) } }
+                if (rows.length() > 0) root.put(card, rows)
+            }
+            val temp = java.io.File(target.parentFile, target.name + ".tmp")
+            temp.writeText(root.toString())
+            if (!temp.renameTo(target)) { target.delete(); temp.renameTo(target) }
+        }
+    }
 }

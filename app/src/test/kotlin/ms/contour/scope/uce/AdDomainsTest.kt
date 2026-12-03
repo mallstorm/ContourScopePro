@@ -91,4 +91,23 @@ class AdDomainsTest {
         AppRouteConfig.pinAddress(other, "srv.example.com", "203.0.113.5")
         assertEquals("elsewhere.example.com", other.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0).getString("address"))
     }
+
+    @Test fun seenHostsSurviveRestartAndAreKeptOutOfBackups() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        java.io.File(context.noBackupFilesDir, "app_domains.json").delete()
+        AppDomains.clearAll()
+        AppDomains.attach(context)
+        repeat(4) { AppDomains.record(listOf("card1"), "ads.example.com") }
+        AppDomains.record(listOf("card1"), "other.example.org")
+        AppDomains.flush()
+        assertTrue(java.io.File(context.noBackupFilesDir, "app_domains.json").isFile)
+        // Перезапуск процесса: память пуста, список читается из файла.
+        AppDomains.clearMemoryForTest()
+        assertTrue(AppDomains.snapshot("card1").isEmpty())
+        AppDomains.reloadForTest(context)
+        assertEquals(listOf("ads.example.com" to 4, "other.example.org" to 1), AppDomains.snapshot("card1").map { it.host to it.count })
+        AppDomains.clear("card1")
+        AppDomains.clearMemoryForTest(); AppDomains.reloadForTest(context)
+        assertTrue(AppDomains.snapshot("card1").isEmpty())
+    }
 }

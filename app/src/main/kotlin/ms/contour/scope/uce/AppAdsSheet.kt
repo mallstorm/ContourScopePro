@@ -23,6 +23,8 @@ internal fun AppRoute.withBlocked(hosts: Collection<String>): AppRoute =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AdsSheet(card: AppRoute, live: Boolean, onDismiss: () -> Unit, onSave: (AppRoute) -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    remember { AppDomains.attach(context) }
     var seen by remember(card.id) { mutableStateOf(AppDomains.snapshot(card.id)) }
     var picked by remember(card.id) { mutableStateOf(emptySet<String>()) }
     var all by remember(card.id) { mutableStateOf(false) }
@@ -64,7 +66,8 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, onDismiss: () -> Unit, onSa
             }
             Text("Если приложение сломалось, откройте эту страницу и нажмите «Разрешить» у нужного узла.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { picked = suspects.map { it.host }.toSet() }, enabled = suspects.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Выбрать всё похожее") }
+                OutlinedButton(onClick = { AppDomains.clear(card.id); seen = emptyList(); picked = emptySet() }, enabled = seen.isNotEmpty()) { Text("Очистить") }
+                OutlinedButton(onClick = { picked = suspects.map { it.host }.toSet() }, enabled = suspects.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Все похожие") }
                 Button(onClick = { onSave(card.withBlocked(picked)); picked = emptySet() }, enabled = picked.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Заблокировать (${picked.size})") }
             }
         }
