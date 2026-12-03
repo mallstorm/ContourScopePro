@@ -51,7 +51,7 @@ class UceLookTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         try {
             val activity = controller.get()
-            activity.setContent { AppTheme(dark = theme == 2) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() } } }
+            activity.setContent { AppTheme(shade = if (theme == 2) 0f else 1f) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() } } }
             compose.waitForIdle()
             check()
             val directory = System.getProperty("contour.ui.snapshots") ?: return

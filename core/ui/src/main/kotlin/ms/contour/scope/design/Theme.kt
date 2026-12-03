@@ -130,8 +130,9 @@ private val AppTypography = Typography(
 )
 
 @Composable
-fun AppTheme(dark: Boolean = ThemePrefs.dark, content: @Composable () -> Unit) {
-    val generated = remember(ThemePrefs.hue, dark) { ThemePalette.build(ThemePrefs.hue, dark) }
+fun AppTheme(shade: Float = ThemePrefs.shade, content: @Composable () -> Unit) {
+    val dark = shade < 0.5f
+    val generated = remember(ThemePrefs.hue, shade) { ThemePalette.build(ThemePrefs.hue, shade) }
     val palette = generated.tones
     val scheme = generated.scheme
     val view = androidx.compose.ui.platform.LocalView.current

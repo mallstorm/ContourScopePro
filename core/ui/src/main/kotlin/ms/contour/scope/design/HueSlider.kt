@@ -37,14 +37,14 @@ fun HueSlider(value: Float, onValueChange: (Float) -> Unit, modifier: Modifier =
 /** Ползунок фона: от тёмного к светлому, дорожка показывает оба конца в выбранном оттенке. */
 @Composable
 fun ShadeSlider(hue: Float, value: Float, onValueChange: (Float) -> Unit, modifier: Modifier = Modifier, onValueChangeFinished: (() -> Unit)? = null) {
-    val dark = ThemePalette.build(hue, true).scheme.background
-    val light = ThemePalette.build(hue, false).scheme.background
+    val dark = ThemePalette.build(hue, 0f).scheme.background
+    val light = ThemePalette.build(hue, 1f).scheme.background
     Slider(
         value = value.coerceIn(0f, 1f), onValueChange = onValueChange, modifier = modifier, valueRange = 0f..1f, onValueChangeFinished = onValueChangeFinished,
         thumb = {
             Canvas(Modifier.size(26.dp)) {
                 drawCircle(Color.White, radius = size.minDimension / 2)
-                drawCircle(if (value < 0.5f) dark else light, radius = size.minDimension / 2 - 4.dp.toPx())
+                drawCircle(androidx.compose.ui.graphics.lerp(dark, light, value), radius = size.minDimension / 2 - 4.dp.toPx())
             }
         },
         track = {
