@@ -3,7 +3,10 @@ package ms.contour.scope.uce
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -291,12 +294,14 @@ private fun readLimited(stream: java.io.InputStream): String {
     return out.toString("UTF-8")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
     val context = LocalContext.current
     val io = rememberIo()
     var text by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf<Protocol?>(Protocol.HTTP) }
+    var preview by remember { mutableStateOf("") }
     fun run(content: () -> String) { io { val (found, added) = engine.importText(content(), protocol); "Распознано $found, добавлено $added" }; close() }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) run { context.contentResolver.openInputStream(uri)?.use(::readLimited) ?: "" }
@@ -305,25 +310,66 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
     if (qr) ms.contour.scope.scan.QrScannerDialog(onResult = { value ->
         qr = false; text = (if (text.isBlank()) value else "$text\n$value").take(LinkParser.MAX_INPUT)
     }, onClose = { qr = false })
-    AlertDialog(onDismissRequest = close, title = { Text("Импорт серверов") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Ссылки, ip:port, CSV, JSON, Clash YAML, Base64. QR-код можно считать камерой или из картинки.", style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(text, { if (it.length <= LinkParser.MAX_INPUT) text = it }, Modifier.fillMaxWidth().height(160.dp), placeholder = { Text("Вставьте список") })
-                Picker("Строки без схемы: ${protocol?.title ?: "пропускать"}", listOf(null, Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5), { it?.title ?: "пропускать" }) { protocol = it }
-                Row {
-                    TextButton(onClick = {
-                        val clip = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
-                        val value = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                        if (value.isEmpty()) toast(context, "Буфер пуст") else text = value.take(LinkParser.MAX_INPUT)
-                    }) { Text("Из буфера") }
-                    TextButton(onClick = { file.launch(arrayOf("*/*")) }) { Text("Из файла") }
-                    TextButton(onClick = { qr = true }) { Text("QR") }
+    LaunchedEffect(text, protocol) {
+        preview = when {
+            text.isBlank() -> ""
+            SubscriptionImport.isSubscription(text) -> "Ссылка на подписку: профили загрузятся при импорте"
+            text.length > 300_000 -> "Большой список, разбор при импорте"
+            else -> {
+                kotlinx.coroutines.delay(250)
+                val n = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    LinkParser.extract(text, protocol).mapNotNull { LinkParser.parse(it, "import", true) }.take(5000).count()
+                }
+                if (n == 0) "Ничего не распознано" else "Распознано серверов: $n"
+            }
+        }
+    }
+    val readyToImport = text.isNotBlank()
+    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Add, null, tint = MaterialTheme.colorScheme.onPrimary)
+                }
+                Column {
+                    Text("Импорт серверов", style = MaterialTheme.typography.titleLarge)
+                    Text("Список, ссылки профилей или вся подписка", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = { val value = text; run { value } }, enabled = text.isNotBlank()) { Text("Импортировать") } },
-        dismissButton = { TextButton(onClick = close) { Text("Отмена") } })
+            ChipRow {
+                AssistChip(onClick = {
+                    val clip = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
+                    val value = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                    if (value.isEmpty()) toast(context, "Буфер пуст") else text = value.take(LinkParser.MAX_INPUT)
+                }, label = { Text("Из буфера") })
+                AssistChip(onClick = { file.launch(arrayOf("*/*")) }, label = { Text("Из файла") })
+                AssistChip(onClick = { qr = true }, label = { Text("QR-код") })
+            }
+            OutlinedTextField(text, { if (it.length <= LinkParser.MAX_INPUT) text = it }, Modifier.fillMaxWidth().height(170.dp),
+                shape = RoundedCornerShape(18.dp), placeholder = { Text("https://подписка, vless://…, ip:port — по одному в строке") })
+            if (preview.isNotEmpty()) {
+                val bad = preview.startsWith("Ничего")
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (bad) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(preview, style = MaterialTheme.typography.bodyMedium,
+                        color = if (bad) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Строки без схемы считать:", style = MaterialTheme.typography.labelLarge)
+                ChipRow {
+                    listOf<Protocol?>(Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5, null).forEach { p ->
+                        Chip(p?.title ?: "Пропускать", protocol == p) { protocol = p }
+                    }
+                }
+            }
+            Button(onClick = { val value = text; run { value } }, enabled = readyToImport,
+                modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Импортировать") }
+            TextButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("Отмена") }
+        }
+    }
 }
 
 @Composable

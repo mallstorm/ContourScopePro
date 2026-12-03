@@ -239,6 +239,9 @@ private fun appRoutesReport(engine: UceEngine, routes: List<AppRoute>): String {
         "«Контур» маршруты по приложениям · Android ${Build.VERSION.SDK_INT} · ${Build.MANUFACTURER} ${Build.MODEL}",
         "Состояние: ${state.phase.name} ${state.message} · не опознано ${state.unknown}",
         cards,
+        "Выходы (без секретов):", routes.mapNotNull { engine.server(it.serverId) }.distinctBy { it.id }.filter { it.engine == Engine.XRAY }.joinToString("\n") { sv ->
+            runCatching { AppRoutes.describe(AppRouteConfig.outbound(sv, null)).toString().take(1500) }.getOrElse { "${sv.protocol.wire}: ${it.message}" }
+        },
         "Проверки:", state.health.entries.joinToString("\n") { "${it.key}: сервер ${it.value.serverId} ${it.value.text}" },
         "Счётчики:", state.traffic.entries.joinToString("\n") { "${it.key}: ${it.value.connections} соед., ${it.value.down}/${it.value.up} байт" },
         "События:", AppRouteService.journal().takeLast(80).joinToString("\n"),

@@ -157,6 +157,15 @@ object AppRoutes {
     /** Убирает из строк журнала то, что похоже на учётные данные. */
     fun redact(line: String): String = secrets.fold(line) { text, (pattern, mask) -> pattern.replace(text, mask) }
 
+    private val SECRET_KEYS = setOf("id", "uuid", "password", "pass", "user", "publickey", "shortid", "privatekey", "psk", "auth", "spiderx", "email")
+
+    /** Структура выхода без секретов: по ней видно, чем настройки отличаются от других клиентов. */
+    fun describe(node: Any?): Any? = when (node) {
+        is JSONObject -> JSONObject().also { out -> node.keys().forEach { k -> out.put(k, if (k.lowercase() in SECRET_KEYS) "••••" else describe(node.opt(k))) } }
+        is org.json.JSONArray -> org.json.JSONArray().also { a -> for (i in 0 until node.length()) a.put(describe(node.opt(i))) }
+        else -> node
+    }
+
     /** Протоколы, к которым Xray идёт через локальный посредник [AppRelays]. */
     fun relayed(protocol: Protocol) = protocol == Protocol.SOCKS4 || protocol == Protocol.SOCKS4A
 
@@ -269,7 +278,8 @@ object AppRouteConfig {
         }
         when (stream.optString("network")) {
             "ws" -> section("wsSettings").let { ws -> if (ws.optJSONObject("headers")?.optString("Host").isNullOrEmpty()) fill(ws, "host") }
-            "grpc" -> fill(section("grpcSettings"), "authority")
+            // Для Reality authority остаётся как в профиле: так ведёт себя и v2rayNG.
+            "grpc" -> if (stream.optString("security") != "reality") fill(section("grpcSettings"), "authority")
             "xhttp", "splithttp" -> fill(section("xhttpSettings"), "host")
             "httpupgrade" -> fill(section("httpupgradeSettings"), "host")
         }

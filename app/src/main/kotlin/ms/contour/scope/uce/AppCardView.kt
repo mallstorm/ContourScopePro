@@ -189,6 +189,9 @@ private fun RouteRail(route: AppRoute, servers: Map<Long, ServerRecord>, activeI
         visible.forEachIndexed { position, index ->
             val s = servers[chain[index]]
             val active = chain[index] == activeId
+            val activeAt = chain.indexOf(activeId)
+            // Сервер выше работающего не отвечает: старую пометку «Работает» не показываем.
+            val bypassed = s != null && activeId > 0 && !active && (activeAt < 0 || index < activeAt)
             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.width(30.dp).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.width(2.dp).weight(1f).background(if (position == 0) androidx.compose.ui.graphics.Color.Transparent else line))
@@ -205,9 +208,10 @@ private fun RouteRail(route: AppRoute, servers: Map<Long, ServerRecord>, activeI
                     Column(Modifier.weight(1f)) {
                         Text(s?.let { "${flagEmoji(it.country)} ${it.endpoint}" } ?: "Сервер удалён из базы", color = color,
                             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (s != null) Text(serverLine(s), color = color, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (bypassed) Text("не отвечает, работает резерв", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        else if (s != null) Text(serverLine(s), color = color, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
-                    if (s != null) LatencyBars(if (s.status.working && !(active && health?.ok == false)) s.latencyMs else -1)
+                    if (s != null) LatencyBars(if (s.status.working && !bypassed && !(active && health?.ok == false)) s.latencyMs else -1)
                 }
             }
         }

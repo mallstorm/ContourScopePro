@@ -118,9 +118,15 @@ internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onC
         override fun check() { if (!engine.recheck(chosen)) toast(context, "Дождитесь окончания проверки в сканере") }
         override fun addOwn(text: String, fallback: Protocol) {
             io {
+                val sub = SubscriptionImport.isSubscription(text)
                 val ids = engine.addOwn(text, fallback)
                 val fit = ids.filter { id -> engine.server(id)?.let { AppRoutes.usable(it) } == true }
-                if (fit.isEmpty()) if (ids.isEmpty()) "Адрес не распознан. Пример: 203.0.113.5:1080" else "Сервер сохранён, но приложениям не подходит"
+                if (sub) {
+                    if (ids.isEmpty()) "В подписке нет распознанных профилей" else {
+                        engine.recheck(ids.take(25).toLongArray())
+                        "Из подписки добавлено профилей: ${ids.size}. Отметьте нужные в списке, идёт проверка"
+                    }
+                } else if (fit.isEmpty()) { if (ids.isEmpty()) "Адрес не распознан. Пример: 203.0.113.5:1080" else "Сервер сохранён, но приложениям не подходит" }
                 else {
                     val next = if (limit == 1) fit.take(1) else (chosen.toList() + fit).distinct().take(limit)
                     chosen = next.toLongArray()
@@ -236,13 +242,13 @@ private fun OwnAddress(open: Boolean, onToggle: () -> Unit, onAdd: (String, Prot
         }
         Column(Modifier.weight(1f)) {
             Text("Добавить свой адрес", style = MaterialTheme.typography.titleSmall)
-            Text("Прокси или ссылка VLESS, VMess, Trojan, SS", style = MaterialTheme.typography.bodySmall,
+            Text("Прокси, ссылка профиля или вся подписка", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             OutlinedTextField(text, { if (it.length <= LinkParser.MAX_INPUT) text = it }, Modifier.fillMaxWidth(), minLines = 2, maxLines = 4,
-                placeholder = { Text("203.0.113.5:1080 или vless://…") })
+                placeholder = { Text("203.0.113.5:1080, vless://… или https://подписка") })
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Адрес без схемы:", style = MaterialTheme.typography.labelMedium)
                 Chip("SOCKS5", fallback == Protocol.SOCKS5) { fallback = Protocol.SOCKS5 }

@@ -284,9 +284,17 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     // ---------- импорт ----------
+    /** Текст импорта: если это ссылка на подписку, содержимое сначала загружается безопасным клиентом. */
+    private fun resolve(text: String): String {
+        val url = SubscriptionImport.urlOf(text) ?: return text
+        val result = fetcher.fetch(url, true)
+        require(result.error.isEmpty() && result.body.isNotBlank()) { SubscriptionImport.failure(result.error) }
+        return result.body
+    }
+
     fun importText(text: String, fallback: Protocol?): Pair<Int, Int> {
         var total = 0; var added = 0
-        for (chunk in LinkParser.extract(text, fallback).mapNotNull { LinkParser.parse(it, "import", true) }.chunked(200)) {
+        for (chunk in LinkParser.extract(resolve(text), fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(SubscriptionImport.MAX_PROFILES).chunked(200)) {
             total += chunk.size; added += db.insert(chunk)
         }
         changed()
@@ -295,7 +303,8 @@ class UceEngine private constructor(internal val context: Context) {
 
     /** Свои адреса из строки ввода: возвращает идентификаторы всех распознанных, включая уже бывшие в базе. */
     fun addOwn(text: String, fallback: Protocol): List<Long> {
-        val parsed = LinkParser.extract(text, fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(200).toList()
+        val parsed = LinkParser.extract(resolve(text), fallback).mapNotNull { LinkParser.parse(it, "import", true) }
+            .take(if (SubscriptionImport.isSubscription(text)) SubscriptionImport.MAX_PROFILES else 200).toList()
         db.insert(parsed)
         changed()
         return parsed.mapNotNull { db.idOf(it.fingerprint) }.distinct()
