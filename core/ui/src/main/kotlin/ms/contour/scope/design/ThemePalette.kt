@@ -87,7 +87,7 @@ object ThemePalette {
             outline = mx(ls.outline, ds.outline), outlineVariant = mx(ls.outlineVariant, ds.outlineVariant),
             surfaceContainerLowest = lowest, surfaceContainerLow = mx(ls.surfaceContainerLow, ds.surfaceContainerLow), surfaceContainer = mx(ls.surfaceContainer, ds.surfaceContainer),
             surfaceContainerHigh = mx(ls.surfaceContainerHigh, ds.surfaceContainerHigh), surfaceContainerHighest = highest,
-            error = pick(ls.error, ds.error, on = cards), errorContainer = errorContainer,
+            error = pick(ls.error, ds.error, Color(0xFF7A140B), Color(0xFFFFB4AA), on = cards), errorContainer = errorContainer,
             onErrorContainer = pick(ls.onErrorContainer, ds.onErrorContainer, ink, paper, on = listOf(errorContainer))
         )
         fun accent(a: Color, b: Color, soft: Color) = pick(a, b, on = listOf(soft, lowest))
