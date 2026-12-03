@@ -287,8 +287,12 @@ class UceEngine private constructor(internal val context: Context) {
     /** Текст импорта: если это ссылка на подписку, содержимое сначала загружается безопасным клиентом. */
     private fun resolve(text: String): String {
         val url = SubscriptionImport.urlOf(text) ?: return text
-        val result = fetcher.fetch(url, true)
+        var result = fetcher.fetch(url, true)
+        // Панели подписок отдают список только знакомым клиентам: при пустом разборе повторяем запрос как обычный клиент.
+        if (result.error.isEmpty() && LinkParser.extract(result.body, Protocol.HTTP, 1).firstOrNull() == null)
+            result = fetcher.fetch(url, true, "v2rayNG/1.8.29")
         require(result.error.isEmpty() && result.body.isNotBlank()) { SubscriptionImport.failure(result.error) }
+        require(LinkParser.extract(result.body, Protocol.HTTP, 1).firstOrNull() != null) { "Подписка загружена, но профилей в ней не найдено (формат не распознан)" }
         return result.body
     }
 

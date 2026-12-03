@@ -302,7 +302,22 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
     var text by remember { mutableStateOf("") }
     var protocol by remember { mutableStateOf<Protocol?>(Protocol.HTTP) }
     var preview by remember { mutableStateOf("") }
-    fun run(content: () -> String) { io { val (found, added) = engine.importText(content(), protocol); "Распознано $found, добавлено $added" }; close() }
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var done by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun run(content: () -> String) {
+        busy = true; status = "Загрузка и разбор…"
+        scope.launch {
+            status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val (found, added) = engine.importText(content(), protocol)
+                    if (found == 0) "Ничего не распознано" else { done = true; "Найдено профилей: $found, новых добавлено: $added. Они в списке «Все», статус появится после проверки." }
+                } catch (e: IllegalArgumentException) { e.message ?: "Ошибка импорта" } catch (e: Exception) { "Ошибка: ${e.javaClass.simpleName}" }
+            }
+            busy = false
+        }
+    }
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) run { context.contentResolver.openInputStream(uri)?.use(::readLimited) ?: "" }
     }
@@ -367,8 +382,17 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
                     }
                 }
             }
-            Button(onClick = { val value = text; run { value } }, enabled = readyToImport,
-                modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("Импортировать") }
+            if (status.isNotEmpty()) {
+                val failed = !busy && !done
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .background(if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.tertiaryContainer)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Text(status, style = MaterialTheme.typography.bodyMedium,
+                        color = if (failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onTertiaryContainer)
+                }
+            }
+            Button(onClick = { if (done) close() else { val value = text; run { value } } }, enabled = (readyToImport || done) && !busy,
+                modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(16.dp)) { Text(if (done) "Готово" else "Импортировать") }
             TextButton(onClick = close, modifier = Modifier.fillMaxWidth()) { Text("Отмена") }
         }
     }

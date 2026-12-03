@@ -172,13 +172,13 @@ class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private va
 
     private val http = SafeHttp()
 
-    fun fetch(url: String, userProvided: Boolean): Result {
+    fun fetch(url: String, userProvided: Boolean, userAgent: String = "ContourScope-UCE/1"): Result {
         val started = System.currentTimeMillis()
         fun done(status: Int, bytes: ByteArray, error: String = "") =
             Result(status, bytes.toString(Charsets.UTF_8), bytes, System.currentTimeMillis() - started, error)
         if (!validUrl(url, requireHttps = !userProvided)) return done(0, ByteArray(0), "Недопустимый адрес")
         val r = http.get(SafeHttp.Request(url.trim(), userProvided, privateRedirects = userProvided, requireHttps = !userProvided,
-            maxBytes = maxBytes, maxRedirects = maxRedirects, headers = mapOf("User-Agent" to "ContourScope-UCE/1")))
+            maxBytes = maxBytes, maxRedirects = maxRedirects, headers = mapOf("User-Agent" to userAgent)))
         return done(r.status, r.body, when (r.failure) {
             SafeHttp.Failure.NONE -> ""
             SafeHttp.Failure.BAD_URL -> "Недопустимый адрес"

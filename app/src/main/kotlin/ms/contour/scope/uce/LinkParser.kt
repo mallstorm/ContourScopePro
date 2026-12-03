@@ -111,7 +111,8 @@ object LinkParser {
      */
     fun extract(content: String, defaultProtocol: Protocol? = null, limit: Int = 200_000): Sequence<String> = sequence {
         var text = content.take(MAX_INPUT).removePrefix("\uFEFF").trim()
-        if (!text.contains("://") && !text.contains('\n') && text.length > 40) decodeBase64(text)?.let { text = it }
+        if (!text.contains("://") && text.length > 40 && !text.contains(' '))
+            decodeBase64(text.filterNot { it.isWhitespace() })?.let { text = it }
         else if (!text.contains("://") && text.length > 120 && !text.contains(':') && !text.contains(',')) decodeBase64(text)?.let { text = it }
         var count = 0
         if (text.startsWith("{") || text.startsWith("[")) {
