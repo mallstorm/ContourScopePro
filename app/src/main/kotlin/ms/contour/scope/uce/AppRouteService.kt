@@ -91,10 +91,11 @@ class AppRouteService : VpnService() {
     @Volatile private var inspector = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // Пустой intent приходит, когда система перезапускает службу после остановки процесса.
+        when (intent?.action ?: if (AppRouteAutostart.wanted(this)) ACTION_START else null) {
             ACTION_START -> {
                 foreground("Запуск маршрутов по приложениям")
-                running = true
+                running = true; AppRouteAutostart.set(this, true)
                 // Применение на ходу не должно выглядеть как перезапуск.
                 _state.update { when { tun == null -> AppRoutesState(AppRoutesPhase.STARTING); it.phase == AppRoutesPhase.ON -> it
                     else -> it.copy(phase = AppRoutesPhase.STARTING) } }
@@ -117,7 +118,7 @@ class AppRouteService : VpnService() {
             }
             else -> worker.execute { finish("") }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     private fun guarded(action: () -> Unit) {
@@ -127,7 +128,7 @@ class AppRouteService : VpnService() {
             stopCore()
             if (tun != null && AppRoutes.protect(UceEngine.get(this).db)) block(reason)
             else {
-                closeTunnel(); running = false
+                closeTunnel(); running = false; AppRouteAutostart.set(this, false)
                 _state.value = AppRoutesState(AppRoutesPhase.ERROR, reason)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
             }
@@ -720,7 +721,7 @@ class AppRouteService : VpnService() {
     }
 
     private fun finish(message: String) {
-        stopCore(); closeTunnel(); running = false
+        stopCore(); closeTunnel(); running = false; AppRouteAutostart.set(this, false)
         _state.value = AppRoutesState(AppRoutesPhase.OFF, message)
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
