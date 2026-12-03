@@ -3,46 +3,42 @@ package ms.contour.scope.design
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
+/** Оформление задают два ползунка: оттенок (0…360°) и фон (0 — тёмный, 1 — светлый). Фиксированных тем нет. */
 object ThemePrefs {
-    const val YELLOW = 3
-    /** «Свой оттенок»: палитра строится из [hue] (см. ThemePalette). */
-    const val CUSTOM = 4
     const val HUE_DEFAULT = 48f
+    /** Старые «Светлое», «Тёмное» и «Как в системе» были бирюзовыми. */
+    const val HUE_TEAL = 190f
     /** То же хранилище, что и SettingsStore.PREFS (проверяется тестом). */
     const val PREFS = "contour_settings_v1"
-    var mode by mutableIntStateOf(0)
-        private set
-    /** Оттенок 0…360°. */
     var hue by mutableFloatStateOf(HUE_DEFAULT)
         private set
-    var customDark by mutableStateOf(false)
+    /** Фон 0…1: левее середины палитра тёмная, правее — светлая. */
+    var shade by mutableFloatStateOf(1f)
         private set
+    val dark: Boolean get() = shade < 0.5f
 
     fun load(context: Context) {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        mode = p.getInt("theme_mode", 0)
-        hue = p.getFloat("theme_hue", HUE_DEFAULT).coerceIn(0f, 360f)
-        customDark = p.getBoolean("theme_custom_dark", false)
+        if (p.contains("theme_shade")) {
+            hue = p.getFloat("theme_hue", HUE_DEFAULT).coerceIn(0f, 360f)
+            shade = p.getFloat("theme_shade", 1f).coerceIn(0f, 1f)
+            return
+        }
+        // Переход со старых тем: запоминаем близкое по виду сочетание.
+        val mode = p.getInt("theme_mode", 0)
+        hue = when (mode) { 3 -> HUE_DEFAULT; 4 -> p.getFloat("theme_hue", HUE_DEFAULT).coerceIn(0f, 360f); else -> HUE_TEAL }
+        shade = if (mode == 2 || (mode == 4 && p.getBoolean("theme_custom_dark", false))) 0f else 1f
+        save(context)
     }
 
-    fun set(context: Context, value: Int) {
-        mode = value
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt("theme_mode", value).apply()
+    private fun save(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("theme_hue", hue).putFloat("theme_shade", shade).apply()
     }
 
-    /** Ползунок оттенка: сразу включает режим «свой оттенок». */
-    fun setHue(context: Context, value: Float, save: Boolean = true) {
-        hue = value.coerceIn(0f, 360f)
-        mode = CUSTOM
-        if (save) context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("theme_hue", hue).putInt("theme_mode", CUSTOM).apply()
-    }
+    /** [save] = false — во время перетаскивания: цвет меняется сразу, в память пишется при отпускании. */
+    fun setHue(context: Context, value: Float, save: Boolean = true) { hue = value.coerceIn(0f, 360f); if (save) save(context) }
 
-    fun setCustomDark(context: Context, dark: Boolean) {
-        customDark = dark; mode = CUSTOM
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("theme_custom_dark", dark).putInt("theme_mode", CUSTOM).apply()
-    }
+    fun setShade(context: Context, value: Float, save: Boolean = true) { shade = value.coerceIn(0f, 1f); if (save) save(context) }
 }

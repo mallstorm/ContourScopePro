@@ -130,19 +130,17 @@ private val AppTypography = Typography(
 )
 
 @Composable
-fun AppTheme(dark: Boolean = when (ThemePrefs.mode) { 1, ThemePrefs.YELLOW -> false; 2 -> true; ThemePrefs.CUSTOM -> ThemePrefs.customDark; else -> isSystemInDarkTheme() }, content: @Composable () -> Unit) {
-    val custom = ThemePrefs.mode == ThemePrefs.CUSTOM
-    val yellow = !dark && ThemePrefs.mode == ThemePrefs.YELLOW
-    val generated = if (custom) remember(ThemePrefs.hue, ThemePrefs.customDark) { ThemePalette.build(ThemePrefs.hue, ThemePrefs.customDark) } else null
-    val palette = generated?.tones ?: if (dark) DarkTones else if (yellow) YellowTones else LightTones
-    val scheme = generated?.scheme ?: if (dark) DarkColors else if (yellow) YellowColors else LightColors
+fun AppTheme(dark: Boolean = ThemePrefs.dark, content: @Composable () -> Unit) {
+    val generated = remember(ThemePrefs.hue, dark) { ThemePalette.build(ThemePrefs.hue, dark) }
+    val palette = generated.tones
+    val scheme = generated.scheme
     val view = androidx.compose.ui.platform.LocalView.current
     if (!view.isInEditMode) androidx.compose.runtime.SideEffect {
         val window = (view.context as? android.app.Activity)?.window
         // Значки строки состояния светлые на тёмной шапке и тёмные на жёлтой.
         if (window != null) androidx.core.view.WindowCompat.getInsetsController(window, view).apply { isAppearanceLightStatusBars = palette.lightHeader; isAppearanceLightNavigationBars = !dark }
     }
-    // Плотность задаётся в настройках (по умолчанию 0,94): все dp масштабируются, а текст (sp) остаётся прежним, чтобы он не падал ниже 11 sp.
+    // Плотность задаётся в настройках (по умолчанию 0,95): все dp масштабируются, а текст (sp) остаётся прежним, чтобы он не падал ниже 11 sp.
     val base = androidx.compose.ui.platform.LocalDensity.current
     val dense = androidx.compose.ui.unit.Density(base.density * UiPrefs.scale, base.fontScale / UiPrefs.scale)
     CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides dense, LocalTones provides palette) {
@@ -153,12 +151,12 @@ fun AppTheme(dark: Boolean = when (ThemePrefs.mode) { 1, ThemePrefs.YELLOW -> fa
     }
 }
 
-/** Масштаб размеров интерфейса относительно стандартного dp: ползунок в настройках, шаг 0,04. */
+/** Масштаб размеров интерфейса относительно стандартного dp: ползунок в настройках, шаг 0,05. */
 object UiPrefs {
-    const val MIN = 0.90f
-    const val MAX = 1.10f
-    const val STEP = 0.04f
-    const val DEFAULT = 0.94f
+    const val MIN = 0.80f
+    const val MAX = 1.20f
+    const val STEP = 0.05f
+    const val DEFAULT = 0.95f
     private const val KEY = "ui_scale"
 
     var scale by androidx.compose.runtime.mutableFloatStateOf(DEFAULT)

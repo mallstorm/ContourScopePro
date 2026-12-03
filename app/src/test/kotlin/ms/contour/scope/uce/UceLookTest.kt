@@ -31,6 +31,8 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = Application::class, qualifiers = "w393dp-h700dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
+private const val YELLOW = 3
+
 class UceLookTest {
     @get:Rule val compose = createEmptyComposeRule()
 
@@ -43,8 +45,9 @@ class UceLookTest {
 
     private fun screen(name: String, theme: Int, content: @Composable () -> Unit, check: () -> Unit) {
         val context = ApplicationProvider.getApplicationContext<Application>()
-        val previous = ThemePrefs.mode
-        ThemePrefs.set(context, theme)
+        val (previousHue, previousShade) = ThemePrefs.hue to ThemePrefs.shade
+        ThemePrefs.setHue(context, if (theme == YELLOW) ThemePrefs.HUE_DEFAULT else ThemePrefs.HUE_TEAL)
+        ThemePrefs.setShade(context, if (theme == 2) 0f else 1f)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         try {
             val activity = controller.get()
@@ -61,7 +64,7 @@ class UceLookTest {
                 bitmap.recycle()
             }
         } finally {
-            ThemePrefs.set(context, previous)
+            ThemePrefs.setHue(context, previousHue); ThemePrefs.setShade(context, previousShade)
             controller.pause().stop().destroy()
         }
     }
@@ -135,11 +138,11 @@ class UceLookTest {
             compose.onNodeWithText("Выберите сервер").assertIsDisplayed()
             compose.onNodeWithText("Изменить серверы").assertDoesNotExist()
         }
-        screen("cards-group-yellow", ThemePrefs.YELLOW, { CardsScreen("com.google.android.youtube") }) {
+        screen("cards-group-yellow", YELLOW, { CardsScreen("com.google.android.youtube") }) {
             compose.onNodeWithText("YouTube +5").assertIsDisplayed()
             compose.onNodeWithText("Instagram").assertExists()
         }
-        for ((suffix, theme) in listOf("yellow" to ThemePrefs.YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
+        for ((suffix, theme) in listOf("yellow" to YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
             compose.onNodeWithText("Изменить серверы").assertExists()
             compose.onNodeWithText("Все 5").assertExists()
         }
@@ -151,7 +154,7 @@ class UceLookTest {
             LaunchApp("com.opera.browser", "Opera", AppGroup.BROWSERS), LaunchApp("com.yandex.browser", "Яндекс Браузер", AppGroup.BROWSERS),
             LaunchApp("org.telegram.messenger", "Telegram", AppGroup.MESSENGERS), LaunchApp("com.google.android.youtube", "YouTube", AppGroup.MEDIA),
             LaunchApp("x.calc", "Калькулятор", AppGroup.OTHER))
-        screen("add-apps-yellow", ThemePrefs.YELLOW, { AddAppsPanel(apps, { _, _ -> }, Modifier.fillMaxSize().padding(top = 12.dp), startOpen = AppGroup.BROWSERS) }) {
+        screen("add-apps-yellow", YELLOW, { AddAppsPanel(apps, { _, _ -> }, Modifier.fillMaxSize().padding(top = 12.dp), startOpen = AppGroup.BROWSERS) }) {
             compose.onNodeWithText("Firefox").assertIsDisplayed()
             compose.onNodeWithText("ChatGPT").assertDoesNotExist()
             compose.onNodeWithText("Отметьте приложения").assertIsNotEnabled()
@@ -189,7 +192,7 @@ class UceLookTest {
         0, true, false, false)
 
     @Test fun pickerShowsCountriesAndNumbersTheMarkedServers() {
-        screen("picker-yellow", ThemePrefs.YELLOW, { PickerView(model, NoEvents) }) {
+        screen("picker-yellow", YELLOW, { PickerView(model, NoEvents) }) {
             compose.onNodeWithText("Германия").assertIsDisplayed()
             compose.onNodeWithText("198.51.100.6:1080").assertIsDisplayed()
             compose.onNodeWithText("Отмечено 2 из 10").assertIsDisplayed()

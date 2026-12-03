@@ -5,6 +5,7 @@ package ms.contour.scope.ui
 import ms.contour.scope.net.ScanTuningControls
 import ms.contour.scope.design.AppSlider
 import ms.contour.scope.design.HueSlider
+import ms.contour.scope.design.ShadeSlider
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.SectionTitle
 import ms.contour.scope.design.SoftCard
@@ -70,21 +71,16 @@ fun SettingsScreen() {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 28.dp)) {
         SectionTitle("Оформление")
         SoftCard {
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Как в системе", "Светлое", "Тёмное", "Жёлтое", "Свой оттенок").forEachIndexed { i, title ->
-                    FilterChip(selected = ThemePrefs.mode == i, onClick = { ThemePrefs.set(context, i) }, label = { Text(title) })
-                }
-            }
             var hue by remember { mutableFloatStateOf(ThemePrefs.hue) }
             LaunchedEffect(ThemePrefs.hue) { hue = ThemePrefs.hue }
-            Text("Оттенок", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleSmall)
-            Text("Двигайте ползунок: цвет оформления плавно переходит от красного к жёлтому, зелёному, бирюзовому, синему и пурпурному.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Оттенок", style = MaterialTheme.typography.titleSmall)
+            Text("Цвет оформления плавно переходит от красного к жёлтому, зелёному, бирюзовому, синему и пурпурному.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HueSlider(value = hue, onValueChange = { hue = it; ThemePrefs.setHue(context, it, save = false) }, onValueChangeFinished = { ThemePrefs.setHue(context, hue) })
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = !ThemePrefs.customDark, onClick = { ThemePrefs.setCustomDark(context, false) }, label = { Text("Светлый фон") })
-                FilterChip(selected = ThemePrefs.customDark, onClick = { ThemePrefs.setCustomDark(context, true) }, label = { Text("Тёмный фон") })
-            }
+            var shade by remember { mutableFloatStateOf(ThemePrefs.shade) }
+            LaunchedEffect(ThemePrefs.shade) { shade = ThemePrefs.shade }
+            Text("Фон", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleSmall)
+            Text("Влево — тёмный фон, вправо — светлый.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            ShadeSlider(hue = hue, value = shade, onValueChange = { shade = it; ThemePrefs.setShade(context, it, save = false) }, onValueChangeFinished = { ThemePrefs.setShade(context, shade) })
             // Во время перетаскивания масштаб не меняем (иначе ползунок «убегает» из-под пальца): применяем при отпускании.
             var pending by remember { mutableFloatStateOf(UiPrefs.scale) }
             LaunchedEffect(UiPrefs.scale) { pending = UiPrefs.scale }
@@ -95,7 +91,7 @@ fun SettingsScreen() {
                 }
                 Text(String.format(java.util.Locale.US, "%.2f", pending), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             }
-            AppSlider(value = pending, onValueChange = { pending = it }, onValueChangeFinished = { UiPrefs.set(context, pending) }, valueRange = UiPrefs.MIN..UiPrefs.MAX, steps = 4)
+            AppSlider(value = pending, onValueChange = { pending = it }, onValueChangeFinished = { UiPrefs.set(context, pending) }, valueRange = UiPrefs.MIN..UiPrefs.MAX, steps = 7)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${String.format(java.util.Locale.US, "%.2f", UiPrefs.MIN)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
                 TextButton(onClick = { UiPrefs.set(context, UiPrefs.DEFAULT) }, contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(28.dp)) { Text("Сбросить (${String.format(java.util.Locale.US, "%.2f", UiPrefs.DEFAULT)})") }
