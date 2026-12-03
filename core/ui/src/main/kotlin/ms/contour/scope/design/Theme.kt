@@ -129,6 +129,10 @@ private val AppTypography = Typography(
     labelSmall = base.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 15.sp)
 )
 
+/** Принудительно тёмное или светлое оформление (проигрыватель, снимки в тестах) в выбранном оттенке. */
+@Composable
+fun AppTheme(dark: Boolean, content: @Composable () -> Unit) = AppTheme(if (dark) 0f else 1f, content)
+
 @Composable
 fun AppTheme(shade: Float = ThemePrefs.shade, content: @Composable () -> Unit) {
     val dark = shade < 0.5f
