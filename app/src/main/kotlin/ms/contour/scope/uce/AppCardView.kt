@@ -52,9 +52,9 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
 internal fun AppCardView(
     route: AppRoute, servers: Map<Long, ServerRecord>, live: LiveCard?, pending: Boolean, open: Boolean,
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit,
-    onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit, onAds: () -> Unit = {},
+    onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
     checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
-    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}
+    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}
 ) {
     val health = live?.health
     val activeId = health?.serverId ?: route.serverId
