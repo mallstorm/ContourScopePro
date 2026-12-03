@@ -41,7 +41,8 @@ object AddressGuard {
         val all = resolver(host.trim('[', ']'))
         if (all.isEmpty()) throw java.net.UnknownHostException(host)
         if (!userProvided && all.any { !isPublic(it) }) throw BlockedAddress("Частный или служебный адрес из публичного источника заблокирован")
-        return all.first()
+        // IPv4 первым: туннель и многие серверы с Reality/gRPC не отвечают по IPv6, а другие клиенты берут именно IPv4.
+        return all.firstOrNull { it is java.net.Inet4Address } ?: all.first()
     }
 
     /** Защита от циклической маршрутизации: внешний сервер не может быть нашим же локальным шлюзом. */

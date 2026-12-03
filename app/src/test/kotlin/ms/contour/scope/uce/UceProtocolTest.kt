@@ -94,6 +94,7 @@ class UceProtocolTest {
         assertNotNull(LinkParser.parse("http://192.168.1.1:80", "mine", true))
         for (ip in listOf("::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1"))
             assertFalse(ip, AddressGuard.isPublic(InetAddress.getByName(ip)))
+        assertEquals("203.0.113.7", AddressGuard.resolve("dual.example.com", true) { arrayOf(InetAddress.getByName("2001:db8::1"), InetAddress.getByName("203.0.113.7")) }.hostAddress)
         try { AddressGuard.resolve("rebind.example.com", false) { arrayOf(InetAddress.getByName("127.0.0.1")) }; fail() }
         catch (e: AddressGuard.BlockedAddress) { }
     }
