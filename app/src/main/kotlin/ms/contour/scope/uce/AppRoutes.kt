@@ -231,6 +231,7 @@ object AppRouteConfig {
             require(stream?.optJSONObject("sockopt")?.optString("dialerProxy").isNullOrEmpty() && !outbound.has("proxySettings")) {
                 "Профиль с цепочкой серверов в карточках пока не поддерживается"
             }
+            if (address != null && server.host.any { it.isLetter() }) pinAddress(outbound, server.host, address.hostAddress ?: return outbound)
             return outbound
         }
         if (AppRoutes.relayed(server.protocol)) {
@@ -248,6 +249,30 @@ object AppRouteConfig {
         if (server.protocol == Protocol.HTTPS) out.put("streamSettings", JSONObject().put("network", "tcp").put("security", "tls")
             .put("tlsSettings", JSONObject().put("serverName", up.host)))
         return out
+    }
+
+    /**
+     * Имя сервера профиля Xray заменяется проверенным адресом, а само имя остаётся в TLS, заголовке Host и authority.
+     * Иначе ядро искало бы адрес сервера через собственный DNS, который идёт через этот же сервер: соединение зависает.
+     */
+    fun pinAddress(outbound: JSONObject, host: String, ip: String) {
+        val settings = outbound.optJSONObject("settings") ?: return
+        val holder = settings.optJSONArray("vnext")?.optJSONObject(0) ?: settings.optJSONArray("servers")?.optJSONObject(0) ?: settings
+        if (!holder.optString("address").equals(host, ignoreCase = true)) return
+        holder.put("address", ip)
+        val stream = outbound.optJSONObject("streamSettings") ?: JSONObject().also { outbound.put("streamSettings", it) }
+        fun section(name: String) = stream.optJSONObject(name) ?: JSONObject().also { stream.put(name, it) }
+        fun fill(box: JSONObject, key: String) { if (box.optString(key).isEmpty()) box.put(key, host) }
+        when (stream.optString("security")) {
+            "tls" -> fill(section("tlsSettings"), "serverName")
+            "reality" -> fill(section("realitySettings"), "serverName")
+        }
+        when (stream.optString("network")) {
+            "ws" -> section("wsSettings").let { ws -> if (ws.optJSONObject("headers")?.optString("Host").isNullOrEmpty()) fill(ws, "host") }
+            "grpc" -> fill(section("grpcSettings"), "authority")
+            "xhttp", "splithttp" -> fill(section("xhttpSettings"), "host")
+            "httpupgrade" -> fill(section("httpupgradeSettings"), "host")
+        }
     }
 
     /** Адрес DNS-over-HTTPS, закреплённый за выходом с этим номером. */

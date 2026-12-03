@@ -312,7 +312,7 @@ class AppRouteService : VpnService() {
                     check(server.link.isNotEmpty()) { "Секрет сервера недоступен (Keystore)" }
                     relays.endpoint(serverId, Upstream.fromLink(server.link, address)).also { relayedNow += serverId }
                 }
-                AppExit(tag, AppRouteConfig.outbound(server, if (server.engine == Engine.NATIVE) address else null, relay), uids, server.latencyMs.toLong())
+                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong())
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName
                 AppExit.blocked(tag, uids)

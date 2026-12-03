@@ -76,4 +76,19 @@ class AdDomainsTest {
         val b = AppRouteConfig.named(AppExit("x", JSONObject().put("protocol", "freedom"), listOf(1)), "exit")
         assertNotEquals(a.tag, b.tag)
     }
+
+    @Test fun xrayServerNameIsPinnedToTheCheckedAddressButKeptForTlsAndHost() {
+        val ws = JSONObject("""{"protocol":"vmess","settings":{"vnext":[{"address":"Srv.Example.com","port":443}]},"streamSettings":{"network":"ws","security":"tls","wsSettings":{"path":"/x"}}}""")
+        AppRouteConfig.pinAddress(ws, "srv.example.com", "203.0.113.5")
+        assertEquals("203.0.113.5", ws.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0).getString("address"))
+        assertEquals("srv.example.com", ws.getJSONObject("streamSettings").getJSONObject("tlsSettings").getString("serverName"))
+        assertEquals("srv.example.com", ws.getJSONObject("streamSettings").getJSONObject("wsSettings").getString("host"))
+        val grpc = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"srv.example.com","port":443}]},"streamSettings":{"network":"grpc","security":"reality","realitySettings":{"serverName":"front.example.org"},"grpcSettings":{"serviceName":"s"}}}""")
+        AppRouteConfig.pinAddress(grpc, "srv.example.com", "203.0.113.5")
+        assertEquals("front.example.org", grpc.getJSONObject("streamSettings").getJSONObject("realitySettings").getString("serverName"))
+        assertEquals("srv.example.com", grpc.getJSONObject("streamSettings").getJSONObject("grpcSettings").getString("authority"))
+        val other = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"elsewhere.example.com","port":443}]}}""")
+        AppRouteConfig.pinAddress(other, "srv.example.com", "203.0.113.5")
+        assertEquals("elsewhere.example.com", other.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0).getString("address"))
+    }
 }
