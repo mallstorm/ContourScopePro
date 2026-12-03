@@ -1,0 +1,15 @@
+ms.contour.scope.uce.AdDomainsTest tests 10 failed 0 seconds 0.437
+ms.contour.scope.uce.AppRouteAutostartTest tests 3 failed 0 seconds 0.141
+ms.contour.scope.uce.SubscriptionImportTest tests 4 failed 0 seconds 0.147
+ms.contour.scope.uce.UceAppRoutesTest tests 39 failed 0 seconds 1.232
+ms.contour.scope.uce.UceLookTest tests 6 failed 0 seconds 5.449
+ms.contour.scope.uce.UcePolicyTest tests 14 failed 0 seconds 0.067
+ms.contour.scope.uce.UceProtocolTest tests 19 failed 0 seconds 3.702
+ms.contour.scope.uce.UceRoutesTest tests 11 failed 0 seconds 0.074
+ms.contour.scope.uce.UceStorageTest tests 23 failed 0 seconds 15.877
+UCE_LOAD records=1000 insertDeltaMs=203 pageAndCountMs=4
+UCE_LOAD records=10000 insertDeltaMs=1788 pageAndCountMs=26
+UCE_LOAD records=50000 insertDeltaMs=4411 pageAndCountMs=67
+UCE_LOAD records=100000 insertDeltaMs=4547 pageAndCountMs=132
+ms.contour.scope.uce.XrayJsonSubscriptionTest tests 1 failed 0 seconds 0.027
+ALL tests 688 failed 0 skipped 0

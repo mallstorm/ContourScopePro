@@ -1,0 +1,48 @@
+apk=app/build/outputs/apk/release/app-release.apk build-tools=/usr/local/lib/android/sdk/build-tools/37.0.0
+--- apksigner verify
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): false
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v3.2 scheme (APK Signature Scheme v3.2): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+V3.0 Signer: certificate DN: CN=Contour Scope Pro
+V3.0 Signer: certificate SHA-256 digest: 7c13fc80e7aefd00a1e354d4ac02aa91398e721be1a99d1fbf6ac5a9a3760e23
+V3.0 Signer: certificate SHA-1 digest: 58b313f7980bc57a73f153e1dd914b1b7a785482
+V3.0 Signer: certificate MD5 digest: 38c5e51def79fd0e8280eb7f84a92889
+V3.0 Signer: key algorithm: RSA
+V3.0 Signer: key size (bits): 4096
+V3.0 Signer: public key SHA-256 digest: 13c548b81af5b974eae1228784eb2befac2b6179f636b31156459fab8b141b4e
+V3.0 Signer: public key SHA-1 digest: a35ee7151835eb2580843aa7ceb22db0944eb469
+V3.0 Signer: public key MD5 digest: 070d2195bf53308453a155b6ef184390
+--- zipalign
+81539864 resources.arsc (OK)
+82607790 META-INF/CERT.SF (OK - compressed)
+82644366 META-INF/CERT.RSA (OK - compressed)
+82646258 META-INF/MANIFEST.MF (OK - compressed)
+Verification successful
+--- aapt2 badging
+package: name='ms.contour.scope' versionCode='230' versionName='1.10.3' platformBuildVersionName='16' platformBuildVersionCode='36' compileSdkVersion='36' compileSdkVersionCodename='16'
+targetSdkVersion:'36'
+uses-permission: name='android.permission.CHANGE_NETWORK_STATE'
+uses-permission: name='android.permission.INTERNET'
+uses-permission: name='android.permission.CAMERA'
+uses-permission: name='android.permission.ACCESS_NETWORK_STATE'
+uses-permission: name='android.permission.ACCESS_WIFI_STATE'
+uses-permission: name='android.permission.CHANGE_WIFI_STATE'
+uses-permission: name='android.permission.CHANGE_WIFI_MULTICAST_STATE'
+uses-permission: name='android.permission.ACCESS_FINE_LOCATION'
+uses-permission: name='android.permission.ACCESS_COARSE_LOCATION'
+uses-permission: name='android.permission.WAKE_LOCK'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_SPECIAL_USE'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+uses-permission: name='android.permission.READ_PHONE_STATE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_LOCATION'
+uses-permission: name='ms.contour.scope.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'
+native-code: 'arm64-v8a'

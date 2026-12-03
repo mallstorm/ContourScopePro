@@ -1,0 +1,641 @@
+{
+ "base": {
+  "log": {
+   "loglevel": "warning"
+  },
+  "stats": {},
+  "policy": {
+   "system": {
+    "statsOutboundUplink": true,
+    "statsOutboundDownlink": true
+   }
+  },
+  "dns": {
+   "servers": [
+    {
+     "address": "https:\/\/1.1.1.1\/dns-query",
+     "tag": "app-dns-0"
+    },
+    {
+     "address": "https:\/\/8.8.8.8\/dns-query",
+     "tag": "app-dns-1"
+    },
+    {
+     "address": "https:\/\/1.1.1.1\/dns-query",
+     "tag": "app-dns-2"
+    },
+    {
+     "address": "https:\/\/8.8.8.8\/dns-query",
+     "tag": "app-dns-3"
+    }
+   ],
+   "queryStrategy": "UseIPv4",
+   "serveStale": true,
+   "serveExpiredTTL": 3600,
+   "hosts": {
+    "a.example": "203.0.113.7"
+   }
+  },
+  "inbounds": [
+   {
+    "tag": "app-tun",
+    "port": 0,
+    "protocol": "tun",
+    "settings": {
+     "name": "tun0",
+     "MTU": 1500
+    },
+    "sniffing": {
+     "enabled": true,
+     "destOverride": [
+      "http",
+      "tls"
+     ],
+     "routeOnly": true
+    }
+   }
+  ],
+  "outbounds": [
+   {
+    "tag": "app-block",
+    "protocol": "blackhole"
+   },
+   {
+    "tag": "app-dns-out",
+    "protocol": "dns"
+   }
+  ],
+  "routing": {
+   "domainStrategy": "AsIs",
+   "rules": [
+    {
+     "type": "field",
+     "network": "tcp,udp",
+     "outboundTag": "app-block"
+    }
+   ]
+  }
+ },
+ "outbounds": [
+  {
+   "protocol": "socks",
+   "settings": {
+    "servers": [
+     {
+      "address": "11.0.0.1",
+      "port": 1080
+     }
+    ]
+   },
+   "tag": "app-exit-689a742f0866"
+  },
+  {
+   "protocol": "freedom",
+   "settings": {
+    "domainStrategy": "UseIPv4"
+   },
+   "tag": "app-exit-2394162065ee"
+  },
+  {
+   "tag": "app-exit-a5f31676fc50",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "vpn.example.com",
+      "port": 443,
+      "users": [
+       {
+        "id": "11111111-2222-3333-4444-555555555555",
+        "encryption": "none",
+        "level": 0
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "tcp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "vpn.example.com",
+     "allowInsecure": false
+    },
+    "tcpSettings": {
+     "header": {
+      "type": "none"
+     }
+    }
+   }
+  },
+  {
+   "protocol": "http",
+   "settings": {
+    "servers": [
+     {
+      "address": "11.2.3.4",
+      "port": 8443
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "tcp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "proxy.example.com"
+    }
+   },
+   "tag": "app-exit-7b5654ca339d"
+  },
+  {
+   "protocol": "blackhole",
+   "tag": "app-exit-3a0bb75bddfe"
+  },
+  {
+   "protocol": "http",
+   "settings": {
+    "servers": [
+     {
+      "address": "11.0.0.9",
+      "port": 80,
+      "users": [
+       {
+        "user": "u",
+        "pass": "p"
+       }
+      ]
+     }
+    ]
+   },
+   "tag": "app-site-f1529c12e43d"
+  },
+  {
+   "protocol": "socks",
+   "settings": {
+    "servers": [
+     {
+      "address": "11.0.0.1",
+      "port": 1080
+     }
+    ]
+   },
+   "tag": "app-dns-via-0-91a0112a05c8"
+  },
+  {
+   "tag": "app-dns-via-1-0e2a8a140757",
+   "protocol": "vless",
+   "settings": {
+    "vnext": [
+     {
+      "address": "vpn.example.com",
+      "port": 443,
+      "users": [
+       {
+        "id": "11111111-2222-3333-4444-555555555555",
+        "encryption": "none",
+        "level": 0
+       }
+      ]
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "tcp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "vpn.example.com",
+     "allowInsecure": false
+    },
+    "tcpSettings": {
+     "header": {
+      "type": "none"
+     }
+    }
+   }
+  },
+  {
+   "protocol": "http",
+   "settings": {
+    "servers": [
+     {
+      "address": "11.2.3.4",
+      "port": 8443
+     }
+    ]
+   },
+   "streamSettings": {
+    "network": "tcp",
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "proxy.example.com"
+    }
+   },
+   "tag": "app-dns-via-2-f7498c250c0a"
+  },
+  {
+   "protocol": "socks",
+   "settings": {
+    "servers": [
+     {
+      "address": "11.0.0.1",
+      "port": 1080
+     }
+    ]
+   },
+   "tag": "app-dns-via-3-91a0112a05c8"
+  },
+  {
+   "protocol": "freedom",
+   "settings": {
+    "redirect": "127.0.0.1:41001"
+   },
+   "tag": "app-exit-689a742f0866-to-mitm"
+  },
+  {
+   "protocol": "freedom",
+   "settings": {
+    "redirect": "127.0.0.1:41002"
+   },
+   "streamSettings": {
+    "security": "tls",
+    "tlsSettings": {
+     "serverName": "fromMitm",
+     "alpn": [
+      "fromMitm"
+     ]
+    }
+   },
+   "tag": "app-exit-689a742f0866-reencrypt"
+  }
+ ],
+ "inbounds": [
+  {
+   "tag": "app-probe-app-exit-689a742f0866",
+   "listen": "127.0.0.1",
+   "port": 42001,
+   "protocol": "socks",
+   "settings": {
+    "auth": "password",
+    "udp": false,
+    "accounts": [
+     {
+      "user": "probe",
+      "pass": "secret"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "app-probe-app-exit-2394162065ee",
+   "listen": "127.0.0.1",
+   "port": 42002,
+   "protocol": "socks",
+   "settings": {
+    "auth": "password",
+    "udp": false,
+    "accounts": [
+     {
+      "user": "probe",
+      "pass": "secret"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "app-probe-app-exit-a5f31676fc50",
+   "listen": "127.0.0.1",
+   "port": 42003,
+   "protocol": "socks",
+   "settings": {
+    "auth": "password",
+    "udp": false,
+    "accounts": [
+     {
+      "user": "probe",
+      "pass": "secret"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "app-probe-app-exit-7b5654ca339d",
+   "listen": "127.0.0.1",
+   "port": 42004,
+   "protocol": "socks",
+   "settings": {
+    "auth": "password",
+    "udp": false,
+    "accounts": [
+     {
+      "user": "probe",
+      "pass": "secret"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "app-probe-app-exit-3a0bb75bddfe",
+   "listen": "127.0.0.1",
+   "port": 42005,
+   "protocol": "socks",
+   "settings": {
+    "auth": "password",
+    "udp": false,
+    "accounts": [
+     {
+      "user": "probe",
+      "pass": "secret"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "app-probe-app-site-f1529c12e43d",
+   "listen": "127.0.0.1",
+   "port": 42006,
+   "protocol": "socks",
+   "settings": {
+    "auth": "password",
+    "udp": false,
+    "accounts": [
+     {
+      "user": "probe",
+      "pass": "secret"
+     }
+    ]
+   }
+  },
+  {
+   "tag": "app-exit-689a742f0866-mitm",
+   "listen": "127.0.0.1",
+   "port": 41001,
+   "protocol": "dokodemo-door",
+   "settings": {
+    "network": "tcp",
+    "port": 443,
+    "followRedirect": true
+   },
+   "streamSettings": {
+    "security": "tls",
+    "tlsSettings": {
+     "alpn": [
+      "http\/1.1"
+     ],
+     "masterKeyLog": "KEYLOG",
+     "certificates": [
+      {
+       "usage": "issue",
+       "certificateFile": "CERT",
+       "keyFile": "KEY"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "tag": "app-exit-689a742f0866-relay",
+   "listen": "127.0.0.1",
+   "port": 41002,
+   "protocol": "dokodemo-door",
+   "settings": {
+    "address": "127.0.0.1",
+    "port": 443,
+    "network": "tcp"
+   },
+   "sniffing": {
+    "enabled": true,
+    "destOverride": [
+     "tls"
+    ],
+    "routeOnly": false
+   }
+  }
+ ],
+ "routing": {
+  "domainStrategy": "AsIs",
+  "rules": [
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "port": "53",
+    "outboundTag": "app-dns-out"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "network": "udp",
+    "port": "443",
+    "outboundTag": "app-block"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-dns-0"
+    ],
+    "outboundTag": "app-dns-via-0-91a0112a05c8"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-dns-1"
+    ],
+    "outboundTag": "app-dns-via-1-0e2a8a140757"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-dns-2"
+    ],
+    "outboundTag": "app-dns-via-2-f7498c250c0a"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-dns-3"
+    ],
+    "outboundTag": "app-dns-via-3-91a0112a05c8"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-probe-app-exit-689a742f0866"
+    ],
+    "outboundTag": "app-exit-689a742f0866"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-probe-app-exit-2394162065ee"
+    ],
+    "outboundTag": "app-exit-2394162065ee"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-probe-app-exit-a5f31676fc50"
+    ],
+    "outboundTag": "app-exit-a5f31676fc50"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-probe-app-exit-7b5654ca339d"
+    ],
+    "outboundTag": "app-exit-7b5654ca339d"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-probe-app-exit-3a0bb75bddfe"
+    ],
+    "outboundTag": "app-exit-3a0bb75bddfe"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-probe-app-site-f1529c12e43d"
+    ],
+    "outboundTag": "app-site-f1529c12e43d"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-exit-689a742f0866-mitm"
+    ],
+    "outboundTag": "app-exit-689a742f0866-reencrypt"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-exit-689a742f0866-relay"
+    ],
+    "domain": [
+     "domain:europe.example"
+    ],
+    "outboundTag": "app-site-f1529c12e43d"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-exit-689a742f0866-relay"
+    ],
+    "outboundTag": "app-exit-689a742f0866"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10101"
+    ],
+    "ip": [
+     "203.0.113.7"
+    ],
+    "outboundTag": "app-exit-689a742f0866"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10101"
+    ],
+    "network": "tcp",
+    "port": "443",
+    "outboundTag": "app-exit-689a742f0866-to-mitm"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10101"
+    ],
+    "domain": [
+     "domain:europe.example"
+    ],
+    "outboundTag": "app-site-f1529c12e43d"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10101"
+    ],
+    "outboundTag": "app-exit-689a742f0866"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10202"
+    ],
+    "outboundTag": "app-exit-2394162065ee"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10303"
+    ],
+    "outboundTag": "app-exit-a5f31676fc50"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10404"
+    ],
+    "outboundTag": "app-exit-7b5654ca339d"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "process": [
+     "10505"
+    ],
+    "outboundTag": "app-exit-3a0bb75bddfe"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "ip": [
+     "10.10.16.2"
+    ],
+    "outboundTag": "app-block"
+   },
+   {
+    "type": "field",
+    "inboundTag": [
+     "app-tun"
+    ],
+    "port": "853",
+    "outboundTag": "app-dns-via-0-91a0112a05c8"
+   },
+   {
+    "type": "field",
+    "network": "tcp,udp",
+    "outboundTag": "app-block"
+   }
+  ]
+ }
+}

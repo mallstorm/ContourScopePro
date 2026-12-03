@@ -1,0 +1,250 @@
+> Task :core:ui:extractReleaseAnnotations FROM-CACHE
+> Task :core:ui:mergeReleaseGeneratedProguardFiles
+> Task :core:ui:mergeReleaseConsumerProguardFiles
+> Task :core:ui:prepareReleaseArtProfile
+> Task :core:common:mergeReleaseJniLibFolders
+> Task :core:common:mergeReleaseNativeLibs NO-SOURCE
+> Task :core:common:stripReleaseDebugSymbols NO-SOURCE
+> Task :core:common:copyReleaseJniLibsProjectAndLocalJars
+> Task :core:common:extractDeepLinksForAarRelease FROM-CACHE
+> Task :core:common:extractReleaseAnnotations FROM-CACHE
+> Task :core:common:mergeReleaseGeneratedProguardFiles
+> Task :core:common:mergeReleaseConsumerProguardFiles
+> Task :core:common:prepareReleaseArtProfile
+> Task :core:network:mergeReleaseJniLibFolders
+> Task :core:network:mergeReleaseNativeLibs NO-SOURCE
+> Task :core:network:stripReleaseDebugSymbols NO-SOURCE
+> Task :core:network:copyReleaseJniLibsProjectAndLocalJars
+> Task :core:network:extractDeepLinksForAarRelease FROM-CACHE
+> Task :core:common:mergeReleaseJavaResource
+> Task :core:ui:mergeReleaseJavaResource
+> Task :core:network:extractReleaseAnnotations FROM-CACHE
+> Task :core:ui:syncReleaseLibJars FROM-CACHE
+> Task :core:ui:bundleReleaseLocalLintAar
+> Task :core:common:syncReleaseLibJars FROM-CACHE
+> Task :core:common:bundleReleaseLocalLintAar
+> Task :core:network:mergeReleaseGeneratedProguardFiles
+> Task :core:network:mergeReleaseConsumerProguardFiles
+> Task :core:network:prepareReleaseArtProfile
+> Task :core:network:mergeReleaseJavaResource
+> Task :core:storage:mergeReleaseJniLibFolders
+> Task :core:network:syncReleaseLibJars FROM-CACHE
+> Task :core:network:bundleReleaseLocalLintAar
+> Task :core:storage:mergeReleaseNativeLibs NO-SOURCE
+> Task :core:storage:stripReleaseDebugSymbols NO-SOURCE
+> Task :core:storage:copyReleaseJniLibsProjectAndLocalJars
+> Task :core:storage:extractDeepLinksForAarRelease FROM-CACHE
+> Task :core:storage:extractReleaseAnnotations FROM-CACHE
+> Task :core:storage:mergeReleaseGeneratedProguardFiles
+> Task :core:storage:mergeReleaseConsumerProguardFiles
+> Task :core:storage:prepareReleaseArtProfile
+> Task :core:storage:mergeReleaseJavaResource
+> Task :core:common:writeReleaseLintModelMetadata
+> Task :core:storage:syncReleaseLibJars FROM-CACHE
+> Task :core:storage:bundleReleaseLocalLintAar
+> Task :core:network:writeReleaseLintModelMetadata
+> Task :core:storage:writeReleaseLintModelMetadata
+> Task :core:ui:writeReleaseLintModelMetadata
+> Task :core:common:lintAnalyzeRelease FROM-CACHE
+> Task :core:network:lintAnalyzeRelease FROM-CACHE
+> Task :core:storage:lintAnalyzeRelease FROM-CACHE
+> Task :core:ui:lintAnalyzeRelease FROM-CACHE
+> Task :core:common:generateReleaseUnitTestLintModel
+> Task :core:common:lintAnalyzeReleaseUnitTest FROM-CACHE
+> Task :core:network:generateReleaseUnitTestLintModel
+> Task :core:network:lintAnalyzeReleaseUnitTest FROM-CACHE
+> Task :core:storage:generateReleaseUnitTestLintModel
+> Task :core:storage:lintAnalyzeReleaseUnitTest FROM-CACHE
+> Task :core:ui:generateReleaseUnitTestLintModel
+> Task :core:ui:lintAnalyzeReleaseUnitTest FROM-CACHE
+> Task :core:common:generateReleaseLintReportModel
+> Task :core:network:generateReleaseLintReportModel
+> Task :core:storage:generateReleaseLintReportModel
+> Task :core:network:lintReportRelease
+> Task :core:network:lintRelease
+> Task :core:common:lintReportRelease
+> Task :core:ui:generateReleaseLintReportModel
+> Task :core:common:lintRelease
+> Task :core:storage:lintReportRelease
+> Task :app:mergeReleaseJniLibFolders
+> Task :core:storage:lintRelease
+> Task :core:network:copyReleaseJniLibsProjectOnly
+> Task :core:common:copyReleaseJniLibsProjectOnly
+> Task :core:storage:copyReleaseJniLibsProjectOnly
+> Task :core:ui:copyReleaseJniLibsProjectOnly
+> Task :core:ui:bundleLibRuntimeToDirRelease
+> Task :core:common:bundleLibRuntimeToDirRelease
+> Task :app:mergeReleaseNativeLibs
+> Task :core:network:bundleLibRuntimeToDirRelease
+> Task :core:storage:bundleLibRuntimeToDirRelease
+
+> Task :app:stripReleaseDebugSymbols
+Unable to strip the following libraries, packaging them as they are: libandroidx.graphics.path.so, libbarhopper_v3.so, libciadpi_exec.so, libgojni.so, libhev-socks5-tunnel.so, libi2pd.so, libimage_processing_util_jni.so, libjpeg.so, libleptonica.so, libpngx.so, libsingbox_exec.so, libsurface_util_jni.so, libtesseract.so, libtor.so.
+
+> Task :app:extractReleaseNativeSymbolTables FROM-CACHE
+
+> Task :core:ui:lintReportRelease
+Wrote HTML report to file:///home/runner/work/ContourScopePro/ContourScopePro/core/ui/build/reports/lint-results-release.html
+
+> Task :app:mergeReleaseNativeDebugMetadata NO-SOURCE
+> Task :core:ui:lintRelease
+> Task :app:desugarReleaseFileDependencies FROM-CACHE
+> Task :app:mergeReleaseStartupProfile
+> Task :app:checkReleaseDuplicateClasses
+> Task :app:mergeReleaseArtProfile
+> Task :app:compressReleaseAssets FROM-CACHE
+> Task :app:mergeExtDexRelease FROM-CACHE
+> Task :app:extractReleaseVersionControlInfo
+> Task :core:common:lintVitalAnalyzeRelease FROM-CACHE
+> Task :core:network:lintVitalAnalyzeRelease FROM-CACHE
+> Task :core:storage:lintVitalAnalyzeRelease FROM-CACHE
+> Task :core:ui:lintVitalAnalyzeRelease FROM-CACHE
+> Task :core:common:generateReleaseLintVitalModel
+> Task :core:network:generateReleaseLintVitalModel
+> Task :core:storage:generateReleaseLintVitalModel
+> Task :core:ui:generateReleaseLintVitalModel
+> Task :app:validateSigningRelease
+> Task :app:writeReleaseAppMetadata
+> Task :app:writeReleaseSigningConfigVersions
+> Task :core:common:bundleReleaseAar
+> Task :core:common:mapReleaseSourceSetPaths
+> Task :core:common:mergeReleaseResources FROM-CACHE
+> Task :core:common:verifyReleaseResources FROM-CACHE
+> Task :core:common:assembleRelease
+> Task :core:network:bundleReleaseAar
+> Task :core:network:mapReleaseSourceSetPaths
+> Task :core:network:mergeReleaseResources FROM-CACHE
+> Task :core:network:verifyReleaseResources FROM-CACHE
+> Task :core:network:assembleRelease
+> Task :core:storage:bundleReleaseAar
+> Task :core:storage:mapReleaseSourceSetPaths
+> Task :core:storage:mergeReleaseResources FROM-CACHE
+> Task :core:storage:verifyReleaseResources FROM-CACHE
+> Task :core:storage:assembleRelease
+> Task :core:ui:bundleReleaseAar
+> Task :core:ui:mapReleaseSourceSetPaths
+> Task :core:ui:mergeReleaseResources FROM-CACHE
+> Task :core:ui:verifyReleaseResources FROM-CACHE
+> Task :core:ui:assembleRelease
+> Task :app:optimizeReleaseResources
+> Task :app:compileReleaseKotlin
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientActivity.kt:72:57 'val Icons.Rounded.ScreenShare: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.ScreenShare.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientActivity.kt:215:38 'val Icons.Rounded.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.OpenInNew.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientScreens.kt:175:86 'val Icons.Rounded.InsertDriveFile: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.InsertDriveFile.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientScreens.kt:304:107 'val Icons.Rounded.Send: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Send.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientScreens.kt:402:120 'val Icons.Rounded.Send: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Send.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientScreens.kt:499:115 'val Icons.Rounded.Message: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Message.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientScreens.kt:500:265 'val Icons.Rounded.Send: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Send.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/client/ClientScreens.kt:595:107 'val Icons.Rounded.Send: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Send.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/data/DataScreen.kt:52:106 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/data/DataScreen.kt:180:83 'val Icons.Rounded.Label: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Label.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/data/DataScreen.kt:182:84 'val Icons.Rounded.Notes: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Notes.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/data/ReportsList.kt:29:50 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ip/IpDbScreen.kt:278:28 'val Icons.Rounded.FactCheck: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.FactCheck.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ip/IpDbScreen.kt:315:92 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ip/IpScreen.kt:408:103 'val Icons.Rounded.Rule: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Rule.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ip/IpScreen.kt:448:109 'val Icons.Rounded.CallSplit: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.CallSplit.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ip/IpScreen.kt:787:46 'val Icons.Rounded.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.OpenInNew.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/keys/KeyHubScreen.kt:578:84 'constructor(p0: String!, p1: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/keys/KeyHubScreen.kt:578:119 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/keys/KeyHubScreen.kt:902:66 'val Icons.Rounded.FormatListBulleted: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.FormatListBulleted.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/net/DeviceCardsTab.kt:277:93 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/net/NetworkScreen.kt:54:100 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/net/NetworkScreen.kt:319:95 'val Icons.Rounded.Label: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Label.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/net/NetworkScreen.kt:343:79 'val Icons.Rounded.Label: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Label.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/net/NetworkScreen.kt:345:80 'val Icons.Rounded.Notes: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Notes.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/net/SpeedScreen.kt:356:59 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/radio/FieldMap.kt:85:22 'fun setTileRequestCompleteHandler(p0: Handler!): Unit' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/radio/RadioScreen.kt:121:65 'val Icons.Rounded.ArrowBack: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.ArrowBack.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/satellite/DishFeeds.kt:362:100 Type argument for reified type parameter 'T' was inferred to the intersection of ['Comparable<*>' & 'Serializable']. Reification of an intersection type results in the common supertype being used. This may lead to subtle issues and an explicit type argument is encouraged. This will become an error in a future release.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/satellite/DishFeeds.kt:373:75 Type argument for reified type parameter 'T' was inferred to the intersection of ['Comparable<*>' & 'Serializable']. Reification of an intersection type results in the common supertype being used. This may lead to subtle issues and an explicit type argument is encouraged. This will become an error in a future release.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/satellite/DishFeeds.kt:399:83 Type argument for reified type parameter 'T' was inferred to the intersection of ['Comparable<*>' & 'Serializable']. Reification of an intersection type results in the common supertype being used. This may lead to subtle issues and an explicit type argument is encouraged. This will become an error in a future release.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/satellite/DishScreen.kt:368:274 'val Icons.Rounded.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.OpenInNew.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/satellite/DishSights.kt:215:57 Condition is always 'true'.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/scan/QrScanner.kt:1:13 Annotation 'androidx.camera.core.ExperimentalGetImage' is not annotated with '@RequiresOptIn'. '@OptIn' has no effect.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/site/BatchScreen.kt:61:40 'val Icons.Rounded.PlaylistAddCheck: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.PlaylistAddCheck.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/site/SiteScreen.kt:282:64 'val Icons.Rounded.Rule: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Rule.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/site/SiteScreen.kt:323:45 'val Icons.Rounded.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.OpenInNew.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/MaskSearchScreen.kt:494:73 'val Icons.Rounded.VolumeOff: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.VolumeOff.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/MaskSearchScreen.kt:494:102 'val Icons.Rounded.VolumeUp: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.VolumeUp.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvLanScreen.kt:118:32 'val Icons.Rounded.ManageSearch: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.ManageSearch.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvPlayerActivity.kt:454:107 'val Icons.Rounded.FormatListBulleted: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.FormatListBulleted.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvPlayerActivity.kt:596:66 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvScreen.kt:199:139 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvScreen.kt:306:52 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvScreen.kt:367:93 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvScreen.kt:497:56 'val Icons.Rounded.ManageSearch: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.ManageSearch.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvScreen.kt:537:79 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvScreen.kt:611:97 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/tv/TvViewModel.kt:234:66 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/uce/UceEngine.kt:90:52 'val allNetworks: Array<(out) Network!>' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/uce/UceEngine.kt:97:42 'val allNetworks: Array<(out) Network!>' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/uce/UceEngine.kt:175:32 'val allNetworks: Array<(out) Network!>' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/uce/UceLook.kt:145:29 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/uce/UceLook.kt:146:22 'constructor(p0: String!, p1: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/uce/UceServersTab.kt:155:68 'val Icons.Rounded.Sort: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Sort.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/HomeScreen.kt:42:21 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/HomeScreen.kt:60:40 'val Icons.Rounded.AltRoute: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.AltRoute.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/OverviewScreen.kt:142:21 'val LocalClipboardManager: ProvidableCompositionLocal<ClipboardManager>' is deprecated. Use LocalClipboard instead which supports suspend functions.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/ProtectSummary.kt:103:75 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/TlsInspectorScreen.kt:284:72 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/TlsInspectorScreen.kt:337:75 'constructor(p0: String!): Locale' is deprecated. Deprecated in Java.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/ToolRegistry.kt:74:90 'val Icons.Rounded.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.OpenInNew.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/ToolRegistry.kt:79:78 'val Icons.Rounded.List: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.List.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/ToolRegistry.kt:81:93 'val Icons.Rounded.PlaylistAddCheck: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.PlaylistAddCheck.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/ui/ToolRegistry.kt:83:79 'val Icons.Rounded.ManageSearch: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.ManageSearch.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/vpn/VpnRotation.kt:63:34 Java type mismatch: inferred type is 'String?', but 'String' was expected.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/vpn/VpnScreen.kt:620:100 'val Icons.Rounded.Notes: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Notes.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/vpn/VpnScreen.kt:751:137 'val Icons.Rounded.OpenInNew: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.OpenInNew.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/vpn/VpnScreen.kt:760:34 'val Icons.Rounded.Rule: ImageVector' is deprecated. Use the AutoMirrored version at Icons.AutoMirrored.Rounded.Rule.
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/main/kotlin/ms/contour/scope/wifi/WifiViewModel.kt:88:32 'field SSID: String!' is deprecated. Deprecated in Java.
+
+> Task :app:compileReleaseJavaWithJavac
+Note: Some input files use or override a deprecated API.
+Note: Recompile with -Xlint:deprecation for details.
+Note: /home/runner/work/ContourScopePro/ContourScopePro/app/src/main/java/ms/contour/scope/DnsAnalyzer.java uses unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :app:processReleaseJavaRes
+> Task :app:generateReleaseLintReportModel
+> Task :app:bundleReleaseClassesToRuntimeJar
+> Task :app:bundleReleaseClassesToCompileJar
+> Task :app:lintAnalyzeRelease
+> Task :app:dexBuilderRelease
+> Task :app:generateReleaseUnitTestLintModel
+
+> Task :app:compileReleaseUnitTestKotlin
+w: file:///home/runner/work/ContourScopePro/ContourScopePro/app/src/test/kotlin/ms/contour/scope/DishFeedMigrationTest.kt:31:73 Type argument for reified type parameter 'T' was inferred to the intersection of ['Comparable<*>' & 'Serializable']. Reification of an intersection type results in the common supertype being used. This may lead to subtle issues and an explicit type argument is encouraged. This will become an error in a future release.
+
+> Task :app:compileReleaseUnitTestJavaWithJavac NO-SOURCE
+> Task :app:processReleaseUnitTestJavaRes
+> Task :app:lintAnalyzeReleaseUnitTest
+> Task :app:mergeDexRelease
+> Task :app:testReleaseUnitTest
+> Task :app:mergeReleaseGlobalSynthetics FROM-CACHE
+> Task :app:generateReleaseLintVitalReportModel
+> Task :app:mergeReleaseJavaResource
+> Task :app:compileReleaseArtProfile
+> Task :app:lintVitalAnalyzeRelease
+> Task :app:lintVitalReportRelease SKIPPED
+> Task :app:lintVitalRelease SKIPPED
+> Task :app:packageRelease
+> Task :app:createReleaseApkListingFileRedirect
+> Task :app:assembleRelease
+
+> Task :app:lintReportRelease
+Wrote HTML report to file:///home/runner/work/ContourScopePro/ContourScopePro/app/build/reports/lint-results-release.html
+
+> Task :app:lintRelease
+gradle/actions: Writing build results to /home/runner/work/_temp/.gradle-actions/build-results/__run_4-1796332277891.json
+
+[Incubating] Problems report is available at: file:///home/runner/work/ContourScopePro/ContourScopePro/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 7m 13s
+254 actionable tasks: 158 executed, 96 from cache
