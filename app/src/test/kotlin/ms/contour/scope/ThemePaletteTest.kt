@@ -35,6 +35,7 @@ class ThemePaletteTest {
             check("текст на аква-кнопке", t.onAqua, t.aqua, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("ошибка на карточке", s.error, s.surfaceContainerLowest, 3f, fail, h, dark, sh in 0.2f..0.8f)
         }
+        System.getProperty("contour.ui.snapshots")?.let { java.io.File(it, "theme-failures.txt").apply { parentFile?.mkdirs() }.writeText(fail.groupBy { it.substringAfter(": ").substringBefore(" =") }.entries.joinToString("\n") { (k, v) -> "$k x${v.size}: ${v.take(6).joinToString(" | ")}" }) }
         assertTrue(fail.take(25).joinToString("\n"), fail.isEmpty())
     }
 
