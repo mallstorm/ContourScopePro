@@ -60,7 +60,7 @@ object ThemePalette {
         val ls = l.scheme; val ds = d.scheme; val lt = l.tones; val dt = d.tones
         fun mx(a: Color, b: Color) = androidx.compose.ui.graphics.lerp(b, a, t)
         val ink = hsl(hue, 0.30f, 0.04f); val paper = hsl(hue, 0.20f, 0.98f)
-        fun pick(vararg candidates: Color, on: List<Color>): Color = candidates.maxByOrNull { c -> on.minOf { contrast(c, it) } }!!
+        fun pick(a: Color, b: Color, c: Color = a, d: Color = b, on: List<Color>): Color = listOf(a, b, c, d).maxByOrNull { x -> on.minOf { contrast(x, it) } }!!
         val background = mx(ls.background, ds.background)
         val lowest = mx(ls.surfaceContainerLowest, ds.surfaceContainerLowest)
         val variant = mx(ls.surfaceVariant, ds.surfaceVariant)
