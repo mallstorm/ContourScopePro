@@ -102,12 +102,12 @@ class AppRouteService : VpnService() {
                 worker.execute { guarded { apply() } }
             }
             ACTION_RETURN -> {
-                val pkg = intent.getStringExtra(EXTRA_PKG).orEmpty()
+                val pkg = intent?.getStringExtra(EXTRA_PKG).orEmpty()
                 if (!active) stopSelf() else worker.execute { returnPrimary(pkg) }
             }
             ACTION_CHECK -> { if (monitor != null) wake.release() else if (tun == null) stopSelf() }
             ACTION_RECORD_START, ACTION_RECORD_STOP, ACTION_INSPECTOR_START, ACTION_INSPECTOR_STOP -> {
-                val action = intent.action
+                val action = intent?.action
                 if (!active) stopSelf() else worker.execute {
                     if (tun != null) when (action) {
                         ACTION_RECORD_START -> startRecording()
