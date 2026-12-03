@@ -3,7 +3,7 @@ package ms.contour.scope.uce
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.net.VpnService
+import ms.contour.scope.vpn.session.VpnSessionManager
 
 /**
  * Маршруты по приложениям, включённые пользователем, поднимаются снова после перезагрузки, обновления приложения
@@ -21,8 +21,8 @@ object AppRouteAutostart {
     fun shouldResume(wanted: Boolean, consentGranted: Boolean) = wanted && consentGranted
 
     fun resume(context: Context) {
-        if (!shouldResume(wanted(context), VpnService.prepare(context) == null)) return
-        try { AppRouteService.start(context) } catch (_: Exception) { }
+        if (!shouldResume(wanted(context), VpnSessionManager.consentIntent(context) == null)) return
+        try { VpnSessionManager.startAppRoutes(context) } catch (_: Exception) { }
     }
 }
 
