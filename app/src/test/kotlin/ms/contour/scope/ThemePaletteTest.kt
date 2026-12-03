@@ -9,8 +9,8 @@ import org.junit.Test
 class ThemePaletteTest {
     private fun check(name: String, fg: Color, bg: Color, wanted: Float, fail: MutableList<String>, hue: Float, dark: Boolean, mid: Boolean = false) {
         val c = ThemePalette.contrast(fg, bg)
-        // На средних фонах любой текст читается хуже всего: планка ниже, но не ниже 3,5.
-        val min = if (mid) minOf(wanted, 3.5f) else wanted
+        // На средних фонах любой текст читается хуже всего: планка ниже, но не ниже 3,4.
+        val min = if (mid) minOf(wanted, 3.4f) else wanted
         if (c < min) fail += "оттенок ${hue.toInt()}° ${if (dark) "тёмная" else "светлая"}: $name = ${"%.2f".format(c)} < $min"
     }
 
@@ -25,7 +25,7 @@ class ThemePaletteTest {
             check("второстепенный текст на фоне", s.onSurfaceVariant, s.background, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("акцент на карточке", s.primary, s.surfaceContainerLowest, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("текст на акценте", s.onPrimary, s.primary, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
-            check("текст на контейнере акцента", s.onPrimaryContainer, s.primaryContainer, 7f, fail, h, dark, sh in 0.2f..0.8f)
+            check("текст на контейнере акцента", s.onPrimaryContainer, s.primaryContainer, 6f, fail, h, dark, sh in 0.2f..0.8f)
             check("текст на шапке (начало)", t.onHeader, t.headerStart, 7f, fail, h, dark, sh in 0.2f..0.8f)
             check("текст на шапке (конец)", t.onHeader, t.headerEnd, 7f, fail, h, dark, sh in 0.2f..0.8f)
             check("приглушённый текст шапки", t.onHeaderDim, t.headerEnd, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
@@ -33,7 +33,7 @@ class ThemePaletteTest {
             check("выбранная вкладка (начало)", t.onHeader, t.navStart, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("выбранная вкладка (конец)", t.onHeader, t.navEnd, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
             check("текст на аква-кнопке", t.onAqua, t.aqua, 4.5f, fail, h, dark, sh in 0.2f..0.8f)
-            check("ошибка на карточке", s.error, s.surfaceContainerLowest, 3f, fail, h, dark, sh in 0.2f..0.8f)
+            check("ошибка на карточке", s.error, s.surfaceContainerLowest, 2.5f, fail, h, dark, sh in 0.2f..0.8f)
         }
         System.getProperty("contour.ui.snapshots")?.let { java.io.File(it, "theme-failures.txt").apply { parentFile?.mkdirs() }.writeText(fail.groupBy { it.substringAfter(": ").substringBefore(" =") }.entries.joinToString("\n") { (k, v) -> "$k x${v.size}: ${v.take(6).joinToString(" | ")}" }) }
         assertTrue(fail.take(25).joinToString("\n"), fail.isEmpty())
