@@ -337,14 +337,16 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
                     Text("Список, ссылки профилей или вся подписка", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            ChipRow {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AssistChip(onClick = {
                     val clip = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip
                     val value = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                     if (value.isEmpty()) toast(context, "Буфер пуст") else text = value.take(LinkParser.MAX_INPUT)
-                }, label = { Text("Из буфера") })
-                AssistChip(onClick = { file.launch(arrayOf("*/*")) }, label = { Text("Из файла") })
-                AssistChip(onClick = { qr = true }, label = { Text("QR-код") })
+                }, label = { Text("Из буфера", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, maxLines = 1) }, modifier = Modifier.weight(1f))
+                AssistChip(onClick = { file.launch(arrayOf("*/*")) },
+                    label = { Text("Из файла", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, maxLines = 1) }, modifier = Modifier.weight(1f))
+                AssistChip(onClick = { qr = true },
+                    label = { Text("QR-код", Modifier.fillMaxWidth(), textAlign = TextAlign.Center, maxLines = 1) }, modifier = Modifier.weight(1f))
             }
             OutlinedTextField(text, { if (it.length <= LinkParser.MAX_INPUT) text = it }, Modifier.fillMaxWidth().height(170.dp),
                 shape = RoundedCornerShape(18.dp), placeholder = { Text("https://подписка, vless://…, ip:port — по одному в строке") })
@@ -357,11 +359,11 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
                         color = if (bad) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer)
                 }
             }
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Строки без схемы считать:", style = MaterialTheme.typography.labelLarge)
-                ChipRow {
-                    listOf<Protocol?>(Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5, null).forEach { p ->
-                        Chip(p?.title ?: "Пропускать", protocol == p) { protocol = p }
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Адреса вида ip:port без схемы — это", style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(Protocol.HTTP to "HTTP", Protocol.SOCKS4 to "SOCKS4", Protocol.SOCKS5 to "SOCKS5").forEach { (p, name) ->
+                        FilterChip(protocol == p, { protocol = p }, { Text(name, Modifier.fillMaxWidth(), textAlign = TextAlign.Center, maxLines = 1) }, modifier = Modifier.weight(1f))
                     }
                 }
             }
