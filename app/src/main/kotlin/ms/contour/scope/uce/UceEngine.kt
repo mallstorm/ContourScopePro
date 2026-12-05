@@ -255,10 +255,11 @@ class UceEngine private constructor(internal val context: Context) {
     /** Preparation is part of the same operation: Stop also cancels a not-yet-started scan. */
     fun scanSources(): Boolean = launchScan("Подготовка") {
         val now = System.currentTimeMillis()
-        val (enabled, existing) = runInterruptible(Dispatchers.IO) {
-            registry.all().filter { it.enabled } to db.untested(config.scanProtocols)
+        val (enabled, existing) = completePreparation {
+            runInterruptible(Dispatchers.IO) {
+                registry.all().filter { it.enabled } to db.untested(config.scanProtocols)
+            }
         }
-        currentCoroutineContext().ensureActive()
         val ready = enabled.filter { it.dueForFetch(now) }
         if (ready.size < enabled.size) log("Отложено после ошибок: ${enabled.size - ready.size} источн.")
         runScan(ready, existing, true)

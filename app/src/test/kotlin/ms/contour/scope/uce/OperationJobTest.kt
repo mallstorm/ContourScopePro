@@ -22,17 +22,23 @@ class OperationJobTest {
             val operation = OperationJob(CoroutineScope(root + Dispatchers.Default))
             val entered = CompletableDeferred<Unit>()
             val finished = CompletableDeferred<Unit>()
-            val preparation = CompletableDeferred<Unit>()
+            val preparation = java.util.concurrent.CountDownLatch(1)
             val actualWork = AtomicInteger()
             assertTrue(operation.start(onFinished = { finished.complete(Unit) }) {
-                entered.complete(Unit)
-                preparation.await()
+                completePreparation {
+                    entered.complete(Unit)
+                    // Model a blocking preparation which returns normally after cancellation.
+                    check(preparation.await(3, java.util.concurrent.TimeUnit.SECONDS))
+                }
                 actualWork.incrementAndGet()
             })
-            withTimeout(3000) { entered.await() }
-            assertTrue(operation.busy)
-            operation.cancel()
-            preparation.complete(Unit)
+            try {
+                withTimeout(3000) { entered.await() }
+                assertTrue(operation.busy)
+                operation.cancel()
+            } finally {
+                preparation.countDown()
+            }
             withTimeout(3000) { finished.await() }
             assertEquals(0, actualWork.get())
             assertFalse(operation.busy)

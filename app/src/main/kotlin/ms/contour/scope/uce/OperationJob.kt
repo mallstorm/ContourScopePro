@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** One operation owns preparation and execution; cancellation never reaches another operation. */
 internal class OperationJob(private val scope: CoroutineScope) {
@@ -29,4 +31,11 @@ internal class OperationJob(private val scope: CoroutineScope) {
 
     /** Retain the slot until finally/completion has cleaned up the operation's resources. */
     @Synchronized fun cancel() { current?.cancel() }
+}
+
+/** Even a fast/non-suspending preparation must not pass a cancelled job to execution. */
+internal suspend fun <T> completePreparation(prepare: suspend () -> T): T {
+    val prepared = prepare()
+    currentCoroutineContext().ensureActive()
+    return prepared
 }
