@@ -74,15 +74,16 @@ internal fun UceSettingsTab(engine: UceEngine) {
                         val colors = MaterialTheme.colorScheme
                         Surface(
                             modifier = Modifier.weight((tabWidths[index] + extraPerTab).value)
-                                .selectable(selected = current, role = Role.Tab, onClick = { selected = tab.name }),
+                                .selectable(selected = current, role = Role.Tab, onClick = { selected = tab.name })
+                                .minimumInteractiveComponentSize(),
                             shape = CircleShape,
                             color = if (current) colors.secondaryContainer else colors.surface,
                             contentColor = if (current) colors.onSecondaryContainer else colors.onSurface,
                             border = BorderStroke(1.dp, if (current) colors.secondaryContainer else colors.outline)
                         ) {
                             Box(
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                                    .padding(horizontal = labelPadding, vertical = 8.dp),
+                                Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                                    .padding(horizontal = labelPadding, vertical = 6.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(tab.title, style = textStyle, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
@@ -246,7 +247,8 @@ private fun CompactLimit(label: String, value: Float, range: IntRange, onDrag: (
             Slider(
                 value = value, onValueChange = onDrag, onValueChangeFinished = onCommit,
                 valueRange = range.first.toFloat()..range.last.toFloat(),
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = "Одновременные проверки: $label" },
+                modifier = Modifier.fillMaxWidth().minimumInteractiveComponentSize()
+            .semantics { contentDescription = "Одновременные проверки: $label" },
                 thumb = { Box(Modifier.size(14.dp).background(accent, CircleShape)) },
                 track = { slider ->
                     Canvas(Modifier.fillMaxWidth().height(4.dp)) {

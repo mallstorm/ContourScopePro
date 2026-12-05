@@ -200,9 +200,9 @@ private fun SourceTile(source: Source, expanded: Boolean, onExpand: () -> Unit, 
         SourceState.ACTIVE -> if (source.fetchedAt > 0) t.good else MaterialTheme.colorScheme.onSurfaceVariant
         SourceState.DISABLED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    SoftCard(padding = 10.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconBadge(Icons.Rounded.Dns, t.info, MaterialTheme.colorScheme.surfaceContainerHigh, 32.dp)
+    SoftCard(padding = 9.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            IconBadge(Icons.Rounded.Dns, t.info, MaterialTheme.colorScheme.surfaceContainerHigh, 30.dp)
             Column(Modifier.weight(1f).heightIn(min = 48.dp).clickable(onClick = onExpand),
                 verticalArrangement = Arrangement.Center) {
                 Text(source.name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
