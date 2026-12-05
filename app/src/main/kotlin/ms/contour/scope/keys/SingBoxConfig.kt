@@ -28,6 +28,7 @@ object SingBoxConfig {
         return Imported(type, target.first, target.second, type + "://profile/" + encoded)
     }
 
+    @JvmOverloads
     fun build(link: String, port: Int, user: String = "", password: String = ""): String {
         require(port in 1..65535)
         val scheme = link.substringBefore("://").lowercase()
