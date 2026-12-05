@@ -3,6 +3,7 @@ package ms.contour.scope.uce
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -11,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -24,10 +24,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -47,20 +49,31 @@ internal fun UceSettingsTab(engine: UceEngine) {
     val section = SettingsSection.entries.firstOrNull { it.name == selected } ?: SettingsSection.GATEWAY
     val holder = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
-        Column(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp).selectableGroup(),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SettingsSection.entries.chunked(2).forEach { row ->
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp)) {
+            val gap = 6.dp
+            val labelPadding = 6.dp
+            val textStyle = MaterialTheme.typography.labelLarge
+            val textMeasurer = rememberTextMeasurer()
+            val density = LocalDensity.current
+            val tabs = SettingsSection.entries
+            val tabWidths = tabs.map { tab ->
+                val textWidth = textMeasurer.measure(tab.title, style = textStyle, maxLines = 1).size.width
+                with(density) { textWidth.toDp() } + labelPadding * 2 + 2.dp
+            }
+            val gapsWidth = gap * (tabs.size - 1)
+            val minimumWidth = tabWidths.fold(gapsWidth) { total, width -> total + width }
+            val rowWidth = maxOf(maxWidth, minimumWidth)
+            val extraPerTab = (rowWidth - minimumWidth) / tabs.size
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
                 Row(
-                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Modifier.width(rowWidth).selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(gap)
                 ) {
-                    row.forEach { tab ->
+                    tabs.forEachIndexed { index, tab ->
                         val current = section == tab
                         val colors = MaterialTheme.colorScheme
                         Surface(
-                            modifier = Modifier.weight(1f).fillMaxHeight()
+                            modifier = Modifier.weight((tabWidths[index] + extraPerTab).value)
                                 .selectable(selected = current, role = Role.Tab, onClick = { selected = tab.name }),
                             shape = CircleShape,
                             color = if (current) colors.secondaryContainer else colors.surface,
@@ -68,10 +81,11 @@ internal fun UceSettingsTab(engine: UceEngine) {
                             border = BorderStroke(1.dp, if (current) colors.secondaryContainer else colors.outline)
                         ) {
                             Box(
-                                Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .padding(horizontal = labelPadding, vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(tab.title, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                                Text(tab.title, style = textStyle, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
                             }
                         }
                     }
@@ -314,42 +328,6 @@ private fun AddTargetDialog(onCancel: () -> Unit, onAdd: (String, TargetCategory
         TextButton(onClick = { if (status != null) onAdd(url.trim(), TargetCategory.valueOf(category), status) },
             enabled = status != null && SourceFetcher.validUrl(url.trim(), false)) { Text("Добавить") }
     }, dismissButton = { TextButton(onClick = onCancel) { Text("Отмена") } })
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun BuiltInSourcesCatalogDialog(engine: UceEngine, close: () -> Unit) {
-    val io = rememberIo()
-    var url by rememberSaveable { mutableStateOf(engine.config.registryUrl) }
-    var key by rememberSaveable { mutableStateOf(engine.config.registryKey) }
-    AlertDialog(
-        onDismissRequest = close,
-        title = { Text("Каталог встроенных источников") },
-        text = {
-            Column(
-                Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Note("В приложении уже есть стандартные источники. Заполняйте эти поля только если хотите установить подписанный каталог от издателя. Ваши добавленные источники не изменятся.")
-                Field(url, "HTTPS-адрес каталога", { url = it })
-                Field(key, "Открытый ключ издателя (Base64)", { key = it })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        enabled = url.trim().startsWith("https://") && key.isNotBlank(),
-                        onClick = {
-                            engine.config.registryUrl = url
-                            engine.config.registryKey = key
-                            io { engine.updateRegistry() }
-                        }
-                    ) { Text("Обновить каталог") }
-                    OutlinedButton(onClick = {
-                        io { if (engine.registry.rollback()) { engine.changed(); "Откат выполнен" } else "Предыдущей версии нет" }
-                    }) { Text("Откатить") }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = close) { Text("Закрыть") } }
-    )
 }
 
 @Composable
