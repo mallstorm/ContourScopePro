@@ -116,6 +116,7 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+            app/build/ui-snapshots/
             core/*/build/reports/
             core/*/build/test-results/
             build.log

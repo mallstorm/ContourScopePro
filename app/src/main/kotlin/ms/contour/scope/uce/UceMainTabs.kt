@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import ms.contour.scope.design.SectionTitle
 import ms.contour.scope.design.Pill
 import ms.contour.scope.design.SoftCard
 import ms.contour.scope.design.tones
@@ -38,9 +39,9 @@ private fun duration(from: Long, now: Long): String {
 }
 
 @Composable
-internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
+internal fun ConnectionTab(engine: UceEngine, onVpn: () -> Unit, onServers: () -> Unit) {
     val snapshot by engine.connections.state.collectAsStateWithLifecycle()
-    var mode by remember { mutableStateOf(engine.config.mode.takeIf { it != UceMode.SCANNER } ?: UceMode.PROXY) }
+    val mode = UceMode.PROXY
     var settings by remember { mutableStateOf(engine.config.connection) }
     val connect = rememberConnector(engine)
     val t = tones
@@ -48,16 +49,20 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
     val working by engine.query(0) { db.count(Category.WORKING) }
     val countries by engine.query(emptyList<String>()) { db.candidates(500).map { it.country }.filter { it.isNotEmpty() }.distinct().sorted() }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var guard by remember { mutableStateOf(ms.contour.scope.vpn.VpnSettings.leakGuard(context)) }
-    var holding by remember { mutableStateOf(ms.contour.scope.vpn.VpnSettings.leakHolding(context)) }
     var restore by remember { mutableStateOf(engine.config.restoreConnection) }
     val reserved by engine.query(0, snapshot.server?.id) { db.count(Category.RESERVE) }
     val favorite by engine.query(0L) { db.page(Category.FAVORITE, limit = 100).filter { !it.blocked }.maxByOrNull { it.score }?.id ?: 0L }
     val lastKnown by engine.query(false, snapshot.state) { config.lastServerId > 0 && server(config.lastServerId) != null }
-    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); holding = ms.contour.scope.vpn.VpnSettings.leakHolding(context); delay(1000) } }
+    LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); delay(1000) } }
     fun apply(value: ConnectionSettings) { settings = value; engine.config.connection = value }
 
+    if (active && snapshot.mode == UceMode.VPN) {
+        Column(Modifier.padding(16.dp)) {
+            Text("VPN управляется из раздела «Подключение».")
+            TextButton(onClick = onVpn) { Text("К подключению") }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SoftCard(color = when (snapshot.state) { ConnectionState.CONNECTED -> t.goodSoft; ConnectionState.FAILED -> t.badSoft; ConnectionState.DISCONNECTED -> MaterialTheme.colorScheme.surfaceContainerLowest; else -> t.warnSoft }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -85,24 +90,9 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
                 OutlinedButton(onClick = { engine.nextServer() }) { Text("Сменить сервер") }
             }
         }
-        ChipRow { listOf(UceMode.PROXY, UceMode.VPN).forEach { m -> Chip(m.title, mode == m, !active) { mode = m; engine.config.mode = m } } }
         if (!active) ChipRow {
             AssistChip(onClick = { engine.config.mode = mode; connect(mode, engine.config.lastServerId) }, enabled = lastKnown, label = { Text("К последнему") })
             AssistChip(onClick = { engine.config.mode = mode; connect(mode, favorite) }, enabled = favorite > 0, label = { Text("К избранному") })
-        }
-        if (mode == UceMode.VPN) {
-            ChipRow {
-                VpnAppScope(enabled = !active)
-                Chip("Защита от утечки", guard) { guard = !guard; ms.contour.scope.vpn.VpnSettings.setLeakGuard(context, guard) }
-                AssistChip(onClick = { runCatching { context.startActivity(ms.contour.scope.VpnNetworkCoordinator.settingsIntent()) } }, label = { Text("Настройки VPN Android") })
-            }
-            if (holding) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Защита держит трафик: прямого выхода нет", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = t.bad)
-                TextButton(onClick = {
-                    ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
-                    engine.disconnect(); holding = false
-                }) { Text("Снять") }
-            }
         }
         ChipRow { RotationMode.entries.forEach { r -> Chip(r.title, settings.rotation == r) { apply(settings.copy(rotation = r)) } } }
         if (settings.rotation == RotationMode.TIMED) ChipRow { listOf(5, 10, 15, 30, 60).forEach { m -> Chip("$m мин", settings.rotationMinutes == m) { apply(settings.copy(rotationMinutes = m)) } } }
@@ -130,30 +120,6 @@ internal fun ConnectionTab(engine: UceEngine, onServers: () -> Unit) {
             }
         }
         Line("Бесплатные публичные серверы не заслуживают доверия: не передавайте через них пароли и платежи. При смене сервера соединение ненадолго прерывается. Защита от утечки действует в режиме VPN, пока работает приложение; полную блокировку даёт настройка Android.")
-    }
-}
-
-/** Для каких приложений действует VPN. Список общий с разделом VPN приложения. */
-@Composable
-private fun VpnAppScope(enabled: Boolean) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var targets by remember { mutableStateOf(ms.contour.scope.vpn.VpnSettings.targetApps(context)) }
-    var excluded by remember { mutableStateOf(ms.contour.scope.vpn.VpnSettings.targetsExcluded(context)) }
-    var open by remember { mutableStateOf(false) }
-    val apps by produceState(emptyList<Pair<String, String>>(), open) {
-        if (open && value.isEmpty()) value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { launchableApps(context) }
-    }
-    AssistChip(onClick = { open = true }, enabled = enabled, label = {
-        Text(when {
-            targets.isEmpty() -> "VPN: все приложения"
-            excluded -> "VPN: все, кроме ${targets.size}"
-            else -> "VPN: только выбранные (${targets.size})"
-        })
-    }, leadingIcon = { Icon(Icons.Rounded.Apps, null, Modifier.size(18.dp)) })
-    if (open) ms.contour.scope.vpn.AppPicker(apps, targets, excluded, onClose = { open = false }) { chosen, except ->
-        ms.contour.scope.vpn.VpnSettings.setTargetApps(context, chosen)
-        ms.contour.scope.vpn.VpnSettings.setTargetsExcluded(context, except)
-        targets = chosen; excluded = except; open = false
     }
 }
 
@@ -229,7 +195,7 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
             Text("Журнал", style = MaterialTheme.typography.titleSmall)
             LazyColumn(Modifier.fillMaxSize()) { items(journal) { Line(it) } }
         }
-        OutlinedButton(onClick = onLegacySearch, modifier = Modifier.fillMaxWidth()) { Text("Комбайн ключей: поиск по сайтам и Telegram") }
+        OutlinedButton(onClick = onLegacySearch, modifier = Modifier.fillMaxWidth()) { Text("Дополнительно: поиск по сайтам и Telegram") }
     }
 }
 
@@ -279,6 +245,25 @@ internal fun MonitorTab(engine: UceEngine) {
         SoftCard(Modifier.weight(1f)) {
             Text("События и ошибки", style = MaterialTheme.typography.titleSmall)
             LazyColumn(Modifier.fillMaxSize()) { items(journal) { Line(it) } }
+        }
+    }
+}
+
+/** Журнал именно карточек, а не остановленного профиля устройства. */
+@Composable
+internal fun AppRoutesLog() {
+    var entries by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            entries = AppRouteService.journal().takeLast(80).asReversed().map { AppRoutes.redact(it) }
+            delay(1_000)
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        SectionTitle("Журнал маршрутизации")
+        if (entries.isEmpty()) Text("Событий пока нет.", style = MaterialTheme.typography.bodySmall)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(entries) { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

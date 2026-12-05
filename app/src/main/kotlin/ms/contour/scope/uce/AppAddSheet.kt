@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.AppIcon
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -7,7 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -23,10 +24,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import ms.contour.scope.design.BigField
+import ms.contour.scope.design.SheetFooter
+import ms.contour.scope.design.SheetHeading
+import ms.contour.scope.design.SheetSearch
 
 /** Разделы списка приложений в порядке показа. */
 internal enum class AppGroup(val title: String) {
@@ -98,7 +102,8 @@ private const val COLUMNS = 4
 /** Добавление приложений: разделы гармошкой, внутри — сетка значков; можно отметить несколько сразу. */
 @Composable
 internal fun AddAppsPanel(apps: List<LaunchApp>, onAdd: (List<LaunchApp>, Boolean) -> Unit, modifier: Modifier = Modifier,
-                          startOpen: AppGroup? = null, intoCard: String? = null, startChosen: List<LaunchApp> = emptyList()) {
+                          startOpen: AppGroup? = null, intoCard: String? = null, startChosen: List<LaunchApp> = emptyList(),
+                          loading: Boolean = false, close: () -> Unit = {}) {
     var search by rememberSaveable { mutableStateOf("") }
     var open by rememberSaveable { mutableStateOf(startOpen) }
     var chosen by remember { mutableStateOf(startChosen) }
@@ -109,11 +114,21 @@ internal fun AddAppsPanel(apps: List<LaunchApp>, onAdd: (List<LaunchApp>, Boolea
     val found = if (query.isEmpty()) apps else apps.filter { it.label.contains(query, true) || it.pkg.contains(query, true) }
     val groups = AppGroup.entries.mapNotNull { g -> found.filter { it.group == g }.takeIf { it.isNotEmpty() }?.let { g to it } }
 
-    Column(modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        BigField(search, { search = it }, "Найти приложение", Modifier.fillMaxWidth(), keyboard = androidx.compose.ui.text.input.KeyboardType.Text)
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (apps.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            else if (found.isEmpty()) item { Text("Такого приложения нет в списке", style = MaterialTheme.typography.bodySmall) }
+    Column(modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SheetHeading("Добавить приложения", intoCard?.let { "В карточку «$it»" } ?: "Карточки приложений",
+                        Icons.Rounded.Apps, close)
+                    SheetSearch(search, { search = it })
+                }
+            }
+            if (loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            else if (found.isEmpty()) item {
+                Text(if (apps.isEmpty()) "Все доступные приложения уже в карточках" else "Ничего не найдено",
+                    Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+            }
             if (query.isNotEmpty()) items(found.chunked(COLUMNS), key = { row -> "s" + row.first().pkg }) { row -> AppRow(row, chosen, ::toggle) }
             else items(groups, key = { it.first.name }) { (group, members) ->
                 val expanded = open == group
@@ -135,22 +150,27 @@ internal fun AddAppsPanel(apps: List<LaunchApp>, onAdd: (List<LaunchApp>, Boolea
                 }
             }
         }
-        val button = Modifier.fillMaxWidth().height(48.dp)
-        when {
-            chosen.isEmpty() -> Button(onClick = {}, enabled = false, modifier = button) { Text("Отметьте приложения") }
-            intoCard != null -> Button(onClick = { onAdd(chosen, true) }, modifier = button) {
-                Text("Добавить в «$intoCard»: ${chosen.size}", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            chosen.size == 1 -> Button(onClick = { onAdd(chosen, false) }, modifier = button) {
-                Text("Добавить «${chosen.first().label}» и выбрать серверы", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            else -> {
-                Button(onClick = { onAdd(chosen, true) }, modifier = button, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    AppStack(chosen.map { AppRef(it.pkg, it.label) }, 28.dp, 4)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Одной карточкой", maxLines = 1)
+        SheetFooter {
+            if (chosen.isNotEmpty()) Text("Выбрано: ${chosen.size}", Modifier.padding(horizontal = 2.dp),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            val shape = RoundedCornerShape(14.dp)
+            when {
+                chosen.isEmpty() -> Button(onClick = {}, enabled = false, modifier = button, shape = shape) { Text("Отметьте приложения") }
+                intoCard != null -> Button(onClick = { onAdd(chosen, true) }, modifier = button, shape = shape) {
+                    Text("Добавить в карточку · ${chosen.size}")
                 }
-                OutlinedButton(onClick = { onAdd(chosen, false) }, modifier = button) { Text("По отдельности: ${chosen.size}") }
+                chosen.size == 1 -> Button(onClick = { onAdd(chosen, false) }, modifier = button, shape = shape) {
+                    Text("Добавить и выбрать серверы")
+                }
+                else -> {
+                    Button(onClick = { onAdd(chosen, true) }, modifier = button, shape = shape, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                        AppStack(chosen.map { AppRef(it.pkg, it.label) }, 28.dp, 4)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Одной карточкой")
+                    }
+                    OutlinedButton(onClick = { onAdd(chosen, false) }, modifier = button, shape = shape) { Text("По отдельности: ${chosen.size}") }
+                }
             }
         }
     }
@@ -162,12 +182,12 @@ private fun AppRow(row: List<LaunchApp>, chosen: List<LaunchApp>, onToggle: (Lau
         row.forEach { app ->
             val on = chosen.any { it.pkg == app.pkg }
             Column(Modifier.weight(1f).padding(2.dp).clip(RoundedCornerShape(14.dp)).background(if (on) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                .clickable { onToggle(app) }.padding(vertical = 8.dp, horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                .toggleable(on, role = Role.Checkbox) { onToggle(app) }.padding(vertical = 8.dp, horizontal = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box {
                     AppIcon(app.pkg, app.label, 46.dp)
                     if (on) Box(Modifier.align(Alignment.TopEnd).size(18.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary)
                         .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Check, "Отмечено", Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary)
+                        Icon(Icons.Rounded.Check, null, Modifier.size(13.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     }
                 }
                 Spacer(Modifier.height(4.dp))

@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 package ms.contour.scope.net
 
+import ms.contour.scope.design.ContourSheet
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,7 +42,7 @@ internal fun DeviceHistorySheet(cardId: String, close: () -> Unit) {
         }
     }
     LaunchedEffect(cardId, limit) { reload() }
-    ModalBottomSheet(onDismissRequest = close) {
+    ContourSheet(onDismissRequest = close) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f, false), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Text("История изменений", style = MaterialTheme.typography.titleLarge)

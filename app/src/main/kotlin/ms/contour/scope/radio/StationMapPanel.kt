@@ -2,6 +2,7 @@
 
 package ms.contour.scope.radio
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.clock
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -73,7 +74,7 @@ internal fun StationsSheet(rows: List<StationOnMap>, onClose: () -> Unit, onDeta
     val text = query.trim()
     val shown = rows.filter { r -> text.isEmpty() || listOf(r.identity(), r.label(), r.cell?.mcc.orEmpty(),
         r.position?.tower?.name.orEmpty(), r.position?.tower?.mnc.orEmpty()).any { it.contains(text, ignoreCase = true) } }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ContourSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.83f).padding(horizontal = 16.dp)) {
             Text("Соты и базовые станции", style = MaterialTheme.typography.titleLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -121,7 +122,7 @@ internal fun StationDetails(row: StationOnMap, dataSim: String?, network: String
         p?.samples?.let { "Измерений в базе $it" },
         distance?.let { "До точки на карте $it по прямой" }
     )
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp).padding(bottom = 25.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(row.identity(), style = MaterialTheme.typography.titleLarge)
@@ -144,7 +145,7 @@ internal fun StationOnlineSheet(key: String, auto: Boolean, busy: Boolean, statu
     val uri = LocalUriHandler.current
     var token by remember(key) { mutableStateOf(key) }
     var automatic by remember(auto) { mutableStateOf(auto) }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("OpenCelliD", style = MaterialTheme.typography.titleLarge)
