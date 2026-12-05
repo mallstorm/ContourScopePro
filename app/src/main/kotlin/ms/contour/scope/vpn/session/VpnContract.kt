@@ -18,6 +18,7 @@ object VpnContract {
     const val HOSTS_STOP = "ms.contour.scope.hosts.STOP"
     const val HOSTS_RELOAD = "ms.contour.scope.hosts.RELOAD"
     const val HOSTS_MODE = "mode"
+    const val HOSTS_DIRECT = "direct_mode"
     const val HOSTS_SINGBOX_ID = "singbox_profile_id"
     const val HOSTS_PREFS = "hosts_manager_state"
     const val HOSTS_STATE_KEY = "lifecycleState"

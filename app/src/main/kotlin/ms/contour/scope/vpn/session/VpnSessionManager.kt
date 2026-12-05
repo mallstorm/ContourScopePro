@@ -79,9 +79,10 @@ object VpnSessionManager {
     }
 
     @JvmStatic @JvmOverloads @Synchronized
-    fun startHosts(context: Context, mode: String, singBoxId: String? = null, requester: String = "user"): Long {
+    fun startHosts(context: Context, mode: String, singBoxId: String? = null, requester: String = "user", direct: Boolean? = null): Long {
         val intent = VpnContract.intent(context, VpnContract.HOSTS_SERVICE, VpnContract.HOSTS_START).putExtra(VpnContract.HOSTS_MODE, mode)
         if (singBoxId != null) intent.putExtra(VpnContract.HOSTS_SINGBOX_ID, singBoxId)
+        if (direct != null) intent.putExtra(VpnContract.HOSTS_DIRECT, direct)
         return start(context, hostsOwner(mode), intent, VpnOrigin.USER, requester)
     }
 

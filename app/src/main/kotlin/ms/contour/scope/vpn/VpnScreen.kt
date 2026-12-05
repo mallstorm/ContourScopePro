@@ -177,9 +177,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- включение и выключение ----------
     fun start() {
         val service = when (mode) { VpnMode.HOSTS -> HostsVpnService.MODE_BASIC; VpnMode.SINGBOX -> HostsVpnService.MODE_SINGBOX; else -> HostsVpnService.MODE_XRAY }
-        VpnSettings.setDirectMode(context, mode == VpnMode.LOCAL)
         try { XrayProfilePreflight.cancel() } catch (e: Throwable) { }
-        try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service) }
+        try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service, direct = mode == VpnMode.LOCAL) }
         catch (e: Exception) { appliedNote = e.message ?: "VPN не запущен" }
 
     }

@@ -105,6 +105,7 @@ public final class HostsVpnService extends VpnService {
             return START_NOT_STICKY;
         }
         String requested = normalizeMode(intent == null ? null : intent.getStringExtra(EXTRA_MODE));
+        if (ACTION_START.equals(action) && intent.hasExtra("direct_mode")) ms.contour.scope.vpn.VpnSettings.setDirectMode(this, intent.getBooleanExtra("direct_mode", false));
         if (intent != null && intent.hasExtra(EXTRA_SINGBOX_ID)) {
             String keyId = intent.getStringExtra(EXTRA_SINGBOX_ID);
             if (keyId != null) getSharedPreferences(PREFS, MODE_PRIVATE).edit()
@@ -428,7 +429,6 @@ public final class HostsVpnService extends VpnService {
         watchdog.start();
         startXrayHealthProbe(token, xrayRuntime, config, selectedProfile, bundledVersion);
     }
-
 
     private void startXrayHealthProbe(final int token, final XrayRuntime runtime,
                                       final XrayConfigBuilder.ConfigResult config,

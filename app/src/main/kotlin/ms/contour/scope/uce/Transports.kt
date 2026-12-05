@@ -213,7 +213,7 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
             expected = profile.id
             mode = HostsVpnService.MODE_XRAY
         }
-        sessionTicket = ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, mode, singBoxId, "uce")
+        sessionTicket = ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, mode, singBoxId, "uce", direct = false)
     }
 
     override suspend fun verify(): CheckResult {
