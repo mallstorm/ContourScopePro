@@ -52,8 +52,8 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
     var ready by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
     var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.takeIf { it in routingTabs } ?: RoutingTab.APPS) }
-    var preferDevice by rememberSaveable(initialDevice) { mutableStateOf(initialDevice) }
-    var detail by rememberSaveable(initialPage) { mutableIntStateOf(initialPage) }
+    var preferDevice by rememberSaveable { mutableStateOf(initialDevice) }
+    var detail by rememberSaveable { mutableIntStateOf(initialPage) }
     val owner = slot.owner?.family.takeIf { slot.phase.occupies } ?:
         ms.contour.scope.vpn.session.VpnFamily.HOSTS.takeIf {
             !uceVpn && hostsLifecycle in setOf(ms.contour.scope.HostsVpnService.STATE_ACTIVE,
