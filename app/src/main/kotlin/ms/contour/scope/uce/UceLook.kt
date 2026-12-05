@@ -31,6 +31,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import ms.contour.scope.design.AppIcon
 import ms.contour.scope.design.tones
 
 /** Общие элементы «гармошки» маршрутизации: секция, значок приложения, номер сервера, полоски задержки. */
