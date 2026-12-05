@@ -27,7 +27,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
@@ -59,7 +58,6 @@ public final class ScannerEngine {
     private static final ThreadLocal<Task> CURRENT_TASK = new ThreadLocal<Task>();
     public static final int MIN_TIMEOUT_MS = 250;
     public static final int MAX_TIMEOUT_MS = 3000;
-
     private ScannerEngine() { }
 
     public static final class ScanException extends Exception {
@@ -85,7 +83,6 @@ public final class ScannerEngine {
             startIndex = Math.max(0, startIndex);
         }
     }
-
     public interface Listener {
         default void onChecked(Models.PortResult result) { }
         void onStarted(int hosts, int ports, int totalProbes);
@@ -93,7 +90,6 @@ public final class ScannerEngine {
         void onOpen(Models.PortResult result);
         void onComplete(List<Models.PortResult> openResults, boolean cancelled, long durationMs, String error);
     }
-
     public static final class Task implements ProbeStartGate.Control {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicBoolean paused = new AtomicBoolean(false);
@@ -129,7 +125,6 @@ public final class ScannerEngine {
         public boolean isPaused() { return paused.get(); }
         public boolean isCancelled() { return cancelled.get(); }
     }
-
     public static List<String> parseTargets(String raw) throws ScanException {
         return parseTargets(raw, STANDARD_MAX_HOSTS);
     }
@@ -213,7 +208,6 @@ public final class ScannerEngine {
             ports.add(parsePort(token));
         }
     }
-
     private static int parsePort(String value) throws ScanException {
         try {
             int port = Integer.parseInt(value.trim());
@@ -225,6 +219,11 @@ public final class ScannerEngine {
     }
 
     public static Task start(final List<String> hosts, final List<Integer> ports, final Config config, final Listener listener) throws ScanException {
+        return start(hosts, ports, config, listener, null);
+    }
+    // Test hook observes client-side work, not server callbacks delayed by the scheduler.
+    interface ProbeObserver { void started() throws InterruptedException; void finished(); }
+    static Task start(final List<String> hosts, final List<Integer> ports, final Config config, final Listener listener, final ProbeObserver observer) throws ScanException {
         if (hosts == null || hosts.isEmpty()) throw new ScanException("Список узлов пуст");
         if (ports == null || ports.isEmpty()) throw new ScanException("Список портов пуст");
         config.normalize();
@@ -270,8 +269,10 @@ public final class ScannerEngine {
                                 @Override public Models.PortResult call() throws InterruptedException {
                                     gate.awaitTurn(task);
                                     CURRENT_TASK.set(task);
-                                    try { return probe(host, port, config, hostCache); }
-                                    finally { CURRENT_TASK.remove(); }
+                                    try {
+                                        if (observer != null) observer.started();
+                                        return probe(host, port, config, hostCache);
+                                    } finally { CURRENT_TASK.remove(); if (observer != null) observer.finished(); }
                                 }
                             });
                         }
@@ -465,7 +466,6 @@ public final class ScannerEngine {
             return null;
         } finally { closeQuietly(socket); }
     }
-
 
     private static Fingerprint probeRtsp(String host, int port, int timeoutMs) {
         Socket socket = null;
