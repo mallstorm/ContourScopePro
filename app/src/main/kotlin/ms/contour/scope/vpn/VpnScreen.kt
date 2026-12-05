@@ -478,7 +478,7 @@ internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: ()
                 6 -> RotationTab(vm)
                 8 -> VpnMainTab(vm, onTab = onPage)
                 9 -> MoreTab(onTab = onPage)
-                else -> if (deviceProfile) LogTab(vm) else AppRoutesLog()
+                else -> LogTab(vm)
             }
         }
     }

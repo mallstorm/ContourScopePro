@@ -195,18 +195,3 @@ internal fun MoreTab(onTab: (Int) -> Unit) {
     BigRow(Icons.Rounded.Dns, "DNS-серверы", "Какими серверами пользоваться для имён сайтов", { onTab(2) })
     BigRow(Icons.Rounded.Description, "Журнал событий", "Что делал VPN и почему не подключился", { onTab(5) })
 }
-
-/** Журнал именно карточек, а не остановленного профиля устройства. */
-@Composable
-internal fun AppRoutesLog() {
-    var entries by remember { mutableStateOf(emptyList<String>()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            entries = ms.contour.scope.uce.AppRouteService.journal().takeLast(80).asReversed()
-            delay(1_000)
-        }
-    }
-    SectionTitle("Журнал маршрутизации")
-    if (entries.isEmpty()) Text("Событий пока нет.", style = MaterialTheme.typography.bodySmall)
-    entries.forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 3.dp)) }
-}

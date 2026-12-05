@@ -14,6 +14,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import ms.contour.scope.design.SectionTitle
 import ms.contour.scope.design.Pill
 import ms.contour.scope.design.SoftCard
 import ms.contour.scope.design.tones
@@ -244,6 +245,25 @@ internal fun MonitorTab(engine: UceEngine) {
         SoftCard(Modifier.weight(1f)) {
             Text("События и ошибки", style = MaterialTheme.typography.titleSmall)
             LazyColumn(Modifier.fillMaxSize()) { items(journal) { Line(it) } }
+        }
+    }
+}
+
+/** Журнал именно карточек, а не остановленного профиля устройства. */
+@Composable
+internal fun AppRoutesLog() {
+    var entries by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            entries = AppRouteService.journal().takeLast(80).asReversed().map { AppRoutes.redact(it) }
+            delay(1_000)
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(12.dp)) {
+        SectionTitle("Журнал маршрутизации")
+        if (entries.isEmpty()) Text("Событий пока нет.", style = MaterialTheme.typography.bodySmall)
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(entries) { Text(it, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }

@@ -120,7 +120,8 @@ private fun RoutingContent(start: Int, vpnTab: Int, requestedServer: String?, st
         val hosts by rememberVpnLifecycle()
         ms.contour.scope.uce.UceScreen(onBack, { legacy = true }, start, hostsLifecycle = hosts,
         initialDevice = deviceEntry || !state?.serverRequest.isNullOrBlank(), initialPage = vpnTab) { page, device, selectPage ->
-            ms.contour.scope.vpn.DeviceRoutingPanel(page, importLink = state?.serverRequest,
+            if (page == 5 && !device) ms.contour.scope.uce.AppRoutesLog()
+            else ms.contour.scope.vpn.DeviceRoutingPanel(page, importLink = state?.serverRequest,
                 onImportDone = { state?.serverRequest = null },
                 requestedServer = requestedServer?.takeUnless { it == "sing-box:selected" }, deviceProfile = device,
                 selectSingBox = requestedServer == "sing-box:selected", onScanner = { legacy = true }, onPage = selectPage)
