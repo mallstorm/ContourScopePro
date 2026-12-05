@@ -230,6 +230,7 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                 InfoRow("Последний успех", if (s.successAt <= 0) "" else stamp(s.successAt))
                 InfoRow("Причина", s.lastError)
                 InfoRow("Задержка", if (s.latencyMs < 0) "" else "${s.latencyMs} мс · ${LatencyClass.of(s.latencyMs).title} · медиана ${s.medianMs}")
+                key(s.id) { ServerSpeedPanel(engine, s) }
                 InfoRow("Рейтинг", "${s.score} из 100 · успешных ${s.successes} из ${s.checks}")
                 InfoRow("HTTPS", when (s.https) { true -> "проходит, сертификат проверен"; false -> "не проходит"; null -> "не проверялся" })
                 InfoRow("Анонимность", s.anonymity.title)

@@ -51,11 +51,12 @@ class AndroidEngineProbe(private val context: Context) : EngineProbe {
 }
 
 /** Локальный SOCKS движка для режима прокси. Системную маршрутизацию не меняет. */
-private class EngineSocks(private val context: Context) {
+internal class EngineSocks(private val context: Context, private val temporary: Boolean = false) {
     var port = 0; private set
     private var process: Process? = null
     private var controller: CoreController? = null
     private var config: File? = null
+    private var temporaryLog: File? = null
 
     fun start(server: ServerRecord) {
         stop()
@@ -67,8 +68,10 @@ private class EngineSocks(private val context: Context) {
             val file = File.createTempFile("uce-singbox-", ".json", context.cacheDir)
             config = file
             file.writeText(SingBoxConfig.build(server.link, port))
+            val log = if (temporary) File.createTempFile("uce-speed-", ".log", context.cacheDir).also { temporaryLog = it }
+                else File(context.cacheDir, "uce-singbox.log")
             process = ProcessBuilder(executable.absolutePath, "run", "-c", file.absolutePath)
-                .redirectErrorStream(true).redirectOutput(File(context.cacheDir, "uce-singbox.log")).start()
+                .redirectErrorStream(true).redirectOutput(log).start()
         } else {
             XrayAssets.prepare(context)
             val json = JSONObject(XrayConfigBuilder.build(server.link, null).json)
@@ -96,6 +99,7 @@ private class EngineSocks(private val context: Context) {
         process?.destroyForcibly(); process = null
         runCatching { controller?.stopLoop() }; controller = null
         config?.delete(); config = null
+        temporaryLog?.delete(); temporaryLog = null
     }
 }
 
