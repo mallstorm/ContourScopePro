@@ -29,7 +29,9 @@ class UceService : Service() {
         val notification = notification(engine)
         if (Build.VERSION.SDK_INT >= 34) startForeground(ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(ID, notification)
-        if (intent?.action == ACTION_STOP) { engine.stopScan(); engine.disconnect() }
+        val stop = UceStopAction.decode(intent?.action)
+        if (stop.scan) engine.stopScan()
+        if (stop.connection) engine.disconnect()
         // Пустой intent приходит, только когда система сама перезапустила службу.
         if (intent == null) { engine.restoreConnection(); return START_STICKY }
         if (!engine.scanning && !engine.connectionActive && intent?.getBooleanExtra(EXTRA_KEEP, false) != true) {
@@ -45,16 +47,19 @@ class UceService : Service() {
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Подключения и сканер", NotificationManager.IMPORTANCE_LOW))
         val open = PendingIntent.getActivity(this, 0, ms.contour.scope.core.Screens.tool(this).putExtra("screen", "keys"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val stop = PendingIntent.getService(this, 1, Intent(this, UceService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val connection = engine.connections.state.value
         val scan = engine.scan.value
         val text = listOfNotNull(
             if (scan.running) "Проверено ${scan.checked}, рабочих ${scan.working}" else null,
             if (engine.connectionActive) "${connection.state.title}: ${connection.server?.endpoint.orEmpty()}" else null
         ).joinToString(" · ").ifEmpty { "Подготовка" }
-        return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
+        val builder = Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentTitle("«Контур» · центр подключений").setContentText(text).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, "Остановить", stop).build()).build()
+        if (engine.scanning) builder.addAction(Notification.Action.Builder(null, "Стоп сканер",
+            PendingIntent.getService(this, 1, Intent(this, UceService::class.java).setAction(UceStopAction.STOP_SCAN), PendingIntent.FLAG_IMMUTABLE)).build())
+        if (engine.connectionActive) builder.addAction(Notification.Action.Builder(null, "Отключить соединение",
+            PendingIntent.getService(this, 2, Intent(this, UceService::class.java).setAction(UceStopAction.STOP_CONNECTION), PendingIntent.FLAG_IMMUTABLE)).build())
+        return builder.build()
     }
 
     companion object {
@@ -62,7 +67,6 @@ class UceService : Service() {
         private const val CHANNEL = "uce"
         private const val ID = 7401
         private const val EXTRA_KEEP = "keep"
-        private const val ACTION_STOP = "ms.contour.scope.uce.STOP"
 
         fun sync(context: Context, keep: Boolean) {
             val engine = UceEngine.get(context)

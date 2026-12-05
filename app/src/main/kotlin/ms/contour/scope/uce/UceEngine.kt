@@ -9,6 +9,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -45,7 +47,7 @@ class UceEngine private constructor(internal val context: Context) {
     @Volatile var gateway: LocalGateway? = null; private set
     @Volatile private var referenceIp = ""
     private var scanner: Scanner? = null
-    private var scanJob: Job? = null
+    private val scanOperation = OperationJob(scope)
     private var monitorJob: Job? = null
     @Volatile var migration: MigrationReport? = null; private set
 
@@ -152,7 +154,7 @@ class UceEngine private constructor(internal val context: Context) {
     private var cpuTime = 0L
 
     // ---------- сканирование ----------
-    val scanning: Boolean get() = scanJob?.isActive == true
+    val scanning: Boolean get() = scanOperation.busy
     fun activity(id: Long): ServerStatus? = if (scanning) scanner?.activity(id) else null
 
     /** Очищает базу серверов и статистику источников; сами источники и чёрный список остаются. */
@@ -190,8 +192,29 @@ class UceEngine private constructor(internal val context: Context) {
         return db.idsAfter(before)
     }
 
-    @Synchronized fun startScan(sources: List<Source>, existing: LongArray = LongArray(0), verify: Boolean = true): Boolean {
-        if (scanning) return false
+    fun startScan(sources: List<Source>, existing: LongArray = LongArray(0), verify: Boolean = true): Boolean =
+        launchScan("Запуск") { runScan(sources, existing, verify) }
+
+    private fun launchScan(stage: String, action: suspend () -> Unit): Boolean = scanOperation.start(onFinished = {
+        scanner = null
+        _scan.update { it.copy(running = false, paused = false, active = 0, queued = 0) }
+        changed()
+        UceService.sync(context, false)
+    }) {
+        _scan.value = ScanProgress(running = true, stage = stage)
+        UceService.sync(context, true)
+        try {
+            currentCoroutineContext().ensureActive()
+            action()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            log("Ошибка подготовки сканера: ${error.javaClass.simpleName}")
+            _scan.update { it.copy(stage = "Не удалось запустить сканер") }
+        }
+    }
+
+    private suspend fun runScan(sources: List<Source>, existing: LongArray, verify: Boolean) {
         var reported: MassFailureCause? = null
         // В журнал попадает только смена причины, а не каждая повторная диагностика.
         val guard = FailureGuard { diagnoseMassFailure(quiet = true).also { if (it != reported) { reported = it; log("Много отказов подряд. Проверка сети: ${it.title}") } } }
@@ -210,47 +233,36 @@ class UceEngine private constructor(internal val context: Context) {
         )
         scanner = current
         _scan.value = ScanProgress(running = true, stage = "Запуск", sourcesTotal = sources.size)
-        UceService.sync(context, true)
-        scanJob = scope.launch {
-            try {
-                referenceIp = directExitIp()
-                log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")
-                current.run(sources, existing, config.scanProtocols, verify)
-                log("Сканирование завершено: проверено ${_scan.value.checked}, рабочих ${_scan.value.working}")
-            } catch (e: CancellationException) { log("Сканирование остановлено"); throw e
-            } catch (e: Exception) { log("Ошибка сканера: ${e.javaClass.simpleName}")
-            } finally {
-                // Статистика проверки сохраняется и после остановки.
-                runCatching {
-                    for (source in sources) registry.all().firstOrNull { it.id == source.id }?.let {
-                        val (checked, working) = db.sourceResults(it.id); registry.save(it.copy(checked = checked, working = working))
-                    }
+        currentCoroutineContext().ensureActive()
+        try {
+            referenceIp = runInterruptible(Dispatchers.IO) { directExitIp() }
+            currentCoroutineContext().ensureActive()
+            log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")
+            current.run(sources, existing, config.scanProtocols, verify)
+            log("Сканирование завершено: проверено ${_scan.value.checked}, рабочих ${_scan.value.working}")
+        } catch (e: CancellationException) { log("Сканирование остановлено"); throw e
+        } catch (e: Exception) { log("Ошибка сканера: ${e.javaClass.simpleName}")
+        } finally {
+            // Статистика проверки сохраняется и после остановки.
+            runCatching {
+                for (source in sources) registry.all().firstOrNull { it.id == source.id }?.let {
+                    val (checked, working) = db.sourceResults(it.id); registry.save(it.copy(checked = checked, working = working))
                 }
-                _scan.update { it.copy(running = false, paused = false, active = 0, queued = 0) }
-                changed()
-                scanJob = null
-                UceService.sync(context, false)
             }
         }
-        return true
     }
 
-    /** Загружает источники и заодно продолжает проверку всего, что осталось непроверенным. */
-    fun scanSources(): Boolean {
-        if (scanning) return false
-        _scan.value = ScanProgress(running = true, stage = "Подготовка")
-        scope.launch {
-            val started = runCatching {
-                // Сбойные источники запрашиваются всё реже; после паузы запрашиваются снова, в том числе из карантина.
-                val now = System.currentTimeMillis()
-                val enabled = registry.all().filter { it.enabled }
-                val ready = enabled.filter { it.dueForFetch(now) }
-                if (ready.size < enabled.size) log("Отложено после ошибок: ${enabled.size - ready.size} источн.")
-                startScan(ready, db.untested(config.scanProtocols))
-            }.getOrDefault(false)
-            if (!started && !scanning) _scan.value = ScanProgress(stage = "Не удалось запустить сканер")
+    /** Preparation is part of the same operation: Stop also cancels a not-yet-started scan. */
+    fun scanSources(): Boolean = launchScan("Подготовка") {
+        val now = System.currentTimeMillis()
+        val (enabled, existing) = completePreparation {
+            runInterruptible(Dispatchers.IO) {
+                registry.all().filter { it.enabled } to db.untested(config.scanProtocols)
+            }
         }
-        return true
+        val ready = enabled.filter { it.dueForFetch(now) }
+        if (ready.size < enabled.size) log("Отложено после ошибок: ${enabled.size - ready.size} источн.")
+        runScan(ready, existing, true)
     }
 
     fun recheck(category: Category, staleOnlyHours: Int = 0): Boolean {
@@ -265,7 +277,7 @@ class UceEngine private constructor(internal val context: Context) {
 
     fun pauseScan() { scanner?.pause() }
     fun resumeScan() { scanner?.resume() }
-    fun stopScan() { scanJob?.cancel(); ms.contour.scope.keys.SingBoxValidator.cancel() }
+    fun stopScan() { scanOperation.cancel() }
 
     /** Короткая фоновая перепроверка очереди; возвращает число проверенных. */
     suspend fun recheckDue(limit: Int = 25): Int = withContext(Dispatchers.IO) {
@@ -430,7 +442,13 @@ class UceEngine private constructor(internal val context: Context) {
 
     fun routeContext(): RouteContext = RouteContext(
         gatewaySocksPort = gateway?.takeIf { it.running }?.socksPort ?: 0, gatewayAuth = config.gateway.user.isNotEmpty(), vpnActive = vpnPresent(),
-        gatewayHttpPort = gateway?.takeIf { it.running }?.httpPort ?: 0)
+        gatewayHttpPort = gateway?.takeIf { it.running }?.httpPort ?: 0, uceVpnSocksPort = activeUceVpnPort())
+
+    private fun activeUceVpnPort(): Int {
+        val connection = connections.state.value
+        return if (connection.mode == UceMode.VPN && connection.state == ConnectionState.CONNECTED)
+            verifiedUceSocksPort(context) else 0
+    }
 
     companion object {
         const val MAX_RECHECK = 100_000

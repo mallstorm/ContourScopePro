@@ -166,15 +166,29 @@ data class VpnState(val active: Boolean, val starting: Boolean, val failed: Bool
     }
 }
 
+/** Confirmed UCE endpoint only, never an arbitrary Android VPN. */
+internal fun verifiedUceSocksPort(context: Context): Int {
+    if (!ms.contour.scope.vpn.session.VpnSessionManager.uceOwnsHostSession()) return 0
+    val p = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
+    if (p.getString("uceVerifiedId", "").isNullOrBlank()) return 0
+    return when (p.getString("mode", "")) {
+        HostsVpnService.MODE_XRAY -> XrayConfigBuilder.SOCKS_PORT
+        HostsVpnService.MODE_SINGBOX -> p.getInt("uceSingboxPort", 0)
+        else -> 0
+    }
+}
+
 /** VPN-режим расширяет существующий HostsVpnService; второй VPN-сервис не создаётся. */
 class VpnTransport(private val context: Context, private val relayFactory: () -> VpnRelay) : Transport {
     private var relay: VpnRelay? = null
     private var expected = ""
     private var startedAt = 0L
     private var xray = false
+    private var sessionTicket = 0L
 
     override suspend fun start(server: ServerRecord) {
         check(ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) == null) { "Нет разрешения Android VPN: подключитесь из центра подключений" }
+        sessionTicket = ms.contour.scope.vpn.session.VpnSessionManager.reserveHosts(if (server.engine == Engine.SINGBOX) HostsVpnService.MODE_SINGBOX else HostsVpnService.MODE_XRAY, "uce")
         val prefs = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
         val mode: String
         var singBoxId: String? = null
@@ -199,12 +213,14 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
             expected = profile.id
             mode = HostsVpnService.MODE_XRAY
         }
-        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, mode, singBoxId)
+        sessionTicket = ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, mode, singBoxId, "uce", direct = false)
     }
 
     override suspend fun verify(): CheckResult {
         val deadline = System.currentTimeMillis() + 45_000
         while (System.currentTimeMillis() < deadline) {
+            if (!ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(sessionTicket))
+                return CheckResult(Outcome.INCONCLUSIVE, reason = "VPN-сеанс передан другому владельцу")
             val state = VpnState.read(context)
             if (state.active && state.verifiedId == expected && state.verifiedAt >= startedAt) {
                 // Первый такт использует подтверждение запуска, следующие выполняют новую проверку трафика.
@@ -222,6 +238,7 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
 
     /** «Контур» включён в собственный VPN не всегда, поэтому проверка идёт через локальный SOCKS работающего движка. */
     private fun liveProbe(): CheckResult {
+        if (!ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(sessionTicket)) return CheckResult(Outcome.INCONCLUSIVE, reason = "VPN-сеанс изменён")
         val state = VpnState.read(context)
         if (!state.active) return CheckResult(Outcome.FAILURE, reason = state.message.ifEmpty { "VPN остановлен" })
         val port = if (xray) XrayConfigBuilder.SOCKS_PORT
@@ -240,7 +257,8 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
     }
 
     override suspend fun stop() {
-        ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
+        ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context, sessionTicket)
+        sessionTicket = 0L
         relay?.stop(); relay = null
     }
 }

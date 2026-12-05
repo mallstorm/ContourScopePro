@@ -193,7 +193,8 @@ class IpViewModel(app: Application) : AndroidViewModel(app) {
         val ctx = getApplication<Application>()
         val manager = ctx.getSystemService(ConnectivityManager::class.java)
         val network = manager?.activeNetwork
-        traceOrigin = IpTrace.origin(ctx, network, Subnet.isIpv4(ip))
+        val origin = IpTrace.origin(ctx, network, Subnet.isIpv4(ip))
+        traceOrigin = origin
         traceRunning = true; hops = emptyList(); traceNote = ""
         val generation = ++traceGeneration
         traceJob = viewModelScope.launch {
@@ -212,11 +213,12 @@ class IpViewModel(app: Application) : AndroidViewModel(app) {
                                 hops = hops + hop
                                 if (geo != null) hopLocations = hopLocations + (hop.address to geo)
                             }
-                        }, cancelled = { job?.isActive != true || networkChanged() })
+                        }, cancelled = { job?.isActive != true || networkChanged() }, vpnSelected = origin.vpn,
+                            onSystemFallback = { viewModelScope.launch { if (generation == traceGeneration) traceNote = "Системный ping: интерфейс не подтверждён" } })
                         if (networkChanged()) "Сеть сменилась во время трассировки" else end
                     } finally { db?.close() }
                 }
-                if (generation == traceGeneration) traceNote = note
+                if (generation == traceGeneration && note.isNotEmpty()) traceNote = note
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

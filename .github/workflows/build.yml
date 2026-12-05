@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, 'work/**']
+    branches: [main, 'work/**', 'fix/**']
   workflow_dispatch:
 
 permissions:
@@ -122,21 +122,30 @@ jobs:
           if-no-files-found: warn
 
       - name: Verify APK (apksigner, aapt2, zipalign)
-        if: always()
         run: |
-          apk=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1)
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+          set -euo pipefail
+          apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
+          test -s "$apk"
           {
             echo "apk=$apk build-tools=$bt"
-            if [ -n "$apk" ] && [ -n "$bt" ]; then
-              echo "--- apksigner verify"; "$bt/apksigner" verify --verbose --print-certs "$apk" 2>&1 | head -n 30
-              echo "--- zipalign"; "$bt/zipalign" -c -P 16 -v 4 "$apk" 2>&1 | tail -n 5
-              echo "--- aapt2 badging"; "$bt/aapt2" dump badging "$apk" 2>&1 | grep -E "^package|sdkVersion|targetSdk|native-code|uses-permission" | head -n 40
+            echo "--- apksigner verify"
+            if [[ "$apk" != *-unsigned.apk || "$GITHUB_REF_NAME" == "main" ]]; then
+              "$bt/apksigner" verify --verbose --print-certs "$apk"
+            else
+              echo "Unsigned candidate (not publishable from main)."
             fi
-          } > "$GITHUB_WORKSPACE/apk-check.txt" 2>&1 || true
+            echo "--- zipalign"
+            "$bt/zipalign" -c -P 16 -v 4 "$apk" | tail -n 5
+            echo "--- aapt2 badging"
+            "$bt/aapt2" dump badging "$apk" | grep -E "^package|sdkVersion|targetSdk|native-code"
+          } > "$GITHUB_WORKSPACE/apk-check.txt" 2>&1 || { cat "$GITHUB_WORKSPACE/apk-check.txt"; exit 1; }
+          cat "$GITHUB_WORKSPACE/apk-check.txt"
+          grep -Fq "package: name='ms.contour.scope'" "$GITHUB_WORKSPACE/apk-check.txt"
+          grep -Fq "native-code: 'arm64-v8a'" "$GITHUB_WORKSPACE/apk-check.txt"
 
       - name: Publish build log (рабочие ветки)
-        if: always() && github.ref_name != 'main'
+        if: always() && startsWith(github.ref_name, 'work/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -183,18 +192,18 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: ContourScopePro-apk, path: dist/ }
 
-      - name: Publish release
+      - name: Publish signed main release
+        if: github.ref_name == 'main'
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Подписанная сборка из main — релиз v<версия>; всё остальное — черновая сборка latest-build.
-          if [ -z "$SUFFIX" ] && [ "$GITHUB_REF_NAME" = main ]; then
-            tag="v$VERSION"; title="Contour Scope Pro $VERSION"; kind="--latest"
-            signer="$(grep -m1 'certificate DN' apk-check.txt | sed 's/.*DN: /Подписант: /')"
-          else
-            tag="latest-build"; title="Contour Scope Pro — сборка без подписи или из рабочей ветки"; kind="--prerelease"
-            signer="${SUFFIX:+APK не подписан и не устанавливается без подписи}"
+          set -euo pipefail
+          test -z "$SUFFIX"
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "::error::Release $tag already exists; not overwriting a published APK or tag."
+            exit 1
           fi
-          gh release delete "$tag" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$tag" dist/* $kind --target "$GITHUB_SHA" --title "$title" \
-            --notes "Сборка из ветки ${GITHUB_REF_NAME} (${GITHUB_SHA::7}), arm64-v8a. $signer. SHA-256 APK: $(cut -d' ' -f1 dist/SHA256SUMS.txt)"
+          signer="$(grep -m1 'certificate DN' apk-check.txt | sed 's/.*DN: /Подписант: /')"
+          gh release create "$tag" dist/* --latest --target "$GITHUB_SHA" --title "Contour Scope Pro $VERSION" \
+            --notes "Сборка из main (${GITHUB_SHA::7}), arm64-v8a. $signer. SHA-256 APK: $(cut -d' ' -f1 dist/SHA256SUMS.txt)"

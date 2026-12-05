@@ -175,7 +175,7 @@ class KeyPipeline(
     private suspend fun singCheck(k: KeyItem) {
         try {
             currentCoroutineContext().ensureActive()
-            val r = SingBoxValidator.check(context, k.link, 4500)
+            val r = runInterruptible(Dispatchers.IO) { SingBoxValidator.check(context, k.link, 4500) }
             k.validation = r.status; k.validationMs = r.delayMs
             k.validationAt = System.currentTimeMillis(); k.validationNote = r.reason
             if (!vpnWarned && r.reason.contains("VPN", ignoreCase = true) && r.status == XrayKeyValidator.INCONCLUSIVE) {

@@ -127,9 +127,11 @@ object TunnelProxy {
     fun isLocalHost(host: String): Boolean {
         val h = host.trim('[', ']')
         if (h == "localhost" || h.endsWith(".local") || h.endsWith(".lan") || !h.contains('.') && !h.contains(':')) return true
-        if (h.startsWith("127.") || h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.") || h == "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")) return true
-        if (h.startsWith("172.")) { val second = h.split('.').getOrNull(1)?.toIntOrNull() ?: return false; return second in 16..31 }
-        return false
+        if (':' in h) return h == "::1" || h.startsWith("fe80:") || h.startsWith("fc") || h.startsWith("fd")
+        val octets = h.split('.').mapNotNull { it.toIntOrNull()?.takeIf { n -> n in 0..255 } }
+        if (h.count { it == '.' } != 3 || octets.size != 4) return false
+        return octets[0] in listOf(10, 127) || octets[0] == 192 && octets[1] == 168 ||
+            octets[0] == 169 && octets[1] == 254 || octets[0] == 172 && octets[1] in 16..31
     }
 
     @JvmStatic @Synchronized fun install(context: Context) {

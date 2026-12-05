@@ -38,29 +38,26 @@ class ScannerParallelTest {
         val pool = Executors.newFixedThreadPool(5)
         val active = AtomicInteger(); val peak = AtomicInteger()
         val times = Collections.synchronizedList(ArrayList<Long>())
+        val firstWave = CountDownLatch(2)
+        val observer = object : ScannerEngine.ProbeObserver {
+            override fun started() {
+                val n = active.incrementAndGet()
+                peak.updateAndGet { old -> maxOf(old, n) }
+                if (delay == 0) {
+                    firstWave.countDown()
+                    check(firstWave.await(3, TimeUnit.SECONDS)) { "Expected two live scanner workers" }
+                }
+            }
+            override fun finished() { active.decrementAndGet() }
+        }
         val serving = pool.submit {
             val jobs = (1..4).map {
                 val socket = server.accept()
+                times.add(System.nanoTime())
                 pool.submit {
                     socket.use {
-                        times.add(System.nanoTime())
-                        val n = active.incrementAndGet(); peak.updateAndGet { old -> maxOf(old, n) }
-                        try {
-                            // A server handler is not a client-side scanner worker.
-                            // Track only the lifetime of the accepted connection.
-                            // Hold the client-side passive read for a short
-                            // deterministic interval, then wait for EOF before
-                            // decrementing the number of live connections.
-                            Thread.sleep(150)
-                            it.getOutputStream().write("SSH-2.0-Test\r\n".toByteArray())
-                            it.getOutputStream().flush()
-                            it.soTimeout = 2500
-                            try {
-                                while (it.getInputStream().read() != -1) { }
-                            } catch (_: SocketTimeoutException) {
-                                // Timeout also bounds the fixture on CI.
-                            }
-                        } finally { active.decrementAndGet() }
+                        it.getOutputStream().write("SSH-2.0-Test\r\n".toByteArray())
+                        it.getOutputStream().flush()
                     }
                 }
             }
@@ -68,7 +65,7 @@ class ScannerParallelTest {
         }
         val result = Result()
         val config = ScannerEngine.Config().apply { concurrency = workers; delayMs = delay; detectServices = false }
-        val task = ScannerEngine.start(listOf("127.0.0.1"), List(4) { server.localPort }, config, result)
+        val task = ScannerEngine.start(listOf("127.0.0.1"), List(4) { server.localPort }, config, result, observer)
         try {
             assertTrue(result.done.await(8, TimeUnit.SECONDS))
             serving.get(5, TimeUnit.SECONDS)

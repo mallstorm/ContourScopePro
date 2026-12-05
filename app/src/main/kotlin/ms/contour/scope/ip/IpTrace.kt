@@ -52,7 +52,8 @@ internal object IpTrace {
         return IpTools.Hop(ttl, "", 0.0, false)
     }
 
-    fun run(ip: String, network: Network?, onHop: (IpTools.Hop) -> Unit, cancelled: () -> Boolean): String {
+    fun run(ip: String, network: Network?, onHop: (IpTools.Hop) -> Unit, cancelled: () -> Boolean,
+            vpnSelected: Boolean = false, onSystemFallback: () -> Unit = {}): String {
         val target = numeric(ip) ?: return "Не удалось определить числовой адрес"
         val ipv4 = target is Inet4Address
         val ping6 = File("/system/bin/ping6")
@@ -61,6 +62,7 @@ internal object IpTrace {
             else -> listOf("/system/bin/ping") + if (ipv4) emptyList() else listOf("-6")
         }
         var useSocket = true
+        var observedBoundHop = false
         for (ttl in 1..30) {
             if (cancelled()) return ""
             if (useSocket && network != null && Build.VERSION.SDK_INT >= 31) {
@@ -68,11 +70,17 @@ internal object IpTrace {
                 if (hop != null) {
                     if (cancelled()) return ""
                     onHop(hop)
+                    observedBoundHop = true
                     if (hop.reached) return ""
                     continue
                 }
+                // Do not append hops from a different network to a partially observed route.
+                if (observedBoundHop) return "Привязанная трассировка прервана; системный ping не подмешан"
+                if (vpnSelected) return "Трассировка через выбранный VPN недоступна; системный ping не использован"
                 useSocket = false
             }
+            if (vpnSelected) return "Трассировка через выбранный VPN недоступна на этой версии Android"
+            if (ttl == 1) onSystemFallback()
             val process = try {
                 ProcessBuilder(command + listOf("-c", "1", "-W", "1", "-t", ttl.toString(), ip))
                     .redirectErrorStream(true).apply { environment()["LC_ALL"] = "C" }.start()

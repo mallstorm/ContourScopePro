@@ -131,7 +131,7 @@ internal fun TraceStatus(vm: IpViewModel) {
     val origin = vm.traceOrigin
     if (origin != null) {
         val local = origin.local.takeIf { it.isNotEmpty() }?.let { "IP устройства $it" }
-        val gateway = origin.gateway.takeIf { it.isNotEmpty() }?.let { "Шлюз $it" }
+        val gateway = origin.gateway.takeIf { it.isNotEmpty() }?.let { "Шлюз локальной сети $it (справка)" }
         if (local != null || gateway != null) Text(listOfNotNull(local, gateway).joinToString(" · "), style = MaterialTheme.typography.bodySmall)
         if (origin.tunnel.isNotEmpty()) Text("IP в туннеле ${origin.tunnel}", style = MaterialTheme.typography.bodySmall)
         if (origin.vpn) Text("Маршрут через VPN. Туннель может скрывать промежуточные узлы.", style = MaterialTheme.typography.bodySmall)

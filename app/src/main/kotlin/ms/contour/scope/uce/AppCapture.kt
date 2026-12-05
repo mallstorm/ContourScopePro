@@ -122,7 +122,13 @@ object AppRouteEnv {
         map as Map<String, List<String>>
     }.getOrDefault(emptyMap())
 
-    fun load(context: Context) = AppRouteOptions(hosts(context), VpnSettings.dnsServers(context))
+    private const val INHERIT = "approutes.inherit_dns_hosts"
+    fun inherit(db: UceDatabase) = db.setting(INHERIT) != "0"
+    fun setInherit(db: UceDatabase, enabled: Boolean) = db.putSetting(INHERIT, if (enabled) "1" else "0")
+
+    fun load(context: Context, db: UceDatabase): AppRouteOptions =
+        if (inherit(db)) AppRouteOptions(hosts(context), VpnSettings.dnsServers(context))
+        else AppRouteOptions(emptyMap(), emptyList())
 
     /** Отпечаток общих настроек: по нему видно, что туннель надо применить заново. */
     fun signature(options: AppRouteOptions) = "${options.hosts.hashCode()}:${options.dns.hashCode()}"

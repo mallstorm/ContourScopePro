@@ -177,20 +177,16 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- включение и выключение ----------
     fun start() {
         val service = when (mode) { VpnMode.HOSTS -> HostsVpnService.MODE_BASIC; VpnMode.SINGBOX -> HostsVpnService.MODE_SINGBOX; else -> HostsVpnService.MODE_XRAY }
-        VpnSettings.setDirectMode(context, mode == VpnMode.LOCAL)
         try { XrayProfilePreflight.cancel() } catch (e: Throwable) { }
-        state.edit().putString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_STARTING).putBoolean("active", false).putString("mode", service)
-            .putString("message", "Запуск…").putString("profileId", if (mode == VpnMode.SERVER) selectedServer else "")
-            .putLong("changedAt", System.currentTimeMillis()).putLong("heartbeatAt", 0L).putLong("serviceHeartbeatAt", System.currentTimeMillis()).apply()
-        lifecycle = HostsVpnService.STATE_STARTING
-        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service)
+        try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service, direct = mode == VpnMode.LOCAL) }
+        catch (e: Exception) { appliedNote = e.message ?: "VPN не запущен" }
+
     }
 
     fun stop() {
-        state.edit().putString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_STOPPING).putBoolean("active", false).putString("message", "Остановка…")
-            .putLong("changedAt", System.currentTimeMillis()).apply()
-        lifecycle = HostsVpnService.STATE_STOPPING
-        ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context)
+        try { ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context) }
+        catch (e: Exception) { appliedNote = e.message ?: "Не удалось остановить VPN" }
+
     }
 
     /** Применяет изменённые адреса и DNS к работающему VPN, не разрывая его. */

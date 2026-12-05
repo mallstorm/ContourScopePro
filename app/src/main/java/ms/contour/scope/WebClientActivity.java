@@ -93,6 +93,7 @@ public final class WebClientActivity extends Activity {
 
     private ServiceEndpoint endpoint;
     private WebView webView;
+    private long browserSession;
     private EditText address;
     private ProgressBar progress;
     private AlertDialog tlsDialog;
@@ -110,6 +111,7 @@ public final class WebClientActivity extends Activity {
         super.onCreate(state);
         getWindow().setStatusBarColor(BAR_DARK);
         AnonNet.init(this);
+        browserSession = AnonNet.openWebViewSession();
         endpoint = ServiceEndpoint.from(getIntent());
         buildUi();
         restoreTabs();
@@ -389,8 +391,6 @@ public final class WebClientActivity extends Activity {
         finish();
     }
 
-    // ───── загрузка страниц ─────
-
     private void navigate(String raw) {
         Tab t = tab();
         if (t == null) t = addTab("", "web", true);
@@ -407,7 +407,7 @@ public final class WebClientActivity extends Activity {
         if (target == tab()) updateChrome();
         applyAgent(target, url);
         final int token = ++target.token;
-        AnonNet.prepare(this, url, new AnonNet.Listener() {
+        AnonNet.prepare(this, browserSession, url, new AnonNet.Listener() {
             @Override public void status(String text) {
                 if (token == target.token && !isFinishing() && target.view != null) showStatusPage(target, url, text);
             }
@@ -1119,7 +1119,7 @@ public final class WebClientActivity extends Activity {
         if (fileCallback != null) { fileCallback.onReceiveValue(null); fileCallback = null; }
         for (Tab t : tabs) { t.token++; destroyView(t); }
         webView = null;
-        AnonNet.releaseWebView();
+        AnonNet.releaseWebView(browserSession);
         super.onDestroy();
     }
 

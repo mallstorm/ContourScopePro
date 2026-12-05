@@ -10,7 +10,7 @@ enum class RoutedArea(val title: String, val limits: String) {
     SITE("Сайты и SEO", "По маршруту идут веб-запросы. DNS, проверка сертификата и портов — по системному."),
     IP("IP и базы адресов", "По маршруту идут веб-запросы и загрузка баз. DNS и трассировка — по системному."),
     SPEED("Скорость сети", "По маршруту идут отклик, скачивание и отдача."),
-    TV("Телевидение", "По маршруту идут плейлисты, телепрограмма, проверка и запись по HTTP. Плеер — по системному."),
+    TV("Телевидение", "По маршруту идут плейлисты, телепрограмма, проверка, запись и HTTP(S)-плеер. Локальные адреса без прокси, UDP и RTSP используют профиль исходной сети."),
     BROWSER("Встроенный браузер", "По маршруту идут страницы и их содержимое. Скачивание файлов — только после вашего согласия, WebRTC — по системному; onion и I2P — своими путями."),
     CHECKS("Проверка подключений", "По маршруту идут проверки веб-адресов и TCP-портов сохранённых подключений. Поиск в локальной сети — по системному.")
 }
@@ -37,7 +37,7 @@ object ToolRoutes {
 
     fun route(area: RoutedArea) = chosen[area] ?: NetworkRoute.SYSTEM_DEFAULT
 
-    fun select(area: RoutedArea, route: NetworkRoute) {
+    @Synchronized fun select(area: RoutedArea, route: NetworkRoute) {
         chosen = chosen + (area to route); save(area, route)
     }
 
@@ -56,13 +56,18 @@ object ToolRoutes {
 
     @JvmStatic @Throws(IOException::class)
     fun open(area: RoutedArea, url: URL): URLConnection {
-        if (route(area) == NetworkRoute.SYSTEM_DEFAULT) return url.openConnection()
-        // Адреса своей сети внешний сервер всё равно не увидит.
-        if (isLocalHost(url.host)) return url.openConnection(java.net.Proxy.NO_PROXY)
+        return httpProxy(area, url)?.let(url::openConnection) ?: url.openConnection()
+    }
+
+    /** Одинаковое решение для URLConnection и HTTP-плеера; null сохраняет системный маршрут. */
+    internal fun httpProxy(area: RoutedArea, url: URL): java.net.Proxy? {
+        val selected = route(area)
+        if (selected == NetworkRoute.SYSTEM_DEFAULT) return null
+        if (isLocalHost(url.host)) return java.net.Proxy.NO_PROXY
         val traffic = if (url.protocol.equals("http", true)) Traffic.HTTP else Traffic.HTTPS
-        return when (val d = decision(area, traffic)) {
-            is RouteDecision.Allowed -> d.proxy?.let { url.openConnection(it) } ?: url.openConnection()
-            is RouteDecision.Refused -> throw IOException("Маршрут «${route(area).title}»: ${d.reason}")
+        return when (val d = RouteResolver.resolve(selected, traffic, environment())) {
+            is RouteDecision.Allowed -> d.proxy
+            is RouteDecision.Refused -> throw IOException("Маршрут «${selected.title}»: ${d.reason}")
         }
     }
 
