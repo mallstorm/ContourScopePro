@@ -22,7 +22,7 @@ object AppRouteAutostart {
 
     fun resume(context: Context) {
         if (!shouldResume(wanted(context), VpnSessionManager.consentIntent(context) == null)) return
-        try { VpnSessionManager.startAppRoutes(context) } catch (_: Exception) { }
+        try { VpnSessionManager.startAppRoutes(context, ms.contour.scope.vpn.session.VpnOrigin.AUTOMATIC) } catch (_: Exception) { }
     }
 }
 

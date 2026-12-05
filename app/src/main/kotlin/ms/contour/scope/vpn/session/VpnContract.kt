@@ -8,6 +8,7 @@ import android.content.Intent
  * исполнители зависят от менеджера, обратной зависимости нет. Совпадение значений проверяет VpnContractTest.
  */
 object VpnContract {
+    const val SESSION = "vpn_session_ticket"
     const val HOSTS_SERVICE = "ms.contour.scope.HostsVpnService"
     const val APP_ROUTES_SERVICE = "ms.contour.scope.uce.AppRouteService"
     const val DPI_VPN_SERVICE = "ms.contour.scope.dpi.DpiVpnService"

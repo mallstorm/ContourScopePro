@@ -11,7 +11,6 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -23,13 +22,9 @@ import javax.net.ssl.SSLSocketFactory
  * over the candidate protocol and through sing-box's loopback SOCKS inbound.
  */
 object SingBoxValidator {
-    private val running = java.util.concurrent.ConcurrentHashMap.newKeySet<Process>()
     private val targets = listOf("www.gstatic.com", "cp.cloudflare.com")
 
-    fun cancel() {
-        running.forEach { try { it.destroyForcibly() } catch (_: Exception) {} }
-    }
-
+    /** Call within runInterruptible; this invocation alone owns and closes its process. */
     fun check(context: Context, link: String, timeoutMs: Int): XrayKeyValidator.Result {
         var process: Process? = null
         var configFile: File? = null
@@ -53,7 +48,6 @@ object SingBoxValidator {
             logFile = File.createTempFile("singbox-error-", ".log", context.cacheDir)
             process = ProcessBuilder(executable.absolutePath, "run", "-c", configFile.absolutePath)
                 .redirectErrorStream(true).redirectOutput(logFile).start()
-            process?.let { running.add(it) }
             val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             var ready = false
             while (System.nanoTime() < readyDeadline) {
@@ -97,7 +91,6 @@ object SingBoxValidator {
         } finally {
             try { process?.destroyForcibly() } catch (_: Exception) {}
             try { process?.waitFor(1, TimeUnit.SECONDS) } catch (_: Exception) {}
-            process?.let { running.remove(it) }
             configFile?.delete()
             logFile?.delete()
         }

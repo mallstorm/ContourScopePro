@@ -41,18 +41,15 @@ class VpnSlotMachine(private val clock: () -> Long = System::currentTimeMillis) 
     @Synchronized
     fun request(owner: VpnOwner, origin: VpnOrigin = VpnOrigin.USER): VpnDecision {
         val now = slot
-        val foreign = now.phase.occupies && now.owner?.family != owner.family
-        if (foreign && origin == VpnOrigin.AUTOMATIC) return VpnDecision(false, refusal = "VPN-слот занят другим режимом")
-        // Маршруты по приложениям не заменяют чужой VPN молча: пользователь сначала выключает его сам.
-        // Исключение — тот, что уже выключается.
-        if (foreign && owner == VpnOwner.APP_ROUTES && now.phase != VpnPhase.STOPPING)
-            return VpnDecision(false, refusal = "Сначала выключите другой VPN «Контур»")
-        val release = if (foreign) now.owner?.family else null
-        val phase = if (now.phase.occupies && now.phase != VpnPhase.STOPPING) VpnPhase.SWITCHING else VpnPhase.STARTING
-        // Повторный запрос того же уже работающего режима (применение изменений) не меняет время старта.
-        val since = if (now.owner == owner && now.phase.occupies) now.since else clock()
-        slot = VpnSlot(owner, phase, "", since, ++requests)
-        return VpnDecision(true, release, requests)
+        if (now.phase.occupies) {
+            if (now.owner != owner || now.phase == VpnPhase.STOPPING)
+                return VpnDecision(false, refusal = "Сначала выключите текущий VPN и дождитесь его остановки")
+            if (origin == VpnOrigin.AUTOMATIC)
+                return VpnDecision(false, refusal = "VPN уже работает")
+            return VpnDecision(true, request = now.request)
+        }
+        slot = VpnSlot(owner, VpnPhase.STARTING, "", clock(), ++requests)
+        return VpnDecision(true, request = slot.request)
     }
 
     @Synchronized
@@ -72,20 +69,17 @@ class VpnSlotMachine(private val clock: () -> Long = System::currentTimeMillis) 
         if (slot.owner?.family == family && slot.phase.occupies) slot = slot.copy(phase = VpnPhase.STOPPING, reason = "")
     }
 
-    /**
-     * Сообщение сервиса о себе. Ответ вытесненного или отменённого запуска не меняет состояние нового владельца.
-     * Если слот свободен, а сервис сообщает о работающем туннеле (перезапуск Android), он становится владельцем.
-     */
+    /** Only events carrying the currently issued ticket may change the slot. */
     @Synchronized
-    fun report(owner: VpnOwner, phase: VpnPhase, reason: String = ""): Boolean {
+    fun report(owner: VpnOwner, phase: VpnPhase, reason: String = "", request: Long = slot.request): Boolean {
         val now = slot
-        val own = now.owner?.family == owner.family
-        if (!own) {
-            if (now.phase.occupies || !(phase.occupies && phase != VpnPhase.STOPPING)) return false
-        }
+        if (request <= 0 || now.request != request || now.owner != owner) return false
+        if (now.phase == VpnPhase.ERROR && phase != VpnPhase.IDLE) return false
+        // STOP is terminal: a slow startup cannot report ACTIVE after cancellation.
+        if (now.phase == VpnPhase.STOPPING && phase !in listOf(VpnPhase.IDLE, VpnPhase.ERROR)) return false
         slot = when (phase) {
             VpnPhase.IDLE -> VpnSlot(null, VpnPhase.IDLE, reason, clock(), now.request)
-            else -> VpnSlot(owner, phase, reason, if (own && now.owner == owner && now.since > 0) now.since else clock(), now.request)
+            else -> now.copy(phase = phase, reason = reason)
         }
         return true
     }

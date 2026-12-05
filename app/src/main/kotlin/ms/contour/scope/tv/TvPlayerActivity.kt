@@ -58,7 +58,6 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -82,7 +81,7 @@ class TrackOption(val title: String, val selected: Boolean, val apply: () -> Uni
 class TvPlayerActivity : ComponentActivity() {
     private var player: ExoPlayer? = null
     private var relay: MulticastRelay? = null
-    private val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(12000).setReadTimeoutMs(15000)
+    private val http = RoutedMediaHttp.factory(12_000, 15_000) { !cameraMode }
     private val handler = Handler(Looper.getMainLooper())
     private var queue: List<Channel> = emptyList()
     private var triedAlternate = false
@@ -92,7 +91,7 @@ class TvPlayerActivity : ComponentActivity() {
     private var sleepRunnable: Runnable? = null
     private var cameraTimeout: Runnable? = null
     private var cameraNetwork: android.net.Network? = null
-    private var cameraMode = false
+    @Volatile private var cameraMode = false
     private var restartCamera = false
 
     // Состояние для интерфейса

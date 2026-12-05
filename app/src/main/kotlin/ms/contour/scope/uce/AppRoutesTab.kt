@@ -45,6 +45,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     /** Карточка, в которую добавляются приложения; null — создаются новые. */
     var addInto by remember { mutableStateOf<String?>(null) }
     var protect by remember { mutableStateOf(AppRoutes.protect(engine.db)) }
+    var inheritDnsHosts by remember { mutableStateOf(AppRouteEnv.inherit(engine.db)) }
     var recordsOpen by remember { mutableStateOf(false) }
     var sitesOf by remember { mutableStateOf<String?>(null) }
     var adsOf by remember { mutableStateOf<String?>(null) }
@@ -56,14 +57,18 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     }
     fun save(next: List<AppRoute>) { routes = next; AppRoutes.save(engine.db, next) }
 
+    fun startRoutes() {
+        try { ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context) }
+        catch (e: Exception) { toast(context, e.message ?: "VPN не запущен") }
+    }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == Activity.RESULT_OK) ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context) else { ms.contour.scope.vpn.session.VpnSessionManager.consentDenied(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES); toast(context, "Разрешение VPN не предоставлено") }
+        if (it.resultCode == Activity.RESULT_OK) startRoutes() else { ms.contour.scope.vpn.session.VpnSessionManager.consentDenied(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES); toast(context, "Разрешение VPN не предоставлено") }
     }
     fun launch() {
         // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
-        if (engine.connectionActive) { engine.disconnect(); toast(context, "Подключение с вкладки «Один сервер» выключено") }
+        if (engine.connectionActive) { toast(context, "Сначала выключите подключение на вкладке «Один сервер» и дождитесь остановки"); return }
         val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
-        if (request != null) permission.launch(request) else ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context)
+        if (request != null) permission.launch(request) else startRoutes()
     }
 
     val scope = rememberCoroutineScope()
@@ -71,7 +76,9 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val on = state.phase == AppRoutesPhase.ON || blockedNow
     val ready = routes.any { it.enabled && it.assigned }
     // «Свои адреса» и DNS меняются в разделе VPN: туннель с прежними надо применить заново.
-    val signature by produceState("", state.settings) { value = withContext(Dispatchers.IO) { AppRouteEnv.signature(AppRouteEnv.load(context)) } }
+    val signature by produceState("", state.settings, inheritDnsHosts) {
+        value = withContext(Dispatchers.IO) { AppRouteEnv.signature(AppRouteEnv.load(context, engine.db)) }
+    }
     val changed = on && (state.applied != AppRoutes.encode(routes) || state.settings.isNotEmpty() && signature.isNotEmpty() && signature != state.settings)
     val decrypts = routes.any { it.enabled && it.decrypt }
     val certificateMissing by produceState(false, decrypts, recordsOpen) {
@@ -114,6 +121,14 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                         DropdownMenuItem(text = { Text("Не выпускать напрямую при сбое") },
                             trailingIcon = { Checkbox(protect, null) },
                             onClick = { protect = !protect; AppRoutes.setProtect(engine.db, protect) })
+                        DropdownMenuItem(text = { Text("Наследовать DNS и Hosts из VPN") },
+                            trailingIcon = { Checkbox(inheritDnsHosts, null) },
+                            onClick = {
+                                inheritDnsHosts = !inheritDnsHosts
+                                AppRouteEnv.setInherit(engine.db, inheritDnsHosts)
+                                menu = false
+                                if (on) toast(context, "Настройка вступит в силу после «Применить»")
+                            })
                         DropdownMenuItem(text = { Text("Скопировать отчёт") }, onClick = {
                             menu = false
                             scope.launch {

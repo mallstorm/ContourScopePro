@@ -131,7 +131,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
         lastPub = n; pages = cPages.get(); sitesDone = cSites.get(); sitesFound = cSitesTotal.get(); keysFound = cKeys.get()
     }
 
-    fun stop() { job?.cancel(); SingBoxValidator.cancel(); stage = "Остановка…"; touch() }
+    fun stop() { job?.cancel(); stage = "Остановка…"; touch() }
 
     // Clearing the visible database never erases the persistent deny-list.
     fun clearAll() {
@@ -236,7 +236,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
                             (key.type in SingBoxConfig.types || !key.udp)) {
                             val result = withContext(Dispatchers.IO) {
                                 if (key.type in SingBoxConfig.types)
-                                    SingBoxValidator.check(context, key.link, timeout)
+                                    kotlinx.coroutines.runInterruptible(Dispatchers.IO) { SingBoxValidator.check(context, key.link, timeout) }
                                 else XrayKeyValidator.check(context, key.link, timeout)
                             }
                             key.validation = result.status
@@ -535,9 +535,9 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connectSingBox(key: KeyItem) {
         if (running || key.type !in SingBoxConfig.types || !key.alive) return
-        ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, HostsVpnService.MODE_SINGBOX, key.id)
+        try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, HostsVpnService.MODE_SINGBOX, key.id) }
+        catch (error: IllegalStateException) { stage = error.message ?: "VPN уже занят"; say(stage); touch() }
     }
-
     data class ServerImport(val added: Int, val existing: Int, val skipped: Int, val onlyId: String?)
 
     var importing by mutableStateOf(false)

@@ -12,7 +12,8 @@ enum class Traffic { HTTP, HTTPS, TCP, UDP, MULTICAST, DNS }
 
 data class RouteContext(
     val gatewaySocksPort: Int = 0, val gatewayAuth: Boolean = false, val vpnActive: Boolean = false, val torPort: Int = 0, val i2pPort: Int = 0,
-    val gatewayHttpPort: Int = 0
+    val gatewayHttpPort: Int = 0,
+    val uceVpnSocksPort: Int = 0
 )
 
 sealed class RouteDecision {
@@ -39,7 +40,11 @@ object RouteResolver {
                     RouteDecision.Allowed(local(Proxy.Type.HTTP, c.gatewayHttpPort), "Прокси UCE")
                 else -> RouteDecision.Allowed(local(Proxy.Type.SOCKS, c.gatewaySocksPort), "Прокси UCE")
             }
-            NetworkRoute.UCE_VPN -> if (c.vpnActive) RouteDecision.Allowed(null, "Через VPN") else RouteDecision.Refused("VPN не активен")
+            NetworkRoute.UCE_VPN -> when {
+                !stream -> RouteDecision.Refused("VPN UCE для инструментов поддерживает только TCP/HTTP/HTTPS")
+                c.uceVpnSocksPort !in 1..65535 -> RouteDecision.Refused("Подтверждённый VPN UCE недоступен")
+                else -> RouteDecision.Allowed(local(Proxy.Type.SOCKS, c.uceVpnSocksPort), "Через подтверждённый VPN UCE")
+            }
             NetworkRoute.TOR -> if (stream && c.torPort > 0) RouteDecision.Allowed(local(Proxy.Type.SOCKS, c.torPort), "Tor") else RouteDecision.Refused("Tor не запущен или тип трафика не поддерживается")
             NetworkRoute.I2P -> if ((traffic == Traffic.HTTP) && c.i2pPort > 0) RouteDecision.Allowed(local(Proxy.Type.HTTP, c.i2pPort), "I2P") else RouteDecision.Refused("I2P-прокси не запущен или поддерживает только HTTP")
         }

@@ -412,17 +412,17 @@ class HostsModel(
 
     fun startVpn(mode: String) {
         XrayProfilePreflight.cancel(); xrayTesting = false
-        val selected = xrayStore.info()
-        prefs.edit().putString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_STARTING).putBoolean("active", false).putString("mode", mode).putString("message", "Запуск $mode…")
-            .putString("profileId", if (mode == HostsVpnService.MODE_XRAY) selected.id else "").putLong("changedAt", System.currentTimeMillis()).putLong("heartbeatAt", 0L).apply()
-        VpnSessionManager.startHosts(a, mode)
-        toast((if (mode == HostsVpnService.MODE_XRAY) "Hosts + Xray" else "Hosts BASIC") + " запускается"); poll()
+        try {
+            VpnSessionManager.startHosts(a, mode)
+            toast("VPN запускается"); poll()
+        } catch (e: Exception) { toast(e.message ?: "VPN не запущен", true) }
+
     }
 
     fun stopVpn() {
         if (!vpn.running && !vpn.starting) return
-        prefs.edit().putString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_STOPPING).putBoolean("active", false).putString("message", "Остановка VPN…").putLong("changedAt", System.currentTimeMillis()).apply()
-        VpnSessionManager.stopHosts(a); toast("VPN останавливается"); poll()
+        try { VpnSessionManager.stopHosts(a); toast("VPN останавливается"); poll() }
+        catch (e: Exception) { toast(e.message ?: "Не удалось остановить VPN", true) }
     }
 
     private fun reloadVpnIfActive() { if (prefs.getBoolean("active", false)) VpnSessionManager.reloadHosts(a) }

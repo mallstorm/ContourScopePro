@@ -64,6 +64,18 @@ object AnonNet {
     private var receiverOn = false
 
     private val proxy = AnonProxy({ currentConfig() })
+    private val webViewLock = Any()
+    private val browsers = mutableSetOf<Long>()
+    private var browserSequence = 0L
+    private var proxyOverrideRequested = false
+
+    @JvmStatic fun openWebViewSession(): Long = synchronized(webViewLock) {
+        (++browserSequence).also { browsers.add(it) }
+    }
+
+    private fun ensureBrowser(session: Long) {
+        check(session in browsers) { "Окно браузера закрыто" }
+    }
 
     interface Listener {
         fun status(text: String)
@@ -291,22 +303,24 @@ object AnonNet {
      * включает прокси в WebView. Вызывать из любого потока; ответы приходят в основном потоке.
      */
     @JvmStatic
-    fun prepare(context: Context, url: String, listener: Listener) {
+    fun prepare(context: Context, session: Long, url: String, listener: Listener) {
         init(context)
         val host = AnonRouting.hostOf(url)
         val route = AnonRouting.routeOf(host, settings.torForAll)
         if (route == AnonRouting.Route.DIRECT && !directNeedsProxy() && !_state.value.webViewProxyOn) { main.post { listener.ready() }; return }
         Thread({
             try {
-                val port = proxy.start()
-                update { it.copy(proxyPort = port) }
+                val port = synchronized(webViewLock) {
+                    ensureBrowser(session)
+                    proxy.start().also { p -> update { it.copy(proxyPort = p) } }
+                }
                 when (route) {
                     AnonRouting.Route.TOR -> waitForTor(listener)
                     AnonRouting.Route.I2P -> waitForI2p(listener)
                     else -> Unit
                 }
-                if (!_state.value.webViewProxyOn) installWebViewProxy(port)
-                post { listener.ready() }
+                if (!_state.value.webViewProxyOn) installWebViewProxy(session, port)
+                post { if (synchronized(webViewLock) { session in browsers }) listener.ready() }
             } catch (e: Exception) {
                 post { listener.failed(e.message ?: e.javaClass.simpleName) }
             }
@@ -347,25 +361,33 @@ object AnonNet {
         }
     }
 
-    private fun installWebViewProxy(port: Int) {
+    private fun installWebViewProxy(session: Long, port: Int) {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) throw IllegalStateException(
             "Эта версия Android System WebView не поддерживает прокси. Обновите WebView в магазине приложений.")
         val latch = CountDownLatch(1)
         val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:$port").build()
-        ProxyController.getInstance().setProxyOverride(config, { it.run() }, { latch.countDown() })
+        synchronized(webViewLock) {
+            ensureBrowser(session)
+            ProxyController.getInstance().setProxyOverride(config, { it.run() }, { latch.countDown() })
+            proxyOverrideRequested = true
+        }
         if (!latch.await(10, TimeUnit.SECONDS)) throw IllegalStateException("WebView не применил настройки прокси")
-        update { it.copy(webViewProxyOn = true) }
+        synchronized(webViewLock) {
+            ensureBrowser(session)
+            update { it.copy(webViewProxyOn = true) }
+        }
     }
 
     /** Снимает прокси с WebView (при закрытии браузера). Tor и I2P остаются работать до остановки вручную. */
     @JvmStatic
-    fun releaseWebView() {
-        if (!inited || !_state.value.webViewProxyOn) return
+    fun releaseWebView(session: Long) = synchronized(webViewLock) {
+        if (!browsers.remove(session) || browsers.isNotEmpty()) return@synchronized
         try {
-            if (WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)) ProxyController.getInstance().clearProxyOverride({ it.run() }, { })
+            if (proxyOverrideRequested && WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE))
+                ProxyController.getInstance().clearProxyOverride({ it.run() }, { })
         } catch (_: Exception) { }
-        update { it.copy(webViewProxyOn = false) }
+        proxyOverrideRequested = false
         proxy.stop()
-        update { it.copy(proxyPort = 0) }
+        update { it.copy(webViewProxyOn = false, proxyPort = 0) }
     }
 }

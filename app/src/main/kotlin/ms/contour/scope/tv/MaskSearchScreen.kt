@@ -47,7 +47,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -108,7 +107,7 @@ class MaskViewModel(app: Application) : AndroidViewModel(app) {
     private val frameExec = Executors.newFixedThreadPool(2) { r -> Thread(r).apply { isDaemon = true } }
 
     // ---- живое превью найденного канала (как при автопоиске каналов на телевизоре) ----
-    private val previewHttp = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(6000).setReadTimeoutMs(8000)
+    private val previewHttp = RoutedMediaHttp.factory(6_000, 8_000)
     private var exo: ExoPlayer? = null
     private var relay: MulticastRelay? = null
     var previewUrl by mutableStateOf(""); private set

@@ -1,5 +1,4 @@
 package ms.contour.scope;
-
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,7 +12,6 @@ import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
-
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.net.DatagramPacket;
@@ -24,7 +22,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-
 /** One Android VpnService providing either BASIC Hosts DNS or combined Hosts + Xray full tunnel. */
 public final class HostsVpnService extends VpnService {
     public static final String ACTION_START = "ms.contour.scope.hosts.START";
@@ -47,11 +44,11 @@ public final class HostsVpnService extends VpnService {
     public static final String STATE_ACTIVE = "ACTIVE";
     public static final String STATE_STOPPING = "STOPPING";
     public static final String STATE_ERROR = "ERROR";
-
     private static final int NOTIFICATION_ID = 32030;
     private static final String CHANNEL = "contour_hosts";
-
     private volatile boolean running;
+    private volatile long sessionTicket;
+    private volatile boolean internalRestart;
     private volatile String activeMode = "";
     private volatile int generation;
     private ParcelFileDescriptor tunnel;
@@ -73,7 +70,6 @@ public final class HostsVpnService extends VpnService {
     /** Пустой туннель защиты: маршруты ведут в него, пакеты никуда не передаются. */
     private volatile ParcelFileDescriptor blocker;
     private final Object reloadLock = new Object();
-
     @Override public void onCreate() {
         super.onCreate();
         createChannel();
@@ -90,10 +86,17 @@ public final class HostsVpnService extends VpnService {
         } }, "ContourScopeVpnServicePulse");
         servicePulse.start();
     }
-
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        String action = intent == null ? ACTION_START : intent.getAction();
+        if (intent == null) { stopSelf(); return START_NOT_STICKY; }
+        String action = intent.getAction();
+        long commandTicket = ms.contour.scope.vpn.session.VpnSessionManager.ticket(intent);
+        if (ACTION_START.equals(action)) {
+            String commandMode = normalizeMode(intent.getStringExtra(EXTRA_MODE));
+            if (!ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnSessionManager.INSTANCE.hostsOwner(commandMode), commandTicket)) { if (!running && starter == null) stopSelf(startId); return START_NOT_STICKY; }
+            sessionTicket = commandTicket;
+        } else if (commandTicket != sessionTicket || commandTicket == 0) return START_NOT_STICKY;
         if (ACTION_STOP.equals(action)) {
+            internalRestart = false;
             updateState(STATE_STOPPING, false, activeMode, "Остановка VPN…", "", "", "", "");
             cancelPendingStart();
             dropBlocker();
@@ -110,7 +113,6 @@ public final class HostsVpnService extends VpnService {
         if (requested.length() == 0) requested = normalizeMode(getSharedPreferences(PREFS, MODE_PRIVATE).getString("desiredMode", MODE_BASIC));
         if (requested.length() == 0) requested = MODE_BASIC;
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("desiredMode", requested).apply();
-
         if (ACTION_CAPTURE_START.equals(action) || ACTION_CAPTURE_STOP.equals(action)) {
             if (!running) { if (tunnel == null && starter == null && blocker == null) stopSelf(); return START_NOT_STICKY; }
             final boolean enable = ACTION_CAPTURE_START.equals(action);
@@ -140,7 +142,6 @@ public final class HostsVpnService extends VpnService {
             }
             if (!running) { if (tunnel == null && starter == null && blocker == null) stopSelf(); return START_NOT_STICKY; }
         }
-
         final String requestedMode = requested;
         XrayProfilePreflight.cancel();
         final int request = ++startRequest;
@@ -154,7 +155,6 @@ public final class HostsVpnService extends VpnService {
         starter.start();
         return START_STICKY;
     }
-
     /**
      * VpnService.onStartCommand runs on Android's main thread. Socket probes and the
      * embedded-core bootstrap must stay off that thread or Android throws
@@ -165,7 +165,8 @@ public final class HostsVpnService extends VpnService {
             try {
                 ensureStartCurrent(request);
                 // VPN в Android один: слот выдаёт менеджер сеансов, он же освобождает его от других режимов.
-                ms.contour.scope.vpn.session.VpnSessionManager.acquire(this, ms.contour.scope.vpn.session.VpnSessionManager.INSTANCE.hostsOwner(requested));
+                if (!ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(sessionTicket)) throw new InterruptedException("VPN-сеанс отменён");
+                internalRestart = true;
                 if (running || tunnel != null || xrayRuntime != null || singBoxRuntime != null) {
                     // Защита поднимается до закрытия прежнего туннеля, поэтому промежутка с прямым выходом нет.
                     if (!MODE_BASIC.equals(requested) && !MODE_BASIC.equals(activeMode)) raiseBlocker();
@@ -201,11 +202,11 @@ public final class HostsVpnService extends VpnService {
                 }
                 stopVpn(message, true, STATE_ERROR); stopSelf();
             } finally {
+                internalRestart = false;
                 if (starter == Thread.currentThread()) starter = null;
             }
         }
     }
-
     private void startMode(final String mode, final int request) throws Exception {
         ensureStartCurrent(request);
         if (VpnService.prepare(this) != null) {
@@ -233,11 +234,9 @@ public final class HostsVpnService extends VpnService {
         } else startBasicVpn(generation, "BASIC · локальная hosts/DNS-подмена", underlay);
         ensureStartCurrent(request);
     }
-
     private void ensureStartCurrent(int request) throws InterruptedException {
         if (request != startRequest || Thread.currentThread().isInterrupted()) throw new InterruptedException("VPN start request superseded");
     }
-
     private void startBasicVpn(final int token, String status, Network underlay) throws Exception {
         upstream = findUpstreamDns(underlay);
         Builder builder = new Builder().setSession("ContourScope Hosts BASIC").setMtu(1500)
@@ -260,7 +259,6 @@ public final class HostsVpnService extends VpnService {
         worker = new Thread(new Runnable() { @Override public void run() { packetLoop(local, token); } }, "ContourScopeHostsBasic");
         worker.start();
     }
-
     /**
      * Dedicated full-tunnel mode. Reuses ContourScope's single Android TUN and
      * HEV bridge, but routes all TCP/UDP through a separate sing-box process.
@@ -350,7 +348,6 @@ public final class HostsVpnService extends VpnService {
         } }, "ContourScopeSingBoxHealthProbe");
         healthProbe.start();
     }
-
     private synchronized void fallbackSingBoxToBasic(int token, String message) {
         if (!running || token != generation || !MODE_SINGBOX.equals(activeMode)) return;
         VpnDiagnostics.log(this, "SINGBOX_FALLBACK", message);
@@ -603,7 +600,7 @@ public final class HostsVpnService extends VpnService {
         b.setContentTitle("ContourScope Hosts / Xray").setContentText(text).setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setContentIntent(pending).setOngoing(true).setCategory(Notification.CATEGORY_SERVICE);
         if (blocker != null) b.addAction(new Notification.Action.Builder(null, "Выключить защиту",
-            PendingIntent.getService(this, 2, new Intent(this, HostsVpnService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)).build());
+            PendingIntent.getService(this, 2, new Intent(this, HostsVpnService.class).setAction(ACTION_STOP).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, sessionTicket), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT)).build());
         return b.build();
     }
 
@@ -618,6 +615,8 @@ public final class HostsVpnService extends VpnService {
     }
 
     private void updateState(String lifecycle, boolean active, String mode, String message, String profile, String profileId, String endpoint, String coreVersion) {
+        if (sessionTicket <= 0 || !ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(sessionTicket)) return;
+        if (internalRestart && STATE_OFF.equals(lifecycle) || STATE_ACTIVE.equals(lifecycle) && !ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(sessionTicket)) return;
         long now = System.currentTimeMillis();
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_STATE, lifecycle == null ? STATE_OFF : lifecycle)
             .putBoolean("active", active).putString("mode", mode == null ? "" : mode)
@@ -626,7 +625,7 @@ public final class HostsVpnService extends VpnService {
             .putString("endpoint", endpoint == null ? "" : endpoint).putString("coreVersion", coreVersion == null ? "" : coreVersion)
             .putLong("changedAt", now).putLong("heartbeatAt", active ? now : 0L)
             .putLong("serviceHeartbeatAt", now).putInt("servicePid", android.os.Process.myPid()).apply();
-        ms.contour.scope.vpn.session.VpnSessionManager.reportHosts(lifecycle == null ? STATE_OFF : lifecycle, mode == null ? "" : mode, message == null ? "" : message, blocker != null);
+        ms.contour.scope.vpn.session.VpnSessionManager.reportHosts(lifecycle == null ? STATE_OFF : lifecycle, mode == null ? "" : mode, message == null ? "" : message, blocker != null, sessionTicket);
     }
 
     private void startBasicHeartbeat(final int token) {
@@ -865,6 +864,7 @@ public final class HostsVpnService extends VpnService {
         if (servicePulse != null && servicePulse != Thread.currentThread()) servicePulse.interrupt();
         servicePulse = null;
         cancelPendingStart();
+        if (!ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(sessionTicket)) { super.onDestroy(); return; }
         android.content.SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         String lifecycle = prefs.getString(KEY_STATE, STATE_OFF);
         String message = prefs.getString("message", "Служба остановлена");
