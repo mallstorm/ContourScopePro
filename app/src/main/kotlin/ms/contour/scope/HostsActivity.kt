@@ -31,7 +31,7 @@ class HostsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        model = HostsModel(this, { consent.launch(it) }, { import.launch(arrayOf("text/*")) }, { text -> pendingExport = text; export.launch(model.exportName()) })
+        model = HostsModel(this, { consent.launch(it) }, { import.launch(arrayOf("text/*")) }, { text -> pendingExport = text; export.launch(model.exportName(text)) })
         setContent {
             AppTheme {
                 val owner = LocalLifecycleOwner.current

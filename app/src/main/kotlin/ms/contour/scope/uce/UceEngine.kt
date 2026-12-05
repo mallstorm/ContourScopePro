@@ -71,6 +71,8 @@ class UceEngine private constructor(internal val context: Context) {
         runCatching { Migration.migrateSettings(db, Migration.readLegacySettings(context)) }
             .onSuccess { if (it > 0) log("Перенесено настроек комбайна: $it") }
             .onFailure { log("Настройки комбайна не перенесены и будут перенесены при следующем запуске") }
+        runCatching { Migration.syncRetiredProfiles(context, db) }
+            .onFailure { log("Прежние серверы не перенесены; повторю при следующем открытии") }
         db.prune(); changed()
     }
 
@@ -308,6 +310,13 @@ class UceEngine private constructor(internal val context: Context) {
         return result.body
     }
 
+    /** Explicit local import; no subscription fetch, no tunnel start. */
+    internal fun registerRoutingLink(link: String): Long? {
+        val record = Migration.parseOwnProfile(link) ?: return null
+        db.insert(listOf(record)); changed()
+        return db.idOf(record.fingerprint)
+    }
+
     fun importText(text: String, fallback: Protocol?): Pair<Int, Int> {
         var total = 0; var added = 0
         for (chunk in LinkParser.extract(resolve(text), fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(SubscriptionImport.MAX_PROFILES).chunked(200)) {
@@ -351,12 +360,14 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     val connections = ConnectionManager(host, { mode ->
-        if (mode == UceMode.VPN) VpnTransport(context) { VpnRelay(RELAY_PORT, "uce", config.relayPassword) } else ProxyTransport(context, { config.gateway }, targets) { gateway = it }
+        check(mode == UceMode.PROXY) { "VPN запускается только из карточек" }
+        ProxyTransport(context, { config.gateway }, targets) { gateway = it }
     }, { config.connection })
 
     private var connectJob: Job? = null
 
     @Synchronized fun connect(mode: UceMode, serverId: Long = 0) {
+        require(mode == UceMode.PROXY) { "VPN запускается только из карточек" }
         if (connectJob?.isActive == true) return
         UceService.sync(context, true)
         connectJob = scope.launch {
@@ -382,7 +393,8 @@ class UceEngine private constructor(internal val context: Context) {
             runCatching {
                 prepare()
                 val mode = config.wantedMode
-                if (config.restoreConnection && mode != null && !connectionActive) {
+                if (mode == UceMode.VPN) { config.wantedMode = null; UceService.sync(context, false) }
+                else if (config.restoreConnection && mode == UceMode.PROXY && !connectionActive) {
                     log("Восстанавливаю подключение после перезапуска приложения")
                     connect(mode, config.lastServerId)
                 } else UceService.sync(context, false)

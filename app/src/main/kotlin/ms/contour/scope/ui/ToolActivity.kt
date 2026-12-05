@@ -5,7 +5,6 @@ import ms.contour.scope.data.DataScreen
 import ms.contour.scope.design.AppTheme
 import ms.contour.scope.design.BackHeader
 import ms.contour.scope.design.LocalBackAction
-import ms.contour.scope.design.open
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -17,6 +16,10 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -62,7 +65,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
         when (screen) {
             "data" -> { BackHeader("Мои данные", onBack); DataScreen(tab) }
             "protect" -> ProtectScreen(-1, state, onBack)
-            "vpn" -> RoutingContent(RoutingTab.APPS, if (tab == 0) 8 else if (tab == 4) 8 else tab, targets, state, onBack, deviceEntry = tab != 4)
+            "vpn" -> RoutingContent(RoutingTab.APPS, targets, state, onBack)
             "tls-inspector" -> { BackHeader("Записи и TLS · рукопожатия", onBack); TlsInspectorScreen() }
             "https-content" -> { BackHeader("HTTPS · содержимое", onBack); HttpsContentScreen() }
             "settings" -> { BackHeader("Настройки", onBack); SettingsScreen() }
@@ -71,7 +74,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "dpi" -> ProtectScreen(1, state, onBack)
             "anon" -> ProtectScreen(2, state, onBack)
             "keys" -> RoutingContent(tab.takeIf { it in listOf(RoutingTab.SINGLE, RoutingTab.SCANNER) } ?: RoutingTab.APPS,
-                if (state?.serverRequest.isNullOrBlank()) 8 else 1, targets, state, onBack)
+                targets, state, onBack)
             "tvlan" -> { BackHeader("ТВ в локальной сети", onBack); TvLanScreen() }
             "metrics" -> { BackHeader("Метрики поиска", onBack); ms.contour.scope.uce.RouteBar(ms.contour.scope.uce.RoutedArea.SITE); MetricsScreen(targets) }
             "batch" -> { BackHeader("Проверка списка сайтов", onBack); ms.contour.scope.uce.RouteBar(ms.contour.scope.uce.RoutedArea.SITE); BatchScreen() }
@@ -97,34 +100,37 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
 
 /** Старые ярлыки и уведомления ведут в тот же экран подключения. */
 @Composable
-private fun RoutingContent(start: Int, vpnTab: Int, requestedServer: String?, state: AppState?, onBack: () -> Unit, deviceEntry: Boolean = false) {
+private fun RoutingContent(start: Int, requestedServer: String?, state: AppState?, onBack: () -> Unit) {
     val context = LocalContext.current
     var legacy by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     val holder = rememberSaveableStateHolder()
+    val pending = state?.serverRequest
+    // Older scanner links may carry a legacy profile ID. Resolve locally; never start VPN from it.
+    var oldLink by remember(requestedServer) { mutableStateOf<String?>(null) }
+    LaunchedEffect(requestedServer) {
+        oldLink = if (requestedServer.isNullOrBlank() || requestedServer == "sing-box:selected") null
+        else withContext(Dispatchers.IO) {
+            runCatching { ms.contour.scope.XrayProfileStore(context).raw(requestedServer) }.getOrNull()?.takeIf { it.isNotBlank() }
+        }
+    }
+    var oldConsumed by rememberSaveable(requestedServer) { mutableStateOf(false) }
     if (legacy) {
         androidx.activity.compose.BackHandler { legacy = false }
-        ms.contour.scope.keys.KeyHubScreen({ legacy = false }, onVpnServer = { id ->
+        ms.contour.scope.keys.KeyHubScreen({ legacy = false }, onServer = { id ->
+            selected = id
             legacy = false
-            if (state != null) state.openRoute("vpn", 1, id)
-            else open(context, ToolActivity::class.java) {
-                putExtra("screen", "vpn")
-                putExtra("tab", 1)
-                putExtra("targets", id)
-            }
-        }, onSingBoxSelected = {
-            legacy = false
-            if (state != null) state.openRoute("vpn", 0, "sing-box:selected")
-            else open(context, ToolActivity::class.java) { putExtra("screen", "vpn"); putExtra("targets", "sing-box:selected") }
+            // Recreate only navigation state; database, cards and running connections are untouched.
+            holder.removeState("routing-hub")
         })
     } else holder.SaveableStateProvider("routing-hub") {
-        val hosts by rememberVpnLifecycle()
-        ms.contour.scope.uce.UceScreen(onBack, { legacy = true }, start, hostsLifecycle = hosts,
-        initialDevice = deviceEntry || !state?.serverRequest.isNullOrBlank(), initialPage = vpnTab) { page, device, selectPage ->
-            if (page == 5 && !device) ms.contour.scope.uce.AppRoutesLog()
-            else ms.contour.scope.vpn.DeviceRoutingPanel(page, importLink = state?.serverRequest,
-                onImportDone = { state?.serverRequest = null },
-                requestedServer = requestedServer?.takeUnless { it == "sing-box:selected" }, deviceProfile = device,
-                selectSingBox = requestedServer == "sing-box:selected", onScanner = { legacy = true }, onPage = selectPage)
+        val entry = if (selected != null) RoutingTab.SERVERS else start
+        ms.contour.scope.uce.UceScreen(onBack, { selected = null; legacy = true }, entry,
+            importLink = pending ?: oldLink.takeUnless { oldConsumed },
+            onImportDone = { if (pending != null) state?.serverRequest = null else oldConsumed = true },
+            initialServer = selected) { page ->
+            if (page == 5) ms.contour.scope.uce.AppRoutesLog()
+            else ms.contour.scope.vpn.CardNetworkSettings(page)
         }
     }
 }

@@ -58,7 +58,7 @@ internal class EngineSocks(private val context: Context, private val temporary: 
     private var config: File? = null
     private var temporaryLog: File? = null
 
-    fun start(server: ServerRecord) {
+    fun start(server: ServerRecord, user: String = "", password: String = "") {
         stop()
         check(!VpnState.read(context).active) { "Остановите VPN «Контур»: движок занят VPN-подключением" }
         port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
@@ -67,7 +67,7 @@ internal class EngineSocks(private val context: Context, private val temporary: 
             check(executable.canExecute()) { "Движок sing-box отсутствует в APK" }
             val file = File.createTempFile("uce-singbox-", ".json", context.cacheDir)
             config = file
-            file.writeText(SingBoxConfig.build(server.link, port))
+            file.writeText(SingBoxConfig.build(server.link, port, user, password))
             val log = if (temporary) File.createTempFile("uce-speed-", ".log", context.cacheDir).also { temporaryLog = it }
                 else File(context.cacheDir, "uce-singbox.log")
             process = ProcessBuilder(executable.absolutePath, "run", "-c", file.absolutePath)

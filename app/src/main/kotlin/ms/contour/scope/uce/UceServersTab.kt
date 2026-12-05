@@ -39,7 +39,7 @@ import ms.contour.scope.design.tones
 private const val PAGE = 100
 
 @Composable
-internal fun ServersTab(engine: UceEngine) {
+internal fun ServersTab(engine: UceEngine, initialServer: Long? = null, onInitialShown: () -> Unit = {}) {
     val io = rememberIo()
     var category by remember { mutableStateOf(Category.ALL) }
     var sort by remember { mutableStateOf(SortOrder.SCORE) }
@@ -47,6 +47,12 @@ internal fun ServersTab(engine: UceEngine) {
     var page by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var details by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(initialServer) {
+        if (initialServer != null) {
+            details = initialServer
+            onInitialShown()
+        }
+    }
     var importing by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }

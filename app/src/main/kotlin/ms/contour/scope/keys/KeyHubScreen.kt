@@ -50,8 +50,6 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import ms.contour.scope.XrayProfileStore
-import ms.contour.scope.HostsVpnService
 import kotlin.coroutines.coroutineContext
 import ms.contour.scope.vpn.Countries
 import java.util.Locale
@@ -533,14 +531,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun selectSingBox(key: KeyItem): Boolean {
-        if (running || key.type !in SingBoxConfig.types || !key.alive) return false
-        context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE).edit()
-            .putString(HostsVpnService.EXTRA_SINGBOX_ID, key.id)
-            .putString("desiredMode", HostsVpnService.MODE_SINGBOX).apply()
-        return true
-    }
-    data class ServerImport(val added: Int, val existing: Int, val skipped: Int, val onlyId: String?)
+    data class ServerImport(val added: Int, val existing: Int, val skipped: Int, val onlyId: Long?)
 
     var importing by mutableStateOf(false)
         private set
@@ -551,18 +542,22 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val store = XrayProfileStore(context)
+                    val engine = ms.contour.scope.uce.UceEngine.get(context)
                     var added = 0
                     var existing = 0
-                    var onlyId: String? = null
-                    val created = BooleanArray(1)
-                    for (key in list) {
-                        if (key.proxy && !KeyExport.canConnect(key)) continue
-                        val link = KeyExport.profileLink(key) ?: continue
-                        val profile = runCatching { store.importFromCatalogue(link, created) }.getOrNull() ?: continue
-                        if (created[0]) added++ else existing++
-                        if (list.size == 1) onlyId = profile.id
+                    var onlyId: Long? = null
+                    val records = list.mapNotNull { key ->
+                        val link = when {
+                            key.type in SingBoxConfig.types && key.alive -> key.link
+                            key.proxy && !KeyExport.canConnect(key) -> null
+                            else -> KeyExport.profileLink(key)
+                        }
+                        link?.let(ms.contour.scope.uce.Migration::parseOwnProfile)
                     }
+                    added = engine.db.insert(records)
+                    existing = records.size - added
+                    if (list.size == 1) onlyId = records.singleOrNull()?.let { engine.db.idOf(it.fingerprint) }
+                    engine.changed()
                     ServerImport(added, existing, list.size - added - existing, onlyId)
                 }
                 done(result)
@@ -580,9 +575,9 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
 private fun countryName(code: String) = if (code.length != 2) "Не определена" else Locale("", code).getDisplayCountry(Locale("ru")).replaceFirstChar { it.uppercase() }.ifEmpty { code }
 
 @Composable
-fun KeyHubScreen(onBack: () -> Unit, onVpnServer: (String) -> Unit, onSingBoxSelected: () -> Unit, vm: KeyHubViewModel = viewModel()) {
+fun KeyHubScreen(onBack: () -> Unit, onServer: (Long) -> Unit, vm: KeyHubViewModel = viewModel()) {
     var tab by remember { mutableIntStateOf(0) }
-    fun select(key: KeyItem) { if (vm.selectSingBox(key)) onSingBoxSelected() }
+
     Column(Modifier.fillMaxSize()) {
         AppHeader("Ключи и прокси", "Xray + sing-box · VLESS, Hysteria2, TUIC, WG, OpenVPN, AnyTLS", onBack = onBack) {
             HeaderChips(listOf("Поиск", "Ключи ${vm.items.size}", "Чёрный список ${vm.blocked.size}", "Настройки"), tab, { tab = it }, listOf(Icons.Rounded.Search, Icons.Rounded.VpnKey, Icons.Rounded.Block, Icons.Rounded.Tune))
@@ -590,7 +585,7 @@ fun KeyHubScreen(onBack: () -> Unit, onVpnServer: (String) -> Unit, onSingBoxSel
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 0 -> SearchTab(vm, onShow = { tab = 1 })
-                1 -> KeysTab(vm, onConnect = ::select, onVpnServer = onVpnServer)
+                1 -> KeysTab(vm, onServer)
                 2 -> BlacklistTab(vm)
                 else -> SettingsTab(vm)
             }
@@ -738,7 +733,7 @@ private class KeysView(val all: List<KeyItem> = emptyList(), val alive: List<Key
                        val types: List<Pair<String, Int>> = emptyList(), val shown: List<KeyItem> = emptyList())
 
 @Composable
-private fun KeysTab(vm: KeyHubViewModel, onConnect: (KeyItem) -> Unit, onVpnServer: (String) -> Unit) {
+private fun KeysTab(vm: KeyHubViewModel, onServer: (Long) -> Unit) {
     val context = LocalContext.current
     val t = tones
     var country by remember { mutableStateOf<String?>(null) }
@@ -816,13 +811,13 @@ private fun KeysTab(vm: KeyHubViewModel, onConnect: (KeyItem) -> Unit, onVpnServ
                             k.ms < 0 -> Pill("нет", t.bad, t.badSoft)
                             else -> Pill("${k.verifiedPing} мс", if (k.verifiedPing <= 150) t.good else if (k.verifiedPing <= 400) t.warn else t.bad, if (k.verifiedPing <= 150) t.goodSoft else if (k.verifiedPing <= 400) t.warnSoft else t.badSoft)
                         }
-                        if (KeyExport.canConnect(k)) TextButton(onClick = {
+                        if (KeyExport.canConnect(k) || k.alive && k.type in SingBoxConfig.types) TextButton(onClick = {
                             vm.addToServers(listOf(k)) { result ->
                                 val id = result.onlyId
-                                if (id != null) onVpnServer(id) else toast(context, "Не удалось открыть сервер в VPN")
+                                if (id != null) onServer(id) else toast(context, "Не удалось добавить сервер")
                             }
                         }, enabled = !vm.importing && !vm.running) {
-                            Text("В профиль устройства")
+                            Text("В мои серверы")
                         }
                     }
                 }
@@ -835,13 +830,6 @@ private fun KeysTab(vm: KeyHubViewModel, onConnect: (KeyItem) -> Unit, onVpnServ
                 OutlinedButton(onClick = { selected = if (selected.size == shown.size) emptySet() else shown.map { it.id }.toSet() }, contentPadding = PaddingValues(horizontal = 10.dp), enabled = shown.isNotEmpty()) { Text(if (selected.isNotEmpty() && selected.size == shown.size) "Снять" else "Все") }
                 IconButton(onClick = { vm.recheck(selected) }, enabled = !vm.running && all.isNotEmpty()) { Icon(Icons.Rounded.Refresh, "Полная перепроверка выделенных или всех") }
                 IconButton(onClick = { vm.remove(selected); selected = emptySet() }, enabled = !vm.running && selected.isNotEmpty()) { Icon(Icons.Rounded.Block, "В чёрный список", tint = t.bad) }
-                IconButton(
-                    onClick = { chosen.singleOrNull()?.let(onConnect) },
-                    enabled = !vm.running && chosen.size == 1 &&
-                        chosen.first().alive && chosen.first().type in SingBoxConfig.types
-                ) {
-                    Icon(Icons.Rounded.Check, "Выбрать профиль sing-box", tint = t.good)
-                }
                 Spacer(Modifier.weight(1f))
                 Button(onClick = { export = true }, enabled = chosen.any { it.alive }) { Icon(Icons.Rounded.IosShare, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Экспорт") }
             }
@@ -887,7 +875,7 @@ private fun ExportSheet(vm: KeyHubViewModel, chosen: List<KeyItem>, onClose: () 
             ExportRow(Icons.Rounded.Dataset, "Сохранить подписку (base64)", "Файл для импорта подпиской") { pending = sub; saver.launch("xray-subscription.txt") }
             if (chosen.any { it.proxy }) ExportRow(Icons.Rounded.FormatListBulleted, "Список ip:port (прокси)", "Для ручного добавления SOCKS и HTTP в любое приложение") { copyText(context, KeyExport.hostPort(chosen), "Скопировано"); onClose() }
             ExportRow(Icons.Rounded.Share, "Поделиться", "Отправить список в другое приложение") { shareText(context, text, "Ключи Xray"); onClose() }
-            ExportRow(Icons.Rounded.Download, "Добавить в мои серверы", "Появятся на вкладке «Серверы» и в пуле ротации") {
+            ExportRow(Icons.Rounded.Download, "Добавить в мои серверы", "Появятся на вкладке «Серверы». Выберите их в нужной карточке.") {
                 vm.addToServers(chosen) { result ->
                     toast(context, "Добавлено ${result.added} · уже есть ${result.existing} · пропущено ${result.skipped}")
                     onClose()

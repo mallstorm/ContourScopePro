@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import android.content.Context
 import java.util.UUID
 
 /**
@@ -7,9 +8,26 @@ import java.util.UUID
  * через вход SOCKS5 на 127.0.0.1 со случайным паролем. Один посредник на сервер; пока сервер нужен, порт и
  * пароль не меняются, иначе пересоздавался бы выход и обрывались соединения. Только TCP.
  */
-class AppRelays {
+class AppRelays(private val context: Context? = null) {
     private class Relay(val gateway: LocalGateway, val entry: AppProbe)
     private val live = HashMap<Long, Relay>()
+    private class EngineRelay(val core: EngineSocks, val entry: AppProbe)
+    private val engines = HashMap<Long, EngineRelay>()
+
+    @Synchronized fun singBox(server: ServerRecord): AppProbe {
+        require(server.engine == Engine.SINGBOX && server.userProvided && !server.blocked)
+        engines[server.id]?.let { if (it.core.alive) return it.entry else engines.remove(server.id)?.core?.stop() }
+        check(engines.size < 8) { "Одновременно доступны до восьми выходов sing-box в карточках" }
+        val password = UUID.randomUUID().toString()
+        val core = EngineSocks(requireNotNull(context), temporary = true)
+        try {
+            core.start(server, USER, password)
+            return AppProbe(core.port, USER, password).also { engines[server.id] = EngineRelay(core, it) }
+        } catch (e: Exception) {
+            core.stop()
+            throw e
+        }
+    }
 
     @Synchronized fun endpoint(serverId: Long, upstream: Upstream): AppProbe {
         val relay = live[serverId] ?: run {
@@ -25,6 +43,7 @@ class AppRelays {
 
     @Synchronized fun retain(ids: Set<Long>) {
         live.keys.filter { it !in ids }.forEach { live.remove(it)?.gateway?.stop() }
+        engines.keys.filter { it !in ids }.forEach { engines.remove(it)?.core?.stop() }
     }
 
     @Synchronized fun clear() = retain(emptySet())

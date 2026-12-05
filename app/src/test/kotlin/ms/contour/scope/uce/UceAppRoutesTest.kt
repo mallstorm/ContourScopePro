@@ -80,7 +80,8 @@ class UceAppRoutesTest {
     }
 
     @Test fun unsupportedAndConflictingCardsAreRefused() {
-        assertFalse(AppRoutes.supported(Protocol.HYSTERIA2))
+        assertFalse(AppRoutes.supported(Protocol.OPENVPN))
+        assertTrue(AppRoutes.supported(Protocol.HYSTERIA2))
         assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.outbound(server("socks4://1.2.3.4:1080"), ip) }
         assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.build(emptyList()) }
         val outbound = AppRouteConfig.outbound(server("socks5://1.2.3.4:1080"), ip)
@@ -100,6 +101,17 @@ class UceAppRoutesTest {
         assertTrue(AppRoutes.supported(Protocol.SOCKS4A))
         assertFalse(AppRoutes.worksWithDecrypt(Protocol.SOCKS4))
         assertTrue(AppRoutes.worksWithDecrypt(Protocol.SOCKS4A))
+    }
+
+    @Test fun singBoxCardUsesOnlyAnAuthenticatedLoopbackExit() {
+        val record = server("anytls://secret@tls.example:443")
+        assertFalse(AppRoutes.usable(record.copy(userProvided = false)))
+        assertTrue(AppRoutes.usable(record.copy(userProvided = true)))
+        assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.outbound(record, ip) }
+        val outbound = AppRouteConfig.outbound(record, ip, AppProbe(40101, "card", "secret"))
+        val sock = outbound.getJSONObject("settings").getJSONArray("servers").getJSONObject(0)
+        assertEquals("127.0.0.1", sock.getString("address"))
+        assertEquals("secret", sock.getJSONArray("users").getJSONObject(0).getString("pass"))
     }
 
     @Test fun relaysCarrySocks4KeepTheirPortAndCloseWhenUnused() {

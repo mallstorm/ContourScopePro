@@ -1,10 +1,6 @@
 package ms.contour.scope.uce
 
-import android.app.Activity
-import android.net.VpnService
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -32,18 +28,13 @@ object RoutingTab {
 private val routingTabs = listOf(RoutingTab.APPS, RoutingTab.SCANNER, RoutingTab.SERVERS,
     RoutingTab.SOURCES, RoutingTab.MONITOR, RoutingTab.SETTINGS, RoutingTab.SINGLE)
 
-internal fun deviceRoutingProfile(requested: Boolean, owner: ms.contour.scope.vpn.session.VpnFamily?): Boolean =
-    when (owner) {
-        ms.contour.scope.vpn.session.VpnFamily.APP_ROUTES -> false
-        ms.contour.scope.vpn.session.VpnFamily.HOSTS -> true
-        else -> requested
-    }
+/** Internal detail pages are only reachable from the card menu, never from an old profile shortcut. */
+internal fun routingStart(tab: Int): Int = tab.takeIf { it in routingTabs } ?: RoutingTab.APPS
 
-/** Карточки — основной экран. Профиль устройства и настройки открываются внутри него. */
 @Composable
 fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = RoutingTab.APPS,
-              hostsLifecycle: String, initialDevice: Boolean = false, initialPage: Int = 8,
-              vpnContent: @Composable (Int, Boolean, (Int) -> Unit) -> Unit) {
+              importLink: String? = null, onImportDone: () -> Unit = {}, initialServer: Long? = null,
+              cardSettings: @Composable (Int) -> Unit) {
     val context = LocalContext.current
     val engine = remember { UceEngine.get(context) }
     val slot by ms.contour.scope.vpn.session.VpnSessionManager.state.collectAsStateWithLifecycle()
@@ -51,17 +42,13 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
     val uceVpn = uce.mode == UceMode.VPN && uce.state !in setOf(ConnectionState.DISCONNECTED, ConnectionState.FAILED)
     var ready by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
-    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.takeIf { it in routingTabs } ?: RoutingTab.APPS) }
-    var preferDevice by rememberSaveable { mutableStateOf(initialDevice) }
-    var detail by rememberSaveable { mutableIntStateOf(initialPage) }
-    val owner = slot.owner?.family.takeIf { slot.phase.occupies } ?:
-        ms.contour.scope.vpn.session.VpnFamily.HOSTS.takeIf {
-            !uceVpn && hostsLifecycle in setOf(ms.contour.scope.HostsVpnService.STATE_ACTIVE,
-                ms.contour.scope.HostsVpnService.STATE_STARTING, ms.contour.scope.HostsVpnService.STATE_STOPPING)
-        }
-    val device = deviceRoutingProfile(preferDevice, owner)
-    fun goApps() { tab = RoutingTab.APPS; detail = 8 }
-    fun closeDetail() { detail = 8 }
+    var tab by rememberSaveable(initialTab) { mutableIntStateOf(routingStart(initialTab)) }
+    var savedDetail by rememberSaveable { mutableIntStateOf(8) }
+    val detail = savedDetail.takeIf { it in setOf(0, 2, 5) } ?: 8
+    var openedServer by rememberSaveable(initialServer) { mutableStateOf(initialServer) }
+    val retiredActive = slot.owner?.family == ms.contour.scope.vpn.session.VpnFamily.HOSTS && slot.phase.occupies
+    fun goApps() { tab = RoutingTab.APPS; savedDetail = 8 }
+    fun closeDetail() { savedDetail = 8 }
     // Выбор серверов для карточки приложения: пока он открыт, «Серверы» показывают отметки.
     var pickPkg by rememberSaveable { mutableStateOf("") }
     var pickSites by rememberSaveable { mutableStateOf(false) }
@@ -71,6 +58,15 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
     LaunchedEffect(Unit) {
         try { withContext(Dispatchers.IO) { engine.prepare() }; ready = true }
         catch (e: Exception) { failure = "Не удалось открыть базу подключений: ${e.javaClass.simpleName}" }
+    }
+    LaunchedEffect(ready, importLink) {
+        if (!ready || importLink.isNullOrBlank()) return@LaunchedEffect
+        val record = withContext(Dispatchers.IO) { runCatching { engine.registerRoutingLink(importLink) }.getOrNull() }
+        if (record != null) {
+            openedServer = record
+            tab = RoutingTab.SERVERS
+        } else ms.contour.scope.design.toast(context, "Не удалось распознать конфигурацию сервера")
+        onImportDone()
     }
     CompactRoutingLayout {
         Column(Modifier.fillMaxSize()) {
@@ -82,28 +78,21 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
                         Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew), revealSelected = tab == RoutingTab.SOURCES)
             }
             BackHandler(enabled = tab == RoutingTab.APPS && detail != 8) { closeDetail() }
-            if (tab == RoutingTab.APPS && detail == 8) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = !device, enabled = (owner == null || !device) && !uceVpn, onClick = { preferDevice = false }, label = { Text("Карточки приложений") })
-                    FilterChip(selected = device, enabled = (owner == null || device) && !uceVpn, onClick = { preferDevice = true }, label = { Text("Профиль устройства") })
-                }
-            }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                if (tab == RoutingTab.APPS && uceVpn) {
-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Активно прежнее VPN-подключение")
-                        Text("Выключите его, чтобы применять карточки или профиль устройства.", style = MaterialTheme.typography.bodySmall)
-                        Button(onClick = { engine.disconnect() }) { Text("Выключить") }
-                    }
-                } else if (tab == RoutingTab.APPS && (detail != 8 || device)) {
-                    key(detail, device) { vpnContent(detail, device, { detail = it }) }
+                if (tab == RoutingTab.APPS && detail != 8) {
+                    key(detail) { cardSettings(detail) }
                 } else if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
                     if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
                 } else when (tab) {
-                    RoutingTab.APPS -> AppRoutesTab(engine, openCard, { openCard = it }, onSettings = { detail = it }) { pkg, forSites ->
-                        openCard = pkg; pickPkg = pkg; pickSites = forSites; tab = RoutingTab.SERVERS }
+                    RoutingTab.APPS -> AppRoutesTab(engine, openCard, { openCard = it }, onSettings = { savedDetail = it },
+                        retiredActive = retiredActive || uceVpn, onStopRetired = {
+                            if (uceVpn) engine.disconnect()
+                            else runCatching { ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context) }
+                                .onFailure { ms.contour.scope.design.toast(context, "Не удалось остановить прежнее подключение") }
+                        }) { pkg, forSites ->
+                        openCard = pkg; pickPkg = pkg; pickSites = forSites; openedServer = null; tab = RoutingTab.SERVERS }
                     RoutingTab.SCANNER -> ScannerTab(engine, onLegacySearch)
-                    RoutingTab.SERVERS -> if (pickPkg.isEmpty()) ServersTab(engine)
+                    RoutingTab.SERVERS -> if (pickPkg.isEmpty()) ServersTab(engine, openedServer) { openedServer = null }
                         else key(pickPkg, pickSites) { ServerPicker(engine, pickPkg, pickSites) { closePicker() } }
                     RoutingTab.SOURCES -> SourcesTab(engine)
                     RoutingTab.MONITOR -> MonitorTab(engine)
@@ -124,21 +113,12 @@ internal fun <T> UceEngine.query(initial: T, vararg keys: Any?, block: UceEngine
     }
 }
 
-/** Возвращает функцию подключения, которая в режиме VPN сначала запрашивает системное разрешение. */
+/** Локальный прокси не запрашивает разрешение VPN. */
 @Composable
 internal fun rememberConnector(engine: UceEngine): (UceMode, Long) -> Unit {
-    val context = LocalContext.current
-    var pending by remember { mutableStateOf<Long?>(null) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val id = pending; pending = null
-        if (result.resultCode == Activity.RESULT_OK && id != null) engine.connect(UceMode.VPN, id)
-        else ms.contour.scope.design.toast(context, "Разрешение VPN не предоставлено")
-    }
     return { mode, id ->
-        if (mode == UceMode.VPN) {
-            val intent = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) }.getOrNull()
-            if (intent != null) { pending = id; launcher.launch(intent) } else engine.connect(mode, id)
-        } else engine.connect(mode, id)
+        check(mode == UceMode.PROXY) { "VPN запускается только из карточек" }
+        engine.connect(UceMode.PROXY, id)
     }
 }
 

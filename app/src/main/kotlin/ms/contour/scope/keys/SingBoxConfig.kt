@@ -28,7 +28,7 @@ object SingBoxConfig {
         return Imported(type, target.first, target.second, type + "://profile/" + encoded)
     }
 
-    fun build(link: String, port: Int): String {
+    fun build(link: String, port: Int, user: String = "", password: String = ""): String {
         require(port in 1..65535)
         val scheme = link.substringBefore("://").lowercase()
         val type = when (scheme) { "hy2" -> "hysteria2"; "wg" -> "wireguard"; else -> scheme }
@@ -38,10 +38,14 @@ object SingBoxConfig {
             "openvpn" -> openvpn(decodeProfile(link, "openvpn"))
             else -> share(type, link)
         }
+        val inbound = JSONObject().put("type", "socks").put("listen", "127.0.0.1")
+            .put("listen_port", port).put("tag", "test-in")
+        if (user.isNotEmpty()) {
+            require(password.isNotEmpty())
+            inbound.put("users", JSONArray().put(JSONObject().put("username", user).put("password", password)))
+        }
         val config = JSONObject().put("log", JSONObject().put("level", "error"))
-            .put("inbounds", JSONArray().put(JSONObject()
-                .put("type", "socks").put("listen", "127.0.0.1")
-                .put("listen_port", port).put("tag", "test-in")))
+            .put("inbounds", JSONArray().put(inbound))
         if (type == "wireguard" || type == "openvpn")
             config.put("endpoints", JSONArray().put(candidate))
         else config.put("outbounds", JSONArray().put(candidate))
