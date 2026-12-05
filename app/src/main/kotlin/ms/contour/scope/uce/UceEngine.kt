@@ -311,10 +311,13 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     /** Explicit local import; no subscription fetch, no tunnel start. */
-    internal fun registerRoutingLink(link: String): Long? {
-        val record = Migration.parseOwnProfile(link) ?: return null
-        db.insert(listOf(record)); changed()
-        return db.idOf(record.fingerprint)
+    internal fun registerRoutingLink(link: String): Long? = importRoutingLinks(listOf(link)).second.singleOrNull()
+
+    internal fun importRoutingLinks(links: List<String>): Pair<Int, List<Long>> {
+        val records = links.mapNotNull(Migration::parseOwnProfile)
+        val added = db.insert(records)
+        changed()
+        return added to records.mapNotNull { db.idOf(it.fingerprint) }
     }
 
     fun importText(text: String, fallback: Protocol?): Pair<Int, Int> {

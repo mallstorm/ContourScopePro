@@ -329,15 +329,7 @@ class AppRouteService : VpnService() {
                 check(!decrypt || AppRoutes.worksWithDecrypt(server.protocol)) {
                     "SOCKS4 не подходит для расшифровки: имена сайтов узнал бы обычный DNS телефона. Выключите расшифровку или выберите другой сервер"
                 }
-                val relay = if (!AppRoutes.relayed(server.protocol)) null else {
-                    check(server.link.isNotEmpty()) { "Секрет сервера недоступен (Keystore)" }
-                    val local = if (server.engine == Engine.SINGBOX) {
-                        check(server.userProvided) { "Добавьте этот профиль sing-box вручную в «Серверы»" }
-                        relays.singBox(server)
-                    } else relays.endpoint(serverId, Upstream.fromLink(server.link, address))
-                    relayedNow += serverId
-                    local
-                }
+                val relay = relays.forServer(server, address)?.also { relayedNow += serverId }
                 AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong())
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName

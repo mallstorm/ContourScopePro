@@ -168,9 +168,11 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
 
     /** Тот же отбор, что [AppRoutes.usable], но запросом: список остаётся постраничным. */
     private val appsOnly: String by lazy {
-        val (xray, classic) = Protocol.entries.filter { AppRoutes.supported(it) }.partition { it.engine == Engine.XRAY }
-        fun names(list: List<Protocol>) = list.joinToString(",") { "'${it.name}'" }
-        "(protocol IN (${names(xray)}) OR (protocol IN (${names(classic)}) AND (https=1 OR (user_provided=1 AND https IS NULL))))"
+        fun names(engine: Engine) = Protocol.entries.filter { it.engine == engine && AppRoutes.supported(it) }
+            .joinToString(",") { "'${it.name}'" }
+        "(protocol IN (${names(Engine.XRAY)}) OR " +
+            "(protocol IN (${names(Engine.NATIVE)}) AND (https=1 OR (user_provided=1 AND https IS NULL))) OR " +
+            "(protocol IN (${names(Engine.SINGBOX)}) AND user_provided=1 AND COALESCE(https, 1)=1))"
     }
 
     private fun filter(category: Category, search: String, now: Long, forApps: Boolean = false): Pair<String, Array<String>> {

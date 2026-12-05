@@ -14,7 +14,15 @@ class AppRelays(private val context: Context? = null) {
     private class EngineRelay(val core: EngineSocks, val entry: AppProbe)
     private val engines = HashMap<Long, EngineRelay>()
 
-    @Synchronized fun singBox(server: ServerRecord): AppProbe {
+    fun forServer(server: ServerRecord, address: java.net.InetAddress?): AppProbe? {
+        if (!AppRoutes.relayed(server.protocol)) return null
+        check(server.link.isNotEmpty()) { "Секрет сервера недоступен (Keystore)" }
+        if (server.engine != Engine.SINGBOX) return endpoint(server.id, Upstream.fromLink(server.link, address))
+        check(server.userProvided) { "Добавьте этот профиль sing-box вручную в «Серверы»" }
+        return singBox(server)
+    }
+
+    @Synchronized private fun singBox(server: ServerRecord): AppProbe {
         require(server.engine == Engine.SINGBOX && server.userProvided && !server.blocked)
         engines[server.id]?.let { if (it.core.alive) return it.entry else engines.remove(server.id)?.core?.stop() }
         check(engines.size < 8) { "Одновременно доступны до восьми выходов sing-box в карточках" }

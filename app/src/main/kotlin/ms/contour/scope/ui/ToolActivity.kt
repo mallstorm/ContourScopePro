@@ -117,7 +117,8 @@ private fun RoutingContent(start: Int, requestedServer: String?, state: AppState
     var oldConsumed by rememberSaveable(requestedServer) { mutableStateOf(false) }
     if (legacy) {
         androidx.activity.compose.BackHandler { legacy = false }
-        ms.contour.scope.keys.KeyHubScreen({ legacy = false }, onServer = { id ->
+        ms.contour.scope.keys.KeyHubScreen({ legacy = false },
+            importLinks = { links -> ms.contour.scope.uce.UceEngine.get(context).importRoutingLinks(links) }, onServer = { id ->
             selected = id
             legacy = false
             // Recreate only navigation state; database, cards and running connections are untouched.

@@ -63,7 +63,7 @@ private fun readRetiredProfile(context: Context, engine: UceEngine): RetiredProf
     val rules = VpnSettings.splitRules(context)
     return RetiredProfile(VpnSettings.targetApps(context), VpnSettings.targetsExcluded(context), pool,
         oldIds.size + if (singSelected == null) 0 else 1,
-        if (VpnRotation.enabled(context)) VpnRotation.intervalMin(context).coerceIn(5, 1440) else 0,
+        if (VpnRotation.enabled(context)) (VpnRotation.intervalMin(context).takeIf { it in AppRoutes.ROTATE_CHOICES } ?: 0) else 0,
         rules.filter { it.second }.map { it.first }, rules.filterNot { it.second }.map { it.first },
         VpnSettings.blockedHosts(context), VpnSettings.highlightedHosts(context))
 }

@@ -102,7 +102,7 @@ object AppRoutes {
     /** Выход без внешнего сервера: трафик приложения идёт обычной сетью телефона. */
     const val DIRECT = -1L
     const val MAX_SITES = 100
-    val ROTATE_CHOICES = listOf(0, 10, 30, 60, 180)
+    val ROTATE_CHOICES = listOf(0, 10, 15, 30, 60, 120, 180, 360)
 
     /** Домены из свободного текста: без схемы, пути и «*.». IP-адреса и мусор отбрасываются. */
     fun parseSites(text: String): List<String> = text.split(',', ' ', '\n', '\r', '\t', ';').mapNotNull { token ->
@@ -141,7 +141,7 @@ object AppRoutes {
                 if (backups == null) emptyList() else (0 until backups.length()).map { backups.getLong(it) }.take(AppReserve.BACKUPS),
                 o.optBoolean("auto", true), o.optBoolean("anyCountry", false), o.optBoolean("record"), o.optBoolean("decrypt"),
                 if (sites == null) emptyList() else parseSites((0 until sites.length()).joinToString(" ") { sites.getString(it) }),
-                o.optLong("siteServer"), o.optInt("rotate").takeIf { it in 5..1440 } ?: 0,
+                o.optLong("siteServer"), o.optInt("rotate").takeIf { it in ROTATE_CHOICES } ?: 0,
                 o.optJSONArray("apps")?.let { list -> (0 until list.length()).mapNotNull { n ->
                     val app = list.getJSONObject(n)
                     app.optString("pkg").takeIf { it.isNotEmpty() }?.let { AppRef(it, app.optString("label", it)) }
