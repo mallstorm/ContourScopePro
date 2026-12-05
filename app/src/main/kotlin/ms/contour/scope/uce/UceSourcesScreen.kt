@@ -69,6 +69,7 @@ internal fun SourcesTab(engine: UceEngine) {
     var edit by remember { mutableStateOf<Source?>(null) }
     var adding by rememberSaveable { mutableStateOf(false) }
     var importing by rememberSaveable { mutableStateOf(false) }
+    var catalogOpen by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var batch by remember { mutableStateOf<SourceBatch?>(null) }
     val enabled = sources.filter { it.enabled }
@@ -86,7 +87,7 @@ internal fun SourcesTab(engine: UceEngine) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("Источники", style = MaterialTheme.typography.titleLarge)
-                        Note("Списки серверов · реестр ${engine.registry.version}")
+                        Note("Списки серверов")
                     }
                     Box {
                         IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "Действия с источниками") }
@@ -99,6 +100,7 @@ internal fun SourcesTab(engine: UceEngine) {
                                 menu = false; batch = SourceBatch.DISABLE
                             })
                             DropdownMenuItem(text = { Text(SourceBatch.RESTORE.title) }, onClick = { menu = false; batch = SourceBatch.RESTORE })
+                            DropdownMenuItem(text = { Text("Каталог встроенных источников") }, onClick = { menu = false; catalogOpen = true })
                         }
                     }
                 }
@@ -157,6 +159,7 @@ internal fun SourcesTab(engine: UceEngine) {
         }
     }
 
+    if (catalogOpen) BuiltInSourcesCatalogDialog(engine) { catalogOpen = false }
     if (adding || edit != null) SourceDialog(engine, edit, { adding = false; edit = null })
     if (importing) {
         var text by rememberSaveable { mutableStateOf("") }

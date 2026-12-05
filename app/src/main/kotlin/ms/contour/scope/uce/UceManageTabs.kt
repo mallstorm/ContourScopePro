@@ -1,12 +1,17 @@
 package ms.contour.scope.uce
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -19,9 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -31,22 +38,44 @@ import java.util.UUID
 internal fun stamp(at: Long): String = if (at <= 0) "—" else java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(at)
 
 private enum class SettingsSection(val title: String) {
-    GATEWAY("Шлюз"), SCAN("Проверка"), TARGETS("Тестовые адреса"), REGISTRY("Реестр"), ROUTES("Маршруты")
+    GATEWAY("Шлюз"), SCAN("Проверка"), TARGETS("Тестовые адреса"), ROUTES("Маршруты")
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun UceSettingsTab(engine: UceEngine) {
     var selected by rememberSaveable { mutableStateOf(SettingsSection.GATEWAY.name) }
-    val section = SettingsSection.valueOf(selected)
+    val section = SettingsSection.entries.firstOrNull { it.name == selected } ?: SettingsSection.GATEWAY
     val holder = rememberSaveableStateHolder()
     Column(Modifier.fillMaxSize()) {
-        FlowRow(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Column(
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp).selectableGroup(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            SettingsSection.entries.forEach { tab ->
-                FilterChip(selected = section == tab, onClick = { selected = tab.name }, label = { Text(tab.title) })
+            SettingsSection.entries.chunked(2).forEach { row ->
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    row.forEach { tab ->
+                        val current = section == tab
+                        val colors = MaterialTheme.colorScheme
+                        Surface(
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                                .selectable(selected = current, role = Role.Tab, onClick = { selected = tab.name }),
+                            shape = CircleShape,
+                            color = if (current) colors.secondaryContainer else colors.surface,
+                            contentColor = if (current) colors.onSecondaryContainer else colors.onSurface,
+                            border = BorderStroke(1.dp, if (current) colors.secondaryContainer else colors.outline)
+                        ) {
+                            Box(
+                                Modifier.heightIn(min = 48.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(tab.title, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                            }
+                        }
+                    }
+                }
             }
         }
         HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
@@ -56,7 +85,6 @@ internal fun UceSettingsTab(engine: UceEngine) {
                     SettingsSection.GATEWAY -> GatewaySettings(engine)
                     SettingsSection.SCAN -> ScanSettings(engine)
                     SettingsSection.TARGETS -> TargetSettings(engine)
-                    SettingsSection.REGISTRY -> RegistrySettings(engine)
                     SettingsSection.ROUTES -> RouteSettings()
                 }
             }
@@ -290,28 +318,38 @@ private fun AddTargetDialog(onCancel: () -> Unit, onAdd: (String, TargetCategory
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RegistrySettings(engine: UceEngine) {
+internal fun BuiltInSourcesCatalogDialog(engine: UceEngine, close: () -> Unit) {
     val io = rememberIo()
     var url by rememberSaveable { mutableStateOf(engine.config.registryUrl) }
     var key by rememberSaveable { mutableStateOf(engine.config.registryKey) }
-    SettingsPage {
-        item("catalogue") {
-            SettingsCard("Обновление реестра", "Список принимается только по HTTPS с подписью ECDSA P-256 и более новой версией. Свои источники не затрагиваются.") {
-                Field(url, "HTTPS-адрес реестра", { url = it })
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Каталог встроенных источников") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Note("В приложении уже есть стандартные источники. Заполняйте эти поля только если хотите установить подписанный каталог от издателя. Ваши добавленные источники не изменятся.")
+                Field(url, "HTTPS-адрес каталога", { url = it })
                 Field(key, "Открытый ключ издателя (Base64)", { key = it })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        engine.config.registryUrl = url
-                        engine.config.registryKey = key
-                        io { engine.updateRegistry() }
-                    }) { Text("Обновить") }
+                    Button(
+                        enabled = url.trim().startsWith("https://") && key.isNotBlank(),
+                        onClick = {
+                            engine.config.registryUrl = url
+                            engine.config.registryKey = key
+                            io { engine.updateRegistry() }
+                        }
+                    ) { Text("Обновить каталог") }
                     OutlinedButton(onClick = {
                         io { if (engine.registry.rollback()) { engine.changed(); "Откат выполнен" } else "Предыдущей версии нет" }
                     }) { Text("Откатить") }
                 }
             }
-        }
-    }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Закрыть") } }
+    )
 }
 
 @Composable
