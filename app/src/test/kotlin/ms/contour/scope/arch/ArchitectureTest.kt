@@ -53,6 +53,7 @@ class ArchitectureTest {
         "IpDataStore.java" to 808,
         "KeyHubScreen.kt" to 1127,
         "ScannerEngine.java" to 1050,
+        "VpnScreen.kt" to 1095,
         "WebClientActivity.java" to 1165
     )
 

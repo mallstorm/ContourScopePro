@@ -67,6 +67,11 @@ object VpnSettings {
     @JvmStatic fun targetsExcluded(context: Context): Boolean = prefs(context).getBoolean("target_apps_excluded", false)
     @JvmStatic fun setTargetsExcluded(context: Context, value: Boolean) = prefs(context).edit().putBoolean("target_apps_excluded", value).apply()
 
+    internal fun saveAppScope(context: Context, apps: Set<String>, excluded: Boolean) {
+        prefs(context).edit().putStringSet("target_apps", HashSet(apps))
+            .putBoolean("target_apps_excluded", excluded).apply()
+    }
+
     /** Правила «домен → напрямую / через тоннель», которые действуют в режиме «Через сервер». Пара: домен, isDirect. */
     @JvmStatic fun splitRules(context: Context): List<Pair<String, Boolean>> =
         (prefs(context).getString("split_rules", "") ?: "").lines().mapNotNull { line ->

@@ -36,8 +36,7 @@ import kotlinx.coroutines.delay
 /** Каждому приложению свой сервер: карточки внутри одного VPN. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onSettings: (Int) -> Unit,
-    retiredActive: Boolean, onStopRetired: () -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
+internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onSettings: (Int) -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
     val context = LocalContext.current
     val state by AppRouteService.state.collectAsStateWithLifecycle()
     val scan by engine.scan.collectAsStateWithLifecycle()
@@ -51,7 +50,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     var sitesOf by remember { mutableStateOf<String?>(null) }
     var adsOf by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
-    var retiredSettings by remember { mutableStateOf(false) }
+    var savedProfile by remember { mutableStateOf(false) }
     val apps by produceState(emptyList<LaunchApp>()) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
     val activeIds = state.health.values.map { it.serverId }.distinct()
     val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
@@ -96,11 +95,6 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     LaunchedEffect(openCard) { routes.indexOfFirst { it.id == openCard }.takeIf { it >= 0 }?.let { list.animateScrollToItem(it) } }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (retiredActive) SoftCard {
-            Text("Прежнее VPN-подключение ещё занято", style = MaterialTheme.typography.titleSmall)
-            Text("Остановите его, чтобы запустить карточки. Прежний режим больше не включается.")
-            OutlinedButton(onClick = onStopRetired) { Text("Остановить прежнее подключение") }
-        }
         RoutesHero(
             title = "Маршруты · ${state.phase.title}",
             message = when {
@@ -117,7 +111,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 on || state.phase == AppRoutesPhase.STARTING -> if (changed || blockedNow) "Применить" else null
                 else -> "Включить"
             },
-            primaryEnabled = if (on || state.phase == AppRoutesPhase.STARTING) true else !retiredActive && ready && Build.VERSION.SDK_INT >= 29,
+            primaryEnabled = if (on || state.phase == AppRoutesPhase.STARTING) true else ready && Build.VERSION.SDK_INT >= 29,
             onPrimary = { if ((on || state.phase == AppRoutesPhase.STARTING) && !ready) ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) else launch() },
             onStop = { ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) },
             onRecords = { recordsOpen = true },
@@ -139,7 +133,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                         DropdownMenuItem(text = { Text("Свои адреса · Hosts") }, onClick = { menu = false; onSettings(0) })
                         DropdownMenuItem(text = { Text("DNS-серверы") }, onClick = { menu = false; onSettings(2) })
                         DropdownMenuItem(text = { Text("Журнал маршрутизации") }, onClick = { menu = false; onSettings(5) })
-                        DropdownMenuItem(text = { Text("Перенос прежних настроек") }, onClick = { menu = false; retiredSettings = true })
+                        DropdownMenuItem(text = { Text("Копировать настройки общего профиля") }, onClick = { menu = false; savedProfile = true })
                         DropdownMenuItem(text = { Text("Скопировать отчёт") }, onClick = {
                             menu = false
                             scope.launch {
@@ -221,7 +215,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         }, Modifier.fillMaxHeight(0.88f), intoCard = target?.title)
     }
 
-    if (retiredSettings) RetiredProfilePanel(engine, routes, apps, { retiredSettings = false }, ::save)
+    if (savedProfile) RetiredProfilePanel(engine, routes, apps, { savedProfile = false }, ::save)
 
     if (recordsOpen) RecordsSheet(state, routes, certificateMissing) { recordsOpen = false }
 

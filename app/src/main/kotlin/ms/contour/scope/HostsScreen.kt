@@ -87,7 +87,7 @@ private fun XrayCard(m: HostsModel) {
     val locked = m.vpn.starting || m.vpn.stopping
     SoftCard {
         Text("Hosts + Xray", style = MaterialTheme.typography.titleSmall)
-        Text("Сохранённые конфигурации Xray. Подключение приложений настраивается только в карточках.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Весь трафик через выбранный профиль, а ваши адреса сайтов работают внутри того же туннеля.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val names = if (m.xrayList.isEmpty()) listOf("Профили Xray не добавлены") else m.xrayList.map { (if (it.active) "● " else "") + it.name + " · " + it.type }
             Selector(names, m.xrayList.indexOfFirst { it.active }.coerceAtLeast(0), enabled = !locked && m.xrayList.isNotEmpty(), modifier = Modifier.weight(1f), onSelect = m::selectXray)

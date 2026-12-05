@@ -178,11 +178,7 @@ class HostsModel(
         } catch (e: Exception) { error(e) }
     }
 
-    fun exportName(content: String): String = when {
-        content.trimStart().startsWith("{") -> "contour-xray.json"
-        Regex("^[a-zA-Z0-9]+://").containsMatchIn(content.trimStart()) -> "contour-xray.txt"
-        else -> "contour-hosts-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".hosts"
-    }
+    fun exportName(): String = "contour-hosts-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".hosts"
     fun exportText(): String = currentCandidate()
     fun openImport() = requestImport()
     fun openExport(text: String) = requestExport(text)
@@ -346,6 +342,8 @@ class HostsModel(
         val items = ArrayList<Pair<String, () -> Unit>>()
         if (c != null && c.root && c.magisk) items += "Systemless через Magisk · постоянно" to { applyMode("MAGISK") }
         if (c != null && c.root) items += "Root bind-mount · до перезагрузки" to { applyMode("ROOT_TEMP") }
+        items += "Без root · только Hosts через локальный DNS-VPN" to { applyMode(HostsVpnService.MODE_BASIC) }
+        items += "Hosts + весь трафик через один профиль Xray" to { applyMode(HostsVpnService.MODE_XRAY) }
         items += "Только экспортировать .hosts" to { applyMode("EXPORT") }
         dialog = HostsDialog.Choice("Способ применения", null, items)
     }
@@ -479,13 +477,6 @@ class HostsModel(
         items += "Добавить новый профиль" to { editXrayProfile(false) }
         if (info.configured) {
             items += "Заменить выбранный" to { editXrayProfile(true) }
-            items += "Экспортировать исходную конфигурацию" to {
-                dialog = HostsDialog.Confirm("Экспорт профиля", "В файле будут ключи или пароли. Храните его только у себя.", "Выбрать файл") {
-                    val raw = xrayStore.raw(info.id)
-                    dialog = null
-                    if (raw.isBlank()) toast("Исходная конфигурация недоступна") else openExport(raw)
-                }
-            }
             items += "Переименовать" to { renameXray() }
             items += "Удалить выбранный" to { deleteXray() }
         }

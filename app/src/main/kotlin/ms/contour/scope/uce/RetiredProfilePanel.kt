@@ -11,8 +11,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import ms.contour.scope.HostsVpnService
-import ms.contour.scope.XrayProfileStore
 import ms.contour.scope.design.toast
 import ms.contour.scope.vpn.VpnRotation
 import ms.contour.scope.vpn.VpnSettings
@@ -40,24 +38,18 @@ internal data class RetiredProfile(
 }
 
 private fun readRetiredProfile(context: Context, engine: UceEngine): RetiredProfile {
-    val store = XrayProfileStore(context)
-    val configured = store.profiles()
-    val active = store.info().id
-    val oldIds = (listOf(active) + VpnRotation.pool(context) + configured.map { it.id })
-        .filter { it.isNotEmpty() }.distinct()
-    val servers = oldIds.associateWith { id ->
-        Migration.parseOwnProfile(store.raw(id))?.let { engine.db.idOf(it.fingerprint) }
-            ?.let(engine::server)?.takeIf { !it.blocked && AppRoutes.usable(it) }?.id
-    }
-    val prefs = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
-    val desired = prefs.getString("desiredMode", "").orEmpty()
-    val singSelected = if (desired == HostsVpnService.MODE_SINGBOX) {
-        val id = prefs.getString(HostsVpnService.EXTRA_SINGBOX_ID, "").orEmpty()
-        if (id.isEmpty()) null else ms.contour.scope.keys.KeyStore.load(context).firstOrNull { it.id == id }
-            ?.let { Migration.parseOwnProfile(it.link) }?.let { engine.db.idOf(it.fingerprint) }
-            ?.let(engine::server)?.takeIf { !it.blocked && AppRoutes.usable(it) }?.id
-    } else null
-    val pool = if (desired == HostsVpnService.MODE_SINGBOX) listOfNotNull(singSelected)
+    val profile = Migration.profileCopySources(context)
+    val active = profile.active
+    val oldIds = (listOf(active) + VpnRotation.pool(context) + profile.ids).filter { it.isNotEmpty() }.distinct()
+    // New profiles added since first launch can be copied explicitly without changing the originals.
+    val known = (oldIds.map(profile.raw) + profile.selectedSing).mapNotNull(Migration::parseOwnProfile)
+    engine.db.insert(known)
+    engine.changed()
+    fun confirmed(link: String): Long? = Migration.parseOwnProfile(link)?.let { engine.db.idOf(it.fingerprint) }
+        ?.let(engine::server)?.takeIf { !it.blocked && AppRoutes.usable(it) }?.id
+    val servers = oldIds.associateWith { confirmed(profile.raw(it)) }
+    val singSelected = confirmed(profile.selectedSing)
+    val pool = if (profile.singMode) listOfNotNull(singSelected)
     else (listOfNotNull(servers[active]) +
         if (VpnRotation.enabled(context)) VpnRotation.pool(context).mapNotNull { servers[it] } else emptyList()).distinct()
     val rules = VpnSettings.splitRules(context)
@@ -79,7 +71,7 @@ internal fun RetiredProfilePanel(engine: UceEngine, cards: List<AppRoute>, apps:
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Настройки прежнего подключения", style = MaterialTheme.typography.titleLarge)
+            Text("Настройки общего профиля", style = MaterialTheme.typography.titleLarge)
             if (old == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             else if (old?.isFailure == true) Text("Не удалось прочитать прежние настройки. Исходные данные сохранены.")
             old?.getOrNull()?.let { saved ->
@@ -112,7 +104,7 @@ internal fun RetiredProfilePanel(engine: UceEngine, cards: List<AppRoute>, apps:
                         .filter { it.second.isNotEmpty() }.joinToString("\n\n") { (label, values) -> "$label:\n" + values.joinToString("\n") }
                     ms.contour.scope.design.copyText(context, text, "Прежние правила скопированы")
                 }) { Text("Скопировать все прежние правила сайтов") }
-                if (saved.oldServerCount > 0) Text("Исходные конфигурации остались на устройстве. Редкие форматы, которые карточки не поддерживают, можно экспортировать из меню «Свои адреса · Hosts → Системный hosts → Действия с профилем».",
+                if (saved.oldServerCount > 0) Text("Исходные конфигурации остались на устройстве. Форматы, которые карточки не поддерживают, остаются доступны через прежний движок в общем профиле.",
                     style = MaterialTheme.typography.bodySmall)
             }
         }

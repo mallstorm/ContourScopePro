@@ -71,6 +71,18 @@ object Migration {
         return added
     }
 
+    internal data class ProfileCopySources(val ids: List<String>, val active: String, val raw: (String) -> String,
+                                                 val singMode: Boolean, val selectedSing: String)
+    internal fun profileCopySources(context: Context): ProfileCopySources {
+        val store = XrayProfileStore(context)
+        val prefs = context.getSharedPreferences(ms.contour.scope.HostsVpnService.PREFS, Context.MODE_PRIVATE)
+        val sing = prefs.getString("desiredMode", "") == ms.contour.scope.HostsVpnService.MODE_SINGBOX
+        val selected = prefs.getString(ms.contour.scope.HostsVpnService.EXTRA_SINGBOX_ID, "").orEmpty()
+        val selectedLink = if (!sing || selected.isBlank()) "" else (KeyStore.load(context) + KeyCandidateStore.load(context))
+            .firstOrNull { it.id == selected }?.link.orEmpty()
+        return ProfileCopySources(store.profiles().map { it.id }, store.info().id, store::raw, sing, selectedLink)
+    }
+
     fun readLegacy(context: Context): LegacyData {
         val profiles = runCatching { XrayProfileStore(context).let { store -> store.profiles().map { store.raw(it.id) }.filter { it.isNotBlank() } } }.getOrDefault(emptyList())
         return LegacyData(
