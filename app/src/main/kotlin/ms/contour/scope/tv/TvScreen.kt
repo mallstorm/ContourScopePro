@@ -2,6 +2,7 @@
 
 package ms.contour.scope.tv
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.nav.AppState
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.AppSlider
@@ -351,7 +352,7 @@ private fun RecordsSheet(onClose: () -> Unit) {
     var tickR by remember { mutableIntStateOf(0) }
     LaunchedEffect(TvRecorder.finished) { tickR++ }
     val recordings = remember(tickR) { TvRecorder.recordings(context) }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text("Записи", style = MaterialTheme.typography.titleLarge)
             if (TvRecorder.recording) Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -376,7 +377,7 @@ private fun RecordsSheet(onClose: () -> Unit) {
 @Composable
 private fun DetailsSheet(vm: TvViewModel, channel: Channel, tick: Int, onPlay: () -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(channel, 56.dp)
@@ -473,7 +474,7 @@ private fun AddSheet(vm: TvViewModel, prefill: String, onClose: () -> Unit) {
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) { vm.addFile(uri); onClose() }
     }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("Добавить плейлист", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(12.dp))
@@ -528,7 +529,7 @@ private fun ManageSheet(vm: TvViewModel, onClose: () -> Unit) {
     var recordingsTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(TvRecorder.finished) { recordingsTick++ }
     val recordings = remember(recordingsTick) { TvRecorder.recordings(context) }
-    ModalBottomSheet(onDismissRequest = { vm.saveSettings(); onClose() }) {
+    ContourSheet(onDismissRequest = { vm.saveSettings(); onClose() }) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text("Источники", style = MaterialTheme.typography.titleLarge)
             for (s in vm.sources) Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {

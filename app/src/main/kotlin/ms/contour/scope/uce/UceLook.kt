@@ -1,6 +1,5 @@
 package ms.contour.scope.uce
 
-import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,39 +26,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.drawable.toBitmap
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import ms.contour.scope.design.tones
 
 /** Общие элементы «гармошки» маршрутизации: секция, значок приложения, номер сервера, полоски задержки. */
-
-private val icons = LruCache<String, ImageBitmap>(160)
-
-/** Настоящий значок приложения; пока он не загружен или приложения нет, — первая буква названия. */
-@Composable
-internal fun AppIcon(pkg: String, label: String, size: Dp = 40.dp) {
-    val context = LocalContext.current
-    val image by produceState(icons.get(pkg), pkg) {
-        if (value == null) value = withContext(Dispatchers.IO) {
-            runCatching { context.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull()?.also { icons.put(pkg, it) }
-        }
-    }
-    val loaded = image
-    if (loaded != null) Image(loaded, null, Modifier.size(size).clip(RoundedCornerShape(size / 4)))
-    else Box(Modifier.size(size).clip(RoundedCornerShape(size / 4)).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-        Text(label.trim().take(1).uppercase().ifEmpty { "?" }, color = MaterialTheme.colorScheme.onPrimaryContainer,
-            fontWeight = FontWeight.Bold, fontSize = (size.value * 0.45f).sp)
-    }
-}
 
 /** Раздел гармошки: шапка нажимается целиком, содержимое выезжает под ней. */
 @Composable

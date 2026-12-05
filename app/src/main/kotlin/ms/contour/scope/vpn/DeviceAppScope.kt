@@ -1,29 +1,45 @@
 package ms.contour.scope.vpn
 
-import androidx.compose.foundation.clickable
+import ms.contour.scope.design.ContourSheet
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.SearchOff
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import ms.contour.scope.design.AppIcon
 import ms.contour.scope.design.IconBadge
+import ms.contour.scope.design.SheetFooter
+import ms.contour.scope.design.SheetHeading
+import ms.contour.scope.design.SheetSearch
 import ms.contour.scope.design.SoftCard
 import ms.contour.scope.design.toast
 import ms.contour.scope.design.tones
 import ms.contour.scope.vpn.session.VpnFamily
 import ms.contour.scope.vpn.session.VpnSessionManager
 
-internal enum class DeviceAppMode(val title: String) {
-    ALL("Все"), ONLY("Только выбранные"), EXCEPT("Все, кроме выбранных")
+internal enum class DeviceAppMode(val label: String, val explanation: String) {
+    ALL("Все", "Все приложения пойдут через VPN. Сам «Контур» не включается."),
+    ONLY("Только эти", "Через VPN пойдут только отмеченные приложения."),
+    EXCEPT("Кроме этих", "Отмеченные приложения пойдут напрямую, остальные через VPN.")
 }
 
 internal data class DeviceAppScope(val mode: DeviceAppMode, val apps: Set<String>) {
@@ -76,50 +92,138 @@ internal fun DeviceAppScopeCard(vm: VpnViewModel) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DeviceAppPicker(apps: List<Pair<String, String>>, initial: DeviceAppScope, editable: Boolean,
-                            close: () -> Unit, save: (DeviceAppScope) -> Unit) {
-    var mode by remember { mutableStateOf(initial.mode) }
-    var chosen by remember { mutableStateOf(initial.apps) }
-    var query by remember { mutableStateOf("") }
-    val present = apps.map { it.first }.toSet()
-    val fallback = (initial.apps - present).sorted().map { it to it }
-    val shown = (apps + fallback).filter { (pkg, name) ->
-        query.isBlank() || name.contains(query.trim(), true) || pkg.contains(query.trim(), true)
-    }.sortedByDescending { it.first in initial.apps }
+private fun DeviceAppPicker(
+    apps: List<Pair<String, String>>,
+    initial: DeviceAppScope,
+    editable: Boolean,
+    close: () -> Unit,
+    save: (DeviceAppScope) -> Unit
+) {
+    ContourSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        DeviceAppPickerContent(apps, initial, editable, close, save, Modifier.fillMaxHeight(.90f))
+    }
+}
+
+@Composable
+internal fun DeviceAppPickerContent(
+    apps: List<Pair<String, String>>,
+    initial: DeviceAppScope,
+    editable: Boolean,
+    close: () -> Unit,
+    save: (DeviceAppScope) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var mode by rememberSaveable { mutableStateOf(initial.mode) }
+    var chosenList by rememberSaveable { mutableStateOf(ArrayList(initial.apps)) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val chosen = remember(chosenList) { chosenList.toSet() }
+    val present = remember(apps) { apps.mapTo(HashSet()) { it.first } }
+    val ordered = remember(apps, initial.apps) {
+        val saved = (initial.apps - present).sorted().map { it to it }
+        (apps + saved).sortedByDescending { it.first in initial.apps }
+    }
+    val shown = remember(ordered, query) {
+        val term = query.trim()
+        if (term.isEmpty()) ordered else ordered.filter { (pkg, name) ->
+            name.contains(term, ignoreCase = true) || pkg.contains(term, ignoreCase = true)
+        }
+    }
     val current = DeviceAppScope(mode, chosen)
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Приложения общего профиля", style = MaterialTheme.typography.titleLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DeviceAppMode.entries.forEach { option ->
-                    FilterChip(selected = mode == option, onClick = { mode = option }, label = { Text(option.title) })
+    val colors = MaterialTheme.colorScheme
+    Column(modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            item {
+                Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SheetHeading("Приложения", "Общий профиль VPN", Icons.Rounded.Apps, close)
+                    ScopeModes(mode, enabled = editable, onMode = { mode = it })
+                    Text(mode.explanation, Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant)
+                    if (mode != DeviceAppMode.ALL) SheetSearch(query, { query = it })
                 }
             }
-            if (mode == DeviceAppMode.ALL) {
-                Text("Профиль будет действовать для всех приложений, кроме самого «Контура».", Modifier.weight(1f))
-            } else {
-                OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Поиск приложения") })
-                Text("Отмечено: " + chosen.size, style = MaterialTheme.typography.bodySmall)
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(shown, key = { it.first }) { (pkg, name) ->
-                        val toggle = { chosen = if (pkg in chosen) chosen - pkg else chosen + pkg }
-                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = toggle),
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = pkg in chosen, onCheckedChange = null, modifier = Modifier.padding(horizontal = 12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (pkg !in present) Text("Ранее сохранено · $pkg", style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            }
-                        }
+            if (mode != DeviceAppMode.ALL) {
+                if (shown.isEmpty()) item {
+                    Column(Modifier.fillMaxWidth().padding(vertical = 22.dp, horizontal = 12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.SearchOff, null, tint = colors.onSurfaceVariant)
+                        Text(if (query.isBlank()) "Нет доступных приложений" else "Ничего не найдено",
+                            style = MaterialTheme.typography.titleSmall)
+                        if (query.isNotBlank()) Text("Попробуйте другое название или имя пакета.",
+                            textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                     }
                 }
-                if (chosen.isEmpty()) Text("Отметьте приложение или явно выберите «Все».", style = MaterialTheme.typography.bodySmall)
+                items(shown, key = { it.first }) { (pkg, name) ->
+                    ScopeAppRow(pkg, name, pkg in chosen, pkg !in present, editable) {
+                        chosenList = ArrayList(if (pkg in chosen) chosen - pkg else chosen + pkg)
+                    }
+                }
             }
+        }
+        SheetFooter {
+            Text(
+                when {
+                    !editable -> "Остановите общий профиль, чтобы изменить список"
+                    mode == DeviceAppMode.ALL -> "Действует для всех приложений"
+                    chosen.isEmpty() -> "Отметьте хотя бы одно приложение"
+                    mode == DeviceAppMode.EXCEPT -> "Напрямую: ${chosen.size}"
+                    else -> "Через VPN: ${chosen.size}"
+                },
+                Modifier.padding(horizontal = 2.dp), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant
+            )
             Button(onClick = { save(current) }, enabled = editable && current.savedSelection() != null,
-                modifier = Modifier.fillMaxWidth()) { Text("Сохранить") }
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp)) {
+                Text("Сохранить")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopeModes(mode: DeviceAppMode, enabled: Boolean, onMode: (DeviceAppMode) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(17.dp), color = colors.surfaceContainer) {
+        Row(Modifier.fillMaxWidth().selectableGroup().padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            DeviceAppMode.entries.forEach { option ->
+                val active = mode == option
+                val shape = RoundedCornerShape(14.dp)
+                Surface(Modifier.weight(1f), shape = shape,
+                    color = if (active) colors.primaryContainer else colors.surfaceContainer,
+                    contentColor = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant) {
+                    Box(Modifier.fillMaxWidth().selectable(active, enabled = enabled, role = Role.RadioButton) { onMode(option) }
+                        .heightIn(min = 48.dp).padding(horizontal = 4.dp, vertical = 6.dp), contentAlignment = Alignment.Center) {
+                        Text(option.label, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScopeAppRow(pkg: String, name: String, selected: Boolean, restored: Boolean, enabled: Boolean, onToggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(14.dp),
+        color = if (selected) colors.primaryContainer else colors.surfaceContainerLowest,
+        contentColor = if (selected) colors.onPrimaryContainer else colors.onSurface) {
+        Row(Modifier.fillMaxWidth().toggleable(selected, enabled = enabled, role = Role.Checkbox) { onToggle() }
+            .heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppIcon(pkg, name, 34.dp)
+            Column(Modifier.weight(1f)) {
+                Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (restored || pkg != name) Text(if (restored) "Сохранено ранее" else pkg,
+                    style = MaterialTheme.typography.bodySmall, color = LocalContentColor.current.copy(alpha = .78f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Surface(shape = CircleShape, color = if (selected) colors.primary else colors.surfaceContainerLowest,
+                border = if (selected) null else androidx.compose.foundation.BorderStroke(1.dp, colors.outline)) {
+                Box(Modifier.size(23.dp), contentAlignment = Alignment.Center) {
+                    if (selected) Icon(Icons.Rounded.Check, null, Modifier.size(15.dp), tint = colors.onPrimary)
+                }
+            }
         }
     }
 }

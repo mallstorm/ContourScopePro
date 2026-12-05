@@ -1,5 +1,6 @@
 package ms.contour.scope.satellite
 
+import ms.contour.scope.design.ContourSheet
 import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.unit.sp
@@ -371,7 +372,7 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
             }
         }
     }
-    if(locationOpen)ModalBottomSheet(onDismissRequest={locationOpen=false}) {
+    if(locationOpen)ContourSheet(onDismissRequest={locationOpen=false}) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("Точка установки",style=MaterialTheme.typography.titleLarge)
             Button({if(locationPermissions.any(ctx::allowed))locate() else location.launch(locationPermissions)},Modifier.fillMaxWidth()) {Icon(Icons.Rounded.MyLocation,null);Spacer(Modifier.width(8.dp));Text("Получить координаты GPS")}
@@ -396,7 +397,7 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
             FilledTonalButton({locationOpen=false},Modifier.fillMaxWidth(),enabled=site!=null){Text("Готово")}
         }
     }
-    if(settingsOpen)ModalBottomSheet(onDismissRequest={settingsOpen=false}) {
+    if(settingsOpen)ContourSheet(onDismissRequest={settingsOpen=false}) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("Настройки наведения",style=MaterialTheme.typography.titleLarge)
             OutlinedTextField(orbit,{orbit=it;selectedTitle="";activeTuning=""},Modifier.fillMaxWidth(),label={Text("Орбита: E (+), W (−)")},singleLine=true,isError=orbital==null)

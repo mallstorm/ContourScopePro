@@ -26,6 +26,9 @@ import org.robolectric.annotation.GraphicsMode
 import ms.contour.scope.design.AppTheme
 import ms.contour.scope.design.ThemePrefs
 import java.io.File
+import ms.contour.scope.vpn.DeviceAppMode
+import ms.contour.scope.vpn.DeviceAppPickerContent
+import ms.contour.scope.vpn.DeviceAppScope
 
 /** Гармошка маршрутизации: итоговые строки, разделы приложений, страны и вид экранов (со снимками). */
 private const val YELLOW = 3
@@ -165,6 +168,58 @@ class UceLookTest {
         }
         screen("add-apps-stack", 1, { AddAppsPanel(apps, { _, _ -> }, Modifier.fillMaxSize().padding(top = 12.dp), startChosen = apps.take(7)) }) {
             compose.onNodeWithText("+3").assertExists()
+        }
+    }
+
+    private val profileApps = listOf("com.android.chrome" to "Chrome", "org.mozilla.firefox" to "Firefox",
+        "org.telegram.messenger" to "Telegram", "com.openai.chatgpt" to "ChatGPT")
+
+    @Test fun profilePickerShowsScopeAndPreviouslySavedPackages() {
+        for ((suffix, theme) in listOf("yellow" to YELLOW, "dark" to 2)) {
+            screen("profile-apps-$suffix", theme, {
+                DeviceAppPickerContent(profileApps,
+                    DeviceAppScope(DeviceAppMode.ONLY, setOf("com.android.chrome", "old.package")),
+                    true, {}, {}, Modifier.fillMaxSize().padding(top = 12.dp))
+            }) {
+                compose.onNodeWithText("Только эти").assertIsSelected()
+                compose.onNodeWithText("Chrome").assertIsOn()
+                compose.onNodeWithText("old.package").assertIsDisplayed()
+                compose.onNodeWithText("Сохранено ранее").assertIsDisplayed()
+                compose.onNodeWithText("Через VPN: 2").assertIsDisplayed()
+            }
+        }
+    }
+
+    @Test fun profilePickerFiltersByPackageAndRequiresExplicitSave() {
+        var saved: DeviceAppScope? = null
+        var closed = false
+        screen("profile-apps-except", YELLOW, {
+            DeviceAppPickerContent(profileApps, DeviceAppScope(DeviceAppMode.ALL, emptySet()), true, { closed = true },
+                { saved = it }, Modifier.fillMaxSize().padding(top = 12.dp))
+        }) {
+            compose.onNodeWithText("Кроме этих").performClick()
+            compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+            compose.onNode(hasSetTextAction()).performTextInput("mozilla")
+            compose.onNodeWithText("Chrome").assertDoesNotExist()
+            compose.onNodeWithText("Firefox").performClick().assertIsOn()
+            compose.onNodeWithText("Напрямую: 1").assertIsDisplayed()
+            assertEquals(null, saved)
+            compose.onNodeWithContentDescription("Закрыть панель").performClick()
+            assertEquals(true, closed)
+            assertEquals(null, saved)
+            compose.onNodeWithText("Сохранить").performClick()
+            assertEquals(setOf("org.mozilla.firefox") to true, saved?.savedSelection())
+        }
+    }
+
+    @Test fun profilePickerDisablesEditsWhenSessionTakesTheSlot() {
+        screen("profile-apps-active", 2, {
+            DeviceAppPickerContent(profileApps, DeviceAppScope(DeviceAppMode.ONLY, setOf("com.android.chrome")),
+                false, {}, { error("Нельзя сохранять при активном профиле") }, Modifier.fillMaxSize())
+        }) {
+            compose.onNodeWithText("Chrome").assertIsNotEnabled()
+            compose.onNodeWithText("Все").assertIsNotEnabled()
+            compose.onNodeWithText("Сохранить").assertIsNotEnabled()
         }
     }
 

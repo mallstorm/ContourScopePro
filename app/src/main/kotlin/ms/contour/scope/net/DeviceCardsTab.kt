@@ -2,6 +2,7 @@
 
 package ms.contour.scope.net
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.CompactTitle
 import ms.contour.scope.design.EmptyState
 import ms.contour.scope.design.ErrorCard
@@ -338,7 +339,7 @@ private fun DeviceCardSheet(vm: NetViewModel, card: DeviceRegistryStore.Card) {
     var splitting by remember(card.id) { mutableStateOf(false) }
     var splitName by remember(card.id) { mutableStateOf(false) }
     val selected = remember(card.id) { mutableStateListOf<String>() }
-    ModalBottomSheet(onDismissRequest = vm::closeCard) {
+    ContourSheet(onDismissRequest = vm::closeCard) {
         LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {

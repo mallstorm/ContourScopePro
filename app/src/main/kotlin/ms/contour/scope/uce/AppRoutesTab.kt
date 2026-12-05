@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.ContourSheet
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -51,7 +52,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     var adsOf by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
     var savedProfile by remember { mutableStateOf(false) }
-    val apps by produceState(emptyList<LaunchApp>()) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
+    val availableApps by produceState<List<LaunchApp>?>(null) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
+    val apps = availableApps.orEmpty()
     val activeIds = state.health.values.map { it.serverId }.distinct()
     val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
         (routes.flatMap { it.chain() + it.siteServer } + activeIds).filter { it > 0 }.distinct().mapNotNull { server(it) }.associateBy { it.id }
@@ -197,7 +199,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         }
     }
 
-    if (addApp) ModalBottomSheet(onDismissRequest = { addApp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    if (addApp) ContourSheet(onDismissRequest = { addApp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         val target = routes.firstOrNull { it.id == addInto }
         val used = routes.flatMap { it.packages }.toSet()
         AddAppsPanel(apps.filter { it.pkg !in used }, { chosen, together ->
@@ -212,7 +214,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     if (cards.size == 1) onPick(first.id, false) else toast(context, "Откройте каждую карточку и выберите, как ей выходить в сеть")
                 }
             }
-        }, Modifier.fillMaxHeight(0.88f), intoCard = target?.title)
+        }, Modifier.fillMaxHeight(.90f), intoCard = target?.title, loading = availableApps == null, close = { addApp = false })
     }
 
     if (savedProfile) RetiredProfilePanel(engine, routes, apps, { savedProfile = false }, ::save)

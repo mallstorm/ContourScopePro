@@ -2,6 +2,7 @@
 
 package ms.contour.scope.data
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.ConfirmDialog
@@ -173,7 +174,7 @@ internal fun ProjectsTab() {
             try { store.updateProjectMetadata(p.type, p.target, name.trim(), notes.trim(), tags.trim(), pinned, archived) } catch (e: Exception) { }
             version++; editing = null
         }
-        ModalBottomSheet(onDismissRequest = { editing = null }) {
+        ContourSheet(onDismissRequest = { editing = null }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
                 Text(p.target, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(10.dp))
@@ -270,7 +271,7 @@ internal fun HistoryTab() {
     }
 
     openScan?.let { s ->
-        ModalBottomSheet(onDismissRequest = { openScan = null }) {
+        ContourSheet(onDismissRequest = { openScan = null }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
                 Text(s.targetExpression, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(dateText(s.timestamp) + " · проверок: ${s.completedProbes} · ${s.durationMs / 1000} с", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

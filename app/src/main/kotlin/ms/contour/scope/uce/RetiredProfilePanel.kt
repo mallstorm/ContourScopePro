@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.ContourSheet
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -68,7 +69,7 @@ internal fun RetiredProfilePanel(engine: UceEngine, cards: List<AppRoute>, apps:
     val old by produceState<Result<RetiredProfile>?>(null, engine) {
         value = withContext(Dispatchers.IO) { runCatching { readRetiredProfile(context, engine) } }
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ContourSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.78f).verticalScroll(rememberScrollState())
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Настройки общего профиля", style = MaterialTheme.typography.titleLarge)

@@ -2,6 +2,7 @@
 
 package ms.contour.scope.vpn
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.Dot
 import ms.contour.scope.design.EmptyState
@@ -571,7 +572,7 @@ private fun HostsTab(vm: VpnViewModel) {
     if (newProfile) TextDialog("Новый набор адресов", "", "Например: тестовый сервер", onClose = { newProfile = false }) { vm.createProfile(it); newProfile = false }
     if (importing) {
         var raw by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { importing = false }) {
+        ContourSheet(onDismissRequest = { importing = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
                 Text("Вставить списком", style = MaterialTheme.typography.titleLarge)
                 Text("По одной строке на правило: сначала IP, потом имена сайтов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -592,7 +593,7 @@ private fun EntrySheet(vm: VpnViewModel, existing: HostsEntry?, onClose: () -> U
     var address by remember { mutableStateOf(existing?.address ?: "") }
     var names by remember { mutableStateOf(existing?.hostnames?.joinToString(" ") ?: "") }
     var comment by remember { mutableStateOf(existing?.comment ?: "") }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text(if (existing == null) "Новое правило" else "Правило", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(10.dp))
@@ -677,7 +678,7 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, onSelectServe
 
     if (adding) {
         var raw by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { adding = false }) {
+        ContourSheet(onDismissRequest = { adding = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
                 Text("Новый сервер", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))

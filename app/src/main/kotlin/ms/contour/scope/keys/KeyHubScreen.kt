@@ -1,5 +1,6 @@
 package ms.contour.scope.keys
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.HeaderChips
@@ -714,7 +715,7 @@ private fun SearchTab(vm: KeyHubViewModel, onShow: () -> Unit) {
             }
         }
     }
-    if (sheet) ModalBottomSheet(onDismissRequest = { sheet = false }) {
+    if (sheet) ContourSheet(onDismissRequest = { sheet = false }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Запрос и источники", style = MaterialTheme.typography.titleLarge)
             Text("Оба поля можно оставить пустыми: готовые списки выбранных категорий скачиваются сами.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -878,7 +879,7 @@ private fun ExportSheet(vm: KeyHubViewModel, chosen: List<KeyItem>, onClose: () 
     }
     val text = remember(chosen) { KeyExport.text(chosen) }
     val sub = remember(chosen) { KeyExport.subscription(chosen) }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Экспорт · ${chosen.size} ключей", style = MaterialTheme.typography.titleLarge)
             Text("Имена ключей станут «🇩🇪 DE · 85 мс · адрес», чтобы сразу видеть страну и отклик.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
