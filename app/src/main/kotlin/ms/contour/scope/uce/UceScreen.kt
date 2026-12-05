@@ -78,7 +78,7 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
             HeaderChips(listOf("Подключение", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Локальный прокси"),
                 routingTabs.indexOf(tab), { tab = routingTabs[it]; pickPkg = ""; closeDetail() },
                 listOf(Icons.Rounded.Apps, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source,
-                    Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew))
+                    Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew), revealSelected = tab == RoutingTab.SOURCES)
         }
         BackHandler(enabled = tab == RoutingTab.APPS && detail != 8) { closeDetail() }
         if (tab == RoutingTab.APPS && detail == 8) {

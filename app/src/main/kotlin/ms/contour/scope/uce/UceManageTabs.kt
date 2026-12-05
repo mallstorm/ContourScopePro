@@ -11,102 +11,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.design.SoftCard
-import ms.contour.scope.design.copyText
 import java.util.UUID
 
 @Composable
 private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-private fun day(at: Long) = if (at <= 0) "—" else java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT).format(at)
 internal fun stamp(at: Long): String = if (at <= 0) "—" else java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT).format(at)
-
-@Composable
-internal fun SourcesTab(engine: UceEngine) {
-    val context = LocalContext.current
-    val io = rememberIo()
-    val sources by engine.query(emptyList<Source>()) { registry.all() }
-    var edit by remember { mutableStateOf<Source?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
-    fun change(block: () -> String?) = io { val message = block(); engine.changed(); message }
-
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ChipRow {
-            AssistChip(onClick = { adding = true }, label = { Text("Добавить") })
-            AssistChip(onClick = { engine.startScan(sources.filter { it.enabled }, verify = false) }, label = { Text("Проверить все") })
-            AssistChip(onClick = { change { val broken = sources.filter { it.enabled && it.errors >= 3 }; broken.forEach { engine.registry.save(it.copy(enabled = false)) }; "Отключено: ${broken.size}" } }, label = { Text("Отключить нерабочие") })
-            AssistChip(onClick = { importing = true }, label = { Text("Импорт") })
-            AssistChip(onClick = { copyText(context, SourceListIo.export(sources), "Список источников скопирован") }, label = { Text("Экспорт") })
-            AssistChip(onClick = { change { engine.registry.restoreDefaults(); "Стандартные источники восстановлены" } }, label = { Text("Восстановить") })
-        }
-        Note("Версия реестра: ${engine.registry.version}. Источник считается рабочим только по фактическим проверкам.")
-        SoftCard(Modifier.weight(1f), padding = 8.dp) {
-            LazyColumn(Modifier.fillMaxSize()) {
-                items(sources, key = { it.id }) { s ->
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(s.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Note("${s.state.title} · получено ${s.received} · новых ${s.unique} · рабочих ${s.working}/${s.checked} (${s.yield}%)" +
-                                (if (s.httpStatus > 0) " · HTTP ${s.httpStatus} · ${s.averageLoadMs} мс" else "") + (if (s.lastError.isNotEmpty()) " · ${s.lastError}" else ""))
-                            Note((s.defaultProtocol?.wire ?: "ссылки разных протоколов") + " · добавлен ${day(s.addedAt)} · загружен ${stamp(s.fetchedAt)} · раз в ${s.periodMinutes} мин" +
-                                (if (s.errors > 0) " · повтор не раньше ${stamp(s.nextFetchAt())}" else ""))
-                        }
-                        Switch(s.enabled, { on -> change { engine.registry.save(s.copy(enabled = on, errors = if (on) 0 else s.errors)); null } })
-                        TextButton(onClick = { edit = s }) { Text("…") }
-                    }
-                    HorizontalDivider()
-                }
-            }
-        }
-    }
-    if (adding || edit != null) SourceDialog(engine, edit, { adding = false; edit = null })
-    if (importing) {
-        var text by remember { mutableStateOf("") }
-        AlertDialog(onDismissRequest = { importing = false }, title = { Text("Импорт источников") },
-            text = { OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth().height(180.dp), placeholder = { Text("JSON из экспорта или по ссылке в строке") }) },
-            confirmButton = { TextButton(onClick = { val value = text; importing = false; change { "Добавлено: ${SourceListIo.import(engine.registry, value)}" } }) { Text("Импорт") } })
-    }
-}
-
-@Composable
-private fun SourceDialog(engine: UceEngine, source: Source?, close: () -> Unit) {
-    val io = rememberIo()
-    var name by remember { mutableStateOf(source?.name.orEmpty()) }
-    var url by remember { mutableStateOf(source?.url.orEmpty()) }
-    var protocol by remember { mutableStateOf(source?.defaultProtocol) }
-    var period by remember { mutableIntStateOf(source?.periodMinutes ?: 60) }
-    val locked = source?.builtIn == true
-    AlertDialog(onDismissRequest = close, title = { Text(if (source == null) "Новый источник" else "Источник") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), label = { Text("Название") }, enabled = !locked, singleLine = true)
-                OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), label = { Text("Адрес списка") }, enabled = !locked, maxLines = 3)
-                Picker("Период обновления: $period мин", listOf(15, 30, 60, 180, 360, 720, 1440), { "$it мин" }) { period = it }
-                Picker("Строки ip:port: ${protocol?.title ?: "нет"}", listOf(null, Protocol.HTTP, Protocol.SOCKS4, Protocol.SOCKS5), { it?.title ?: "нет" }) { if (!locked) protocol = it }
-                Note("Добавляйте только опубликованные для использования списки или собственные подписки.")
-                if (source != null) ChipRow {
-                    AssistChip(onClick = { engine.startScan(listOf(source), verify = false); close() }, label = { Text("Загрузить") })
-                    AssistChip(onClick = { engine.startScan(listOf(source)); close() }, label = { Text("Загрузить и проверить") })
-                    AssistChip(onClick = { io { engine.registry.delete(source); engine.changed(); null }; close() }, label = { Text(if (locked) "Отключить" else "Удалить") })
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                io {
-                    if (source == null) engine.registry.addUser(name, url.trim(), protocol, period)
-                    else if (locked) engine.registry.save(source.copy(periodMinutes = period))
-                    else {
-                        require(SourceFetcher.validUrl(url, false)) { "Недопустимый адрес" }
-                        engine.registry.save(source.copy(name = name, url = url.trim(), defaultProtocol = protocol, periodMinutes = period, errors = 0))
-                    }
-                    engine.changed(); "Сохранено"
-                }
-                close()
-            }) { Text("Сохранить") }
-        },
-        dismissButton = { TextButton(onClick = close) { Text("Закрыть") } })
-}
 
 @Composable
 internal fun UceSettingsTab(engine: UceEngine) {

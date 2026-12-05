@@ -1,5 +1,10 @@
 package ms.contour.scope.design
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -153,14 +158,21 @@ fun HeaderPill(text: String, icon: ImageVector, active: Boolean, modifier: Modif
 
 
 /** Ряд вкладок-чипов в шапке; выбранный чип — аквамариновый. Прокручивается по горизонтали, если не помещается. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun HeaderChips(items: List<String>, selected: Int, onSelect: (Int) -> Unit, icons: List<ImageVector>? = null, modifier: Modifier = Modifier) {
+fun HeaderChips(items: List<String>, selected: Int, onSelect: (Int) -> Unit, icons: List<ImageVector>? = null,
+                modifier: Modifier = Modifier, revealSelected: Boolean = false) {
     val t = tones
     Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
         items.forEachIndexed { index, label ->
             val on = index == selected
             val shape = RoundedCornerShape(50)
-            Box(Modifier.heightIn(min = 34.dp).clip(shape).clickable { onSelect(index) }, contentAlignment = Alignment.Center) {
+            val reveal = if (on && revealSelected) {
+                val requester = remember { BringIntoViewRequester() }
+                LaunchedEffect(index) { withFrameNanos { }; requester.bringIntoView() }
+                Modifier.bringIntoViewRequester(requester)
+            } else Modifier
+            Box(reveal.heightIn(min = 34.dp).clip(shape).clickable { onSelect(index) }, contentAlignment = Alignment.Center) {
                 Row(
                     Modifier.height(28.dp).clip(shape).then(if (on) Modifier.background(t.aqua) else Modifier.border(1.dp, t.headerLine, shape))
                         .padding(horizontal = 12.dp),
