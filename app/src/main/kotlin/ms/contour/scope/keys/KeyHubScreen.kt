@@ -533,10 +533,12 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun connectSingBox(key: KeyItem) {
-        if (running || key.type !in SingBoxConfig.types || !key.alive) return
-        try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, HostsVpnService.MODE_SINGBOX, key.id) }
-        catch (error: IllegalStateException) { stage = error.message ?: "VPN уже занят"; say(stage); touch() }
+    fun selectSingBox(key: KeyItem): Boolean {
+        if (running || key.type !in SingBoxConfig.types || !key.alive) return false
+        context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE).edit()
+            .putString(HostsVpnService.EXTRA_SINGBOX_ID, key.id)
+            .putString("desiredMode", HostsVpnService.MODE_SINGBOX).apply()
+        return true
     }
     data class ServerImport(val added: Int, val existing: Int, val skipped: Int, val onlyId: String?)
 
@@ -578,25 +580,9 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
 private fun countryName(code: String) = if (code.length != 2) "Не определена" else Locale("", code).getDisplayCountry(Locale("ru")).replaceFirstChar { it.uppercase() }.ifEmpty { code }
 
 @Composable
-fun KeyHubScreen(onBack: () -> Unit, onVpnServer: (String) -> Unit, vm: KeyHubViewModel = viewModel()) {
+fun KeyHubScreen(onBack: () -> Unit, onVpnServer: (String) -> Unit, onSingBoxSelected: () -> Unit, vm: KeyHubViewModel = viewModel()) {
     var tab by remember { mutableIntStateOf(0) }
-    val context = LocalContext.current
-    var pending by remember { mutableStateOf<KeyItem?>(null) }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val key = pending
-        pending = null
-        if (result.resultCode == Activity.RESULT_OK && key != null) vm.connectSingBox(key)
-        else toast(context, "Разрешение Android VPN не предоставлено")
-    }
-    fun connect(key: KeyItem) {
-        pending = key
-        val prepare = try { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) } catch (e: Exception) {
-            toast(context, "Не удалось запросить разрешение VPN")
-            return
-        }
-        if (prepare != null) permission.launch(prepare)
-        else { pending = null; vm.connectSingBox(key) }
-    }
+    fun select(key: KeyItem) { if (vm.selectSingBox(key)) onSingBoxSelected() }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Ключи и прокси", "Xray + sing-box · VLESS, Hysteria2, TUIC, WG, OpenVPN, AnyTLS", onBack = onBack) {
             HeaderChips(listOf("Поиск", "Ключи ${vm.items.size}", "Чёрный список ${vm.blocked.size}", "Настройки"), tab, { tab = it }, listOf(Icons.Rounded.Search, Icons.Rounded.VpnKey, Icons.Rounded.Block, Icons.Rounded.Tune))
@@ -604,7 +590,7 @@ fun KeyHubScreen(onBack: () -> Unit, onVpnServer: (String) -> Unit, vm: KeyHubVi
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 0 -> SearchTab(vm, onShow = { tab = 1 })
-                1 -> KeysTab(vm, onConnect = ::connect, onVpnServer = onVpnServer)
+                1 -> KeysTab(vm, onConnect = ::select, onVpnServer = onVpnServer)
                 2 -> BlacklistTab(vm)
                 else -> SettingsTab(vm)
             }
@@ -836,7 +822,7 @@ private fun KeysTab(vm: KeyHubViewModel, onConnect: (KeyItem) -> Unit, onVpnServ
                                 if (id != null) onVpnServer(id) else toast(context, "Не удалось открыть сервер в VPN")
                             }
                         }, enabled = !vm.importing && !vm.running) {
-                            Text("VPN")
+                            Text("В профиль устройства")
                         }
                     }
                 }
@@ -854,7 +840,7 @@ private fun KeysTab(vm: KeyHubViewModel, onConnect: (KeyItem) -> Unit, onVpnServ
                     enabled = !vm.running && chosen.size == 1 &&
                         chosen.first().alive && chosen.first().type in SingBoxConfig.types
                 ) {
-                    Icon(Icons.Rounded.PowerSettingsNew, "Подключиться через sing-box", tint = t.good)
+                    Icon(Icons.Rounded.Check, "Выбрать профиль sing-box", tint = t.good)
                 }
                 Spacer(Modifier.weight(1f))
                 Button(onClick = { export = true }, enabled = chosen.any { it.alive }) { Icon(Icons.Rounded.IosShare, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Экспорт") }

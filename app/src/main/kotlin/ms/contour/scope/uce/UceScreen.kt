@@ -25,51 +25,81 @@ import ms.contour.scope.design.HeaderChips
 
 /** Разделы «Маршрутизации». Порядок совпадает с порядком кнопок в шапке. */
 object RoutingTab {
-    const val APPS = 0; const val VPN = 1; const val SCANNER = 2; const val SERVERS = 3
+    const val APPS = 0; const val SCANNER = 2; const val SERVERS = 3
     const val SOURCES = 4; const val MONITOR = 5; const val SETTINGS = 6; const val SINGLE = 7
 }
 
-/** Кнопки внутри раздела VPN; число — индекс вкладки VpnScreen. */
-private val VPN_PAGES = listOf("Главное" to 8, "Серверы" to 1, "Ротация" to 6, "Ещё" to 9)
+private val routingTabs = listOf(RoutingTab.APPS, RoutingTab.SCANNER, RoutingTab.SERVERS,
+    RoutingTab.SOURCES, RoutingTab.MONITOR, RoutingTab.SETTINGS, RoutingTab.SINGLE)
 
-/** «Маршрутизация»: единый центр VPN, приложений и серверов. Прокручиваются только списки внутри своих блоков. */
+internal fun deviceRoutingProfile(requested: Boolean, owner: ms.contour.scope.vpn.session.VpnFamily?): Boolean =
+    when (owner) {
+        ms.contour.scope.vpn.session.VpnFamily.APP_ROUTES -> false
+        ms.contour.scope.vpn.session.VpnFamily.HOSTS -> true
+        else -> requested
+    }
+
+/** Карточки — основной экран. Профиль устройства и настройки открываются внутри него. */
 @Composable
-fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = RoutingTab.APPS, initialVpnPage: Int = 8,
-              vpnContent: @Composable (Int) -> Unit) {
+fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = RoutingTab.APPS,
+              hostsLifecycle: String, initialDevice: Boolean = false, initialPage: Int = 8,
+              vpnContent: @Composable (Int, Boolean, (Int) -> Unit) -> Unit) {
     val context = LocalContext.current
     val engine = remember { UceEngine.get(context) }
+    val slot by ms.contour.scope.vpn.session.VpnSessionManager.state.collectAsStateWithLifecycle()
+    val uce by engine.connections.state.collectAsStateWithLifecycle()
+    val uceVpn = uce.mode == UceMode.VPN && uce.state !in setOf(ConnectionState.DISCONNECTED, ConnectionState.FAILED)
     var ready by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf("") }
-    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
-    var vpnPage by rememberSaveable { mutableIntStateOf(initialVpnPage) }
+    var tab by rememberSaveable(initialTab) { mutableIntStateOf(initialTab.takeIf { it in routingTabs } ?: RoutingTab.APPS) }
+    var preferDevice by rememberSaveable(initialDevice) { mutableStateOf(initialDevice) }
+    var detail by rememberSaveable(initialPage) { mutableIntStateOf(initialPage) }
+    val owner = slot.owner?.family.takeIf { slot.phase.occupies } ?:
+        ms.contour.scope.vpn.session.VpnFamily.HOSTS.takeIf {
+            !uceVpn && hostsLifecycle in setOf(ms.contour.scope.HostsVpnService.STATE_ACTIVE,
+                ms.contour.scope.HostsVpnService.STATE_STARTING, ms.contour.scope.HostsVpnService.STATE_STOPPING)
+        }
+    val device = deviceRoutingProfile(preferDevice, owner)
+    fun goApps() { tab = RoutingTab.APPS; detail = 8 }
+    fun closeDetail() { detail = 8 }
     // Выбор серверов для карточки приложения: пока он открыт, «Серверы» показывают отметки.
     var pickPkg by rememberSaveable { mutableStateOf("") }
     var pickSites by rememberSaveable { mutableStateOf(false) }
     var openCard by rememberSaveable { mutableStateOf("") }
-    fun closePicker() { pickPkg = ""; tab = RoutingTab.APPS }
+    fun closePicker() { pickPkg = ""; goApps() }
     BackHandler(enabled = pickPkg.isNotEmpty() && tab == RoutingTab.SERVERS) { closePicker() }
     LaunchedEffect(Unit) {
         try { withContext(Dispatchers.IO) { engine.prepare() }; ready = true }
         catch (e: Exception) { failure = "Не удалось открыть базу подключений: ${e.javaClass.simpleName}" }
     }
     Column(Modifier.fillMaxSize()) {
-        AppHeader("Маршрутизация", "Приложения, VPN, прокси и серверы", onBack = onBack) {
-            HeaderChips(listOf("Приложения", "VPN", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Один сервер"), tab, { tab = it; if (it == RoutingTab.APPS) pickPkg = "" },
-                listOf(Icons.Rounded.Apps, Icons.Rounded.Shield, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source,
+        AppHeader("Маршрутизация", "Приложения, подключение и серверы",
+            onBack = if (tab == RoutingTab.APPS && detail != 8) ({ closeDetail() }) else onBack) {
+            HeaderChips(listOf("Подключение", "Сканер", "Серверы", "Источники", "Мониторинг", "Настройки", "Локальный прокси"),
+                routingTabs.indexOf(tab), { tab = routingTabs[it]; pickPkg = ""; closeDetail() },
+                listOf(Icons.Rounded.Apps, Icons.Rounded.Radar, Icons.Rounded.Dns, Icons.Rounded.Source,
                     Icons.Rounded.MonitorHeart, Icons.Rounded.Tune, Icons.Rounded.PowerSettingsNew))
-            if (tab == RoutingTab.VPN) {
-                Spacer(Modifier.height(6.dp))
-                HeaderChips(VPN_PAGES.map { it.first }, VPN_PAGES.indexOfFirst { it.second == vpnPage }.takeIf { it >= 0 } ?: VPN_PAGES.lastIndex,
-                    { vpnPage = VPN_PAGES[it].second })
+        }
+        BackHandler(enabled = tab == RoutingTab.APPS && detail != 8) { closeDetail() }
+        if (tab == RoutingTab.APPS && detail == 8) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = !device, enabled = (owner == null || !device) && !uceVpn, onClick = { preferDevice = false }, label = { Text("Карточки приложений") })
+                FilterChip(selected = device, enabled = (owner == null || device) && !uceVpn, onClick = { preferDevice = true }, label = { Text("Профиль устройства") })
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            // Разделы VPN не зависят от базы подключений и открываются, даже если она недоступна.
-            if (tab == RoutingTab.VPN) key(vpnPage) { vpnContent(vpnPage) }
-            else if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
+            if (tab == RoutingTab.APPS && uceVpn) {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Активно прежнее VPN-подключение")
+                    Text("Выключите его, чтобы применять карточки или профиль устройства.", style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = { engine.disconnect() }) { Text("Выключить") }
+                }
+            } else if (tab == RoutingTab.APPS && (detail != 8 || device)) {
+                key(detail, device) { vpnContent(detail, device, { detail = it }) }
+            } else if (!ready) Box(Modifier.fillMaxSize().padding(24.dp)) {
                 if (failure.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth()) else Text(failure, color = MaterialTheme.colorScheme.error)
             } else when (tab) {
-                RoutingTab.APPS -> AppRoutesTab(engine, openCard, { openCard = it }) { pkg, forSites ->
+                RoutingTab.APPS -> AppRoutesTab(engine, openCard, { openCard = it }, onSettings = { detail = it }) { pkg, forSites ->
                     openCard = pkg; pickPkg = pkg; pickSites = forSites; tab = RoutingTab.SERVERS }
                 RoutingTab.SCANNER -> ScannerTab(engine, onLegacySearch)
                 RoutingTab.SERVERS -> if (pickPkg.isEmpty()) ServersTab(engine)
@@ -77,7 +107,7 @@ fun UceScreen(onBack: () -> Unit, onLegacySearch: () -> Unit, initialTab: Int = 
                 RoutingTab.SOURCES -> SourcesTab(engine)
                 RoutingTab.MONITOR -> MonitorTab(engine)
                 RoutingTab.SETTINGS -> UceSettingsTab(engine)
-                else -> ConnectionTab(engine) { tab = RoutingTab.SERVERS }
+                else -> ConnectionTab(engine, onVpn = { goApps() }) { tab = RoutingTab.SERVERS }
             }
         }
     }

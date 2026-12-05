@@ -256,7 +256,6 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                 // Кнопки переносятся на новые строки: за краем экрана не остаётся ни одной, включая «Удалить».
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistChip(onClick = { close(); connect(UceMode.PROXY, s.id) }, enabled = !s.blocked, label = { Text("Через прокси") })
-                    AssistChip(onClick = { close(); connect(UceMode.VPN, s.id) }, enabled = !s.blocked && SelectionRules.vpnCapable(s), label = { Text("Через VPN") })
                     AssistChip(onClick = { engine.recheck(longArrayOf(s.id)) }, label = { Text("Проверить") })
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

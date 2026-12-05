@@ -161,7 +161,7 @@ private fun BigRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title:
 
 /** Главное: четыре понятных действия вместо восьми вкладок. */
 @Composable
-internal fun VpnMainTab(vm: VpnViewModel, onTab: (Int) -> Unit, onKeys: () -> Unit) {
+internal fun VpnMainTab(vm: VpnViewModel, onTab: (Int) -> Unit) {
     val context = LocalContext.current
     var rot by remember { mutableStateOf(VpnRotation.enabled(context)) }
     val server = vm.serverList.firstOrNull { it.id == (if (vm.serverActive) vm.runningProfileId else vm.selectedServer) }
@@ -170,23 +170,43 @@ internal fun VpnMainTab(vm: VpnViewModel, onTab: (Int) -> Unit, onKeys: () -> Un
     BigRow(Icons.Rounded.Dns, "Сервер",
         if (server == null) "Сервера нет. Добавьте ключ или найдите бесплатные" else Countries.flag(Countries.of(server.name, server.endpoint)) + " " + server.name.ifEmpty { server.endpoint } + (if (ping != null && ping >= 0) " · $ping мс" else ""),
         { onTab(1) })
-    BigRow(Icons.Rounded.Autorenew, "Менять сервер сама",
+    BigRow(Icons.Rounded.Autorenew, "Автосмена сервера",
         if (rot) "Включено: смена каждые ${VpnRotation.intervalMin(context).let { if (it >= 60) "${it / 60} ч" else "$it мин" }}" else "Страна будет меняться по расписанию",
         { onTab(6) }) {
         Switch(checked = rot, onCheckedChange = {
             if (it && VpnRotation.pool(context).size < 2) { toast(context, "Выберите 2 и больше серверов"); onTab(6) } else { rot = it; VpnRotation.setEnabled(context, it) }
         })
     }
-    BigRow(Icons.Rounded.VpnKey, "Найти бесплатные ключи", "Поиск по сайтам, проверка отклика, сортировка по странам", onKeys)
-    BigRow(Icons.Rounded.MoreHoriz, "Ещё", "Свои адреса, DNS, приложения, запись трафика, журнал", { onTab(9) })
+    if (vm.targets.isNotEmpty()) {
+        val scope = if (vm.targetsExcluded) "Все, кроме ${vm.targets.size}" else "Выбрано: ${vm.targets.size}"
+        Text("Старый список приложений: $scope. Для отдельных приложений используйте карточки.",
+            style = MaterialTheme.typography.bodySmall)
+        TextButton(onClick = { vm.chooseTargets(emptySet(), excluded = false) }, enabled = !vm.active && !vm.busy) { Text("Сбросить список") }
+    }
+    BigRow(Icons.Rounded.MoreHoriz, "Ещё", "Свои адреса, DNS, правила доменов и журнал", { onTab(9) })
 }
 
 @Composable
 internal fun MoreTab(onTab: (Int) -> Unit) {
     Spacer(Modifier.height(6.dp))
     BigRow(Icons.Rounded.Link, "Свои адреса сайтов", "Подменить IP для сайта (файл Hosts)", { onTab(0) })
-    BigRow(Icons.Rounded.AccountTree, "Какие приложения идут через VPN", "Все или только выбранные", { onTab(3) })
+    BigRow(Icons.Rounded.AccountTree, "Правила для доменов",
+        "Напрямую, через сервер или блокировать", { onTab(3) })
     BigRow(Icons.Rounded.Dns, "DNS-серверы", "Какими серверами пользоваться для имён сайтов", { onTab(2) })
-    BigRow(Icons.Rounded.RadioButtonChecked, "Запись трафика", "Диагностика: сохранить обмен данными в файл", { onTab(4) })
     BigRow(Icons.Rounded.Description, "Журнал событий", "Что делал VPN и почему не подключился", { onTab(5) })
+}
+
+/** Журнал именно карточек, а не остановленного профиля устройства. */
+@Composable
+internal fun AppRoutesLog() {
+    var entries by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            entries = ms.contour.scope.uce.AppRouteService.journal().takeLast(80).asReversed()
+            delay(1_000)
+        }
+    }
+    SectionTitle("Журнал маршрутизации")
+    if (entries.isEmpty()) Text("Событий пока нет.", style = MaterialTheme.typography.bodySmall)
+    entries.forEach { Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 3.dp)) }
 }

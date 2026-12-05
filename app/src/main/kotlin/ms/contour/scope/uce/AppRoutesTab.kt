@@ -36,7 +36,7 @@ import kotlinx.coroutines.delay
 /** Каждому приложению свой сервер: карточки внутри одного VPN. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
+internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onSettings: (Int) -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
     val context = LocalContext.current
     val state by AppRouteService.state.collectAsStateWithLifecycle()
     val scan by engine.scan.collectAsStateWithLifecycle()
@@ -66,7 +66,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     }
     fun launch() {
         // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
-        if (engine.connectionActive) { toast(context, "Сначала выключите подключение на вкладке «Один сервер» и дождитесь остановки"); return }
+        if (engine.connectionActive) { toast(context, "Сначала выключите локальный прокси и дождитесь остановки"); return }
         val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
         if (request != null) permission.launch(request) else startRoutes()
     }
@@ -121,7 +121,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                         DropdownMenuItem(text = { Text("Не выпускать напрямую при сбое") },
                             trailingIcon = { Checkbox(protect, null) },
                             onClick = { protect = !protect; AppRoutes.setProtect(engine.db, protect) })
-                        DropdownMenuItem(text = { Text("Наследовать DNS и Hosts из VPN") },
+                        DropdownMenuItem(text = { Text("Применять общие DNS и Hosts к карточкам") },
                             trailingIcon = { Checkbox(inheritDnsHosts, null) },
                             onClick = {
                                 inheritDnsHosts = !inheritDnsHosts
@@ -129,6 +129,9 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                                 menu = false
                                 if (on) toast(context, "Настройка вступит в силу после «Применить»")
                             })
+                        DropdownMenuItem(text = { Text("Свои адреса · Hosts") }, onClick = { menu = false; onSettings(0) })
+                        DropdownMenuItem(text = { Text("DNS-серверы") }, onClick = { menu = false; onSettings(2) })
+                        DropdownMenuItem(text = { Text("Журнал маршрутизации") }, onClick = { menu = false; onSettings(5) })
                         DropdownMenuItem(text = { Text("Скопировать отчёт") }, onClick = {
                             menu = false
                             scope.launch {
@@ -140,11 +143,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     }
                 }
             })
-        if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
+        if (on && state.directIp.isNotEmpty()) Text("IP без сервера: ${state.directIp}. На карточках «Напрямую» этот адрес ожидаем.",
             style = MaterialTheme.typography.bodySmall)
         if (certificateMissing) Text("Для расшифровки установите сертификат «Контур»: «Записи и TLS». Без него приложения с расшифровкой покажут ошибки.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        if (on && state.tapped && (routes.any { it.enabled && it.record } || state.recording.active)) RecordButton(context, state.recording)
         Row(verticalAlignment = Alignment.CenterVertically) {
             val total = routes.sumOf { it.apps.size }
             Text(if (total == routes.size) "Приложения: $total" else "Карточек: ${routes.size} · приложений: $total",

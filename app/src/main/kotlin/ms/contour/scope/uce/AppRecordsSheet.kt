@@ -60,7 +60,7 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
     var note by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         while (true) {
-            files = withContext(Dispatchers.IO) { CaptureHub.files(directory).filter { it.extension == "pcapng" } }
+            files = withContext(Dispatchers.IO) { CaptureHub.files(directory) }
             inspector = TlsInspectorHub.isEnabled()
             delay(1000)
         }
