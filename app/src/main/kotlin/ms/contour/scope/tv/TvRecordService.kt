@@ -27,13 +27,13 @@ class TvRecordService : Service() {
         Thread({
             // Следим за TvRecorder.recording и останавливаем сервис, когда запись сама завершилась.
             while (TvRecorder.recording) Thread.sleep(1500)
-            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
+            if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
         }, "ContourScope-TvRecordWatch").start()
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun notification(): Notification {
-        val open = ms.contour.scope.core.Screens.tool(this).putExtra("screen", "tvlan")
+        val open = ms.contour.scope.core.Screens.shell(this).putExtra("tab", "tv")
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val contentIntent = PendingIntent.getActivity(this, 21, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 22, Intent(this, TvRecordService::class.java).setAction(ACTION_STOP),

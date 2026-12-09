@@ -100,6 +100,16 @@ object VpnSessionManager {
         machine.stopping(family); publish(); return true
     }
 
+    /** Scoped to the user-owned running Xray session, never a different VPN mode or UCE. */
+    @Synchronized fun rotateHostsXray(context: Context, ticket: Long, request: Long, from: String, to: String): Boolean {
+        if (ticket <= 0 || slot.request != ticket || dispatchedTicket != ticket ||
+            slot.owner != VpnOwner.HOSTS_XRAY || slot.phase != VpnPhase.ACTIVE || client != "user") return false
+        val intent = VpnContract.intent(context, VpnContract.HOSTS_SERVICE, VpnContract.HOSTS_ROTATE)
+            .putExtra(VpnContract.SESSION, ticket).putExtra(VpnContract.ROTATION_ID, request)
+            .putExtra(VpnContract.ROTATION_FROM, from).putExtra(VpnContract.ROTATION_TO, to)
+        return context.startService(intent) != null
+    }
+
     @JvmStatic fun reloadHosts(context: Context) = hostsCommand(context, VpnContract.HOSTS_RELOAD, foreground = true)
     @JvmStatic @JvmOverloads @Synchronized
     fun hostsCommand(context: Context, action: String, filter: String? = null, foreground: Boolean = false) {

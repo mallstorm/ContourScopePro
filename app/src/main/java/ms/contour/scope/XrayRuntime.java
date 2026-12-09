@@ -73,11 +73,16 @@ public final class XrayRuntime {
      * VpnService in STARTING indefinitely.
      */
     public long probeOutbound() throws Exception {
+        return probeOutbound(new String[]{"www.gstatic.com", "one.one.one.one"});
+    }
+
+    long probeOutbound(final String[] targets) throws Exception {
+        if (targets.length == 0) throw new IllegalArgumentException("Нет контрольной цели через Xray");
         if (!started || stopping) throw new IllegalStateException("Xray core не запущен");
         VpnDiagnostics.log(context, "XRAY_PROBE_ENTER", "deadline=" + PROBE_TOTAL_TIMEOUT_MS + "ms");
         cancelProbe();
         final FutureTask<Long> task = new FutureTask<Long>(new java.util.concurrent.Callable<Long>() {
-            @Override public Long call() throws Exception { return probeOutboundInternal(); }
+            @Override public Long call() throws Exception { return probeOutboundInternal(targets); }
         });
         Thread probe = new Thread(task, "ContourScopeXrayOutboundProbe");
         synchronized (probeLock) {
@@ -108,9 +113,8 @@ public final class XrayRuntime {
         }
     }
 
-    private long probeOutboundInternal() throws Exception {
+    private long probeOutboundInternal(String[] targets) throws Exception {
         Exception first = null;
-        String[] targets = {"www.gstatic.com", "one.one.one.one"};
         for (String target : targets) {
             if (Thread.currentThread().isInterrupted() || stopping) throw new InterruptedException("Xray probe cancelled");
             try {
@@ -160,6 +164,8 @@ public final class XrayRuntime {
             }
         };
     }
+
+    synchronized String currentConfig() { return lastConfig; }
 
     /**
      * Replaces the running core configuration (hosts, DNS) without touching the Android TUN

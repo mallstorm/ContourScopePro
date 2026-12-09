@@ -78,7 +78,7 @@ internal fun RotationTab(vm: VpnViewModel) {
     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         VpnRotation.INTERVALS.forEach { m -> MiniChip(intervalLabel(m), interval == m) { interval = m; VpnRotation.setInterval(context, m) } }
     }
-    Text("Проверка отклика каждые ~15 минут. Если текущий сервер ухудшился или пропал, смена произойдёт раньше срока.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text("Фоновая проверка TCP-портов примерно каждые 15 минут. После смены Xray отдельно проверяет контрольное соединение.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = {
@@ -111,13 +111,13 @@ internal fun RotationTab(vm: VpnViewModel) {
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(s.name.ifEmpty { s.endpoint }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (st != null && st.checkedAt > 0) "проверен ${minutesText(now - st.checkedAt)} назад" else s.type.uppercase() + " · " + s.endpoint,
+                    Text(if (st != null && st.checkedAt > 0) "TCP проверен ${minutesText(now - st.checkedAt)} назад" else s.type.uppercase() + " · " + s.endpoint,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (running) Pill("Сейчас", t.good, t.goodSoft)
                 else if (inPool && st != null) {
                     if (st.dropped) Pill("Исключён", t.bad, t.badSoft)
-                    else if (st.ema >= 0) Pill("${st.ema.toInt()} мс", if (st.ema <= 150) t.good else t.warn, if (st.ema <= 150) t.goodSoft else t.warnSoft)
+                    else if (st.ema >= 0) Pill("TCP ${st.ema.toInt()} мс", t.warn, t.warnSoft)
                     else Pill("нет данных", t.warn, t.warnSoft)
                 }
             }
@@ -137,7 +137,7 @@ internal fun RotationTab(vm: VpnViewModel) {
             }
         }
     }
-    Text("Смена горячая: туннель телефона не пересоздаётся, но соединения, открытые через старый сервер, переустанавливаются приложениями автоматически. Страна меняется, когда в пуле есть серверы разных стран.",
+    Text("При горячей смене VPN остаётся запущенным, но приложения могут переподключиться. TCP-отклик кандидата не измеряет скорость и не подтверждает работу сайта.",
         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 8.dp))
 }
 

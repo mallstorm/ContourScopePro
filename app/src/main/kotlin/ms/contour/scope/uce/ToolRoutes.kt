@@ -20,15 +20,27 @@ enum class RoutedArea(val title: String, val limits: String) {
  * Если выбранный маршрут недоступен, запрос завершается ошибкой и напрямую не уходит.
  */
 object ToolRoutes {
+    const val PREFS = "tool_routes"
     @Volatile private var chosen: Map<RoutedArea, NetworkRoute> = emptyMap()
     @Volatile private var environment: () -> RouteContext = { RouteContext() }
     @Volatile private var save: (RoutedArea, NetworkRoute) -> Unit = { _, _ -> }
 
     fun init(context: Context, environment: () -> RouteContext) {
-        val prefs = context.applicationContext.getSharedPreferences("tool_routes", Context.MODE_PRIVATE)
-        configure(RoutedArea.entries.associateWith { area ->
-            NetworkRoute.entries.firstOrNull { it.name == prefs.getString(area.name, null) } ?: NetworkRoute.SYSTEM_DEFAULT
-        }, environment) { area, route -> prefs.edit().putString(area.name, route.name).apply() }
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        configure(read(prefs), environment) { area, route -> prefs.edit().putString(area.name, route.name).apply() }
+    }
+
+    /** Refresh only persisted choices after import, retaining the live route provider and writer. */
+    @Synchronized
+    fun reloadPreferences(context: Context) {
+        chosen = read(context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
+    }
+
+    private fun read(prefs: android.content.SharedPreferences): Map<RoutedArea, NetworkRoute> {
+        val values = prefs.all
+        return RoutedArea.entries.associateWith { area ->
+            NetworkRoute.entries.firstOrNull { it.name == values[area.name] } ?: NetworkRoute.SYSTEM_DEFAULT
+        }
     }
 
     internal fun configure(routes: Map<RoutedArea, NetworkRoute>, environment: () -> RouteContext, save: (RoutedArea, NetworkRoute) -> Unit = { _, _ -> }) {

@@ -355,6 +355,7 @@ private fun RecordsSheet(onClose: () -> Unit) {
     ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text("Записи", style = MaterialTheme.typography.titleLarge)
+            RecordingResult()
             if (TvRecorder.recording) Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.FiberManualRecord, null, tint = tones.bad, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(8.dp))
@@ -365,12 +366,21 @@ private fun RecordsSheet(onClose: () -> Unit) {
             for (file in recordings.take(50)) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (TvRecorder.isPartial(file)) Text("Неполная запись", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                     Text(fmtBytes(file.length()) + " · " + SimpleDateFormat("d MMM, HH:mm", Locale("ru")).format(Date(file.lastModified())), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { TvRecorder.delete(file); tickR++ }) { Icon(Icons.Rounded.DeleteOutline, "Удалить", tint = MaterialTheme.colorScheme.error) }
             }
             Text("Папка: ${TvRecorder.outputDir(context).absolutePath}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
+    }
+}
+
+@Composable
+private fun RecordingResult() {
+    if (TvRecorder.finished && TvRecorder.error.isNotBlank()) {
+        Text(TvRecorder.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(vertical = 6.dp))
     }
 }
 
@@ -447,7 +457,7 @@ private fun RecordAndArchiveRow(vm: TvViewModel, channel: Channel) {
             }
         } else {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                TextButton(onClick = { TvRecorder.start(context, channel, vm.udpxy, 60); toast(context, "Запись начата: ${channel.name}") }, enabled = !busyOther) {
+                TextButton(onClick = { TvRecorder.start(context, channel, vm.udpxy, 60) }, enabled = !busyOther) {
                     Icon(Icons.Rounded.FiberManualRecord, null, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Записать (1 ч)")
                 }
                 if (Playlist.catchupUrl(channel, 0, 1) != null) TextButton(onClick = {
@@ -597,6 +607,7 @@ private fun ManageSheet(vm: TvViewModel, onClose: () -> Unit) {
             }
 
             SectionTitle("Мои записи")
+            RecordingResult()
             if (recordings.isEmpty() && !TvRecorder.recording) {
                 Text("Пока нет записей. Откройте канал и нажмите «Записать» в его карточке.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
@@ -609,6 +620,7 @@ private fun ManageSheet(vm: TvViewModel, onClose: () -> Unit) {
                 for (file in recordings.take(20)) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (TvRecorder.isPartial(file)) Text("Неполная запись", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                         Text(fmtBytes(file.length()) + " · " + SimpleDateFormat("d MMM, HH:mm", Locale("ru")).format(Date(file.lastModified())), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     IconButton(onClick = { TvRecorder.delete(file); recordingsTick++ }) { Icon(Icons.Rounded.DeleteOutline, "Удалить", tint = MaterialTheme.colorScheme.error) }

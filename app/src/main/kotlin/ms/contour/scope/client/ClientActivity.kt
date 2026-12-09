@@ -68,7 +68,7 @@ val KINDS = listOf(
     Kind("FTP", "FTP", "Файловый менеджер", Icons.Rounded.Folder, 21, "Файлы на сервере. Пароль и данные передаются открыто."),
     Kind("FTPS", "FTPS", "Файловый менеджер", Icons.Rounded.Folder, 990, "Файлы на сервере с шифрованием."),
     Kind("WEBDAV", "WebDAV", "Файловый менеджер", Icons.Rounded.Cloud, 80, "Облачная или сетевая папка поверх веб-протокола."),
-    Kind("RDP", "RDP", "RDP-менеджер", Icons.Rounded.DesktopWindows, 3389, "Удалённый рабочий стол Windows."),
+    Kind("RDP", "RDP", "Внешний RDP-клиент", Icons.Rounded.DesktopWindows, 3389, "Передаёт адрес внешнему приложению удалённого рабочего стола."),
     Kind("VNC", "VNC", "Удалённый экран", Icons.Rounded.ScreenShare, 5900, "Экран другого компьютера: видеть и управлять."),
     Kind("TELNET", "Telnet", "Текстовая консоль", Icons.Rounded.Code, 23, "Старая командная строка оборудования, без шифрования."),
     Kind("SNMP", "SNMP", "Сведения об оборудовании", Icons.Rounded.Analytics, 161, "Состояние роутеров, коммутаторов, принтеров."),
@@ -225,7 +225,7 @@ fun PanelScreen(ep: ServiceEndpoint, onOpen: (ServiceEndpoint) -> Unit) {
         if (kind != null) {
             SectionTitle("Как открывать «${kind.title}»")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(ProtocolPreferences.BUILTIN to "В «Контур»", ProtocolPreferences.EXTERNAL to "В другом приложении", ProtocolPreferences.PANEL to "Сначала эта панель").forEach { (id, title) ->
+                listOf(ProtocolPreferences.BUILTIN to (if (ep.protocol == "RDP") "Подготовить RDP в «Контур»" else "В «Контур»"), ProtocolPreferences.EXTERNAL to "В другом приложении", ProtocolPreferences.PANEL to "Сначала эта панель").forEach { (id, title) ->
                     FilterChip(selected = handler == id, onClick = { handler = id; ProtocolPreferences.setHandler(context, ep.protocol, id) }, label = { Text(title) })
                 }
             }
@@ -260,11 +260,14 @@ fun RdpScreen(ep: ServiceEndpoint) {
     var admin by remember { mutableStateOf(prefs.getBoolean("admin_$id", false)) }
     var clipboard by remember { mutableStateOf(prefs.getBoolean("clip_$id", true)) }
     var check by remember { mutableStateOf("") }
+    var launchStatus by remember { mutableStateOf("") }
     val port = if (ep.port > 0) ep.port else 3389
     fun persist() = prefs.edit().putString("user_$id", user.trim()).putString("domain_$id", domain.trim()).putBoolean("full_$id", fullscreen).putBoolean("admin_$id", admin).putBoolean("clip_$id", clipboard).apply()
+    val address = if (ep.host.contains(':') && !ep.host.startsWith("[")) "[${ep.host}]:$port" else "${ep.host}:$port"
+    fun singleLine(value: String): String = value.trim().filterNot { it.isISOControl() }
     fun fileText(): String = buildString {
-        append("full address:s:${ep.host}:$port\n")
-        if (user.isNotBlank()) append("username:s:" + (if (domain.isNotBlank()) domain.trim() + "\\" else "") + user.trim() + "\n")
+        append("full address:s:${singleLine(address)}\n")
+        if (user.isNotBlank()) append("username:s:" + (if (domain.isNotBlank()) singleLine(domain) + "\\" else "") + singleLine(user) + "\n")
         append("screen mode id:i:" + (if (fullscreen) 2 else 1) + "\n")
         append("redirectclipboard:i:" + (if (clipboard) 1 else 0) + "\n")
         append("administrative session:i:" + (if (admin) 1 else 0) + "\n")
@@ -275,13 +278,22 @@ fun RdpScreen(ep: ServiceEndpoint) {
     }
     fun connect() {
         persist()
-        val name = (if (domain.isNotBlank()) domain.trim() + "\\" else "") + user.trim()
-        val query = "full%20address=s:" + Uri.encode("${ep.host}:$port") + (if (name.isNotBlank()) "&username=s:" + Uri.encode(name) else "") + "&screen%20mode%20id=i:" + (if (fullscreen) 2 else 1)
-        for (link in listOf("rdp://$query", "ms-rd:$query", "rdp://${ep.host}:$port")) {
-            try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (e: Exception) { }
+        val name = (if (domain.isNotBlank()) singleLine(domain) + "\\" else "") + singleLine(user)
+        val query = "full%20address=s:" + Uri.encode(address) + (if (name.isNotBlank()) "&username=s:" + Uri.encode(name) else "") + "&screen%20mode%20id=i:" + (if (fullscreen) 2 else 1)
+        var blocked = false
+        for (link in listOf("rdp://$query", "ms-rd:$query", "rdp://$address")) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                launchStatus = "Запрос передан внешнему клиенту. «Контур» не проверяет вход в Windows."
+                return
+            } catch (_: android.content.ActivityNotFoundException) {
+                // Проверка по фактическому запуску: resolveActivity может скрывать установленные клиенты.
+            } catch (_: SecurityException) {
+                blocked = true
+            }
         }
-        toast(context, "Не найдено приложение для удалённого рабочего стола")
-        try { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=com.microsoft.rdc.androidx")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (e: Exception) { }
+        launchStatus = if (blocked) "Android запретил открыть внешний клиент. Можно сохранить файл .rdp."
+            else "Не найден клиент, принимающий RDP-ссылки. Сохраните .rdp и откройте его в совместимом клиенте."
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -293,16 +305,17 @@ fun RdpScreen(ep: ServiceEndpoint) {
             SwitchLine("На весь экран", fullscreen) { fullscreen = it }
             SwitchLine("Общий буфер обмена", clipboard) { clipboard = it }
             SwitchLine("Сеанс администратора", admin) { admin = it }
-            Button(onClick = { connect() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Icon(Icons.Rounded.DesktopWindows, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Подключиться") }
+            Button(onClick = { connect() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Icon(Icons.Rounded.DesktopWindows, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Открыть RDP-клиент") }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { persist(); saveFile.launch((ep.displayName.ifEmpty { ep.host }).filter { it.isLetterOrDigit() || it == '.' || it == '-' } + ".rdp") }, modifier = Modifier.weight(1f)) { Text("Файл .rdp") }
                 OutlinedButton(onClick = { check = "Проверяем…"; scope.launch {
-                    check = withContext(Dispatchers.IO) { val started = System.currentTimeMillis(); try { Socket().use { it.connect(InetSocketAddress(ep.host, port), 3000) }; "Сервер отвечает за ${System.currentTimeMillis() - started} мс" } catch (e: Exception) { "Сервер не отвечает на порту $port" } }
-                } }, modifier = Modifier.weight(1f)) { Text("Проверить") }
+                    check = withContext(Dispatchers.IO) { val started = System.nanoTime(); try { Socket().use { it.connect(InetSocketAddress(ep.host, port), 3000) }; "TCP-порт доступен · ${(System.nanoTime() - started) / 1_000_000} мс. Вход по RDP не проверялся." } catch (e: Exception) { "TCP-порт $port недоступен с этого устройства" } }
+                } }, modifier = Modifier.weight(1f)) { Text("Проверить порт") }
             }
             if (check.isNotEmpty()) Text(check, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+            if (launchStatus.isNotEmpty()) Text(launchStatus, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
         }
-        Text("Менеджер хранит параметры подключения и передаёт их приложению удалённого рабочего стола (например, Windows App от Microsoft). Сам экран Windows показывает оно: встроенного RDP-экрана в «Контур» пока нет. Пароль вводится в том приложении и здесь не хранится.",
+        Text("Сам рабочий стол открывается во внешнем клиенте. Он может не принять все параметры из ссылки: в этом случае сохраните и откройте файл .rdp. Пароль вводится во внешнем клиенте и в «Контуре» не хранится.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
     }
 }

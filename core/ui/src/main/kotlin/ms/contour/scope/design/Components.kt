@@ -10,6 +10,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -97,16 +98,17 @@ fun Dot(color: Color, size: Dp = 10.dp) = Box(Modifier.size(size).clip(CircleSha
 @Composable
 fun SoftCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, color: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
              padding: Dp = 12.dp, content: @Composable ColumnScope.() -> Unit) {
-    val shape = MaterialTheme.shapes.large
+    val shape = MaterialTheme.shapes.medium
     val colors = CardDefaults.cardColors(containerColor = color)
-    val elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    if (onClick != null) Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, elevation = elevation) { Column(Modifier.padding(padding), content = content) }
-    else Card(modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, elevation = elevation) { Column(Modifier.padding(padding), content = content) }
+    val elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    val border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    if (onClick != null) Card(onClick = onClick, modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, elevation = elevation, border = border) { Column(Modifier.padding(padding), content = content) }
+    else Card(modifier = modifier.fillMaxWidth(), shape = shape, colors = colors, elevation = elevation, border = border) { Column(Modifier.padding(padding), content = content) }
 }
 
 @Composable
 fun IconBadge(icon: ImageVector, color: Color, soft: Color, size: Dp = 44.dp) {
-    Box(Modifier.size(size).clip(RoundedCornerShape(size / 3)).background(soft), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(size / 5)).background(soft), contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = color, modifier = Modifier.size(size * 0.52f))
     }
 }

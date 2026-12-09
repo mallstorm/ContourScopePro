@@ -5,23 +5,23 @@ import android.os.Environment
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ms.contour.scope.uce.RoutedArea
+import ms.contour.scope.uce.ToolRoutes
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.RandomAccessFile
 import java.net.HttpURLConnection
-import java.net.SocketTimeoutException
 import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Запись потока в файл «посмотреть позже». Честная постановка задачи: это не интерактивный
- * просмотр архива, а запись байтов канала на диск, пока идёт прямой эфир. Лучше всего работает
- * для потоков с сегментами MPEG-TS (большинство IPTV-плейлистов, HLS с TS-сегментами);
- * для HLS с fMP4-сегментами результат может не склеиться в проигрываемый файл без перекодирования.
- */
+/** Records clear MPEG-TS without transcoding. An interrupted capture is never published as a complete recording. */
 object TvRecorder {
     var recording by mutableStateOf(false)
     var channelId by mutableStateOf("")
@@ -33,51 +33,113 @@ object TvRecorder {
     var finished by mutableStateOf(false)
 
     @Volatile private var stopRequested = AtomicBoolean(false)
-    @Volatile private var worker: Thread? = null
+    @Volatile private var activePath: String? = null
 
     fun outputDir(context: Context): File {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
-        val dir = File(base, "Записи ТВ")
-        dir.mkdirs()
-        return dir
+        return File(base, "Записи ТВ").apply { mkdirs() }
     }
 
-    fun recordings(context: Context): List<File> = outputDir(context).listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: emptyList()
+    fun isProtectedFile(file: File): Boolean = file.name.endsWith(".recording") || activePath == file.absolutePath
+    fun isPartial(file: File): Boolean = file.name.endsWith(".partial.ts")
 
+    fun recordings(context: Context): List<File> = outputDir(context).listFiles()
+        ?.filter { it.isFile && it.name.endsWith(".ts", ignoreCase = true) && !isProtectedFile(it) }
+        ?.sortedByDescending { it.lastModified() }.orEmpty()
+
+    @Synchronized
     fun start(context: Context, channel: Channel, udpxyBase: String, durationMinutes: Int, userAgent: String = "", referrer: String = "") {
         if (recording) return
+        channelId = channel.id
+        channelName = channel.name
+        finished = false
+        bytesWritten = 0
+        filePath = ""
+        error = ""
         val target = Playlist.playbackUrl(udpxyBase, channel.url)
         if (!(target.startsWith("http://", true) || target.startsWith("https://", true))) {
-            error = "Запись доступна только для потоков по http/https — локальные udp/rtp-трансляции записать нельзя"
+            error = "Запись доступна только для MPEG-TS потоков по HTTP(S)"
+            finished = true
             return
         }
         val ua = userAgent.ifBlank { channel.userAgent }
         val ref = referrer.ifBlank { channel.referrer }
-        val name = sanitize(channel.name.ifBlank { "Канал" }) + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".ts"
-        val file = File(outputDir(context), name)
+        val name = sanitize(channel.name).ifBlank { "Канал" } + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val spool = try {
+            File.createTempFile("${name}_", ".recording", outputDir(context))
+        } catch (_: IOException) {
+            error = "Не удалось создать файл записи. Проверьте доступное место."
+            finished = true
+            return
+        }
 
-        recording = true; finished = false; error = ""; bytesWritten = 0; channelId = channel.id; channelName = channel.name; filePath = file.absolutePath
         startedAt = System.currentTimeMillis()
+        filePath = spool.absolutePath
+        activePath = spool.absolutePath
+        recording = true
         stopRequested = AtomicBoolean(false)
         val stopFlag = stopRequested
-        val deadline = if (durationMinutes > 0) startedAt + durationMinutes * 60_000L else Long.MAX_VALUE
+        val endNanos = if (durationMinutes > 0) System.nanoTime() + durationMinutes.coerceAtMost(1440) * 60_000_000_000L else null
+        val done = { stopFlag.get() || (endNanos != null && System.nanoTime() - endNanos >= 0) }
 
-        worker = Thread({
+        TvRecordService.start(context)
+        Thread({
+            var failure = error.takeIf { it.isNotBlank() }
             try {
-                FileOutputStream(file).use { out ->
-                    val probe = fetchBody(target, ua, ref, 8000, 8192)
-                    val text = String(probe.second, Charsets.ISO_8859_1)
-                    val looksHls = text.trimStart('\uFEFF', ' ', '\n', '\r').startsWith("#EXTM3U")
-                    if (looksHls) recordHls(target, String(probe.second, Charsets.UTF_8), ua, ref, out, deadline, stopFlag)
-                    else recordDirect(target, ua, ref, out, deadline, stopFlag, probe.second)
+                if (failure == null && !done()) FileOutputStream(spool).use { out ->
+                    val initial = open(target, ua, ref)
+                    val hls = try {
+                        BufferedInputStream(initial.inputStream).use inputScope@ { input ->
+                            input.mark(4096)
+                            val prefix = ByteArray(TsRecordingFormat.PACKET * 3)
+                            var size = 0
+                            while (size < prefix.size && !done()) {
+                                val n = input.read(prefix, size, prefix.size - size)
+                                if (n < 0) break
+                                size += n
+                            }
+                            if (done()) return@inputScope null
+                            if (size == 0) throw TvRecordingException("Источник не передал данные")
+                            input.reset()
+                            if (TsRecordingFormat.isPlaylist(String(prefix, 0, size, Charsets.UTF_8))) {
+                                Body(initial.url.toString(), readBody(initial, input, MAX_PLAYLIST, done))
+                            } else {
+                                if (!TsRecordingFormat.completeTs(prefix, size - size % TsRecordingFormat.PACKET))
+                                    throw TvRecordingException("Поддерживается только MPEG-TS; источник вернул другой формат")
+                                recordDirect(input, out, initial.contentLengthLong, done)
+                                null
+                            }
+                        }
+                    } finally { initial.disconnect() }
+                    if (hls != null && !done()) recordHls(hls, ua, ref, out, done)
                 }
             } catch (e: Exception) {
-                error = e.message ?: "Ошибка записи"
+                if (!done() || e is TvRecordingException) {
+                    failure = (e as? TvRecordingException)?.message ?: "Не удалось продолжить запись: проверьте сеть и свободное место"
+                }
             }
-            recording = false; finished = true
-        }, "ContourScope-TvRecord")
-        worker?.start()
-        TvRecordService.start(context)
+            if (bytesWritten == 0L) {
+                spool.delete()
+                filePath = ""
+                error = failure ?: if (stopFlag.get()) "Запись остановлена до получения данных" else "Источник не передал видеоданные"
+            } else {
+                val finalName = spool.name.removeSuffix(".recording") + if (failure == null) ".ts" else ".partial.ts"
+                val finalFile = File(spool.parentFile, finalName)
+                val aligned = if (spool.length() == bytesWritten) true else runCatching {
+                    if (spool.length() < bytesWritten) false
+                    else { RandomAccessFile(spool, "rw").use { it.setLength(bytesWritten) }; true }
+                }.getOrDefault(false)
+                if (aligned && spool.renameTo(finalFile)) {
+                    filePath = finalFile.absolutePath
+                    error = if (failure == null) "" else "Сохранена неполная запись. $failure"
+                } else {
+                    error = "Не удалось завершить сохранение. Данные остались во временном файле."
+                }
+            }
+            activePath = null
+            recording = false
+            finished = true
+        }, "ContourScope-TvRecord").start()
     }
 
     fun stop(context: Context? = null) {
@@ -85,87 +147,130 @@ object TvRecorder {
         if (context != null) TvRecordService.stop(context)
     }
 
-    fun delete(file: File): Boolean = try { file.delete() } catch (e: Exception) { false }
+    fun delete(file: File): Boolean = !isProtectedFile(file) && try { file.delete() } catch (_: Exception) { false }
 
-    private fun sanitize(name: String): String = name.map { if (it.isLetterOrDigit() || it == ' ' || it == '-') it else '_' }.joinToString("").trim().take(60)
+    private fun sanitize(name: String): String = name.map { if (it.isLetterOrDigit() || it == ' ' || it == '-') it else '_' }
+        .joinToString("").trim().take(60)
 
-    // ---------- Прямая запись байтов (обычный http(s) поток MPEG-TS) ----------
-
-    private fun recordDirect(url: String, ua: String, ref: String, out: FileOutputStream, deadline: Long, stop: AtomicBoolean, already: ByteArray) {
-        out.write(already); bytesWritten += already.size
-        val conn = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.TV, URL(url)) as HttpURLConnection
-        try {
-            conn.connectTimeout = 10000; conn.readTimeout = 15000
-            conn.setRequestProperty("User-Agent", ua.ifBlank { StreamChecker.DEFAULT_UA })
-            if (ref.isNotBlank()) conn.setRequestProperty("Referer", ref)
-            if (conn.responseCode !in 200..299) { error = "Сервер ответил кодом ${conn.responseCode}"; return }
-            val buf = ByteArray(32768)
-            val input = conn.inputStream
-            while (!stop.get() && System.currentTimeMillis() < deadline) {
-                val n = try { input.read(buf) } catch (e: SocketTimeoutException) { continue }
-                if (n < 0) break
-                out.write(buf, 0, n); bytesWritten += n
+    private fun recordDirect(input: InputStream, out: FileOutputStream, expectedBytes: Long, done: () -> Boolean) {
+        val packet = TsRecordingFormat.PACKET
+        val buf = ByteArray(packet * 176)
+        var remainder = 0
+        while (!done()) {
+            val n = input.read(buf, remainder, buf.size - remainder)
+            if (n < 0) {
+                if (remainder > 0) throw TvRecordingException("Поток оборвался посреди MPEG-TS пакета")
+                if (expectedBytes >= 0 && bytesWritten != expectedBytes) throw TvRecordingException("Источник завершил поток раньше ожидаемого размера")
+                return
             }
-        } finally { conn.disconnect() }
+            if (done()) return
+            val buffered = remainder + n
+            val aligned = buffered - buffered % packet
+            if (aligned > 0) {
+                if (!TsRecordingFormat.completeTs(buf, aligned)) throw TvRecordingException("Повреждённый MPEG-TS поток")
+                out.write(buf, 0, aligned)
+                bytesWritten += aligned
+            }
+            remainder = buffered - aligned
+            if (remainder > 0) buf.copyInto(buf, 0, aligned, buffered)
+        }
     }
 
-    // ---------- Запись HLS: скачиваем сегменты по порядку, следим за «хвостом» эфира ----------
-
-    private fun recordHls(startUrl: String, firstPlaylist: String, ua: String, ref: String, out: FileOutputStream, deadline: Long, stop: AtomicBoolean) {
-        var mediaUrl = startUrl
-        var playlistText = firstPlaylist
-        val variants = StreamChecker.parseMaster(playlistText, startUrl)
+    private fun recordHls(first: Body, ua: String, ref: String, out: FileOutputStream, done: () -> Boolean) {
+        var current = first
+        var text = String(current.bytes, Charsets.UTF_8)
+        TsRecordingFormat.checkMaster(text)
+        val variants = StreamChecker.parseMaster(text, current.url)
         if (variants.isNotEmpty()) {
-            mediaUrl = variants.maxByOrNull { it.bandwidth }!!.url
-            val fetched = fetchBody(mediaUrl, ua, ref, 8000, 2_000_000)
-            playlistText = String(fetched.second, Charsets.UTF_8)
+            val selected = variants.maxByOrNull { it.bandwidth } ?: return
+            current = fetch(selected.url, ua, ref, MAX_PLAYLIST, done)
+            text = String(current.bytes, Charsets.UTF_8)
         }
-        // Для живого эфира сегменты «сползают» вперёд — скачиваем только новые по мере появления.
-        // Для готовой записи (VOD, есть #EXT-X-ENDLIST) просто проходим весь список один раз.
-        val seen = HashSet<String>()
+        val reloadUrl = current.url
+        var next: Long? = null
         var emptyPolls = 0
-        while (!stop.get() && System.currentTimeMillis() < deadline) {
-            val segments = playlistText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
-            val absolute = segments.map { StreamChecker.resolve(mediaUrl, it) }
-            val toDownload = absolute.filter { seen.add(it) }
-            if (toDownload.isEmpty()) emptyPolls++ else emptyPolls = 0
-            for (seg in toDownload) {
-                if (stop.get() || System.currentTimeMillis() >= deadline) break
-                try {
-                    val data = fetchBody(seg, ua, ref, 8000, 8_000_000).second
-                    out.write(data); bytesWritten += data.size
-                } catch (e: Exception) { /* пропускаем битый фрагмент, продолжаем запись */ }
+        while (!done()) {
+            val playlist = TsRecordingFormat.media(text)
+            val from = TsRecordingFormat.firstUnrecorded(playlist, next)
+            if (from >= playlist.segments.size) {
+                if (++emptyPolls >= 20 && !playlist.ended) throw TvRecordingException("Прямой эфир перестал обновляться")
+            } else emptyPolls = 0
+
+            for (i in from until playlist.segments.size) {
+                if (done()) return
+                val segmentUrl = URL(URL(current.url), playlist.segments[i]).toString()
+                val segment = fetch(segmentUrl, ua, ref, MAX_SEGMENT, done).bytes
+                if (done()) return
+                if (!TsRecordingFormat.completeTs(segment)) throw TvRecordingException("HLS-сегмент не является полным MPEG-TS")
+                out.write(segment)
+                bytesWritten += segment.size
+                next = playlist.sequence + i + 1
             }
-            val vod = playlistText.contains("#EXT-X-ENDLIST")
-            if (vod || emptyPolls > 20) break
-            Thread.sleep(4000)
-            if (stop.get() || System.currentTimeMillis() >= deadline) break
-            try {
-                val fetched = fetchBody(mediaUrl, ua, ref, 8000, 2_000_000)
-                playlistText = String(fetched.second, Charsets.UTF_8)
-            } catch (e: Exception) { Thread.sleep(2000) }
+            if (playlist.ended || done()) return
+            repeat(4) { if (done()) return; Thread.sleep(1000) }
+            if (done()) return
+            current = fetch(reloadUrl, ua, ref, MAX_PLAYLIST, done)
+            text = String(current.bytes, Charsets.UTF_8)
         }
     }
 
-    /** Простая загрузка без разбора плейлистов/редиректов второй степени — для записи этого достаточно. */
-    private fun fetchBody(url: String, ua: String, ref: String, timeoutMs: Int, maxBytes: Int): Pair<Int, ByteArray> {
-        var current = url
+    private data class Body(val url: String, val bytes: ByteArray)
+
+    private fun fetch(url: String, ua: String, ref: String, maxBytes: Int, done: () -> Boolean): Body {
+        val connection = open(url, ua, ref)
+        try {
+            return connection.inputStream.use { Body(connection.url.toString(), readBody(connection, it, maxBytes, done)) }
+        } finally { connection.disconnect() }
+    }
+
+    private fun readBody(connection: HttpURLConnection, stream: InputStream, maxBytes: Int, done: () -> Boolean): ByteArray {
+        val expected = connection.contentLengthLong
+        if (expected > maxBytes) throw TvRecordingException("Плейлист или сегмент превышает лимит записи")
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16384)
+        while (!done()) {
+            val n = stream.read(buf, 0, minOf(buf.size, maxBytes - out.size() + 1))
+            if (n < 0) break
+            if (out.size() + n > maxBytes) throw TvRecordingException("Плейлист или сегмент превышает лимит записи")
+            out.write(buf, 0, n)
+        }
+        if (!done() && expected >= 0 && expected != out.size().toLong())
+            throw TvRecordingException("Плейлист или сегмент скачан не полностью")
+        return out.toByteArray()
+    }
+
+    private fun open(url: String, ua: String, ref: String): HttpURLConnection {
+        var current = URL(url)
         for (i in 0 until 5) {
-            val c = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.TV, URL(current)) as HttpURLConnection
+            if (current.protocol !in setOf("http", "https")) throw TvRecordingException("Адрес записи не HTTP(S)")
+            val c = ToolRoutes.open(RoutedArea.TV, current) as HttpURLConnection
+            var keep = false
             try {
-                c.connectTimeout = timeoutMs; c.readTimeout = timeoutMs; c.instanceFollowRedirects = false
+                c.connectTimeout = 8000
+                c.readTimeout = 8000
+                c.instanceFollowRedirects = false
+                c.setRequestProperty("Accept-Encoding", "identity")
                 c.setRequestProperty("User-Agent", ua.ifBlank { StreamChecker.DEFAULT_UA })
                 if (ref.isNotBlank()) c.setRequestProperty("Referer", ref)
                 val code = c.responseCode
-                if (code in 300..399) { current = StreamChecker.resolve(current, c.getHeaderField("Location") ?: throw IOException("Переадресация без адреса")); continue }
-                if (code !in 200..299) throw IOException("Код ответа $code")
-                val out = java.io.ByteArrayOutputStream()
-                val buf = ByteArray(16384)
-                val input = c.inputStream
-                while (out.size() < maxBytes) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n) }
-                return code to out.toByteArray()
-            } finally { c.disconnect() }
+                if (code in setOf(301, 302, 303, 307, 308)) {
+                    val location = c.getHeaderField("Location") ?: throw TvRecordingException("Переадресация без адреса")
+                    val next = URL(current, location)
+                    if (current.protocol == "https" && next.protocol != "https")
+                        throw TvRecordingException("Переадресация с HTTPS на незащищённый адрес")
+                    current = next
+                    continue
+                }
+                if (code != 200) throw TvRecordingException("Источник записи ответил HTTP $code")
+                if (!c.contentEncoding.isNullOrBlank() && !c.contentEncoding.equals("identity", ignoreCase = true))
+                    throw TvRecordingException("Источник вернул неподдерживаемое кодирование HTTP")
+                keep = true
+                return c
+            } finally { if (!keep) c.disconnect() }
         }
-        throw IOException("Слишком много переадресаций")
+        throw TvRecordingException("Слишком много переадресаций")
     }
+
+    private const val MAX_PLAYLIST = 2_000_000
+    private const val MAX_SEGMENT = 8_000_000
 }

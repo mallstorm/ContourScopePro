@@ -28,6 +28,7 @@ import java.util.Set;
 public final class BackupManager {
     public static final int SCHEMA_VERSION = 14;
     private static final long MAX_IMPORT_BYTES = 64L * 1024L * 1024L;
+    private static final String TOOL_ROUTES = ms.contour.scope.data.RestoredState.TOOL_ROUTES_PREFS;
     private static final List<String> PREF_FILES = Arrays.asList(
         "contour_data_v1",
         "contour_iptv",
@@ -43,7 +44,7 @@ public final class BackupManager {
         "speed_test","anon_net","dpi_bypass",
         "tv_mask",
         "net_monitor",
-        "vpn_settings", "radio-options", "radio-widget", "dish-install"
+        "vpn_settings", "radio-options", "radio-widget", "dish-install", TOOL_ROUTES
     );
 
     private BackupManager() { }
@@ -60,7 +61,7 @@ public final class BackupManager {
         root.put("package", context.getPackageName());
         root.put("appVersion", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName);
         root.put("secretsIncluded", false);
-        root.put("note", "Credentials in URLs and known token fields are redacted. Protected credentials and downloaded GeoIP databases are excluded. Re-enter credentials after restoring.");
+        root.put("note", "Credentials in URLs and known token fields are redacted. Protected credentials, UCE server/card database, downloaded GeoIP databases, packet captures and TV recordings are excluded. Re-enter credentials after restoring.");
         root.put("database", AppDatabase.get(context).exportPortable());
         root.put("tv", TvStore.INSTANCE.exportState(context));
         root.put("field", ms.contour.scope.radio.FieldBackup.exportState(context));
@@ -70,6 +71,7 @@ public final class BackupManager {
             SharedPreferences prefs = context.getSharedPreferences(file, Context.MODE_PRIVATE);
             JSONObject values = new JSONObject();
             for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+                if (TOOL_ROUTES.equals(file) && !ms.contour.scope.data.RestoredState.validToolRoute(entry.getKey(), entry.getValue())) continue;
                 if ("contour_data_v1".equals(file) && ("active_scan_v2".equals(entry.getKey()) || "audits".equals(entry.getKey()) || "projects".equals(entry.getKey()) || "scan_sessions".equals(entry.getKey()) || "iptv_history".equals(entry.getKey()))) continue;
                 if (ConnectionProfileStore.PREFS.equals(file) && "profiles_json".equals(entry.getKey())) continue;
                 if (ConnectionSessionStore.PREFS.equals(file) && "events_json".equals(entry.getKey())) continue;
@@ -196,6 +198,7 @@ public final class BackupManager {
                 if (fieldRestore != null) fieldRestore.close();
             }
         }
+        if (prefsRoot.has(TOOL_ROUTES)) ms.contour.scope.data.RestoredState.reloadToolRoutes(context);
         ms.contour.scope.radio.RadioWidget.refresh(context);
         ms.contour.scope.data.RestoredState.reload(context);
     }
@@ -212,7 +215,11 @@ public final class BackupManager {
         JSONObject summary = root.optJSONObject("summary");
         long createdAt = root.optLong("createdAt");
         String date = createdAt > 0 ? new SimpleDateFormat("dd.MM.yyyy HH:mm", new Locale("ru", "RU")).format(new Date(createdAt)) : "неизвестно";
-        if (summary == null) return "Создана: " + date;
+        JSONObject prefs = root.optJSONObject("preferences");
+        JSONObject routes = prefs == null ? null : prefs.optJSONObject(TOOL_ROUTES);
+        String scope = "\nМаршруты инструментов: " + (routes == null ? "в этой копии нет" : routes.length() + " настроек")
+            + "\nБаза серверов и карточки UCE, ключи, дампы, ТВ-записи и скачанные GeoIP-базы не входят.";
+        if (summary == null) return "Создана: " + date + scope;
         return "Создана: " + date + "\nПроекты: " + summary.optInt("projects") +
             " · SEO-аудиты: " + summary.optInt("audits") +
             " · IP-сканирования: " + summary.optInt("scans") +
@@ -220,7 +227,7 @@ public final class BackupManager {
             " · Каналы: " + summary.optInt("iptvChannels") +
             " · Подключения: " + summary.optInt("connections") +
             " · LAN-снимки: " + summary.optInt("inventorySnapshots") +
-            " · Hosts-профили: " + summary.optInt("hostsProfiles");
+            " · Hosts-профили: " + summary.optInt("hostsProfiles") + scope;
     }
 
     public static String currentSummary(Context context) {
@@ -231,7 +238,8 @@ public final class BackupManager {
             " · IPTV: " + summary.optInt("iptvChannels") + " каналов" +
             " · Подключения: " + summary.optInt("connections") +
             " · LAN-снимки: " + summary.optInt("inventorySnapshots") +
-            " · Hosts-профили: " + summary.optInt("hostsProfiles");
+            " · Hosts-профили: " + summary.optInt("hostsProfiles")
+            + "\nВключены настройки маршрутов инструментов. Не включены серверы и карточки UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
     }
 
     private static JSONObject summaryJson(Context context) {
@@ -263,12 +271,19 @@ public final class BackupManager {
         if (schema >= 5 && root.optJSONObject("database") == null) throw new IllegalArgumentException("В резервной копии отсутствует SQLite-раздел");
         if (root.has("database")) AppDatabase.validatePortable(root.getJSONObject("database"));
         if (schema >= 7 || root.has("tv")) TvStore.INSTANCE.validateState(root.getJSONObject("tv"));
+        if (prefs.has(TOOL_ROUTES) && prefs.optJSONObject(TOOL_ROUTES) == null)
+            throw new IllegalArgumentException("Недопустимый раздел маршрутов инструментов");
         for (String file : PREF_FILES) {
             JSONObject values = prefs.optJSONObject(file);
             if (values == null) continue;
             JSONArray names = values.names();
             if (names == null) continue;
-            for (int i = 0; i < names.length(); i++) decodeValue(values.getJSONObject(names.getString(i)));
+            for (int i = 0; i < names.length(); i++) {
+                String key = names.getString(i);
+                Object value = decodeValue(values.getJSONObject(key));
+                if (TOOL_ROUTES.equals(file) && !ms.contour.scope.data.RestoredState.validToolRoute(key, value))
+                    throw new IllegalArgumentException("Недопустимая настройка маршрута инструмента");
+            }
         }
     }
 

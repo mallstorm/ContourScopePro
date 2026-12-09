@@ -46,30 +46,30 @@ public final class HostsVpnService extends VpnService {
     public static final String STATE_ERROR = "ERROR";
     private static final int NOTIFICATION_ID = 32030;
     private static final String CHANNEL = "contour_hosts";
-    private volatile boolean running;
-    private volatile long sessionTicket;
+    volatile boolean running;
+    volatile long sessionTicket;
     private volatile boolean internalRestart;
-    private volatile String activeMode = "";
+    volatile String activeMode = "";
     private volatile int generation;
     private ParcelFileDescriptor tunnel;
     private Thread worker;
     private Thread watchdog;
     private Thread heartbeat;
-    private Thread healthProbe;
+    Thread healthProbe;
     private Thread servicePulse;
     private volatile boolean servicePulseRunning;
     private final Object startupLock = new Object();
     private volatile Thread starter;
-    private volatile int startRequest;
-    private XrayRuntime xrayRuntime;
+    volatile int startRequest;
+    XrayRuntime xrayRuntime;
     private SingBoxRuntime singBoxRuntime;
-    private volatile Map<String,List<InetAddress>> overrides = new LinkedHashMap<String,List<InetAddress>>();
+    volatile Map<String,List<InetAddress>> overrides = new LinkedHashMap<String,List<InetAddress>>();
     private InetAddress upstream;
     private Network underlyingNetwork;
     private ms.contour.scope.vpn.TunTee captureTee;
     /** Пустой туннель защиты: маршруты ведут в него, пакеты никуда не передаются. */
     private volatile ParcelFileDescriptor blocker;
-    private final Object reloadLock = new Object();
+    final Object reloadLock = new Object();
     @Override public void onCreate() {
         super.onCreate();
         createChannel();
@@ -102,6 +102,17 @@ public final class HostsVpnService extends VpnService {
             dropBlocker();
             stopVpn("Остановлено", true);
             stopSelf();
+            return START_NOT_STICKY;
+        }
+        if (ms.contour.scope.vpn.session.VpnContract.HOSTS_ROTATE.equals(action)) {
+            final long request = intent.getLongExtra(ms.contour.scope.vpn.session.VpnContract.ROTATION_ID, 0);
+            final String from = intent.getStringExtra(ms.contour.scope.vpn.session.VpnContract.ROTATION_FROM);
+            final String to = intent.getStringExtra(ms.contour.scope.vpn.session.VpnContract.ROTATION_TO);
+            if (from != null && to != null && rotationRequested(request, from, to)) {
+                final int starting = startRequest;
+                final int token = generation;
+                new Thread(() -> XrayHotRotation.rotate(this, request, from, to, commandTicket, token, starting), "ContourScopeXrayRotation").start();
+            }
             return START_NOT_STICKY;
         }
         String requested = normalizeMode(intent == null ? null : intent.getStringExtra(EXTRA_MODE));
@@ -138,7 +149,7 @@ public final class HostsVpnService extends VpnService {
                 return START_STICKY;
             }
             if (running && MODE_XRAY.equals(activeMode)) {
-                new Thread(new Runnable() { @Override public void run() { reloadXray(); } }, "ContourScopeXrayReload").start();
+                new Thread(() -> XrayHotRotation.reload(this), "ContourScopeXrayReload").start();
                 return START_STICKY;
             }
             if (!running) { if (tunnel == null && starter == null && blocker == null) stopSelf(); return START_NOT_STICKY; }
@@ -364,7 +375,6 @@ public final class HostsVpnService extends VpnService {
             stopSelf();
         }
     }
-
     private void startXrayVpn(final int token, final int request, Network underlay) throws Exception {
         if (!supportsArm64()) throw new IllegalStateException("XRAY-режим этой сборки доступен только на arm64-v8a");
         XrayProfileStore profileStore = new XrayProfileStore(this);
@@ -429,7 +439,6 @@ public final class HostsVpnService extends VpnService {
         watchdog.start();
         startXrayHealthProbe(token, xrayRuntime, config, selectedProfile, bundledVersion);
     }
-
     private void startXrayHealthProbe(final int token, final XrayRuntime runtime,
                                       final XrayConfigBuilder.ConfigResult config,
                                       final XrayProfileStore.Info selectedProfile,
@@ -467,15 +476,14 @@ public final class HostsVpnService extends VpnService {
         healthProbe.start();
     }
 
-    private void markVerified(String profileId, long delay) {
+    void markVerified(String profileId, long delay) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("uceVerifiedId", profileId)
             .putLong("uceVerifiedDelay", delay).putLong("uceVerifiedAt", System.currentTimeMillis()).apply();
     }
 
-    private boolean isCurrentXraySession(int token, XrayRuntime runtime) {
+    boolean isCurrentXraySession(int token, XrayRuntime runtime) {
         return running && token == generation && MODE_XRAY.equals(activeMode) && xrayRuntime == runtime;
     }
-
     private void packetLoop(ParcelFileDescriptor localTunnel, int token) {
         byte[] buffer = new byte[32767];
         try {
@@ -498,7 +506,6 @@ public final class HostsVpnService extends VpnService {
             if (token == generation && localTunnel == tunnel && running && MODE_BASIC.equals(activeMode)) { stopVpn("BASIC остановлен", false); stopSelf(); }
         }
     }
-
     private void watchdogLoop(int token) {
         int cycle = 0;
         try {
@@ -514,7 +521,6 @@ public final class HostsVpnService extends VpnService {
             }
         } catch (InterruptedException ignored) { }
     }
-
     private synchronized void fallbackToBasic(int token, String reason) {
         if (!running || token != generation || !MODE_XRAY.equals(activeMode)) return;
         VpnDiagnostics.log(this, "XRAY_FALLBACK", reason);
@@ -527,7 +533,6 @@ public final class HostsVpnService extends VpnService {
         }
         catch (Exception e) { stopVpn("Не удалось восстановить BASIC: " + safeMessage(e), true, STATE_ERROR); stopSelf(); }
     }
-
     private byte[] forward(byte[] request) {
         DatagramSocket socket = null;
         try {
@@ -539,7 +544,7 @@ public final class HostsVpnService extends VpnService {
         finally { if (socket != null) socket.close(); }
     }
 
-    private void loadOverrides() {
+    void loadOverrides() {
         Map<String,List<InetAddress>> map = new LinkedHashMap<String,List<InetAddress>>();
         try {
             HostsStore store = new HostsStore(this); HostsStore.Profile profile = store.activeProfile();
@@ -550,7 +555,6 @@ public final class HostsVpnService extends VpnService {
         } catch (Exception e) { VpnDiagnostics.log(this, "HOSTS_LOAD_ERROR", safeMessage(e)); }
         overrides = map;
     }
-
     private InetAddress findUpstreamDns(Network preferred) throws Exception {
         String custom = ms.contour.scope.vpn.VpnSettings.basicUpstream(this);
         if (custom.length() > 0) { try { String literal = HostsParser.normalizeAddress(custom); if (literal != null && literal.length() > 0) return InetAddress.getByName(literal); } catch (Exception ignored) { } }
@@ -604,7 +608,7 @@ public final class HostsVpnService extends VpnService {
         return b.build();
     }
 
-    private void updateNotification(String text) { ((NotificationManager)getSystemService(Context.NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID, notification(text)); }
+    void updateNotification(String text) { ((NotificationManager)getSystemService(Context.NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID, notification(text)); }
 
     private void createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -614,7 +618,7 @@ public final class HostsVpnService extends VpnService {
         }
     }
 
-    private void updateState(String lifecycle, boolean active, String mode, String message, String profile, String profileId, String endpoint, String coreVersion) {
+    void updateState(String lifecycle, boolean active, String mode, String message, String profile, String profileId, String endpoint, String coreVersion) {
         if (sessionTicket <= 0 || !ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(sessionTicket)) return;
         if (internalRestart && STATE_OFF.equals(lifecycle) || STATE_ACTIVE.equals(lifecycle) && !ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(sessionTicket)) return;
         long now = System.currentTimeMillis();
@@ -722,7 +726,7 @@ public final class HostsVpnService extends VpnService {
         VpnDiagnostics.log(this, "VPN_APP_SCOPE", allowed == 0 ? "all apps" : "selected apps: " + allowed);
     }
 
-    private XrayConfigBuilder.ConfigResult buildXrayConfig(boolean direct, XrayProfileStore profileStore, XrayProfileStore.Info selectedProfile) throws Exception {
+    XrayConfigBuilder.ConfigResult buildXrayConfig(boolean direct, XrayProfileStore profileStore, XrayProfileStore.Info selectedProfile) throws Exception {
         XrayConfigBuilder.ConfigResult config;
         if (direct) config = XrayConfigBuilder.buildDirect(overrides);
         else {
@@ -742,27 +746,22 @@ public final class HostsVpnService extends VpnService {
         return config;
     }
 
-    /** Applies edited hosts rules and DNS servers to the running Xray core without recreating the VPN. */
-    private void reloadXray() {
-        synchronized (reloadLock) {
-            XrayRuntime runtime = xrayRuntime;
-            if (!running || runtime == null || !MODE_XRAY.equals(activeMode)) return;
-            try {
-                loadOverrides();
-                String runningId = getSharedPreferences(PREFS, MODE_PRIVATE).getString("profileId", "");
-                boolean direct = runningId.length() == 0;
-                XrayProfileStore store = new XrayProfileStore(this);
-                XrayProfileStore.Info info = direct ? new XrayProfileStore.Info() : store.info(runningId);
-                XrayConfigBuilder.ConfigResult config = buildXrayConfig(direct, store, info);
-                runtime.reloadCore(config.json);
-                if (direct || !ms.contour.scope.vpn.VpnSettings.appThroughTunnel(this)) ms.contour.scope.vpn.TunnelProxy.remove(this);
-                else if (ms.contour.scope.vpn.TunnelProxy.INSTANCE.getActive()) { ms.contour.scope.vpn.TunnelProxy.remove(this); ms.contour.scope.vpn.TunnelProxy.install(this); }
-                setMessage("XRAY · адреса и DNS обновлены без разрыва VPN · правил: " + config.hostsCount);
-                VpnDiagnostics.log(this, "XRAY_HOT_RELOAD", "hosts=" + config.hostsCount + ", dns=" + ms.contour.scope.vpn.VpnSettings.dnsServers(this).size());
-            } catch (Throwable e) {
-                setMessage("XRAY · не удалось применить изменения: " + safeMessage(e));
-                VpnDiagnostics.log(this, "XRAY_HOT_RELOAD_FAILED", safeMessage(e));
-            }
+    void refreshTunnelProxy(boolean direct) {
+        if (direct || !ms.contour.scope.vpn.VpnSettings.appThroughTunnel(this)) ms.contour.scope.vpn.TunnelProxy.remove(this);
+        else if (ms.contour.scope.vpn.TunnelProxy.INSTANCE.getActive()) { ms.contour.scope.vpn.TunnelProxy.remove(this); ms.contour.scope.vpn.TunnelProxy.install(this); }
+    }
+    int configuredDnsCount() { return ms.contour.scope.vpn.VpnSettings.dnsServers(this).size(); }
+    boolean acceptsRotation(long ticket) { return ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(ticket); }
+    boolean rotationRequested(long id, String from, String to) { return ms.contour.scope.vpn.VpnRotation.isRequested(id, from, to); }
+    String[] rotationTargets() { return ms.contour.scope.vpn.VpnRotation.controlTargets(this, overrides.keySet()); }
+    void rejectRotation(long id, String reason) { ms.contour.scope.vpn.VpnRotation.acknowledge(id, false, reason); }
+    boolean confirmRotation(long id, String message, Runnable commit) { return ms.contour.scope.vpn.VpnRotation.confirm(id, message, commit); }
+    synchronized void stopFailedRotation(long ticket, int token, int starting, XrayRuntime runtime) {
+        if (!XrayHotRotation.current(this, ticket, token, starting, runtime)) return;
+        if (raiseBlocker()) holdBlocked("не удалось восстановить прежний профиль Xray");
+        else {
+            stopVpn("Не удалось восстановить прежний профиль Xray", true, STATE_ERROR);
+            stopSelf();
         }
     }
 
@@ -840,7 +839,7 @@ public final class HostsVpnService extends VpnService {
         }
     }
 
-    private void setMessage(String message) {
+    void setMessage(String message) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("message", message).putLong("changedAt", System.currentTimeMillis()).apply();
     }
 
@@ -856,7 +855,7 @@ public final class HostsVpnService extends VpnService {
 
     private static boolean supportsArm64() { for (String abi : Build.SUPPORTED_ABIS) if ("arm64-v8a".equalsIgnoreCase(abi)) return true; return false; }
     private static String normalizeMode(String mode) { if (MODE_XRAY.equalsIgnoreCase(mode)) return MODE_XRAY; if (MODE_SINGBOX.equalsIgnoreCase(mode)) return MODE_SINGBOX; if (MODE_BASIC.equalsIgnoreCase(mode)) return MODE_BASIC; return ""; }
-    private static String safeMessage(Throwable e) { String value = e.getMessage(); return value == null || value.length() == 0 ? e.getClass().getSimpleName() : value; }
+    static String safeMessage(Throwable e) { String value = e.getMessage(); return value == null || value.length() == 0 ? e.getClass().getSimpleName() : value; }
 
     @Override public void onRevoke() { cancelPendingStart(); dropBlocker(); stopVpn("VPN отозван системой", true); stopSelf(); super.onRevoke(); }
     @Override public void onDestroy() {

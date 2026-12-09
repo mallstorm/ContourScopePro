@@ -50,7 +50,9 @@ object SiteMonitor {
     val INTERVALS = listOf(15 to "15 мин", 60 to "1 час", 360 to "6 часов", 720 to "12 часов", 1440 to "Сутки")
     const val DEFAULT_INTERVAL = 720
 
-    class Entry(val time: Long, val up: Boolean, val code: Int, val ms: Long, val certDays: Int)
+    class Entry(val time: Long, val up: Boolean, val code: Int, val ms: Long, val certDays: Int) {
+        internal val pageStatus get() = SitePageStatus.from(code)
+    }
 
     fun interval(context: Context, target: String): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("interval:$target", DEFAULT_INTERVAL)
@@ -115,13 +117,19 @@ class SiteMonitorWorker(context: Context, params: WorkerParameters) : Worker(con
             val data = SiteExtras.collect(target, checkLinks = false)
             val host = try { java.net.URL(SiteExtras.normalize(target)).host } catch (e: Exception) { target }
             val code = data.chain.lastOrNull()?.code ?: 0
-            val down = !data.reachable || code >= 500
-            SiteMonitor.record(context, target, SiteMonitor.Entry(System.currentTimeMillis(), !down, code, data.ttfbMs, data.tls?.takeIf { it.valid }?.daysLeft ?: -1))
-            val wasDown = prefs.getBoolean("down:$target", false)
-            if (down != wasDown) {
-                prefs.edit().putBoolean("down:$target", down).apply()
-                if (down) SiteMonitor.notify(context, target.hashCode(), "$host не открывается", "Сайт не ответил при плановой проверке.", "site")
-                else SiteMonitor.notify(context, target.hashCode(), "$host снова работает", "Сайт открылся при плановой проверке.", "site")
+            val page = SitePageStatus.from(code)
+            SiteMonitor.record(context, target, SiteMonitor.Entry(System.currentTimeMillis(), page.available, code, data.ttfbMs, data.tls?.takeIf { it.valid }?.daysLeft ?: -1))
+            val flag = "status:$target"
+            val previous = prefs.getString(flag, null)
+            val previousDown = prefs.getBoolean("down:$target", false)
+            if (previous != page.name) {
+                prefs.edit().putString(flag, page.name).putBoolean("down:$target", !page.available).apply()
+                if (!page.available) {
+                    val detail = if (code > 0) "${page.label} · HTTP $code" else page.label
+                    SiteMonitor.notify(context, target.hashCode(), "$host: страница недоступна", detail, "site")
+                } else if (previousDown) {
+                    SiteMonitor.notify(context, target.hashCode(), "$host снова доступен", "Страница ответила HTTP $code.", "site")
+                }
             }
             val days = data.tls?.takeIf { it.valid }?.daysLeft
             if (days != null && days <= 14) {
@@ -132,7 +140,7 @@ class SiteMonitorWorker(context: Context, params: WorkerParameters) : Worker(con
                     SiteMonitor.notify(context, target.hashCode() + 1, "Сертификат $host скоро истечёт", "Осталось дней: $days. Продлите сертификат, чтобы сайт не пометили небезопасным.", "site")
                 }
             }
-            if (!down && SiteMonitor.watchesChanges(context, target)) checkContentChange(context, prefs, target, host, data.html)
+            if (page.available && SiteMonitor.watchesChanges(context, target)) checkContentChange(context, prefs, target, host, data.html)
         }
         return Result.success()
     }

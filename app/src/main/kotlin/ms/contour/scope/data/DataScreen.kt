@@ -108,6 +108,7 @@ internal fun ProjectsTab() {
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Models.Project?>(null) }
     var adding by remember { mutableStateOf(false) }
+    var storageOpen by remember { mutableStateOf(false) }
     LaunchedEffect(version) {
         projects = withContext(Dispatchers.IO) { try { store.projects() } catch (e: Exception) { emptyList() } }
         loaded = true
@@ -118,6 +119,13 @@ internal fun ProjectsTab() {
     }.sortedWith(compareByDescending<Models.Project> { it.pinned }.thenByDescending { it.updatedAt })
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            TextButton(onClick = { storageOpen = true }) {
+                Icon(Icons.Rounded.Storage, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Хранилище и очистка")
+            }
+        }
         item {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("ALL" to "Все", "SEO" to "Сайты", "IP" to "Сеть", "IPTV" to "ТВ", "ARCHIVED" to "Архив").forEach { (id, title) ->
@@ -156,6 +164,8 @@ internal fun ProjectsTab() {
             TextButton(onClick = { adding = true }) { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Добавить сайт") }
         }
     }
+
+    if (storageOpen) StoragePanel(onDismiss = { storageOpen = false })
 
     if (adding) TextDialog("Новый сайт", "", "example.ru", onClose = { adding = false }) { value ->
         val target = value.trim()

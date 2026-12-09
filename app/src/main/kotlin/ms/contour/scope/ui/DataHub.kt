@@ -57,7 +57,8 @@ fun DataHub(state: AppState, startTab: Int = 0) {
     Column(Modifier.fillMaxSize()) {
         AppHeader("Данные", "Проекты, история и отчёты", logo = true,
             actions = { HeaderMenu(listOf("Сессии радиоизмерений" to { state.openRoute("radio", 1) }, "Настройки и резервная копия" to { state.openRoute("settings") })) }
-        ) { StatusPills(state) }
+        )
+        ConsoleLabel("ХРАНИЛИЩЕ", Modifier.padding(start = 12.dp, top = 10.dp))
         SegmentedTabs(DATA_TABS, tab, { tab = it }, icons = listOf(Icons.Rounded.FolderOpen, Icons.Rounded.History, Icons.Rounded.Description), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
         Box(Modifier.weight(1f).fillMaxWidth()) { DataBody(tab) }
     }

@@ -9,6 +9,7 @@ import ms.contour.scope.design.StatusBadge
 import ms.contour.scope.design.ToolIcon
 import ms.contour.scope.design.whenText
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -42,7 +43,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.core.TaskCenter
@@ -56,9 +56,10 @@ fun TasksScreen(state: AppState) {
     val active = tasks.filter { it.active }
     val finished = tasks.filter { !it.active }
     Column(Modifier.fillMaxSize()) {
-        AppHeader("Задачи", "Фоновые операции и работающие службы", logo = true,
+        AppHeader("Задачи", "Операции и службы", logo = true,
             actions = { HeaderMenu(listOf("Очистить завершённые" to { TaskCenter.clearFinished() })) }
-        ) { StatusPills(state) }
+        )
+        ConsoleLabel("ЖУРНАЛ ОПЕРАЦИЙ", Modifier.padding(start = 16.dp, top = 10.dp))
         SegmentedTabs(listOf("Активные (${active.size + services.size})", "Завершённые (${finished.size})"), segment, { segment = it },
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -99,11 +100,12 @@ private fun EmptyHint(title: String, text: String) {
 @Composable
 private fun TaskRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, detail: String, progress: Float, status: String, kind: BadgeKind, onCancel: (() -> Unit)?, onClick: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().shadow(1.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            ToolIcon(icon, size = 38.dp)
+            ToolIcon(icon, size = 32.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

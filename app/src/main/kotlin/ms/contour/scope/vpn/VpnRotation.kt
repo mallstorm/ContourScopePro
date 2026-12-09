@@ -1,17 +1,22 @@
 package ms.contour.scope.vpn
 
 import android.content.Context
-import android.content.Intent
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import ms.contour.scope.vpn.session.VpnOwner
+import ms.contour.scope.vpn.session.VpnPhase
+import ms.contour.scope.vpn.session.VpnSessionManager
 import org.json.JSONArray
 import org.json.JSONObject
 import ms.contour.scope.HostsVpnService
@@ -33,6 +38,19 @@ object VpnRotation {
     val INTERVALS = listOf(30, 60, 120, 360)
     private const val MIN_GAP_MS = 5 * 60_000L
     private const val FAILS_TO_DROP = 3
+    private val tickLock = Mutex()
+    private val receipts = RotationReceipt()
+
+    /** Report this exact operation after testing; old acknowledgements cannot finish a new request. */
+    @JvmStatic fun isRequested(id: Long, from: String, to: String) = receipts.matches(id, from, to)
+    @JvmStatic fun acknowledge(id: Long, verified: Boolean, message: String) {
+        receipts.finish(id, RotationReceipt.Result(verified, message))
+    }
+    @JvmStatic fun confirm(id: Long, message: String, commit: Runnable): Boolean =
+        receipts.finish(id, RotationReceipt.Result(true, message)) { commit.run() }
+
+    @JvmStatic fun controlTargets(context: Context, overrides: Collection<String>): Array<String> =
+        rotationControlTargets(VpnSettings.splitRules(context).filter { it.second }.map { it.first }, overrides)
 
     class Stat(val id: String, var ema: Double = -1.0, var last: Long = -1, var fails: Int = 0, var dropped: Boolean = false, var usedAt: Long = 0, var checkedAt: Long = 0)
     class Event(val time: Long, val text: String)
@@ -89,10 +107,15 @@ object VpnRotation {
 
     /** Один проход: замер пула, пересборка списка, при необходимости смена сервера. */
     suspend fun tick(c: Context, force: Boolean = false): String = withContext(Dispatchers.IO) {
+        if (!tickLock.tryLock()) return@withContext "Проверка ротации уже выполняется"
+        try { tickLocked(c, force) } finally { tickLock.unlock() }
+    }
+
+    private suspend fun tickLocked(c: Context, force: Boolean): String {
         val store = XrayProfileStore(c)
         val all = store.profiles().associateBy { it.id }
         val ids = pool(c).filter { all.containsKey(it) }
-        if (ids.size < 2) return@withContext "В пуле нужно минимум 2 сервера"
+        if (ids.size < 2) return "В пуле нужно минимум 2 сервера"
         val stats = stats(c).filterKeys { it in ids }.toMutableMap()
         val now = System.currentTimeMillis()
         coroutineScope {
@@ -114,40 +137,53 @@ object VpnRotation {
         saveStats(c, stats)
 
         val (on, currentId) = running(c)
-        if (!on) return@withContext "Проверено. VPN не работает через сервер, переключать нечего"
+        val slot = VpnSessionManager.state.value
+        if (!on || currentId.isBlank() || slot.owner != VpnOwner.HOSTS_XRAY || slot.phase != VpnPhase.ACTIVE)
+            return "TCP пула проверен. Общий Xray через сервер не активен"
         val healthy = stats.values.filter { !it.dropped && it.ema >= 0 && it.fails == 0 }.sortedBy { it.ema }
-        if (healthy.isEmpty()) return@withContext "Проверено. Нет ни одного живого сервера в пуле"
+        if (healthy.isEmpty()) return "Ни один TCP-порт в пуле не прошёл проверку"
         val cur = stats[currentId]
         val lastSwitch = lastSwitchAt(c)
         val currentBad = cur != null && (cur.dropped || cur.fails > 0)
         val due = force || now >= nextAt(c)
-        if (!due && !(currentBad && now - lastSwitch > MIN_GAP_MS)) return@withContext "Проверено. Текущий сервер в норме"
+        if (!due && !(currentBad && now - lastSwitch > MIN_GAP_MS)) return "TCP проверен. Смена пока не требуется"
 
         val curCountry = Countries.of(all[currentId]?.name.orEmpty(), all[currentId]?.endpoint.orEmpty())
         val candidates = healthy.filter { it.id != currentId }.take(5)
-        if (candidates.isEmpty()) return@withContext "Проверено. Другого живого сервера нет"
+        if (candidates.isEmpty()) return "Нет другого кандидата с доступным TCP-портом"
         // Предпочитаем другую страну, затем тот, что давно не использовался.
         val pick = candidates.sortedWith(compareBy<Stat>({ if (Countries.of(all[it.id]?.name.orEmpty(), all[it.id]?.endpoint.orEmpty()) == curCountry && curCountry != "") 1 else 0 }, { it.usedAt }, { it.ema })).first()
-        switchTo(c, pick.id, all.getValue(pick.id).name.ifEmpty { all.getValue(pick.id).endpoint })
-        pick.usedAt = now; saveStats(c, stats)
-        val jitter = (intervalMin(c) * 60_000L * (0.9 + Math.random() * 0.2)).toLong()
-        p(c).edit().putLong("nextAt", now + jitter).putLong("lastSwitch", now).apply()
-        log(c, (if (currentBad) "Аварийная смена → " else "Плановая смена → ") + all.getValue(pick.id).name.ifEmpty { all.getValue(pick.id).endpoint } + " (${pick.ema.toInt()} мс)")
-        "Переключено на ${all.getValue(pick.id).name}"
-    }
-
-    /** Горячая смена: ядро Xray перечитывает конфиг, туннель и приложения остаются на месте. */
-    fun switchTo(c: Context, id: String, name: String) {
-        XrayProfileStore(c).select(id)
-        c.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE).edit().putString("profileId", id).putString("profile", name).apply()
-        val sessions = ms.contour.scope.vpn.session.VpnSessionManager
-        try { sessions.hostsCommand(c, HostsVpnService.ACTION_RELOAD) } catch (e: Exception) { try { sessions.reloadHosts(c) } catch (_: Exception) { } }
+        val name = all.getValue(pick.id).name.ifEmpty { all.getValue(pick.id).endpoint }
+        val request = receipts.open(currentId, pick.id) ?: return "Смена уже проверяется"
+        try {
+            val dispatched = try {
+                VpnSessionManager.rotateHostsXray(c, slot.request, request.id, request.from, request.to)
+            } catch (_: RuntimeException) { false }
+            if (!dispatched) return "Смена не запущена: общий профиль Xray больше не владеет активным VPN"
+            log(c, "Кандидат: $name · TCP ${pick.ema.toInt()} мс · ждём подтверждения Xray")
+            val reply = withTimeoutOrNull(45_000L) { request.result.await() }
+            if (reply?.verified != true) {
+                val reason = reply?.message ?: "Подтверждение смены от Xray не получено"
+                p(c).edit().putLong("nextAt", System.currentTimeMillis() + MIN_GAP_MS).apply()
+                log(c, reason)
+                return reason
+            }
+            val confirmedAt = System.currentTimeMillis()
+            pick.usedAt = confirmedAt
+            saveStats(c, stats)
+            val jitter = (intervalMin(c) * 60_000L * (0.9 + Math.random() * 0.2)).toLong()
+            p(c).edit().putLong("nextAt", confirmedAt + jitter).putLong("lastSwitch", confirmedAt).apply()
+            log(c, (if (currentBad) "Аварийная смена подтверждена: " else "Смена подтверждена: ") + reply.message)
+            return reply.message
+        } finally {
+            receipts.discard(request.id)
+        }
     }
 
     private fun probe(endpoint: String): Long {
-        val host = endpoint.substringBeforeLast(':', endpoint)
-        val port = endpoint.substringAfterLast(':', "").toIntOrNull() ?: 443
-        if (host.isEmpty()) return -1
+        val host = endpoint.substringBeforeLast(':', "").removeSurrounding("[", "]")
+        val port = endpoint.substringAfterLast(':', "").toIntOrNull() ?: return -1
+        if (host.isBlank() || port !in 1..65535) return -1
         val samples = ArrayList<Long>()
         repeat(3) {
             try {
@@ -163,7 +199,7 @@ object VpnRotation {
 class RotationWorker(c: Context, params: WorkerParameters) : CoroutineWorker(c, params) {
     override suspend fun doWork(): Result {
         if (!VpnRotation.enabled(applicationContext)) return Result.success()
-        try { VpnRotation.tick(applicationContext) } catch (e: Exception) { }
+        try { VpnRotation.tick(applicationContext) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
         return Result.success()
     }
 }

@@ -49,7 +49,8 @@ public final class ProtocolRouter {
 
     public static void openBuiltIn(Activity activity, ServiceEndpoint endpoint) {
         ConnectionProfileStore.recordOpened(activity, endpoint);
-        ConnectionSessionStore.recordOpen(activity, endpoint, "LAUNCHED", "Встроенный клиент");
+        ConnectionSessionStore.recordOpen(activity, endpoint, "LAUNCHED", "RDP".equals(endpoint.protocol)
+                ? "Менеджер RDP (подключение во внешнем приложении)" : "Встроенный клиент");
         if ("HTTP".equals(endpoint.protocol) || "HTTPS".equals(endpoint.protocol)) {
             Intent intent = new Intent(activity, WebClientActivity.class);
             endpoint.put(intent);

@@ -157,7 +157,11 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         val p = state
         lifecycle = p.getString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_OFF) ?: HostsVpnService.STATE_OFF
         runningMode = p.getString("mode", "") ?: ""; message = p.getString("message", "") ?: ""
-        runningProfile = p.getString("profile", "") ?: ""; runningProfileId = p.getString("profileId", "") ?: ""
+        runningProfile = p.getString("profile", "") ?: ""
+        val actualId = p.getString("profileId", "").orEmpty()
+        if (actualId.isNotBlank() && actualId != runningProfileId && lifecycle == HostsVpnService.STATE_ACTIVE &&
+            runningMode == HostsVpnService.MODE_XRAY) runCatching { selectedServer = servers.info().id }
+        runningProfileId = actualId
         val session = CaptureHub.session
         capturing = session != null && lifecycle == HostsVpnService.STATE_ACTIVE
         if (session != null) { seen = session.seen; written = session.written; writtenBytes = session.writtenBytes; flows = session.topFlows(25); session.flush() }

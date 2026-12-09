@@ -10,6 +10,7 @@ import ms.contour.scope.design.SmartSearchBar
 import ms.contour.scope.design.StatusBadge
 import ms.contour.scope.design.ToolIcon
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +19,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,15 +45,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ms.contour.scope.DeviceRegistryStore
-import ms.contour.scope.HostsVpnService
 import ms.contour.scope.core.TaskCenter
 import ms.contour.scope.dpi.DpiPhase
 import ms.contour.scope.dpi.DpiRuntime
@@ -105,11 +106,12 @@ fun ToolsScreen(state: AppState) {
     fun launch(tool: Tool) { tool.prepare?.invoke(state); state.openRoute(tool.route, tool.tab) }
 
     Column(Modifier.fillMaxSize()) {
-        AppHeader("Инструменты", "", logo = true,
+        AppHeader("Инструменты", "Каталог диагностики", logo = true,
             actions = { HeaderMenu(listOf("Задачи" to { state.openRoute("tasks") }, "Настройки и резервная копия" to { state.openRoute("settings") })) }
         )
 
-        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp).padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 14.dp).padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            ConsoleLabel("ПАРАМЕТРЫ ПОИСКА")
             SmartSearchBar(query, { query = it.take(160) }, "Найти инструмент", scan = false,
                 onGo = { groups.firstOrNull()?.tools?.firstOrNull()?.let { launch(it) } })
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -117,7 +119,7 @@ fun ToolsScreen(state: AppState) {
                     FilterChip(category == option, onClick = {
                         category = option
                         expandedId = ToolRegistry.find(needle, option).firstOrNull()?.id
-                    }, label = { Text(option.title) })
+                    }, label = { Text(option.title) }, shape = RoundedCornerShape(6.dp))
                 }
             }
             if (groups.isEmpty()) {
@@ -125,10 +127,11 @@ fun ToolsScreen(state: AppState) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 16.dp))
             }
             val searching = needle.isNotEmpty()
+            ConsoleLabel("РАЗДЕЛЫ · " + groups.size.toString().padStart(2, '0'))
             androidx.compose.foundation.lazy.LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(groups.size, key = { groups[it].id }) { index ->
                     val group = groups[index]
-                    ToolGroupCard(group, searching || group.id == expandedId, onToggle = {
+                    ToolGroupCard(group, index + 1, searching || group.id == expandedId, onToggle = {
                         expandedId = if (expandedId == group.id) null else group.id
                     }, live = { live(it) }, onOpen = { launch(it) })
                 }
@@ -145,21 +148,30 @@ private fun taskWord(n: Int): String = when {
 }
 
 @Composable
-private fun ToolGroupCard(group: ToolGroup, expanded: Boolean, onToggle: () -> Unit, live: (Tool) -> ToolLive, onOpen: (Tool) -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().shadow(1.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp)).background(MaterialTheme.colorScheme.surfaceContainerLowest)
-    ) {
-        Row(Modifier.fillMaxWidth().height(64.dp).clickable(onClick = onToggle).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            ToolIcon(group.icon, size = 42.dp)
-            Spacer(Modifier.width(12.dp))
+private fun ToolGroupCard(group: ToolGroup, index: Int, expanded: Boolean, onToggle: () -> Unit, live: (Tool) -> ToolLive, onOpen: (Tool) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.surfaceContainerLowest)
+        .border(1.dp, c.outlineVariant, shape)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).background(if (expanded) c.surfaceContainerHigh else c.surfaceContainerLowest)
+            .clickable(role = Role.Button, onClick = onToggle).padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(index.toString().padStart(2, '0'), fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.labelSmall, color = c.onSurfaceVariant)
+            Spacer(Modifier.width(7.dp))
+            ToolIcon(group.icon, size = 34.dp)
+            Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(group.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(group.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, if (expanded) "Свернуть" else "Развернуть", tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(24.dp))
         }
-        if (expanded) Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (tool in group.tools) ToolRow(tool, live(tool)) { onOpen(tool) }
+        if (expanded) Column {
+            for (tool in group.tools) {
+                HorizontalDivider(Modifier.padding(horizontal = 9.dp), color = c.outlineVariant)
+                ToolRow(tool, live(tool)) { onOpen(tool) }
+            }
         }
     }
 }
@@ -167,11 +179,11 @@ private fun ToolGroupCard(group: ToolGroup, expanded: Boolean, onToggle: () -> U
 @Composable
 private fun ToolRow(tool: Tool, live: ToolLive, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 54.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 50.dp)
+            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ToolIcon(tool.icon, size = 34.dp)
+        ToolIcon(tool.icon, size = 30.dp)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(tool.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

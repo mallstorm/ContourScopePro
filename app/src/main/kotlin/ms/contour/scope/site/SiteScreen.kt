@@ -299,11 +299,11 @@ private fun ColumnScope.ReportView(vm: SiteViewModel, r: Report, state: AppState
                     items(history) { e ->
                         SoftCard(padding = 10.dp) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (e.up) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel, null, tint = if (e.up) tones.good else tones.bad, modifier = Modifier.size(22.dp))
+                                Icon(if (e.pageStatus.available) Icons.Rounded.CheckCircle else Icons.Rounded.Cancel, null, tint = if (e.pageStatus.available) tones.good else tones.bad, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(whenText(e.time), style = MaterialTheme.typography.titleSmall)
-                                    Text((if (e.up) "Работает" else "Не отвечает") + (if (e.code > 0) " · код ${e.code}" else "") + " · ответ ${SiteReportBuilder.fmtMs(e.ms)}" + (if (e.certDays >= 0) " · сертификат ${e.certDays} дн." else ""),
+                                    Text(e.pageStatus.label + (if (e.code > 0) " · код ${e.code}" else "") + " · ответ ${SiteReportBuilder.fmtMs(e.ms)}" + (if (e.certDays >= 0) " · сертификат ${e.certDays} дн." else ""),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }

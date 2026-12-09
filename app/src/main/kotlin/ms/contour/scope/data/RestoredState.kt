@@ -12,6 +12,16 @@ import java.util.concurrent.TimeUnit
 
 /** Refresh process caches and reconcile persisted monitoring choices after import/startup. */
 object RestoredState {
+    @JvmField val TOOL_ROUTES_PREFS = ms.contour.scope.uce.ToolRoutes.PREFS
+
+    @JvmStatic fun validToolRoute(key: String, value: Any?): Boolean =
+        value is String && ms.contour.scope.uce.RoutedArea.entries.any { it.name == key } &&
+            ms.contour.scope.uce.NetworkRoute.entries.any { it.name == value }
+
+    /** Backup import has replaced the preferences; do not redispatch or restart transports. */
+    @JvmStatic fun reloadToolRoutes(context: Context) =
+        ms.contour.scope.uce.ToolRoutes.reloadPreferences(context)
+
     @JvmStatic fun reload(context: Context) {
         ThemePrefs.load(context)
         ms.contour.scope.design.UiPrefs.load(context)
