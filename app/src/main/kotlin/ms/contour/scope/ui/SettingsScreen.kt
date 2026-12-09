@@ -6,7 +6,6 @@ import ms.contour.scope.net.ScanTuningControls
 import ms.contour.scope.design.AppSlider
 import ms.contour.scope.design.HueSlider
 import ms.contour.scope.design.ShadeSlider
-import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.SectionTitle
 import ms.contour.scope.design.SoftCard
 import ms.contour.scope.design.ThemePrefs
@@ -16,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.text.format.Formatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,21 +51,59 @@ fun SettingsScreen() {
     var summary by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var exportPreview by remember { mutableStateOf<BackupManager.PreparedBackup?>(null) }
+    var awaitingExport by remember { mutableStateOf<BackupManager.PreparedBackup?>(null) }
     fun saveScanner() = SettingsStore.saveScanner(context, timeout.roundToInt(), SettingsStore.scannerConcurrency(context), detect, confirmLarge)
     fun refresh() = scope.launch { summary = withContext(Dispatchers.IO) { try { BackupManager.currentSummary(context) } catch (e: Exception) { "" } } }
     LaunchedEffect(Unit) { refresh() }
 
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-        if (uri != null) scope.launch {
-            busy = true
-            val ok = withContext(Dispatchers.IO) { try { BackupManager.exportTo(context, uri); true } catch (e: Exception) { false } }
-            busy = false; toast(context, if (ok) "Копия сохранена" else "Не удалось сохранить копию")
+        val prepared = awaitingExport
+        awaitingExport = null
+        if (uri == null) {
+            busy = false
+        } else if (prepared == null) {
+            // The process may have been restarted while Android's file picker was open.
+            busy = false
+            toast(context, "Копия не записана. Подготовьте её заново.")
+        } else scope.launch {
+            try {
+                withContext(Dispatchers.IO) { prepared.saveTo(context, uri) }
+                toast(context, "Копия сохранена")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast(context, "Не удалось записать копию. Выберите другое место.")
+            } finally {
+                busy = false
+            }
         }
     }
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
-            val backup = withContext(Dispatchers.IO) { try { BackupManager.readBackup(context, uri) } catch (e: Exception) { null } }
-            if (backup == null) toast(context, "Это не резервная копия «Контур»") else pending = backup
+            busy = true
+            try {
+                pending = withContext(Dispatchers.IO) { BackupManager.readBackup(context, uri) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                toast(context, "Не удалось прочитать копию. Нужен JSON приложения размером до 64 МиБ.")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun prepareExport() = scope.launch {
+        busy = true
+        try {
+            exportPreview = withContext(Dispatchers.IO) { BackupManager.prepareExport(context) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            toast(context, "Не удалось подготовить копию. Проверьте объём данных (лимит 64 МиБ).")
+        } finally {
+            busy = false
         }
     }
 
@@ -118,7 +157,7 @@ fun SettingsScreen() {
             Text("В копию попадают проекты, история, плейлисты, подключения и настройки. Пароли и ключи доступа в неё не входят.", style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { export.launch(BackupManager.suggestedFileName()) }, enabled = !busy, modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.Save, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Сохранить") }
+                Button(onClick = { prepareExport() }, enabled = !busy, modifier = Modifier.weight(1f)) { Icon(Icons.Rounded.Save, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Подготовить") }
                 OutlinedButton(onClick = { restore.launch(arrayOf("application/json", "*/*")) }, enabled = !busy, modifier = Modifier.weight(1f)) { Text("Восстановить") }
             }
         }
@@ -138,18 +177,62 @@ fun SettingsScreen() {
             modifier = Modifier.fillMaxWidth().padding(top = 20.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 
-    pending?.let { backup ->
-        val about = remember(backup) { try { BackupManager.describe(backup) } catch (e: Exception) { "" } }
-        ConfirmDialog("Восстановить из копии?", "$about\n\nТекущие данные будут заменены.", "Восстановить", { pending = null }) {
-            pending = null
-            scope.launch {
-                busy = true
-                val ok = withContext(Dispatchers.IO) { try { BackupManager.restore(context, backup); true } catch (e: Exception) { false } }
-                busy = false; ThemePrefs.load(context); UiPrefs.load(context); refresh()
-                toast(context, if (ok) "Данные восстановлены" else "Не удалось восстановить данные")
+    exportPreview?.let { prepared ->
+        val bytes = prepared.sizeBytes
+        val size = Formatter.formatFileSize(context, bytes)
+        BackupConfirmDialog(
+            "Сохранить резервную копию?",
+            "Формат JSON · $size ($bytes байт)\n\n${prepared.preview}",
+            "Выбрать файл",
+            { exportPreview = null }
+        ) {
+            awaitingExport = prepared
+            exportPreview = null
+            busy = true
+            try {
+                export.launch(BackupManager.suggestedFileName())
+            } catch (_: Exception) {
+                awaitingExport = null
+                busy = false
+                toast(context, "Не удалось открыть выбор файла.")
             }
         }
     }
+
+    pending?.let { backup ->
+        val about = remember(backup) { try { BackupManager.describe(backup) } catch (e: Exception) { "" } }
+        BackupConfirmDialog("Восстановить из копии?", "$about\n\nТекущие данные будут заменены.", "Восстановить", { pending = null }) {
+            pending = null
+            scope.launch {
+                busy = true
+                try {
+                    withContext(Dispatchers.IO) { BackupManager.restore(context, backup) }
+                    ThemePrefs.load(context); UiPrefs.load(context); refresh()
+                    toast(context, "Данные восстановлены")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    toast(context, "Не удалось восстановить данные")
+                } finally {
+                    busy = false
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BackupConfirmDialog(
+    title: String, details: String, confirmLabel: String,
+    onDismiss: () -> Unit, onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(details, Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton(onClick = onConfirm) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } }
+    )
 }
 
 @Composable

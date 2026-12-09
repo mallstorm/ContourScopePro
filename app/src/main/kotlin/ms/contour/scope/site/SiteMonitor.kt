@@ -50,8 +50,27 @@ object SiteMonitor {
     val INTERVALS = listOf(15 to "15 мин", 60 to "1 час", 360 to "6 часов", 720 to "12 часов", 1440 to "Сутки")
     const val DEFAULT_INTERVAL = 720
 
-    class Entry(val time: Long, val up: Boolean, val code: Int, val ms: Long, val certDays: Int) {
-        internal val pageStatus get() = SitePageStatus.from(code)
+    class Entry(
+        val time: Long, val up: Boolean, val code: Int, val ms: Long, val certDays: Int,
+        internal val verdict: String? = null, internal val expectedCode: Int? = null
+    ) {
+        // Old entries had no explicit verdict; use the recorded HTTP code, not today's rule.
+        internal val pageStatus get() = SitePageStatus.entries.find { it.name == verdict } ?: SitePageStatus.from(code)
+        internal val statusLabel get() = if (pageStatus == SitePageStatus.UNEXPECTED_CODE && expectedCode != null)
+            "Ожидался HTTP $expectedCode" else pageStatus.label
+    }
+
+    internal fun rule(context: Context, target: String): SiteMonitorRule {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val code = prefs.getInt("expected_code:$target", 0).takeIf { it in 200..299 }
+        return SiteMonitorRule.parse(code?.toString().orEmpty(), prefs.getString("marker:$target", "").orEmpty())
+            ?: SiteMonitorRule(code)
+    }
+
+    internal fun setRule(context: Context, target: String, rule: SiteMonitorRule) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putInt("expected_code:$target", rule.expectedCode ?: 0)
+            .putString("marker:$target", rule.marker).apply()
     }
 
     fun interval(context: Context, target: String): Int =
@@ -69,7 +88,7 @@ object SiteMonitor {
         val out = ArrayList<Entry>()
         for (i in 0 until array.length()) {
             val o = array.optJSONObject(i) ?: continue
-            out.add(Entry(o.optLong("t"), o.optBoolean("up"), o.optInt("c"), o.optLong("ms"), o.optInt("d", -1)))
+            out.add(Entry(o.optLong("t"), o.optBoolean("up"), o.optInt("c"), o.optLong("ms"), o.optInt("d", -1), o.optString("verdict").takeIf { it.isNotEmpty() }, o.optInt("expected").takeIf { it in 200..299 }))
         }
         return out
     }
@@ -77,9 +96,11 @@ object SiteMonitor {
     internal fun record(context: Context, target: String, entry: Entry) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val next = JSONArray()
-        next.put(JSONObject().put("t", entry.time).put("up", entry.up).put("c", entry.code).put("ms", entry.ms).put("d", entry.certDays))
-        val old = history(context, target)
-        for (e in old.take(59)) next.put(JSONObject().put("t", e.time).put("up", e.up).put("c", e.code).put("ms", e.ms).put("d", e.certDays))
+        fun serialize(item: Entry): JSONObject = JSONObject()
+            .put("t", item.time).put("up", item.up).put("c", item.code).put("ms", item.ms).put("d", item.certDays)
+            .put("verdict", item.verdict).put("expected", item.expectedCode)
+        next.put(serialize(entry))
+        for (e in history(context, target).take(59)) next.put(serialize(e))
         prefs.edit().putString("hist:$target", next.toString()).putLong("last:$target", entry.time).apply()
     }
 
@@ -114,18 +135,23 @@ class SiteMonitorWorker(context: Context, params: WorkerParameters) : Worker(con
             // Один общий запуск обслуживает все сайты; у каждого свой интервал (допуск в минуту на неточность системы).
             val last = prefs.getLong("last:$target", 0L)
             if (System.currentTimeMillis() - last < SiteMonitor.interval(context, target) * 60_000L - 60_000L) continue
-            val data = SiteExtras.collect(target, checkLinks = false)
+            if (isStopped) break
+            val rule = SiteMonitor.rule(context, target)
+            val data = SiteExtras.collectForMonitor(target)
+            if (isStopped || target !in SiteMonitor.targets(context) || rule != SiteMonitor.rule(context, target)) continue
             val host = try { java.net.URL(SiteExtras.normalize(target)).host } catch (e: Exception) { target }
             val code = data.chain.lastOrNull()?.code ?: 0
-            val page = SitePageStatus.from(code)
-            SiteMonitor.record(context, target, SiteMonitor.Entry(System.currentTimeMillis(), page.available, code, data.ttfbMs, data.tls?.takeIf { it.valid }?.daysLeft ?: -1))
+            val page = rule.evaluate(code, data.html, data.bodyRead)
+            val entry = SiteMonitor.Entry(System.currentTimeMillis(), page.available, code, data.ttfbMs,
+                data.tls?.takeIf { it.valid }?.daysLeft ?: -1, page.name, rule.expectedCode)
+            SiteMonitor.record(context, target, entry)
             val flag = "status:$target"
             val previous = prefs.getString(flag, null)
             val previousDown = prefs.getBoolean("down:$target", false)
             if (previous != page.name) {
                 prefs.edit().putString(flag, page.name).putBoolean("down:$target", !page.available).apply()
                 if (!page.available) {
-                    val detail = if (code > 0) "${page.label} · HTTP $code" else page.label
+                    val detail = if (code > 0) "${entry.statusLabel} · HTTP $code" else entry.statusLabel
                     SiteMonitor.notify(context, target.hashCode(), "$host: страница недоступна", detail, "site")
                 } else if (previousDown) {
                     SiteMonitor.notify(context, target.hashCode(), "$host снова доступен", "Страница ответила HTTP $code.", "site")

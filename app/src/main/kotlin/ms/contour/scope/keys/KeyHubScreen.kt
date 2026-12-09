@@ -726,7 +726,7 @@ private fun SearchTab(vm: KeyHubViewModel, onShow: () -> Unit) {
                 Switch(v6, { v6 = it; KeySettings.put(context, "ipv6", it) })
             }
             OutlinedButton(onClick = { profilePicker.launch(arrayOf("*/*")) }, enabled = !vm.running) {
-                Icon(Icons.Rounded.FileOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Импорт WireGuard .conf / OpenVPN .ovpn")
+                Icon(Icons.Rounded.FileOpen, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Импорт WireGuard / OpenVPN (эксп.)")
             }
             Text("Прокси проверяются реальным запросом через них, ключи — через ядра Xray и sing-box. Чужие серверы видят ваш трафик: не используйте их для входов и платежей.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
         }

@@ -8,11 +8,15 @@ import ms.contour.scope.tv.TvStore;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.json.JSONTokener;
 
 import java.io.BufferedReader;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -82,42 +86,99 @@ public final class BackupManager {
             prefsRoot.put(file, values);
         }
         root.put("preferences", prefsRoot);
-        root.put("summary", summaryJson(context));
+        JSONObject db = root.getJSONObject("database");
+        JSONObject tv = root.getJSONObject("tv");
+        JSONObject summary = new JSONObject();
+        for (String section : Arrays.asList("projects", "audits", "scans", "inventorySnapshots", "hostsProfiles", "connectionEvents")) {
+            summary.put(section, itemCount(db, section));
+        }
+        summary.put("iptvSnapshots", itemCount(db, "iptvHistory"));
+        summary.put("iptvChannels", itemCount(tv, "channels"));
+        summary.put("connections", itemCount(db, "connectionProfiles"));
+        root.put("summary", summary);
         return BackupSanitizer.clean(root);
     }
 
-    public static void exportTo(Context context, Uri uri) throws Exception {
-        JSONObject backup = createBackup(context);
-        byte[] data = backup.toString(2).getBytes(StandardCharsets.UTF_8);
-        if (data.length > MAX_IMPORT_BYTES) throw new IllegalArgumentException("Общая копия превышает 64 МБ. Экспортируйте радиоизмерения по сессиям.");
-        OutputStream output = context.getContentResolver().openOutputStream(uri, "w");
-        if (output == null) throw new IllegalStateException("Не удалось открыть файл для записи");
-        try {
-            output.write(data);
-            output.flush();
-        } finally {
-            output.close();
+    /** One immutable payload for both preview and save. No temporary file or second snapshot. */
+    public static final class PreparedBackup {
+        private final byte[] bytes;
+        private final String preview;
+
+        private PreparedBackup(byte[] bytes, String preview) {
+            this.bytes = bytes;
+            this.preview = preview;
         }
+
+        public long getSizeBytes() { return bytes.length; }
+        public String getPreview() { return preview; }
+
+        public void saveTo(Context context, Uri uri) throws IOException {
+            // Explicit truncation: not every document provider truncates in "w" mode.
+            try (OutputStream output = context.getContentResolver().openOutputStream(uri, "wt")) {
+                if (output == null) throw new IOException("Не удалось открыть файл для записи");
+                writeTo(output);
+            }
+        }
+
+        void writeTo(OutputStream output) throws IOException { output.write(bytes); }
+    }
+
+    public static PreparedBackup prepareExport(Context context) throws Exception {
+        JSONObject snapshot = createBackup(context);
+        validate(snapshot);
+        byte[] bytes = snapshot.toString(2).getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_IMPORT_BYTES)
+            throw new IllegalArgumentException("Копия превышает 64 МиБ. Экспортируйте радиоизмерения по сессиям.");
+        return new PreparedBackup(bytes, describe(snapshot));
     }
 
     public static JSONObject readBackup(Context context, Uri uri) throws Exception {
         InputStream input = context.getContentResolver().openInputStream(uri);
-        if (input == null) throw new IllegalStateException("Не удалось открыть файл резервной копии");
+        if (input == null) throw new IOException("Не удалось открыть файл резервной копии");
+        return readBackup(input, MAX_IMPORT_BYTES);
+    }
+
+    static JSONObject readBackup(InputStream input, long limit) throws Exception {
+        // Count actual UTF-8 bytes (not Java chars), including decoder read-ahead.
+        InputStream bounded = new FilterInputStream(input) {
+            private long total;
+
+            private void count(int amount) throws IOException {
+                if (amount > 0 && (total += amount) > limit)
+                    throw new IOException("Файл резервной копии превышает 64 МиБ");
+            }
+
+            @Override public int read() throws IOException {
+                int value = in.read();
+                if (value >= 0) count(1);
+                return value;
+            }
+
+            @Override public int read(byte[] b, int off, int len) throws IOException {
+                int amount = in.read(b, off, len);
+                count(amount);
+                return amount;
+            }
+        };
         StringBuilder out = new StringBuilder();
-        try {
-            BufferedReader reader = new BufferedReader(new InputStreamReader(input, StandardCharsets.UTF_8));
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(bounded,
+                StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)))) {
             char[] buffer = new char[8192];
-            long total = 0;
             int read;
-            while ((read = reader.read(buffer)) >= 0) {
-                total += read;
-                if (total > MAX_IMPORT_BYTES) throw new IllegalArgumentException("Файл резервной копии превышает 64 МБ");
+            while ((read = reader.read(buffer)) != -1) {
+                for (int i = 0; i < read; i++) {
+                    if (buffer[i] == 0) throw new IllegalArgumentException("Файл содержит недопустимый нулевой символ");
+                }
                 out.append(buffer, 0, read);
             }
-        } finally {
-            input.close();
         }
-        JSONObject root = upgradeLegacy(new JSONObject(out.toString()));
+        JSONTokener parser = new JSONTokener(out.toString());
+        Object parsed = parser.nextValue();
+        if (!(parsed instanceof JSONObject) || parser.nextClean() != '\0')
+            throw new IllegalArgumentException("Файл не содержит одну резервную копию JSON");
+        JSONObject root = upgradeLegacy((JSONObject) parsed);
         validate(root);
         return root;
     }
@@ -217,8 +278,10 @@ public final class BackupManager {
         String date = createdAt > 0 ? new SimpleDateFormat("dd.MM.yyyy HH:mm", new Locale("ru", "RU")).format(new Date(createdAt)) : "неизвестно";
         JSONObject prefs = root.optJSONObject("preferences");
         JSONObject routes = prefs == null ? null : prefs.optJSONObject(TOOL_ROUTES);
-        String scope = "\nМаршруты инструментов: " + (routes == null ? "в этой копии нет" : routes.length() + " настроек")
-            + "\nБаза серверов и карточки UCE, ключи, дампы, ТВ-записи и скачанные GeoIP-базы не входят.";
+        JSONObject field = root.optJSONObject("field");
+        String scope = (field == null ? "" : "\nРадиоизмерения: " + itemCount(field, "samples"))
+            + "\nМаршруты инструментов: " + (routes == null ? "в этой копии нет" : routes.length() + " настроек")
+            + "\nНе входят: пароли и ключи доступа, серверы и карточки UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
         if (summary == null) return "Создана: " + date + scope;
         return "Создана: " + date + "\nПроекты: " + summary.optInt("projects") +
             " · SEO-аудиты: " + summary.optInt("audits") +
@@ -240,6 +303,11 @@ public final class BackupManager {
             " · LAN-снимки: " + summary.optInt("inventorySnapshots") +
             " · Hosts-профили: " + summary.optInt("hostsProfiles")
             + "\nВключены настройки маршрутов инструментов. Не включены серверы и карточки UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
+    }
+
+    private static int itemCount(JSONObject obj, String key) {
+        JSONArray array = obj.optJSONArray(key);
+        return array == null ? 0 : array.length();
     }
 
     private static JSONObject summaryJson(Context context) {
@@ -271,11 +339,10 @@ public final class BackupManager {
         if (schema >= 5 && root.optJSONObject("database") == null) throw new IllegalArgumentException("В резервной копии отсутствует SQLite-раздел");
         if (root.has("database")) AppDatabase.validatePortable(root.getJSONObject("database"));
         if (schema >= 7 || root.has("tv")) TvStore.INSTANCE.validateState(root.getJSONObject("tv"));
-        if (prefs.has(TOOL_ROUTES) && prefs.optJSONObject(TOOL_ROUTES) == null)
-            throw new IllegalArgumentException("Недопустимый раздел маршрутов инструментов");
         for (String file : PREF_FILES) {
+            if (!prefs.has(file)) continue;
             JSONObject values = prefs.optJSONObject(file);
-            if (values == null) continue;
+            if (values == null) throw new IllegalArgumentException("Повреждён раздел настроек: " + file);
             JSONArray names = values.names();
             if (names == null) continue;
             for (int i = 0; i < names.length(); i++) {
@@ -305,18 +372,27 @@ public final class BackupManager {
 
     private static Object decodeValue(JSONObject encoded) throws Exception {
         String type = encoded.getString("type");
-        if ("string".equals(type)) return encoded.optString("value", "");
-        if ("int".equals(type)) return encoded.getInt("value");
-        if ("long".equals(type)) return encoded.getLong("value");
-        if ("float".equals(type)) return Float.valueOf(encoded.getString("value"));
-        if ("boolean".equals(type)) return encoded.getBoolean("value");
-        if ("stringSet".equals(type)) {
+        Object value = encoded.opt("value");
+        if ("string".equals(type) && value instanceof String) return value;
+        if ("int".equals(type) && value instanceof Integer) return value;
+        if ("long".equals(type) && (value instanceof Integer || value instanceof Long))
+            return ((Number) value).longValue();
+        if ("float".equals(type) && (value instanceof String || value instanceof Number)) {
+            float result = Float.parseFloat(value.toString());
+            if (!Float.isNaN(result) && !Float.isInfinite(result)) return result;
+        }
+        if ("boolean".equals(type) && value instanceof Boolean) return value;
+        if ("stringSet".equals(type) && value instanceof JSONArray) {
             Set<String> values = new HashSet<String>();
-            JSONArray array = encoded.getJSONArray("value");
-            for (int i = 0; i < array.length(); i++) values.add(array.getString(i));
+            JSONArray array = (JSONArray) value;
+            for (int i = 0; i < array.length(); i++) {
+                Object item = array.get(i);
+                if (!(item instanceof String)) throw new IllegalArgumentException("В наборе присутствует не строка");
+                values.add((String) item);
+            }
             return values;
         }
-        throw new IllegalArgumentException("Неизвестный тип данных: " + type);
+        throw new IllegalArgumentException("Недопустимый тип или значение настройки");
     }
 
     @SuppressWarnings("unchecked")

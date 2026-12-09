@@ -20,9 +20,8 @@ object SingBoxConfig {
                 ?: throw IllegalArgumentException("Нет секции [Peer]")
             hostPort(peer["endpoint"].orEmpty(), 51820)
         } else {
-            val remote = Regex("(?im)^\\s*remote\\s+(\\S+)(?:\\s+(\\d+))?").find(raw)
-                ?: throw IllegalArgumentException("Нет директивы remote")
-            remote.groupValues[1] to (remote.groupValues[2].toIntOrNull() ?: 1194)
+            val profile = OpenVpnProfile.parse(raw)
+            profile.host to profile.port
         }
         val encoded = Base64.encodeToString(raw.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         return Imported(type, target.first, target.second, type + "://profile/" + encoded)
@@ -134,51 +133,7 @@ object SingBoxConfig {
         return out
     }
 
-    private fun openvpn(raw: String): JSONObject {
-        val remote = Regex("(?im)^\\s*remote\\s+(\\S+)(?:\\s+(\\d+))?").find(raw)
-            ?: throw IllegalArgumentException("Нет OpenVPN remote")
-        val ca = block(raw, "ca")
-        require(ca.isNotBlank()) { "Нужен встроенный <ca> в .ovpn" }
-        val tls = JSONObject().put("certificate", JSONArray().put(ca))
-        val cert = block(raw, "cert"); val key = block(raw, "key")
-        if (cert.isNotBlank() && key.isNotBlank()) {
-            tls.put("client_certificate", JSONArray().put(cert))
-            tls.put("client_key", JSONArray().put(key))
-        }
-        val controls = listOf("tls-auth" to "tls_auth", "tls-crypt" to "tls_crypt", "tls-crypt-v2" to "tls_crypt_v2")
-        for ((tag, type) in controls) {
-            val data = block(raw, tag)
-            if (data.isNotBlank()) {
-                val wrap = JSONObject().put("type", type).put("key", JSONArray().put(data))
-                if (type == "tls_auth") wrap.put("direction", "client")
-                tls.put("control_wrap", wrap)
-                break
-            }
-        }
-        val lines = raw.lineSequence().map { it.trim() }.filter { it.isNotBlank() && !it.startsWith("#") }.toList()
-        require(lines.none { it.startsWith("auth-user-pass") }) { "Авторизация OpenVPN по логину ещё требует отдельного интерфейса" }
-        require(lines.none { it.startsWith("ca ") || it.startsWith("cert ") || it.startsWith("key ") }) {
-            "Внешние файлы сертификатов: нужен единый inline .ovpn"
-        }
-        val proto = lines.firstOrNull { it.startsWith("proto ") }?.substringAfter("proto ") ?: "udp"
-        val port = remote.groupValues[2].toIntOrNull() ?: 1194
-        val out = JSONObject().put("type", "openvpn-client").put("tag", "test-out")
-            .put("mode", "tls").put("system", false)
-            .put("server", remote.groupValues[1]).put("server_port", port)
-            .put("network", if (proto.startsWith("tcp")) "tcp" else "udp")
-            .put("tls", tls)
-        lines.firstOrNull { it.startsWith("cipher ") }?.substringAfter("cipher ")?.let { out.put("cipher", it) }
-        lines.firstOrNull { it.startsWith("data-ciphers ") }?.substringAfter("data-ciphers ")?.let {
-            out.put("data_ciphers", JSONArray(it.split(':')))
-        }
-        return out
-    }
-
-    private fun block(raw: String, name: String): String {
-        val start = Regex("(?is)<" + Regex.escape(name) + ">\\s*").find(raw) ?: return ""
-        val end = Regex("(?is)</" + Regex.escape(name) + ">").find(raw, start.range.last + 1) ?: return ""
-        return raw.substring(start.range.last + 1, end.range.first).trim()
-    }
+    private fun openvpn(raw: String): JSONObject = OpenVpnProfile.parse(raw).endpoint()
 
     private fun sections(raw: String): Map<String, List<Map<String, String>>> {
         val out = linkedMapOf<String, MutableList<MutableMap<String, String>>>()

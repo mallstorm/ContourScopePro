@@ -72,7 +72,7 @@ import java.io.File
 enum class VpnMode(val title: String, val text: String) {
     HOSTS("Свои адреса", "Подменяет адреса выбранных сайтов. Остальной трафик идёт как обычно."),
     SERVER("Через сервер", "Трафик выбранного профиля идёт через ваш сервер. Свои адреса и DNS действуют внутри туннеля."),
-    SINGBOX("sing-box", "Hysteria2, TUIC, WireGuard, OpenVPN и AnyTLS через проверенный ключ из раздела «Ключи»."),
+    SINGBOX("sing-box", "Hysteria2, TUIC, WireGuard, OpenVPN (эксп.) и AnyTLS через проверенный ключ из раздела «Ключи»."),
     LOCAL("Без сервера", "Трафик идёт без внешнего сервера. Можно применять свои адреса и DNS.")
 }
 

@@ -5,8 +5,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import ms.contour.scope.network.AddressGuard
 import ms.contour.scope.vpn.session.VpnSessionManager
-import java.io.IOException
-import java.io.InputStream
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets.US_ASCII
@@ -16,17 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 
 private const val TEST_HOST = "speed.cloudflare.com"
-internal const val SPEED_SAMPLE_BYTES = 2 * 1024 * 1024
 private const val SOCKET_TIMEOUT_MS = 4_000
 private const val TOTAL_SECONDS = 20
-private const val MIN_PARTIAL_BYTES = 8 * 1024
-
-internal class SpeedProbeError(message: String) : IOException(message)
-
-internal data class DownloadSample(val bytes: Int, val nanos: Long, val complete: Boolean) {
-    val mbps: Double? get() = if ((complete || bytes >= MIN_PARTIAL_BYTES) && nanos > 0)
-        bytes * 8_000.0 / nanos else null
-}
 
 /** One fixed, certificate-checked HTTPS transfer, only after an explicit tap. */
 internal class ServerSpeedProbe(context: Context, private val engine: UceEngine) {
@@ -110,42 +99,4 @@ internal class ServerSpeedProbe(context: Context, private val engine: UceEngine)
     private fun engineSlotFree() = !engine.connectionActive && !VpnSessionManager.state.value.phase.occupies
 
     companion object { private val busy = AtomicBoolean() }
-}
-
-/** Do not turn a redirect, proxy error page or compressed payload into a throughput reading. */
-internal fun requireSpeedResponse(raw: String, expected: Int) {
-    val lines = raw.split("\r\n")
-    val code = lines.firstOrNull()?.split(' ')?.getOrNull(1)?.toIntOrNull()
-    val headers = lines.drop(1).filter { ':' in it }.groupBy({ it.substringBefore(':').trim().lowercase(java.util.Locale.ROOT) }) {
-        it.substringAfter(':').trim()
-    }
-    val bodyType = headers["content-type"]?.singleOrNull()?.substringBefore(';')?.trim()
-    val length = headers["content-length"]?.singleOrNull()?.toIntOrNull()
-    val encoding = headers["content-encoding"]
-    if (code != 200 || bodyType?.equals("application/octet-stream", ignoreCase = true) != true ||
-        length != expected || headers.containsKey("transfer-encoding") ||
-        (encoding != null && encoding.singleOrNull()?.equals("identity", ignoreCase = true) != true)) {
-        throw SpeedProbeError("Тестовый ресурс не вернул ожидаемый файл. Скорость не измерена")
-    }
-}
-
-internal fun readDownloadSample(input: InputStream, limit: Int, now: () -> Long = System::nanoTime,
-                                deadlineReached: () -> Boolean = { false }, ensureRoute: () -> Unit = {}): DownloadSample {
-    require(limit in 1..SPEED_SAMPLE_BYTES)
-    val start = now()
-    var count = 0
-    val buffer = ByteArray(8192)
-    while (count < limit && !deadlineReached()) {
-        ensureRoute()
-        val n = try {
-            input.read(buffer, 0, minOf(buffer.size, limit - count))
-        } catch (e: IOException) {
-            if (e is SocketTimeoutException || deadlineReached()) break
-            throw e
-        }
-        if (n < 0) break
-        count += n
-    }
-    ensureRoute()
-    return DownloadSample(count, now() - start, complete = count == limit)
 }

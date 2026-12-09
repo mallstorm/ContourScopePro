@@ -291,9 +291,10 @@ private fun ColumnScope.ReportView(vm: SiteViewModel, r: Report, state: AppState
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
                                 for ((minutes, label) in SiteMonitor.INTERVALS) FilterChip(selected = interval == minutes, onClick = { interval = minutes; SiteMonitor.setInterval(context, r.target, minutes) }, label = { Text(label) })
                             }
-                            Text("Android запускает фоновую работу не чаще раза в 15 минут, точное время зависит от системы и экономии заряда.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+                            Text("Интервал ориентировочный. Android может отложить проверку в режиме сна или экономии заряда, либо если нет сети.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                         }
                     }
+                    item { MonitorRuleCard(context, r.target) }
                     item { CompactTitle("История проверок", action = "Обновить") { history = SiteMonitor.history(context, r.target) } }
                     if (history.isEmpty()) item { Text("Записей пока нет — первая появится после очередной фоновой проверки.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                     items(history) { e ->
@@ -303,7 +304,7 @@ private fun ColumnScope.ReportView(vm: SiteViewModel, r: Report, state: AppState
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
                                     Text(whenText(e.time), style = MaterialTheme.typography.titleSmall)
-                                    Text(e.pageStatus.label + (if (e.code > 0) " · код ${e.code}" else "") + " · ответ ${SiteReportBuilder.fmtMs(e.ms)}" + (if (e.certDays >= 0) " · сертификат ${e.certDays} дн." else ""),
+                                    Text(e.statusLabel + (if (e.code > 0) " · код ${e.code}" else "") + " · ответ ${SiteReportBuilder.fmtMs(e.ms)}" + (if (e.certDays >= 0) " · сертификат ${e.certDays} дн." else ""),
                                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -326,6 +327,43 @@ private fun ColumnScope.ReportView(vm: SiteViewModel, r: Report, state: AppState
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MonitorRuleCard(context: android.content.Context, target: String) {
+    var saved by remember(target) { mutableStateOf(SiteMonitor.rule(context, target)) }
+    var code by remember(target) { mutableStateOf(saved.expectedCode?.toString().orEmpty()) }
+    var marker by remember(target) { mutableStateOf(saved.marker) }
+    val draft = SiteMonitorRule.parse(code, marker)
+
+    SoftCard(padding = 12.dp) {
+        Text("Критерии доступности", style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(
+            value = code, onValueChange = { if (it.length <= 3) code = it },
+            label = { Text("Ожидаемый код HTTP") }, placeholder = { Text("Любой 2xx") }, singleLine = true,
+            isError = code.isNotBlank() && SiteMonitorRule.parse(code, "") == null,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+        )
+        OutlinedTextField(
+            value = marker, onValueChange = { if (it.length <= SiteMonitorRule.MAX_MARKER_LENGTH) marker = it },
+            label = { Text("Метка в теле ответа · необязательно") }, singleLine = true,
+            isError = SiteMonitorRule.parse("", marker) == null,
+            modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+        )
+        Text("Код 200–299. Метка ищется буквально, с учётом регистра, в загруженной части ответа без выполнения JavaScript. Не вводите пароли или ключи.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 6.dp))
+        Button(enabled = draft != null && draft != saved, onClick = {
+            if (draft != null) {
+                SiteMonitor.setRule(context, target, draft)
+                saved = draft
+                code = draft.expectedCode?.toString().orEmpty()
+                marker = draft.marker
+                toast(context, "Критерии сохранены для следующей проверки")
+            }
+        }) { Text("Сохранить критерии") }
     }
 }
 

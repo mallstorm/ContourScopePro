@@ -43,7 +43,7 @@ object SiteExtras {
         var securityTxt = false
         val links = ArrayList<LinkCheck>()
         var linksChecked = 0
-        var html = ""
+        var html = ""; var bodyRead = false
         /** Оценка картинок: сколько измерено, общий вес, вес JPEG/PNG (кандидаты на WebP/AVIF) и самая тяжёлая. */
         var imgMeasured = 0; var imgBytes = 0L; var imgLegacyBytes = 0L; var imgLegacyCount = 0
         var imgHeaviest = ""; var imgHeaviestBytes = 0L
@@ -78,6 +78,19 @@ object SiteExtras {
         return d
     }
 
+    /** Obtain only the page response and certificate for the configured monitor target. */
+    internal fun collectForMonitor(rawTarget: String): Data {
+        val data = Data()
+        try {
+            fetchMain(normalize(rawTarget), data)
+            val url = URL(data.finalUrl)
+            if (url.protocol == "https") data.tls = inspectTls(url.host, if (url.port > 0) url.port else 443)
+        } catch (_: Exception) {
+            // HTTP status and body completeness are recorded independently, even if TLS inspection fails.
+        }
+        return data
+    }
+
     private fun fetchMain(target: String, d: Data) {
         var url = target
         var hops = 0
@@ -96,7 +109,7 @@ object SiteExtras {
                 d.chain.add(Hop(url, code, ttfb))
                 if (code in 300..399 && code != 304) {
                     val location = c.getHeaderField("Location")
-                    if (location.isNullOrBlank() || ++hops > 8) { d.finalUrl = url; return }
+                    if (location.isNullOrBlank() || ++hops > 8) { d.finalUrl = url; d.ttfbMs = ttfb; return }
                     url = URL(URL(url), location).toString(); continue
                 }
                 d.finalUrl = url; d.ttfbMs = ttfb
@@ -119,11 +132,12 @@ object SiteExtras {
                 val raw = readAll(stream, 3_000_000)
                 d.transferBytes = raw.size
                 d.compression = (d.headers["content-encoding"] ?: "").lowercase()
-                val body = if (d.compression.contains("gzip")) try { readAll(GZIPInputStream(raw.inputStream()), 6_000_000) } catch (e: Exception) { raw } else raw
+                val body = if (d.compression.contains("gzip")) try { readAll(GZIPInputStream(raw.inputStream()), 6_000_000) } catch (_: Exception) { return } else raw
                 d.downloadMs = System.currentTimeMillis() - dl0
                 d.htmlBytes = body.size
                 val charset = Regex("charset=([\\w-]+)", RegexOption.IGNORE_CASE).find(d.headers["content-type"] ?: "")?.groupValues?.get(1)
                 d.html = try { String(body, charset(charset ?: "UTF-8")) } catch (e: Exception) { String(body, Charsets.UTF_8) }
+                d.bodyRead = true
                 return
             } finally { c.disconnect() }
         }
