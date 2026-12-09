@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.ContourSheet
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun StoragePanel(onDismiss: () -> Unit) {
     val context = LocalContext.current
