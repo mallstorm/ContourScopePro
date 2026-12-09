@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/private_browser_widget_description"
+    android:initialLayout="@layout/private_browser_widget"
+    android:minHeight="102dp"
+    android:minWidth="150dp"
+    android:minResizeWidth="140dp"
+    android:previewLayout="@layout/private_browser_widget"
+    android:resizeMode="horizontal"
+    android:targetCellWidth="3"
+    android:targetCellHeight="2"
+    android:updatePeriodMillis="0"
+    android:widgetCategory="home_screen" />

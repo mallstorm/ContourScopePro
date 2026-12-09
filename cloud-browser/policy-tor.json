@@ -1,0 +1,16 @@
+{
+  "ProxySettings": {
+    "ProxyMode": "fixed_servers",
+    "ProxyServer": "socks5://10.77.31.10:9050",
+    "ProxyBypassList": "<-loopback>"
+  },
+  "DnsOverHttpsMode": "off",
+  "NetworkPredictionOptions": 2,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "URLBlocklist": ["i2p", "file://*", "ftp://*"],
+  "BrowserSignin": 0,
+  "PasswordManagerEnabled": false,
+  "DownloadRestrictions": 3,
+  "MetricsReportingEnabled": false,
+  "PrintingEnabled": false
+}

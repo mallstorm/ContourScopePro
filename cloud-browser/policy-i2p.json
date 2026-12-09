@@ -1,0 +1,18 @@
+{
+  "ProxySettings": {
+    "ProxyMode": "fixed_servers",
+    "ProxyServer": "http://10.77.32.10:4444",
+    "ProxyBypassList": "<-loopback>"
+  },
+  "DnsOverHttpsMode": "off",
+  "NetworkPredictionOptions": 2,
+  "WebRtcIPHandling": "disable_non_proxied_udp",
+  "URLBlocklist": ["*"],
+  "URLAllowlist": ["http://i2p", "https://i2p", "about:blank"],
+  "BrowserSignin": 0,
+  "DefaultSearchProviderEnabled": false,
+  "PasswordManagerEnabled": false,
+  "DownloadRestrictions": 3,
+  "MetricsReportingEnabled": false,
+  "PrintingEnabled": false
+}

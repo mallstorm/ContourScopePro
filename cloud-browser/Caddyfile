@@ -1,0 +1,64 @@
+{
+	admin off
+}
+
+(headers) {
+	header {
+		Referrer-Policy no-referrer
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Cache-Control no-store
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' wss://{host}; worker-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+	}
+}
+
+{$TOR_BROWSER_HOST} {
+	import headers
+	basic_auth {
+		{$TOR_BROWSER_USER} {$TOR_BROWSER_HASH}
+	}
+	@home path /
+	redir @home /vnc.html?autoconnect=1&resize=scale&reconnect=1&path=websockify 302
+	@badSocketPath {
+		header Upgrade *
+		not path /websockify
+	}
+	@badSocketOrigin {
+		path /websockify
+		not header Origin https://{$TOR_BROWSER_HOST}
+	}
+	@connect method CONNECT
+	respond @connect 405
+	respond @badSocketPath 403
+	respond @badSocketOrigin 403
+	reverse_proxy 10.77.31.20:6080 {
+		header_up -Authorization
+		header_up -Cookie
+	}
+}
+
+{$I2P_BROWSER_HOST} {
+	import headers
+	basic_auth {
+		{$I2P_BROWSER_USER} {$I2P_BROWSER_HASH}
+	}
+	@home path /
+	redir @home /vnc.html?autoconnect=1&resize=scale&reconnect=1&path=websockify 302
+	@badSocketPath {
+		header Upgrade *
+		not path /websockify
+	}
+	@badSocketOrigin {
+		path /websockify
+		not header Origin https://{$I2P_BROWSER_HOST}
+	}
+	@connect method CONNECT
+	respond @connect 405
+	respond @badSocketPath 403
+	respond @badSocketOrigin 403
+	reverse_proxy 10.77.32.20:6080 {
+		header_up -Authorization
+		header_up -Cookie
+	}
+}

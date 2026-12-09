@@ -61,6 +61,7 @@ fun AnonScreen() {
     var i2pCheck by remember { mutableStateOf("") }
     var dialog by remember { mutableStateOf<String?>(null) }   // "tor" | "i2p"
     var tabsCount by remember { mutableIntStateOf(savedTabs(context)) }
+    var showWidgetHelp by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { while (true) { tabsCount = savedTabs(context); delay(2000) } }
     fun change(value: AnonSettings) { settings = value; AnonNet.save(value) }
 
@@ -78,6 +79,36 @@ fun AnonScreen() {
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SoftCard {
+            Text("Облачный браузер", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Выберите сеть. Виджет на рабочем столе открывает тот же браузер.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.TOR)) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Tor") }
+                FilledTonalButton(
+                    onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.I2P)) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("I2P") }
+            }
+            OutlinedButton(onClick = {
+                showWidgetHelp = !PrivateBrowserWidget.requestPin(context)
+                if (!showWidgetHelp) toast(context, "Подтвердите добавление виджета в лаунчере")
+            }, modifier = Modifier.fillMaxWidth()) { Text("Добавить на рабочий стол") }
+            if (showWidgetHelp) {
+                Text(
+                    "Удерживайте пустое место на рабочем столе → Виджеты → «Контур · Tor и I2P».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Text("Локальный браузер и службы", style = MaterialTheme.typography.titleSmall)
         // ───── адрес и вкладки ─────
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BigField(address, { address = it }, "xxxx.onion или site.i2p", modifier = Modifier.weight(1f), leading = Icons.Rounded.Language, onGo = { openAddress(context, address) })
@@ -118,7 +149,7 @@ fun AnonScreen() {
         SoftCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Весь трафик браузера через Tor", style = MaterialTheme.typography.titleSmall)
+                    Text("Локальный браузер: весь трафик через Tor", style = MaterialTheme.typography.titleSmall)
                     Text("Кроме адресов локальной сети", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(settings.torForAll, { change(settings.copy(torForAll = it)) })

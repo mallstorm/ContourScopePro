@@ -13,9 +13,10 @@ import androidx.activity.ComponentActivity
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Dedicated browser and router processes must not initialize the main app’s services.
+        val process = Application.getProcessName()
+        if (process.endsWith(":i2pcore") || process.endsWith(":torcloud") || process.endsWith(":i2pcloud")) return
         ms.contour.scope.vpn.session.VpnSessionManager.staleRepair = { VpnStateRecovery.recoverIfStale(it) }
-        // Процесс :i2pcore держит только встроенный I2P: остальная инициализация приложения ему не нужна.
-        if (Application.getProcessName().endsWith(":i2pcore")) return
         ms.contour.scope.vpn.CrashLog.install(this)
         // Раздача по локальной сети удалена: сохранённые для неё устройства с паролями стираются.
         deleteSharedPreferences("vpn_share")
