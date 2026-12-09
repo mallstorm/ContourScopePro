@@ -94,9 +94,21 @@ object ThemePalette {
         val goodSoft = mx(lt.goodSoft, dt.goodSoft); val warnSoft = mx(lt.warnSoft, dt.warnSoft); val badSoft = mx(lt.badSoft, dt.badSoft)
         val infoSoft = mx(lt.infoSoft, dt.infoSoft); val siteSoft = mx(lt.siteSoft, dt.siteSoft); val ipSoft = mx(lt.ipSoft, dt.ipSoft)
         val tvSoft = mx(lt.tvSoft, dt.tvSoft); val netSoft = mx(lt.netSoft, dt.netSoft)
-        val headerStart = mx(lt.headerStart, dt.headerStart); val headerEnd = mx(lt.headerEnd, dt.headerEnd)
-        val navStart = mx(lt.navStart, dt.navStart); val navEnd = mx(lt.navEnd, dt.navEnd)
-        val onHeaderBg = listOf(headerStart, headerEnd, navStart, navEnd)
+        var headerStart = mx(lt.headerStart, dt.headerStart); var headerEnd = mx(lt.headerEnd, dt.headerEnd)
+        var navStart = mx(lt.navStart, dt.navStart); var navEnd = mx(lt.navEnd, dt.navEnd)
+        var onHeaderBg = listOf(headerStart, headerEnd, navStart, navEnd)
+        fun headerInk(on: List<Color>) = listOf(lt.onHeader, dt.onHeader, ink, paper, Color.Black, Color.White)
+            .maxByOrNull { candidate -> on.minOf { contrast(candidate, it) } }!!
+        var headerText = headerInk(onHeaderBg)
+        // Header and dock share one foreground. Around the transition their
+        // surfaces can straddle the light/dark threshold; flatten only then.
+        if (onHeaderBg.minOf { contrast(headerText, it) } < 4.5f) {
+            val sharedSurface = androidx.compose.ui.graphics.lerp(headerStart, headerEnd, 0.5f)
+            headerStart = sharedSurface; headerEnd = sharedSurface
+            navStart = sharedSurface; navEnd = sharedSurface
+            onHeaderBg = listOf(sharedSurface)
+            headerText = headerInk(onHeaderBg)
+        }
         val aqua = mx(lt.aqua, dt.aqua)
         val lightHeader = luminance(headerStart) > 0.35f
         val tones = Tones(
@@ -107,7 +119,7 @@ object ThemePalette {
             heroStart = mx(lt.heroStart, dt.heroStart), heroEnd = mx(lt.heroEnd, dt.heroEnd),
             headerStart = headerStart, headerEnd = headerEnd, aqua = aqua, onAqua = pick(lt.onAqua, dt.onAqua, ink, paper, on = listOf(aqua)),
             tileStart = mx(lt.tileStart, dt.tileStart), tileEnd = mx(lt.tileEnd, dt.tileEnd),
-            onHeader = pick(lt.onHeader, dt.onHeader, ink, paper, on = onHeaderBg),
+            onHeader = headerText,
             onHeaderDim = pick(lt.onHeaderDim, dt.onHeaderDim, ink, paper, on = listOf(headerEnd)),
             headerAccent = pick(lt.headerAccent, dt.headerAccent, ink, paper, on = listOf(headerEnd)),
             headerLine = (if (lightHeader) ink else Color.White).copy(alpha = 0.32f),
