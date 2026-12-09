@@ -84,7 +84,7 @@ object ToolRegistry {
         )),
         ToolGroup("protect", "Защита и доступ", "VPN, DPI, обход блокировок, анонимные сети", Icons.Rounded.Shield, setOf(ToolCategory.SECURITY), listOf(
             Tool("dpi", "DPI byedpi", "Обход блокировок", Icons.Rounded.LockOpen, "dpi"),
-            Tool("anon", "Onion и I2P", "Tor и I2P в браузере", Icons.Rounded.Language, "anon", isNew = true),
+            Tool("anon", "Onion и I2P", "Локальный браузер: Веб, Tor и I2P", Icons.Rounded.Language, "anon", isNew = true),
             Tool("keys", "Маршрутизация", "VPN, DNS, приложения, серверы и диагностика TLS", Icons.Rounded.VpnKey, "keys", isNew = true)
         ))
     )

@@ -2,9 +2,7 @@
 
 package ms.contour.scope.anon
 
-import ms.contour.scope.design.BigField
 import ms.contour.scope.design.IconBadge
-import ms.contour.scope.design.MiniChip
 import ms.contour.scope.design.MonoBlock
 import ms.contour.scope.design.Pill
 import ms.contour.scope.design.SoftCard
@@ -16,7 +14,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -25,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -36,12 +32,6 @@ import java.io.File
 
 private fun browser(context: Context, configure: Intent.() -> Unit) {
     context.startActivity(ms.contour.scope.core.Screens.webClient(context).apply(configure))
-}
-
-private fun openAddress(context: Context, input: String) {
-    val url = AnonRouting.normalize(input)
-    if (url.isBlank()) return
-    browser(context) { putExtra("open_url", url) }
 }
 
 private fun savedTabs(context: Context): Int = try {
@@ -56,13 +46,11 @@ fun AnonScreen() {
     LaunchedEffect(Unit) { AnonNet.queryI2p() }
     val state by AnonNet.state.collectAsState()
     var settings by remember { mutableStateOf(AnonNet.settings()) }
-    var address by remember { mutableStateOf("") }
     var torCheck by remember { mutableStateOf("") }
     var i2pCheck by remember { mutableStateOf("") }
     var dialog by remember { mutableStateOf<String?>(null) }   // "tor" | "i2p"
-    var tabsCount by remember { mutableIntStateOf(savedTabs(context)) }
+    val tabsCount = remember { savedTabs(context) }
     var showWidgetHelp by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { while (true) { tabsCount = savedTabs(context); delay(2000) } }
     fun change(value: AnonSettings) { settings = value; AnonNet.save(value) }
 
     val pickReseed = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -80,13 +68,17 @@ fun AnonScreen() {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SoftCard {
-            Text("Облачный браузер", style = MaterialTheme.typography.titleMedium)
+            Text("Браузер", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Выберите сеть. Виджет на рабочем столе открывает тот же браузер.",
+                "Веб — обычные сайты. Tor — обычные сайты и .onion через Tor. I2P — адреса .i2p.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.WEB)) },
+                    modifier = Modifier.weight(1f)
+                ) { Text("Веб") }
                 FilledTonalButton(
                     onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.TOR)) },
                     modifier = Modifier.weight(1f)
@@ -102,23 +94,16 @@ fun AnonScreen() {
             }, modifier = Modifier.fillMaxWidth()) { Text("Добавить на рабочий стол") }
             if (showWidgetHelp) {
                 Text(
-                    "Удерживайте пустое место на рабочем столе → Виджеты → «Контур · Tor и I2P».",
+                    "Удерживайте пустое место на рабочем столе → Виджеты → «Контур · браузер».",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
-        Text("Локальный браузер и службы", style = MaterialTheme.typography.titleSmall)
-        // ───── адрес и вкладки ─────
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            BigField(address, { address = it }, "xxxx.onion или site.i2p", modifier = Modifier.weight(1f), leading = Icons.Rounded.Language, onGo = { openAddress(context, address) })
-            Button({ openAddress(context, address) }, enabled = address.isNotBlank(), contentPadding = PaddingValues(horizontal = 14.dp), modifier = Modifier.height(40.dp)) { Text("Открыть") }
+        if (tabsCount > 0) TextButton(onClick = { browser(context) { putExtra("restore_tabs", true) } }) {
+            Text("Открыть вкладки старого браузера ($tabsCount)")
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            MiniChip("＋ Вкладка Tor", false) { browser(context) { putExtra("new_tab_kind", "tor") } }
-            MiniChip("＋ Вкладка I2P", false) { browser(context) { putExtra("new_tab_kind", "i2p") } }
-            MiniChip("Вкладки: $tabsCount", tabsCount > 0) { browser(context) { putExtra("restore_tabs", true) } }
-        }
+        Text("Службы Tor и I2P", style = MaterialTheme.typography.titleSmall)
 
         // ───── Tor ─────
         val tor = state.tor
@@ -149,7 +134,7 @@ fun AnonScreen() {
         SoftCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Локальный браузер: весь трафик через Tor", style = MaterialTheme.typography.titleSmall)
+                    Text("Старый браузер: весь трафик через Tor", style = MaterialTheme.typography.titleSmall)
                     Text("Кроме адресов локальной сети", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Switch(settings.torForAll, { change(settings.copy(torForAll = it)) })

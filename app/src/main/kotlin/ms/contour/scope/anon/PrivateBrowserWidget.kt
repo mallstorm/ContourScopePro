@@ -16,17 +16,23 @@ class PrivateBrowserWidget : AppWidgetProvider() {
             val view = RemoteViews(context.packageName, R.layout.private_browser_widget)
             view.setOnClickPendingIntent(R.id.private_widget_tor, launch(context, TOR, 2811))
             view.setOnClickPendingIntent(R.id.private_widget_i2p, launch(context, I2P, 2812))
+            view.setOnClickPendingIntent(R.id.private_widget_web, launch(context, WEB, 2813))
             manager.updateAppWidget(id, view)
         }
     }
 
     companion object {
+        const val WEB = "web"
         const val TOR = "tor"
         const val I2P = "i2p"
 
         fun intent(context: Context, mode: String): Intent {
-            require(mode == TOR || mode == I2P)
-            val target = if (mode == TOR) "TorCloudBrowserActivity" else "I2pCloudBrowserActivity"
+            val target = when (mode) {
+                WEB -> "WebBrowserActivity"
+                TOR -> "TorBrowserActivity"
+                I2P -> "I2pBrowserActivity"
+                else -> error("Unknown browser route")
+            }
             return Intent().setClassName(context, "ms.contour.scope.anon.browser.$target")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }

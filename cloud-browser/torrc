@@ -1,7 +1,0 @@
-ClientOnly 1
-DataDirectory /var/lib/tor
-SocksPort 10.77.31.10:9050
-SocksPolicy accept 10.77.31.20/32
-SocksPolicy reject *
-SafeSocks 1
-Log notice stdout

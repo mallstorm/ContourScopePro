@@ -27,10 +27,25 @@
         android:orientation="horizontal">
 
         <TextView
+            android:id="@+id/private_widget_web"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/private_widget_i2p"
+            android:contentDescription="@string/private_browser_widget_open_web"
+            android:gravity="center"
+            android:maxLines="1"
+            android:text="@string/private_browser_widget_web"
+            android:textColor="#CBF8ED"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/private_widget_tor"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
+            android:layout_marginStart="6dp"
             android:background="@drawable/private_widget_tor"
             android:contentDescription="@string/private_browser_widget_open_tor"
             android:gravity="center"

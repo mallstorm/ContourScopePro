@@ -1,8 +1,10 @@
 <resources>
-    <string name="private_browser_widget_title">Contour · Tor and I2P</string>
-    <string name="private_browser_widget_description">Open separate browser sessions for Tor or I2P</string>
+    <string name="private_browser_widget_title">Contour · Browser</string>
+    <string name="private_browser_widget_description">Open Web, Tor or I2P</string>
     <string name="private_browser_widget_open_tor">Open Tor browser</string>
     <string name="private_browser_widget_open_i2p">Open I2P browser</string>
     <string name="private_browser_widget_tor">Tor</string>
     <string name="private_browser_widget_i2p">I2P</string>
+    <string name="private_browser_widget_web">Web</string>
+    <string name="private_browser_widget_open_web">Open Web browser</string>
 </resources>

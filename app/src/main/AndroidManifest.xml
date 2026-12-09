@@ -45,15 +45,34 @@
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/private_browser_widget_info" />
         </receiver>
-        <activity
-            android:name=".anon.browser.TorCloudBrowserActivity"
+        <provider
+            android:name=".anon.browser.LocalBrowserGatewayProvider"
+            android:authorities="${applicationId}.browser.routes"
             android:exported="false"
-            android:process=":torcloud"
+            android:grantUriPermissions="false" />
+        <activity
+            android:name=".anon.browser.WebBrowserActivity"
+            android:exported="false"
+            android:process=":webbrowser"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.webbrowser"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:windowSoftInputMode="adjustResize" />
         <activity
-            android:name=".anon.browser.I2pCloudBrowserActivity"
+            android:name=".anon.browser.TorBrowserActivity"
             android:exported="false"
-            android:process=":i2pcloud"
+            android:process=":torbrowser"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.torbrowser"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".anon.browser.I2pBrowserActivity"
+            android:exported="false"
+            android:process=":i2pbrowser"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.i2pbrowser"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
             android:windowSoftInputMode="adjustResize" />
         <service android:name=".radio.SurveyService" android:foregroundServiceType="location" android:exported="false" />
         <receiver android:name=".radio.RadioWidget" android:label="«Контур» · сигнал" android:exported="false">
