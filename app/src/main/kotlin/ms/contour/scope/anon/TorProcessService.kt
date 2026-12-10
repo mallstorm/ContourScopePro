@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -12,8 +13,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import ms.contour.scope.dpi.DpiEngine
 import java.io.File
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -153,14 +152,13 @@ class TorProcessService : Service() {
                     val p = TorConf.progress(line)
                     when {
                         p != null -> {
-                            val ready = p >= 100 && waitSocks(target, runId, 6_000)
-                            val prev = snap()
-                            publish(TorSnapshot(
-                                if (ready) RunPhase.READY else RunPhase.BOOTSTRAPPING, p, if (ready) port else 0,
-                                if (ready) "Tor готов" else stage(p), requested = requested, actual = actual,
-                                failure = if (ready) AnonFailure.NONE else prev.failure, bypassHelps = if (ready) false else prev.bypassHelps,
-                                diagnostic = if (ready) null else prev.diagnostic,
-                            ))
+                            synchronized(lock) {
+                                if (isCurrent(target, runId) && !stopping) {
+                                    val prev = snap()
+                                    if (!prev.ready) publish(prev.copy(phase = RunPhase.BOOTSTRAPPING, progress = p,
+                                        port = 0, message = stage(p), requested = requested, actual = actual))
+                                }
+                            }
                         }
                         line.contains("Opening Socks listener", true) -> publish(snap().copy(message = "Локальный SOCKS Tor запущен", actual = actual))
                         line.contains("warn", true) || line.contains("[err]", true) || line.contains("error", true) -> {
@@ -181,10 +179,29 @@ class TorProcessService : Service() {
     }
 
     private fun watchdog(target: Process, runId: Long) {
-        val start = System.currentTimeMillis()
+        val start = SystemClock.elapsedRealtime()
+        var socksFailures = 0
         while (isCurrent(target, runId) && target.isAlive && !stopping) {
-            val elapsed = System.currentTimeMillis() - start
+            val elapsed = SystemClock.elapsedRealtime() - start
             val progress = snap().progress
+            if (progress >= 100) {
+                val socksReady = LoopbackSocksHealth.acceptsNoAuth(port)
+                synchronized(lock) {
+                    if (!isCurrent(target, runId) || stopping) return
+                    val previous = snap()
+                    if (socksReady) {
+                        socksFailures = 0
+                        if (!previous.ready) publish(previous.copy(phase = RunPhase.READY, port = port,
+                            message = "Tor готов · цепочка построена", failure = AnonFailure.NONE,
+                            error = null, diagnostic = null, bypassHelps = false))
+                    } else {
+                        socksFailures++
+                        if (previous.ready && socksFailures >= 3) publish(previous.copy(
+                            phase = RunPhase.BOOTSTRAPPING, port = 0,
+                            message = "Локальный прокси Tor не отвечает", failure = AnonFailure.PROXY))
+                    }
+                }
+            }
             if (!fallbackTried && AnonTransportPlanner.torStuck(progress, elapsed)) {
                 val next = AnonTransportPlanner.fallback(requested, actual, AnonDpi.available(this))
                 if (next != null) {
@@ -198,7 +215,7 @@ class TorProcessService : Service() {
                 fail(AnonDiagnostics.torTimeout(progress, lastDiag.takeIf { it.meaningful }), runId)
                 return
             }
-            try { Thread.sleep(1_000) } catch (_: InterruptedException) { return }
+            try { Thread.sleep(if (snap().ready) 5_000 else 1_000) } catch (_: InterruptedException) { return }
         }
     }
 
@@ -258,17 +275,6 @@ class TorProcessService : Service() {
         if (f.length() > 600_000L) { f.copyTo(File(f.parentFile, "tor.log.1"), overwrite = true); f.writeText("") }
         f.appendText("${System.currentTimeMillis()} $line\n")
     } }
-
-    private fun canConnect(p: Int) = runCatching { Socket().use { it.connect(InetSocketAddress("127.0.0.1", p), 350) } }.isSuccess
-
-    private fun waitSocks(target: Process, runId: Long, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline && isCurrent(target, runId)) {
-            if (canConnect(port)) return true
-            Thread.sleep(100)
-        }
-        return false
-    }
 
     private fun terminate(target: Process?) {
         if (target == null) return

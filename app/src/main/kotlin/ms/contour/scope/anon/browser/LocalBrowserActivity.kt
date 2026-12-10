@@ -25,6 +25,7 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
+import android.webkit.ServiceWorkerController
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -130,6 +131,15 @@ abstract class LocalBrowserActivity(modeId: String, private val suffix: String) 
         return runCatching {
             if (!profileInitialized) {
                 WebView.setDataDirectorySuffix(suffix)
+                if (privateMode) {
+                    // This setting is process-wide; it must only be applied inside the private profile.
+                    ServiceWorkerController.getInstance().serviceWorkerWebSettings.apply {
+                        blockNetworkLoads = true
+                        allowContentAccess = false
+                        allowFileAccess = false
+                    }
+                    CookieManager.getInstance().setAcceptCookie(false)
+                }
                 profileInitialized = true
             }
             WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)

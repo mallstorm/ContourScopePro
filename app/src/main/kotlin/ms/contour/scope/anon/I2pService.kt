@@ -7,11 +7,11 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.NetworkRequest
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import org.purplei2p.i2pd.I2PD_JNI
@@ -21,6 +21,8 @@ import java.io.RandomAccessFile
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Обмен между процессом :i2pcore и основным процессом. */
@@ -54,11 +56,12 @@ object I2pContract {
  * После остановки процесс завершается, чтобы следующий запуск начинался с чистого состояния.
  */
 class I2pService : Service() {
-    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "anon-i2p-control").apply { isDaemon = true } }
+    private val worker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "anon-i2p-control").apply { isDaemon = true } }
     private val started = AtomicBoolean(false)
     @Volatile private var stopping = false
     @Volatile private var snap = I2pSnapshot()
     @Volatile private var actual = AnonTransport.DIRECT
+    private var readinessTask: ScheduledFuture<*>? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -68,23 +71,26 @@ class I2pService : Service() {
             I2pContract.ACTION_START -> {
                 val http = intent.getIntExtra(I2pContract.X_HTTP, I2pConf.DEFAULT_HTTP)
                 val socks = intent.getIntExtra(I2pContract.X_SOCKS, I2pConf.DEFAULT_SOCKS)
-                actual = AnonTransport.from(intent.getStringExtra(I2pContract.X_ACTUAL))
+                val transport = AnonTransport.from(intent.getStringExtra(I2pContract.X_ACTUAL))
                 val options = I2pOptions(dataDir().absolutePath, http, socks, intent.getStringExtra(I2pContract.X_RESEED_PROXY),
                     intent.getStringExtra(I2pContract.X_NTCP_PROXY), intent.getStringExtra(I2pContract.X_RESEED_FILE))
                 foreground("I2P запускается", 0)
-                worker.execute { startI2p(options) }
+                worker.execute { startI2p(options, transport) }
             }
-            I2pContract.ACTION_STOP -> worker.execute { stopI2p("I2P выключен") }
+            I2pContract.ACTION_STOP -> {
+                stopping = true
+                worker.execute { stopI2p("I2P выключен") }
+            }
             else -> { publish(snap); if (!snap.phase.active) stopSelf(startId) }
         }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        unregisterNetworkCallback()
-        if (started.get()) runCatching { I2PD_JNI.stopDaemon() }
-        started.set(false)
+        stopping = true
         worker.shutdownNow()
+        unregisterNetworkCallback()
+        if (started.getAndSet(false)) runCatching { I2PD_JNI.stopDaemon() }
         super.onDestroy()
     }
 
@@ -99,10 +105,9 @@ class I2pService : Service() {
         sendBroadcast(I2pContract.toIntent(this, value))
     }
 
-    private fun startI2p(o: I2pOptions) {
-        if (!started.compareAndSet(false, true)) { publish(snap); return }
-        stopping = false
-        registerNetworkCallback()
+    private fun startI2p(o: I2pOptions, transport: AnonTransport) {
+        if (stopping || !started.compareAndSet(false, true)) return
+        actual = transport
         publish(I2pSnapshot(RunPhase.STARTING, 5, o.httpPort, o.socksPort, "Подготовка I2P", actual = actual))
         try {
             prepare(o)
@@ -111,55 +116,68 @@ class I2pService : Service() {
             rotateLog()
             I2PD_JNI.setDataDir(o.dataDir)
             I2PD_JNI.setLanguage("ru")
-            notifyNetwork()
+            if (stopping) return
             publish(I2pSnapshot(RunPhase.BOOTSTRAPPING, 20, o.httpPort, o.socksPort, "Запуск маршрутизатора I2P", actual = actual))
             val result = I2PD_JNI.startDaemon().orEmpty()
             log("startDaemon: ${result.ifBlank { "empty" }}")
             if (result.isNotBlank() && !result.equals("ok", true)) throw IllegalStateException(result)
-            waitReady(o)
+            if (stopping) return
+            registerNetworkCallback()
+            notifyNetwork()
+            checkReadiness(o, SystemClock.elapsedRealtime())
         } catch (t: Throwable) {
-            fail(t.message ?: t.javaClass.simpleName, o)
+            if (!stopping) fail(t.message ?: t.javaClass.simpleName, o)
         }
     }
 
-    private fun waitReady(o: I2pOptions) {
-        val t0 = System.currentTimeMillis()
-        var last = I2pSnapshot()
-        while (!stopping && started.get()) {
-            val elapsed = System.currentTimeMillis() - t0
-            val http = canConnect(o.httpPort)
-            val socks = canConnect(o.socksPort)
+    // Keep the command queue free during bootstrap. Stop cancels the next check rather
+    // than waiting behind a five-minute polling loop on the same executor.
+    private fun checkReadiness(o: I2pOptions, begun: Long, failures: Int = 0) {
+        if (stopping || !started.get()) return
+        val elapsed = SystemClock.elapsedRealtime() - begun
+        val http = canConnect(o.httpPort)
+        val wasReady = snap.ready
+        val nextFailures = if (wasReady && !http) failures + 1 else 0
+        if (nextFailures >= 3) {
+            fail("Локальный HTTP-прокси I2P перестал отвечать.", o)
+            return
+        }
+        if (!wasReady) {
             val tail = readLogTail()
             val ls = I2pLog.parse(tail)
+            val diag = if (elapsed > 45_000L) AnonDiagnostics.i2p(tail) else AnonDiagnostics.Diagnosis(AnonFailure.NONE, "")
             if (http && ls.ready) {
-                publish(I2pSnapshot(RunPhase.READY, 100, o.httpPort, o.socksPort, "I2P готов · туннели построены", null, ls.inbound, ls.outbound, actual))
-                log("READY http=$http socks=$socks in=${ls.inbound} out=${ls.outbound}")
-                return
+                if (stopping) return
+                publish(I2pSnapshot(RunPhase.READY, 100, o.httpPort, o.socksPort,
+                    "Прокси I2P готов · туннели построены", null, ls.inbound, ls.outbound, actual))
+                log("READY http=$http in=${ls.inbound} out=${ls.outbound}")
+            } else {
+                if (elapsed > 300_000L) {
+                    if (!stopping) fail(diag.takeIf { it.kind == AnonFailure.RESEED }?.message
+                        ?: "I2P не построил входящий и исходящий туннели за 300 секунд.", o)
+                    return
+                }
+                val progress = when {
+                    !http -> 20
+                    ls.inbound == 0 && ls.outbound == 0 -> if (elapsed > 120_000L) 55 else 42
+                    else -> 75
+                }
+                val message = when {
+                    diag.kind == AnonFailure.RESEED -> "Не удаётся получить список узлов (reseed)"
+                    !http -> "Запуск локального I2P-прокси"
+                    ls.inbound == 0 && ls.outbound == 0 -> "Прокси открыт · ожидание туннелей"
+                    ls.inbound == 0 -> "Ожидание входящего туннеля"
+                    else -> "Ожидание исходящего туннеля"
+                }
+                val next = I2pSnapshot(RunPhase.BOOTSTRAPPING, progress, o.httpPort, o.socksPort,
+                    message, null, ls.inbound, ls.outbound, actual, diag.kind, diag.bypassHelps)
+                if (!stopping && next != snap) publish(next)
             }
-            if (elapsed > 300_000L) {
-                val d = AnonDiagnostics.i2p(tail)
-                throw IllegalStateException(if (d.kind == AnonFailure.RESEED) d.message else "I2P не построил входящий и исходящий туннели за 300 секунд.")
-            }
-            val diag = if (elapsed > 45_000L && !ls.ready) AnonDiagnostics.i2p(tail) else AnonDiagnostics.Diagnosis(AnonFailure.NONE, "")
-            val progress = when {
-                !http && !socks -> if (elapsed > 30_000L) 30 else 20
-                ls.inbound == 0 && ls.outbound == 0 -> if (elapsed > 120_000L) 55 else 42
-                ls.inbound == 0 || ls.outbound == 0 -> 75
-                else -> 88
-            }
-            val message = when {
-                diag.kind == AnonFailure.RESEED -> "Не удаётся получить список узлов (reseed)"
-                !http && !socks -> "Запуск локальных I2P-прокси"
-                ls.peersUnavailable && !ls.ready -> "I2P ищет узлы и строит туннели"
-                ls.inbound == 0 && ls.outbound == 0 -> "Прокси открыт · ожидание туннелей"
-                ls.inbound == 0 -> "Ожидание входящего туннеля"
-                ls.outbound == 0 -> "Ожидание исходящего туннеля"
-                else -> "Проверка готовности сети I2P"
-            }
-            val next = I2pSnapshot(RunPhase.BOOTSTRAPPING, progress, o.httpPort, o.socksPort, message, null, ls.inbound, ls.outbound, actual, diag.kind, diag.bypassHelps)
-            if (next != last) { last = next; publish(next) }
-            try { Thread.sleep(1_000L) } catch (_: InterruptedException) { return }
         }
+        if (!stopping) readinessTask = worker.schedule(
+            { checkReadiness(o, begun, nextFailures) },
+            if (snap.ready) 5 else 1, TimeUnit.SECONDS,
+        )
     }
 
     private fun prepare(o: I2pOptions) {
@@ -172,6 +190,7 @@ class I2pService : Service() {
 
     private fun stopI2p(reason: String) {
         stopping = true
+        readinessTask?.cancel(false)
         publish(snap.copy(phase = RunPhase.STOPPING, message = "Остановка I2P"))
         if (started.get()) { runCatching { I2PD_JNI.stopDaemon() }.onFailure { log("stopDaemon: ${it.message}") }; started.set(false) }
         publish(I2pSnapshot(message = reason))
@@ -179,6 +198,8 @@ class I2pService : Service() {
     }
 
     private fun fail(message: String, o: I2pOptions) {
+        stopping = true
+        readinessTask?.cancel(false)
         log("FAILED: $message")
         val tail = readLogTail()
         val d = AnonDiagnostics.i2p(tail)
@@ -205,7 +226,7 @@ class I2pService : Service() {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = notifyNetwork()
         }
         networkCallback = cb
-        runCatching { getSystemService(ConnectivityManager::class.java).registerNetworkCallback(NetworkRequest.Builder().build(), cb) }
+        runCatching { getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(cb) }
     }
 
     private fun unregisterNetworkCallback() {

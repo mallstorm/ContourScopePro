@@ -119,9 +119,9 @@ object AnonNet {
         return if (t.ready) Upstream.Socks5("127.0.0.1", t.port) else null
     }
 
-    private fun i2pUpstream(): Upstream {
+    private fun i2pUpstream(): Upstream? {
         val i = _state.value.i2p
-        return Upstream.Http("127.0.0.1", if (i.ready) i.httpPort else I2pConf.DEFAULT_HTTP)
+        return if (i.ready) Upstream.Http("127.0.0.1", i.httpPort) else null
     }
 
     private fun currentConfig() = AnonConfig(tor = torUpstream(), i2p = i2pUpstream(), torForAll = settings.torForAll, direct = directUpstream())
@@ -173,6 +173,7 @@ object AnonNet {
     private var i2pFallbackTried = false
     @Volatile private var i2pRestarting = false
     private var i2pStartedAt = 0L
+    private var i2pStopRequested = false
 
     private val i2pReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -199,6 +200,7 @@ object AnonNet {
         val phase = _state.value.i2p.phase
         if (phase.active || phase == RunPhase.STOPPING) return
         ensureReceiver()
+        i2pStopRequested = false
         i2pRequested = settings.i2pTransport
         i2pFallbackTried = false
         launchI2p(i2pRequested)
@@ -209,7 +211,11 @@ object AnonNet {
         if (!inited) return
         i2pRestarting = false
         AnonDpi.release("i2p")
-        if (_state.value.i2p.phase.active) I2pService.stop(app) else update { it.copy(i2p = I2pSnapshot(message = "I2P выключен")) }
+        i2pStopRequested = true
+        if (_state.value.i2p.phase.active || _state.value.i2p.phase == RunPhase.STOPPING) {
+            update { it.copy(i2p = it.i2p.copy(phase = RunPhase.STOPPING, message = "Остановка I2P")) }
+            I2pService.stop(app)
+        } else update { it.copy(i2p = I2pSnapshot(message = "I2P выключен")) }
     }
 
     private fun launchI2p(transport: AnonTransport) {
@@ -240,7 +246,9 @@ object AnonNet {
         }
     }
 
+    @Synchronized
     private fun onI2pStatus(snap: I2pSnapshot) {
+        if (i2pStopRequested && snap.phase.active) return
         // Во время перезапуска (смена способа) промежуточное «выключен» не показываем.
         if (i2pRestarting && snap.phase == RunPhase.OFF) return
         val canFallback = AnonTransportPlanner.fallback(i2pRequested, i2pActual, AnonDpi.available(app)) != null
@@ -269,15 +277,10 @@ object AnonNet {
     fun checkTor(): String {
         val up = torUpstream() as? Upstream.Socks5 ?: return "Tor не запущен."
         return try {
-            Socks5.connect(up.host, up.port, "check.torproject.org", 80, 40_000).use { s ->
-                s.soTimeout = 40_000
-                s.getOutputStream().apply { write("GET /api/ip HTTP/1.0\r\nHost: check.torproject.org\r\nUser-Agent: curl/8\r\n\r\n".toByteArray()); flush() }
-                val body = s.getInputStream().readBytes().toString(Charsets.UTF_8).substringAfter("\r\n\r\n")
-                val isTor = Regex("\"IsTor\"\\s*:\\s*true").containsMatchIn(body)
-                val ip = Regex("\"IP\"\\s*:\\s*\"([^\"]+)\"").find(body)?.groupValues?.get(1)
-                if (isTor) "Tor работает: выходной узел ${ip ?: "?"}" else "Соединение есть, но check.torproject.org не видит Tor (IP ${ip ?: "?"})."
-            }
-        } catch (e: Exception) { "Проверка не удалась: " + (e.message ?: e.javaClass.simpleName) }
+            val report = TorHealthProbe.check(up.host, up.port)
+            if (report) "Tor работает: HTTPS-проверка Tor Project подтвердила выход через сеть Tor."
+            else "Tor Project не подтвердил выход через сеть Tor."
+        } catch (_: Exception) { "HTTPS-проверка Tor не удалась. Проверьте журнал и выбранный маршрут." }
     }
 
     /** Запрашивает eepsite через HTTP-прокси I2P. Первый запрос может идти минуту: ищется leaseSet. Блокирующий вызов. */
@@ -288,7 +291,7 @@ object AnonNet {
                 s.connect(InetSocketAddress(up.host, up.port), 5_000)
                 s.soTimeout = 90_000
                 s.getOutputStream().apply { write("GET http://i2p-projekt.i2p/ HTTP/1.1\r\nHost: i2p-projekt.i2p\r\nConnection: close\r\n\r\n".toByteArray()); flush() }
-                val first = s.getInputStream().bufferedReader().readLine().orEmpty()
+                val first = readProbeLine(s.getInputStream(), 512)
                 if (first.startsWith("HTTP/") && (" 200 " in first || " 301 " in first || " 302 " in first)) "I2P работает: i2p-projekt.i2p ответил ($first)."
                 else if (first.startsWith("HTTP/")) "Прокси отвечает, но сайт не открылся: $first. Подождите пару минут: туннели ещё строятся."
                 else "Нет корректного ответа от прокси I2P."
