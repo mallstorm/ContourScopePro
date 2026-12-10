@@ -2,6 +2,7 @@
 
 package ms.contour.scope.anon
 
+import ms.contour.scope.anon.ipfs.IpfsDownloadCard
 import ms.contour.scope.design.IconBadge
 import ms.contour.scope.design.MonoBlock
 import ms.contour.scope.design.Pill
@@ -102,6 +103,7 @@ fun AnonScreen() {
         if (tabsCount > 0) TextButton(onClick = { browser(context) { putExtra("restore_tabs", true) } }) {
             Text("Открыть вкладки старого браузера ($tabsCount)")
         }
+        IpfsDownloadCard()
         Text("Службы Tor и I2P", style = MaterialTheme.typography.titleSmall)
 
         // ───── Tor ─────
