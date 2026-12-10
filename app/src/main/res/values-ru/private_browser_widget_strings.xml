@@ -1,10 +1,4 @@
 <resources>
     <string name="private_browser_widget_title">Контур · браузер</string>
-    <string name="private_browser_widget_description">Открыть Веб, Tor или I2P</string>
-    <string name="private_browser_widget_open_tor">Открыть браузер Tor</string>
-    <string name="private_browser_widget_open_i2p">Открыть браузер I2P</string>
-    <string name="private_browser_widget_tor">Tor</string>
-    <string name="private_browser_widget_i2p">I2P</string>
-    <string name="private_browser_widget_web">Веб</string>
-    <string name="private_browser_widget_open_web">Открыть обычный веб</string>
+    <string name="private_browser_widget_description">Открыть локальный браузер</string>
 </resources>

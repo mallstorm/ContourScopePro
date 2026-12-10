@@ -103,12 +103,6 @@ abstract class LocalBrowserActivity(modeId: String, private val suffix: String) 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (privateMode) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-            window.insetsController?.setSystemBarsAppearance(if (dark) 0 else flags, flags)
-        }
         buildToolbar()
         capable = initializeBrowser()
         addTab(false)
@@ -623,10 +617,16 @@ abstract class LocalBrowserActivity(modeId: String, private val suffix: String) 
         listOf(backButton, forwardButton, retryButton, button("+", "Новая вкладка") { addTab(true) })
             .forEach { lower.addView(it, LinearLayout.LayoutParams(0, px(49), 1f)) }
         root.addView(lower, LinearLayout.LayoutParams(-1, -2))
+        // setContentView installs DecorView. Do not query the window controller from
+        // onCreate before that: some Android builds throw instead of returning null.
         setContentView(root)
         root.requestFocus()
         if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false)
             root.setOnApplyWindowInsetsListener { view, insets ->
+                val flags = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                view.windowInsetsController?.setSystemBarsAppearance(if (dark) 0 else flags, flags)
                 val bounds = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
                 view.setPadding(bounds.left, bounds.top, bounds.right, bounds.bottom)
                 WindowInsets.CONSUMED

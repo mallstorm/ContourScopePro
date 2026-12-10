@@ -6,6 +6,10 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.widget.RemoteViews
 import ms.contour.scope.R
 
@@ -14,12 +18,14 @@ class PrivateBrowserWidget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         for (id in ids) {
             val view = RemoteViews(context.packageName, R.layout.private_browser_widget)
-            view.setOnClickPendingIntent(R.id.private_widget_tor, launch(context, TOR, 2811))
-            view.setOnClickPendingIntent(R.id.private_widget_i2p, launch(context, I2P, 2812))
-            view.setOnClickPendingIntent(R.id.private_widget_web, launch(context, WEB, 2813))
+            view.setOnClickPendingIntent(R.id.private_widget_open, PendingIntent.getActivity(
+                context, 2813, entryIntent(context), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            ))
             manager.updateAppWidget(id, view)
         }
     }
+
+    enum class PinResult { SHORTCUT, COMPACT_WIDGET, MANUAL }
 
     companion object {
         const val WEB = "web"
@@ -37,16 +43,36 @@ class PrivateBrowserWidget : AppWidgetProvider() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        private fun launch(context: Context, mode: String, requestCode: Int): PendingIntent =
-            PendingIntent.getActivity(context, requestCode, intent(context, mode),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        private const val SHORTCUT_ID = "contour-browser"
 
-        /** True means the launcher accepted the request, not that the user placed the widget. */
-        fun requestPin(context: Context): Boolean {
-            val manager = AppWidgetManager.getInstance(context)
-            if (!manager.isRequestPinAppWidgetSupported) return false
-            return runCatching { manager.requestPinAppWidget(ComponentName(context, PrivateBrowserWidget::class.java), null, null) }
-                .getOrDefault(false)
+        /** Home opens the browser directly. Route selection is in the browser toolbar. */
+        fun entryIntent(context: Context): Intent =
+            intent(context, WEB).setAction(Intent.ACTION_VIEW)
+
+        fun requestHomeEntry(context: Context): PinResult {
+            if (Build.VERSION.SDK_INT >= 26 && requestShortcut(context)) return PinResult.SHORTCUT
+            if (Build.VERSION.SDK_INT >= 26) {
+                val manager = AppWidgetManager.getInstance(context)
+                val requested = runCatching {
+                    manager.isRequestPinAppWidgetSupported &&
+                        manager.requestPinAppWidget(ComponentName(context, PrivateBrowserWidget::class.java), null, null)
+                }.getOrDefault(false)
+                if (requested) return PinResult.COMPACT_WIDGET
+            }
+            return PinResult.MANUAL
         }
+
+        @android.annotation.TargetApi(26)
+        private fun requestShortcut(context: Context): Boolean = runCatching {
+            val manager = context.getSystemService(ShortcutManager::class.java) ?: return false
+            if (!manager.isRequestPinShortcutSupported) return false
+            val label = context.getString(R.string.private_browser_widget_title)
+            val shortcut = ShortcutInfo.Builder(context, SHORTCUT_ID)
+                .setShortLabel(label)
+                .setIcon(Icon.createWithResource(context, R.drawable.ic_contour_browser_shortcut))
+                .setIntent(entryIntent(context))
+                .build()
+            manager.requestPinShortcut(shortcut, null)
+        }.getOrDefault(false)
     }
 }

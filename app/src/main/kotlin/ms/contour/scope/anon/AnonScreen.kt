@@ -51,6 +51,7 @@ fun AnonScreen() {
     var dialog by remember { mutableStateOf<String?>(null) }   // "tor" | "i2p"
     val tabsCount = remember { savedTabs(context) }
     var showWidgetHelp by remember { mutableStateOf(false) }
+    var pinning by remember { mutableStateOf(false) }
     fun change(value: AnonSettings) { settings = value; AnonNet.save(value) }
 
     val pickReseed = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -70,31 +71,29 @@ fun AnonScreen() {
         SoftCard {
             Text("Браузер", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Веб — обычные сайты. Tor — обычные сайты и .onion через Tor. I2P — адреса .i2p.",
+                "Выбор сети «Веб / Tor / I2P» находится рядом с адресной строкой.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(
-                    onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.WEB)) },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Веб") }
-                FilledTonalButton(
-                    onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.TOR)) },
-                    modifier = Modifier.weight(1f)
-                ) { Text("Tor") }
-                FilledTonalButton(
-                    onClick = { context.startActivity(PrivateBrowserWidget.intent(context, PrivateBrowserWidget.I2P)) },
-                    modifier = Modifier.weight(1f)
-                ) { Text("I2P") }
-            }
+            FilledTonalButton(
+                onClick = { context.startActivity(PrivateBrowserWidget.entryIntent(context)) },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Открыть браузер") }
             OutlinedButton(onClick = {
-                showWidgetHelp = !PrivateBrowserWidget.requestPin(context)
-                if (!showWidgetHelp) toast(context, "Подтвердите добавление виджета в лаунчере")
-            }, modifier = Modifier.fillMaxWidth()) { Text("Добавить на рабочий стол") }
+                pinning = true
+                scope.launch {
+                    try {
+                        val result = withContext(Dispatchers.IO) { PrivateBrowserWidget.requestHomeEntry(context) }
+                        showWidgetHelp = result == PrivateBrowserWidget.PinResult.MANUAL
+                        if (!showWidgetHelp) toast(context, "Подтвердите добавление иконки в лаунчере")
+                    } finally {
+                        pinning = false
+                    }
+                }
+            }, enabled = !pinning, modifier = Modifier.fillMaxWidth()) { Text("Добавить иконку на рабочий стол") }
             if (showWidgetHelp) {
                 Text(
-                    "Удерживайте пустое место на рабочем столе → Виджеты → «Контур · браузер».",
+                    "Если лаунчер не добавляет ярлыки, удерживайте пустое место → Виджеты → «Контур · браузер».",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
