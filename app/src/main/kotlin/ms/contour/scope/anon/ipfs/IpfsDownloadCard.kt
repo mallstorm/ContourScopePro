@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import ms.contour.scope.design.SoftCard
+import ms.contour.scope.uce.RoutedArea
+import ms.contour.scope.uce.ToolRoutes
 
 @Composable
 internal fun IpfsDownloadCard() {
@@ -54,7 +56,7 @@ internal fun IpfsDownloadCard() {
 
     SoftCard {
         Text("IPFS · файлы с проверкой CID", style = MaterialTheme.typography.titleMedium)
-        Text("Через HTTPS-шлюз, не через Tor/I2P и не через собственный P2P-узел.",
+        Text("Через HTTPS-шлюз по маршруту «Встроенный браузер». Это не P2P-узел.",
             style = MaterialTheme.typography.bodySmall)
         if (!expanded) {
             FilledTonalButton({ expanded = true }, Modifier.fillMaxWidth()) { Text("Открыть IPFS") }
@@ -95,7 +97,9 @@ internal fun IpfsDownloadCard() {
                         running = scope.launch {
                             try {
                                 val checked = runInterruptible(Dispatchers.IO) {
-                                    VerifiedIpfs(selected::read).download(IpfsAddress.parse(input))
+                                    VerifiedIpfs({ cid, check ->
+                                        selected.read(cid, check) { url -> ToolRoutes.open(RoutedArea.BROWSER, url) }
+                                    }).download(IpfsAddress.parse(input))
                                 }
                                 result = checked
                                 status = "CID подтверждён · ${checked.bytes.size} байт · блоков: ${checked.blocks}"
