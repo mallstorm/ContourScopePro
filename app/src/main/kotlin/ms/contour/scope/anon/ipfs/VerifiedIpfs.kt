@@ -7,13 +7,13 @@ import javax.net.ssl.HttpsURLConnection
 
 internal enum class IpfsGateway(val host: String) {
     PINATA("gateway.pinata.cloud"),
-    IPFS_IO("ipfs.io");
+    FILEBASE("ipfs.filebase.io");
 
     fun read(cid: IpfsCid, check: () -> Unit): ByteArray {
         val c = URI("https://$host/ipfs/${cid.text}?format=raw").toURL().openConnection() as HttpsURLConnection
         try {
-            c.connectTimeout = 8_000
-            c.readTimeout = 8_000
+            c.connectTimeout = 12_000
+            c.readTimeout = 12_000
             c.instanceFollowRedirects = false
             c.useCaches = false
             c.setRequestProperty("Accept", "application/vnd.ipld.raw")

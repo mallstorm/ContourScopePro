@@ -76,7 +76,7 @@ internal fun IpfsDownloadCard() {
             Text("Шлюз: ${gateway.host}", style = MaterialTheme.typography.bodySmall)
             TextButton(
                 onClick = {
-                    gateway = if (gateway == IpfsGateway.PINATA) IpfsGateway.IPFS_IO else IpfsGateway.PINATA
+                    gateway = if (gateway == IpfsGateway.PINATA) IpfsGateway.FILEBASE else IpfsGateway.PINATA
                     result = null
                     status = ""
                 },
