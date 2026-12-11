@@ -83,6 +83,7 @@ object ToolRegistry {
             Tool("tvmask", "Поиск по маске", "Match*, ?HD, %d", Icons.Rounded.ManageSearch, "tvmask")
         )),
         ToolGroup("protect", "Защита и доступ", "VPN, DPI, обход блокировок, анонимные сети", Icons.Rounded.Shield, setOf(ToolCategory.SECURITY), listOf(
+            Tool("blocking", "Диагностика блокировок", "Сайты, мессенджеры, DNS, IP, TLS и признаки DPI", Icons.Rounded.NetworkCheck, "blocking", isNew = true),
             Tool("dpi", "DPI byedpi", "Обход блокировок", Icons.Rounded.LockOpen, "dpi"),
             Tool("anon", "Onion и I2P", "Локальный браузер: Веб, Tor и I2P", Icons.Rounded.Language, "anon", isNew = true),
             Tool("keys", "Маршрутизация", "VPN, DNS, приложения, серверы и диагностика TLS", Icons.Rounded.VpnKey, "keys", isNew = true)

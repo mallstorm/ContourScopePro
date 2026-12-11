@@ -33,6 +33,10 @@ fun ProtectScreen(section: Int, state: AppState?, onBack: () -> Unit) {
                     if (state != null) state.openRoute("keys")
                     else open(context, ToolActivity::class.java) { putExtra("screen", "keys") }
                 }, modifier = Modifier.fillMaxWidth()) { Text("Маршрутизация") }
+                OutlinedButton(onClick = {
+                    if (state != null) state.openRoute("blocking")
+                    else open(context, ToolActivity::class.java) { putExtra("screen", "blocking") }
+                }, modifier = Modifier.fillMaxWidth()) { Text("Диагностика блокировок") }
                 OutlinedButton(onClick = { current = 1 }, modifier = Modifier.fillMaxWidth()) { Text("DPI") }
                 OutlinedButton(onClick = { current = 2 }, modifier = Modifier.fillMaxWidth()) { Text("Onion и I2P") }
             }

@@ -69,6 +69,7 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "ipdb" -> { BackHeader("База адресов", onBack); ms.contour.scope.uce.RouteBar(ms.contour.scope.uce.RoutedArea.IP); IpDbScreen(tab) }
             "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); ms.contour.scope.uce.RouteBar(ms.contour.scope.uce.RoutedArea.TV); MaskSearchScreen() }
             "dpi" -> ProtectScreen(1, state, onBack)
+            "blocking" -> { BackHeader("Диагностика блокировок", onBack); ms.contour.scope.diagnostics.BlockingScreen() }
             "anon" -> ProtectScreen(2, state, onBack)
             "keys" -> RoutingContent(tab.takeIf { it in listOf(RoutingTab.SINGLE, RoutingTab.SCANNER) } ?: RoutingTab.APPS,
                 if (state?.serverRequest.isNullOrBlank()) 8 else 1, targets, state, onBack)
