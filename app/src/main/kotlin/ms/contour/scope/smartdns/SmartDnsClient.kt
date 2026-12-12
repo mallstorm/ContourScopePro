@@ -1,0 +1,153 @@
+package ms.contour.scope.smartdns
+
+import android.content.Context
+import android.net.Network
+import android.util.AtomicFile
+import ms.contour.scope.diagnostics.BlockingProbe
+import ms.contour.scope.diagnostics.ProbeTarget
+import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URI
+import java.net.URL
+import java.net.Socket
+import java.util.Base64
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import kotlin.random.Random
+
+internal const val REGISTRY_URL = "https://raw.githubusercontent.com/mallstorm/OmniChat-DNS-Registry/main/dns-registry.json"
+private const val SNAPSHOT = "smart-dns-registry.json"
+private const val TIMEOUT = 3000
+private const val MAX_REGISTRY = 512 * 1024
+internal data class DnsProfile(val id: String, val name: String, val doh: String?, val dot: String?)
+internal data class DnsCatalog(val providers: List<DnsProfile>, val renewed: String, val source: String)
+internal data class DnsAddresses(val ips: List<InetAddress>, val details: String)
+
+internal object SmartDnsClient {
+    fun doh(raw: String): String? = runCatching {
+        val u = URI(raw.trim())
+        require(u.scheme == "https" && u.host != null && u.rawUserInfo == null && u.rawQuery == null && u.rawFragment == null)
+        require(u.port == -1 || u.port == 443)
+        require((u.rawPath?.length ?: 0) <= 256 && ProbeTarget.parse(u.host) != null)
+        u.toASCIIString()
+    }.getOrNull()
+
+    fun dot(raw: String): String? = runCatching {
+        val host = raw.trim().removePrefix("tls://").removeSuffix(":853").removeSuffix(".")
+        require(host.matches(Regex("[a-zA-Z0-9.-]{1,253}")))
+        val t = requireNotNull(ProbeTarget.parse(host))
+        t.host
+    }.getOrNull()
+
+    private fun decode(bytes: ByteArray, source: String): DnsCatalog {
+        val json = JSONObject(bytes.toString(Charsets.UTF_8))
+        require(json.getInt("version") == 1) { "Неизвестная версия реестра" }
+        val rows = json.getJSONArray("providers")
+        require(rows.length() <= 150) { "Слишком большой реестр" }
+        val providers = (0 until rows.length()).mapNotNull { i ->
+            val p = rows.getJSONObject(i)
+            val id = p.optString("id").takeIf { it.matches(Regex("[a-zA-Z0-9._-]{1,72}")) } ?: return@mapNotNull null
+            val name = p.optString("name").take(100).ifBlank { id }
+            val protocols = p.optJSONObject("protocols") ?: return@mapNotNull null
+            val https = doh(protocols.optString("doh"))
+            val tls = dot(protocols.optString("dot"))
+            if (!p.optBoolean("enabled") || (https == null && tls == null)) null
+            else p.optInt("priority", 100) to DnsProfile(id, name, https, tls)
+        }.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
+        require(providers.isNotEmpty()) { "В реестре нет доступных профилей" }
+        return DnsCatalog(providers, json.optString("updated").take(50), source)
+    }
+
+    fun offline(context: Context): DnsCatalog {
+        val cache = AtomicFile(File(context.filesDir, SNAPSHOT))
+        return runCatching { cache.openRead().use { decode(bounded(it, MAX_REGISTRY), "Последний загруженный") } }
+            .getOrElse { context.assets.open(SNAPSHOT).use { decode(bounded(it, MAX_REGISTRY), "Встроенная копия") } }
+    }
+
+    fun refresh(context: Context, net: Network): DnsCatalog {
+        val data = get(net, REGISTRY_URL, "application/json", MAX_REGISTRY)
+        val parsed = decode(data, "GitHub")
+        val cache = AtomicFile(File(context.filesDir, SNAPSHOT))
+        val stream = cache.startWrite()
+        try { stream.write(data); cache.finishWrite(stream) }
+        catch (e: Exception) { cache.failWrite(stream); throw e }
+        return parsed
+    }
+
+    fun resolve(net: Network, profile: DnsProfile, name: String): DnsAddresses {
+        val details = mutableListOf<String>()
+        val results = listOf(1, 28).flatMap { type ->
+            val family = if (type == 1) "A" else "AAAA"
+            try {
+                val data = if (profile.doh != null) {
+                    // RFC 8484: the ID should be zero for HTTP cache compatibility.
+                    val query = DnsWire.query(name, type, 0)
+                    val token = Base64.getUrlEncoder().withoutPadding().encodeToString(query)
+                    val bytes = get(net, "${profile.doh}?dns=$token", "application/dns-message", 65535)
+                    DnsWire.addresses(bytes, name, type, 0)
+                } else {
+                    val id = Random.nextInt(65536)
+                    val query = DnsWire.query(name, type, id)
+                    DnsWire.addresses(tlsQuery(net, requireNotNull(profile.dot), query), name, type, id)
+                }
+                details += "$family: ${if (data.isEmpty()) "нет записей" else data.size.toString()}"
+                data.filter(BlockingProbe::isPublic)
+            } catch (e: Exception) {
+                if (e is java.util.concurrent.CancellationException || e is InterruptedException) throw e
+                details += "$family: ${if (e is DnsResponseError) e.message else e.javaClass.simpleName}"
+                emptyList()
+            }
+        }.distinct()
+        return DnsAddresses(results, details.joinToString(" · "))
+    }
+
+    private fun tlsQuery(net: Network, host: String, query: ByteArray): ByteArray {
+        val ip = net.getAllByName(host).firstOrNull(BlockingProbe::isPublic) ?: throw DnsResponseError("Нет публичного IP у DoT")
+        val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        return net.socketFactory.createSocket().use { socket: Socket ->
+            socket.connect(InetSocketAddress(ip, 853), TIMEOUT)
+            socket.soTimeout = TIMEOUT
+            (factory.createSocket(socket, host, 853, false) as SSLSocket).use { tls ->
+                tls.soTimeout = TIMEOUT
+                tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS"; serverNames = listOf(SNIHostName(host)) }
+                tls.startHandshake()
+                DataOutputStream(tls.outputStream).apply { writeShort(query.size); write(query); flush() }
+                val input = DataInputStream(tls.inputStream)
+                ByteArray(input.readUnsignedShort()).also { input.readFully(it) }
+            }
+        }
+    }
+
+    private fun get(net: Network, url: String, accept: String, limit: Int): ByteArray {
+        val conn = net.openConnection(URL(url), Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection
+        try {
+            conn.connectTimeout = TIMEOUT; conn.readTimeout = TIMEOUT
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.setRequestProperty("Accept", accept)
+            val status = conn.responseCode
+            if (status != 200) throw DnsResponseError("HTTP $status у DNS/реестра")
+            if (accept == "application/dns-message" && !conn.contentType.orEmpty().substringBefore(';').trim().equals(accept, true))
+                throw DnsResponseError("Ответ не в формате DNS")
+            return conn.inputStream.use { bounded(it, limit) }
+        } finally { conn.disconnect() }
+    }
+
+    private fun bounded(input: InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(4096)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) return out.toByteArray()
+            if (out.size() + count > limit) throw DnsResponseError("Ответ превышает лимит")
+            out.write(buffer, 0, count)
+        }
+    }
+}

@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "updated": "2026-12-09T18:04:14Z",
+  "providers": [
+    {
+      "id": "dns-ai",
+      "name": "DNS-AI",
+      "enabled": true,
+      "priority": 5,
+      "protocols": {
+        "doh": "https://dns.dns-ai.ru/dns-query"
+      }
+    },
+    {
+      "id": "geohide-eu",
+      "name": "GeoHide EU",
+      "enabled": true,
+      "priority": 11,
+      "protocols": {
+        "doh": "https://eu.geohide.ru/dns-query"
+      }
+    },
+    {
+      "id": "geohide-us",
+      "name": "GeoHide US",
+      "enabled": true,
+      "priority": 12,
+      "protocols": {
+        "doh": "https://us.geohide.ru/dns-query"
+      }
+    },
+    {
+      "id": "comss-one",
+      "name": "Comss.one DNS",
+      "enabled": true,
+      "priority": 20,
+      "protocols": {
+        "doh": "https://dns.comss.one/dns-query"
+      }
+    },
+    {
+      "id": "xbox-dns",
+      "name": "Xbox DNS",
+      "enabled": true,
+      "priority": 30,
+      "protocols": {
+        "doh": "https://xbox-dns.ru/dns-query"
+      }
+    },
+    {
+      "id": "malw-link",
+      "name": "dns.malw.link",
+      "enabled": true,
+      "priority": 60,
+      "protocols": {
+        "doh": "https://dns.malw.link/dns-query"
+      }
+    },
+    {
+      "id": "malw-link-cloudflare",
+      "name": "dns.malw.link · Cloudflare Gateway",
+      "enabled": true,
+      "priority": 61,
+      "protocols": {
+        "doh": "https://5u35p8m9i7.cloudflare-gateway.com/dns-query"
+      }
+    },
+    {
+      "id": "bezmezhau",
+      "name": "Bezmezhau DNS",
+      "enabled": true,
+      "priority": 70,
+      "protocols": {
+        "doh": "https://dns.bezmezhau.com/dns-query"
+      }
+    }
+  ]
+}
