@@ -130,7 +130,9 @@ class UceLookTest {
             RoutesHero("Маршруты · Выключены", "Каждому приложению свой путь. Приложения без карточки идут как обычно", running = false, healthy = false,
                 alarm = false, primary = "Включить", primaryEnabled = true, onPrimary = {}, onStop = {}, onRecords = {}, menu = {})
             cards.forEach { card ->
-                AppCardView(card, servers, null, false, card.pkg == open, {}, {}, {}, {}, {}, {}, {}, {}, "Проверить", {}, null)
+                AppCardView(card, servers, live = null, pending = false, open = card.pkg == open,
+                    onToggle = {}, onEnabled = {}, onDelete = {}, onServers = {}, onDirect = {}, onSmartDns = {},
+                    onRecord = {}, onDecrypt = {}, onSites = {}, checkTitle = "Проверить", onCheck = {}, onReturnPrimary = null)
             }
         }
     }
@@ -147,6 +149,7 @@ class UceLookTest {
         }
         for ((suffix, theme) in listOf("yellow" to YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
             compose.onNodeWithText("Изменить серверы").assertExists()
+            compose.onNodeWithText("Smart DNS").assertExists()
             compose.onNodeWithText("Все 5").assertExists()
         }
     }
