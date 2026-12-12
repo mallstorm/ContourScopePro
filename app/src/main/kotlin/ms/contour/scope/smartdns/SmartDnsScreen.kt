@@ -60,6 +60,7 @@ internal fun SmartDnsScreen() {
     var customTarget by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf(ArrayList(services.map { it.title })) }
     var privateDns by remember { mutableStateOf("") }
+    var preferDot by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var action by remember { mutableStateOf<Job?>(null) }
     var message by remember { mutableStateOf("") }
@@ -118,7 +119,7 @@ internal fun SmartDnsScreen() {
 
     fun test(system: Boolean) {
         val net = directNetwork() ?: return
-        val resolver = profile
+        val resolver = profile?.let { if (preferDot && it.dot != null) it.copy(doh = null) else it }
         if (!system && resolver == null) return
         val chosenTargets = services.filter { it.title in selected } +
             listOfNotNull(entry?.let { Service("Свой домен", "ИИ", listOf(it)) })
@@ -224,6 +225,13 @@ internal fun SmartDnsScreen() {
             OutlinedTextField(customTarget, { customTarget = it.take(300) }, Modifier.fillMaxWidth(),
                 label = { Text("Свой домен (необязательно)") }, singleLine = true, enabled = !busy,
                 isError = customTarget.isNotBlank() && entry == null)
+            profile?.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+            if (profile?.doh != null && profile.dot != null) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(preferDot, { preferDot = it }, enabled = !busy)
+                    Text("Проверить DoT для Private DNS (иначе DoH)")
+                }
+            }
             Button(onClick = { test(false) }, enabled = !busy && profile != null && (selected.isNotEmpty() || entry != null) &&
                 (customTarget.isBlank() || entry != null), modifier = Modifier.fillMaxWidth()) { Text("Проверить выбранный DNS") }
             Text("Тест отправит выбранные домены DNS-провайдеру и проверит HTTPS у полученных IP. Не проверяет аккаунт, чат или API с ключом.",

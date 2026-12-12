@@ -26,7 +26,7 @@ internal const val REGISTRY_URL = "https://raw.githubusercontent.com/mallstorm/O
 private const val SNAPSHOT = "smart-dns-registry.json"
 private const val TIMEOUT = 3000
 private const val MAX_REGISTRY = 512 * 1024
-internal data class DnsProfile(val id: String, val name: String, val doh: String?, val dot: String?)
+internal data class DnsProfile(val id: String, val name: String, val doh: String?, val dot: String?, val notice: String? = null)
 internal data class DnsCatalog(val providers: List<DnsProfile>, val renewed: String, val source: String)
 internal data class DnsAddresses(val ips: List<InetAddress>, val details: String)
 
@@ -57,9 +57,17 @@ internal object SmartDnsClient {
             val name = p.optString("name").take(100).ifBlank { id }
             val protocols = p.optJSONObject("protocols") ?: return@mapNotNull null
             val https = doh(protocols.optString("doh"))
-            val tls = dot(protocols.optString("dot"))
+            // Provider documentation, not a guess based on the DoH hostname.
+            val documented = when {
+                id == "comss-one" && https == "https://dns.comss.one/dns-query" ->
+                    "dns.comss.one" to "Comss сообщает, что доступ к ChatGPT, Claude и Gemini через его DNS больше не работает."
+                id == "xbox-dns" && https == "https://xbox-dns.ru/dns-query" ->
+                    "xbox-dns.ru" to "На сайте Xbox DNS опубликовано предупреждение о недоступности сервиса. Проверяйте отклик перед применением."
+                else -> null
+            }
+            val tls = dot(protocols.optString("dot")) ?: documented?.first
             if (!p.optBoolean("enabled") || (https == null && tls == null)) null
-            else p.optInt("priority", 100) to DnsProfile(id, name, https, tls)
+            else p.optInt("priority", 100) to DnsProfile(id, name, https, tls, documented?.second)
         }.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
         require(providers.isNotEmpty()) { "В реестре нет доступных профилей" }
         return DnsCatalog(providers, json.optString("updated").take(50), source)
