@@ -64,6 +64,7 @@ internal fun SmartDnsScreen() {
     var busy by remember { mutableStateOf(false) }
     var action by remember { mutableStateOf<Job?>(null) }
     var message by remember { mutableStateOf("") }
+    var providerStatus by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<DnsMeasurement>()) }
 
     fun checkActive() {
@@ -126,12 +127,30 @@ internal fun SmartDnsScreen() {
         if (chosenTargets.isEmpty() || (customTarget.isNotBlank() && entry == null)) return
         prefs.edit().putString("id", profileId).putString("doh", manualDoh.orEmpty()).putString("dot", manualDot.orEmpty()).apply()
         checkActive()
+        providerStatus = ""
         results = emptyList()
         busy = true
         message = ""
         val source = if (system) privateDns else "${resolver?.name} · ${if (resolver?.doh != null) "DoH" else "DoT"} · тест Контура"
         action = scope.launch {
             try {
+                if (!system) {
+                    providerStatus = "$source · проверяю DNS-провайдера…"
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    val check = withContext(Dispatchers.IO) { SmartDnsClient.preflight(net, requireNotNull(resolver)) }
+                    if (manager.activeNetwork != net) {
+                        providerStatus = ""
+                        message = "Сеть сменилась. Повторите замер."
+                        return@launch
+                    }
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                    providerStatus = "$source · ${check.detail} · $elapsed мс"
+                    if (!check.ok) {
+                        message = "Сервисы не проверялись: контрольный DNS-запрос не прошёл."
+                        return@launch
+                    }
+                    providerStatus += " · проверяю сервисы"
+                }
                 coroutineScope {
                     val gate = Semaphore(4)
                     chosenTargets.flatMap { svc -> svc.targets.map { t ->
@@ -154,8 +173,10 @@ internal fun SmartDnsScreen() {
                         }
                     } }.awaitAll()
                 }
+                providerStatus = providerStatus.removeSuffix(" · проверяю сервисы")
                 if (manager.activeNetwork != net) message = "Сеть сменилась. Повторите замер."
             } catch (e: CancellationException) {
+                providerStatus = if (providerStatus.endsWith("…")) "" else providerStatus.removeSuffix(" · проверяю сервисы")
                 message = "Проверка остановлена. Показаны завершённые замеры."
                 throw e
             } catch (_: Exception) { message = "Проверка прервалась." }
@@ -266,6 +287,14 @@ internal fun SmartDnsScreen() {
         if (busy) item {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             TextButton(onClick = { action?.cancel() }) { Text("Остановить") }
+        }
+        if (providerStatus.isNotBlank()) item {
+            OutlinedCard(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text("DNS-провайдер", style = MaterialTheme.typography.titleMedium)
+                    Text(providerStatus)
+                }
+            }
         }
         if (message.isNotBlank()) item { Text(message) }
         val groups = results.groupBy { it.service }

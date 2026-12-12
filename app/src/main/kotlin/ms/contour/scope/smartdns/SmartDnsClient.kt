@@ -93,26 +93,33 @@ internal object SmartDnsClient {
         val results = listOf(1, 28).flatMap { type ->
             val family = if (type == 1) "A" else "AAAA"
             try {
-                val data = if (profile.doh != null) {
-                    // RFC 8484: the ID should be zero for HTTP cache compatibility.
-                    val query = DnsWire.query(name, type, 0)
-                    val token = Base64.getUrlEncoder().withoutPadding().encodeToString(query)
-                    val bytes = get(net, "${profile.doh}?dns=$token", "application/dns-message", 65535)
-                    DnsWire.addresses(bytes, name, type, 0)
-                } else {
-                    val id = Random.nextInt(65536)
-                    val query = DnsWire.query(name, type, id)
-                    DnsWire.addresses(tlsQuery(net, requireNotNull(profile.dot), query), name, type, id)
-                }
+                val data = lookup(net, profile, name, type)
                 details += "$family: ${if (data.isEmpty()) "нет записей" else data.size.toString()}"
                 data.filter(BlockingProbe::isPublic)
             } catch (e: Exception) {
                 if (e is java.util.concurrent.CancellationException || e is InterruptedException) throw e
-                details += "$family: ${if (e is DnsResponseError) e.message else e.javaClass.simpleName}"
+                details += "$family: ${if (e is DnsResponseError || e is SmartDnsHttpError) e.message else e.javaClass.simpleName}"
                 emptyList()
             }
         }.distinct()
         return DnsAddresses(results, details.joinToString(" · "))
+    }
+
+    fun preflight(net: Network, profile: DnsProfile): SmartDnsPreflight.Result =
+        SmartDnsPreflight.check { lookup(net, profile, SmartDnsPreflight.HOST, 1) }
+
+    private fun lookup(net: Network, profile: DnsProfile, host: String, type: Int): List<InetAddress> {
+        val url = profile.doh
+        if (url != null) {
+            // RFC 8484: the ID should be zero for HTTP cache compatibility.
+            val query = DnsWire.query(host, type, 0)
+            val token = Base64.getUrlEncoder().withoutPadding().encodeToString(query)
+            val bytes = get(net, "$url?dns=$token", "application/dns-message", 65535)
+            return DnsWire.addresses(bytes, host, type, 0)
+        }
+        val id = Random.nextInt(65536)
+        val query = DnsWire.query(host, type, id)
+        return DnsWire.addresses(tlsQuery(net, requireNotNull(profile.dot), query), host, type, id)
     }
 
     private fun tlsQuery(net: Network, host: String, query: ByteArray): ByteArray {
@@ -139,9 +146,15 @@ internal object SmartDnsClient {
             headers = mapOf("Accept" to accept),
             acceptType = { accept != "application/dns-message" || it.substringBefore(';').trim() == accept },
         ))
-        if (response.failure == SafeHttp.Failure.TYPE) throw DnsResponseError("Ответ не в формате DNS")
-        if (response.status != 0 && response.status != 200) throw DnsResponseError("HTTP ${response.status} у DNS/реестра")
-        if (!response.ok) throw DnsResponseError("Сбой DNS/реестра: ${response.detail.ifBlank { response.failure.name }}")
+        if (accept == "application/dns-message") {
+            if (response.status != 0 && response.status != 200)
+                throw SmartDnsHttpError("DoH вернул HTTP ${response.status} вместо DNS-ответа")
+            if (response.failure == SafeHttp.Failure.TYPE) throw SmartDnsHttpError("DoH вернул ответ не в формате DNS")
+            if (!response.ok) throw SmartDnsHttpError(SmartDnsPreflight.transportDetail(response.detail.ifBlank { response.failure.name }))
+        } else if (!response.ok) {
+            throw DnsResponseError(if (response.status != 0 && response.status != 200) "HTTP ${response.status} у реестра"
+                else "Сбой реестра: ${response.detail.ifBlank { response.failure.name }}")
+        }
         return response.body
     }
 
