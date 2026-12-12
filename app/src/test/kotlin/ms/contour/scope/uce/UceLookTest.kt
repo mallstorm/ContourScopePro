@@ -147,9 +147,14 @@ class UceLookTest {
             compose.onNodeWithText("YouTube +5").assertIsDisplayed()
             compose.onNodeWithText("Instagram").assertExists()
         }
+        screen("cards-smart-dns", 2, { CardsScreen("com.android.chrome") }) {
+            compose.onNodeWithText("Напрямую").assertExists()
+            compose.onNodeWithText("Обычный DNS").assertExists()
+            compose.onNodeWithText("Smart DNS").assertExists()
+        }
         for ((suffix, theme) in listOf("yellow" to YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
             compose.onNodeWithText("Изменить серверы").assertExists()
-            compose.onNodeWithText("Smart DNS").assertExists()
+            compose.onNodeWithText("Smart DNS").assertDoesNotExist()
             compose.onNodeWithText("Все 5").assertExists()
         }
     }

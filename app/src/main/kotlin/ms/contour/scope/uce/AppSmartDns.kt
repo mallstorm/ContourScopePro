@@ -13,15 +13,28 @@ data class AppSmartDns(val providerId: String, val domains: List<String> = empty
             provider.takeIf { it.matches(Regex("[a-zA-Z0-9._-]{1,72}")) && it != "comss-one" }
                 ?.let { AppSmartDns(it, AppRoutes.parseSites(domains).sorted()) }
 
+        private fun enabled(routes: List<AppRoute>) = routes.filter { it.enabled && it.assigned }
+
         fun conflict(routes: List<AppRoute>): String? {
-            val active = routes.filter { it.enabled && it.assigned }
-            val smart = active.mapNotNull { it.smartDns }.distinct()
+            val active = enabled(routes)
+            val smart = active.mapNotNull { it.smartDns }
             if (smart.isEmpty()) return null
-            if (active.any { it.smartDns == null } || smart.size > 1)
-                return "Smart DNS: выключите обычные карточки. У включённых карточек Smart DNS должны совпадать провайдер и домены."
-            if (active.any { it.decrypt })
-                return "Smart DNS: выключите расшифровку HTTPS в карточке."
+            if (smart.map { it.providerId }.distinct().size > 1)
+                return "Для включённых карточек Smart DNS выберите один и тот же провайдер."
+            if (smart.any { it.domains.isEmpty() } &&
+                (active.any { it.smartDns == null } || smart.any { it.domains.isNotEmpty() }))
+                return "Для совмещения с другими маршрутами укажите домены в каждой карточке Smart DNS."
+            if (active.any { it.smartDns != null && it.decrypt })
+                return "Smart DNS: выключите расшифровку HTTPS в карточке Smart DNS."
             return null
+        }
+
+        /** The Android system DNS resolver does not label individual queries with a card id. */
+        fun activePolicy(routes: List<AppRoute>): AppSmartDns? {
+            require(conflict(routes) == null)
+            val policies = enabled(routes).mapNotNull { it.smartDns }
+            val first = policies.firstOrNull() ?: return null
+            return first.copy(domains = policies.flatMap { it.domains }.distinct().sorted())
         }
     }
 

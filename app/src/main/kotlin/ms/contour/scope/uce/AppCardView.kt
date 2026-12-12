@@ -85,14 +85,19 @@ internal fun AppCardView(
     }) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CardApps(route, onAddApps, onSplitApp, onRemoveApp)
-            SegmentedTabs(listOf("Сервер", "Напрямую", "Smart DNS"), if (route.smartDns != null) 2 else if (route.direct) 1 else if (route.assigned) 0 else -1,
-                { when (it) { 0 -> onServers(); 1 -> onDirect(); 2 -> onSmartDns() } },
-                listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid, Icons.Rounded.Language))
-            if (route.smartDns != null) {
-                Note(if (route.smartDns.domains.isEmpty()) "Smart DNS для всех доменов этих приложений"
-                    else "Smart DNS только для указанных доменов: ${route.smartDns.domains.size}")
-                TextButton(onClick = onSmartDns) { Text("Провайдер и домены") }
-            } else if (route.direct) Note("Без внешнего сервера: сайты видят ваш IP. Действуют свои адреса и DNS")
+            SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
+                { if (it == 0) onServers() else if (!route.direct) onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
+            if (route.direct) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = route.smartDns == null, onClick = { if (route.smartDns != null) onDirect() },
+                        label = { Text("Обычный DNS") })
+                    FilterChip(selected = route.smartDns != null, onClick = onSmartDns, label = { Text("Smart DNS") })
+                }
+                if (route.smartDns != null) {
+                    Note(if (route.smartDns.domains.isEmpty()) "Smart DNS · ${route.smartDns.providerId} · все домены"
+                        else "Smart DNS · ${route.smartDns.providerId} · доменов: ${route.smartDns.domains.size}")
+                } else Note("Без внешнего сервера: сайты видят ваш IP. Действуют свои адреса и DNS")
+            }
             else {
                 if (route.assigned) RouteRail(route, servers, activeId, health, onServers)
                 else OutlinedButton(onClick = onServers, modifier = Modifier.fillMaxWidth()) { Text("Выбрать серверы") }

@@ -174,7 +174,7 @@ class AppRouteService : VpnService() {
         val applied = AppRoutes.load(engine.db)
         val nextCards = applied.filter { it.enabled && it.assigned }
         val conflict = AppSmartDns.conflict(nextCards)
-        val smart = nextCards.firstNotNullOfOrNull { it.smartDns }
+        val smart = if (conflict == null) AppSmartDns.activePolicy(nextCards) else null
         val link = if (smart == null) null else runCatching {
             ms.contour.scope.smartdns.SmartDnsClient.offline(this).providers.firstOrNull { it.id == smart.providerId }?.doh
         }.getOrNull()
@@ -326,17 +326,17 @@ class AppRouteService : VpnService() {
 
         val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
             val server = current.getValue(card.id)
-            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked)
+            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked, card.smartDns != null)
             Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
         val relayedNow = HashSet<Long>()
-        fun exitFor(serverId: Long, uids: List<Int>, decrypt: Boolean): AppExit {
+        fun exitFor(serverId: Long, uids: List<Int>, decrypt: Boolean, smart: Boolean = false): AppExit {
             val tag = "$serverId"
             if (serverId == AppRoutes.DIRECT) {
                 val outbound = AppExit.directOutbound()
-                if (appliedOptions.smartDns != null) outbound.getJSONObject("settings").put("domainStrategy", "ForceIPv4")
-                return AppExit(tag, outbound, uids, 0)
+                if (smart) outbound.getJSONObject("settings").put("domainStrategy", "ForceIPv4")
+                return AppExit(tag, outbound, uids, 0, smartDns = smart)
             }
             return try {
                 val server = engine.server(serverId) ?: error("Сервер удалён из базы")
@@ -362,7 +362,7 @@ class AppRouteService : VpnService() {
         }
         val exits = groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
-            AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt).copy(
+            AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt, sites.smartDns).copy(
                 decrypt = decrypt, sites = sites.first, blocked = sites.blocked,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
         }
@@ -426,7 +426,7 @@ class AppRouteService : VpnService() {
         val controller = core ?: error("Ядро остановлено")
         running = true
         val remote = (exits + siteExits).count { e -> !e.dead && !e.direct }
-        val mode = options.smartDns?.let { "Smart DNS: ${it.policy.providerId}" } ?: "серверов: $remote"
+        val mode = options.smartDns?.let { "Smart DNS: ${it.policy.providerId} · серверов: $remote" } ?: "серверов: $remote"
         if (dead) {
             val reason = problems.values.firstOrNull() ?: "Нет пригодного сервера"
             sessionState.update { it.copy(phase = AppRoutesPhase.BLOCKED, tapped = true, settings = AppRouteEnv.signature(options),
@@ -620,7 +620,7 @@ class AppRouteService : VpnService() {
                         if (exit.dead) { down += id; return@forEachIndexed }
                         if (exit.direct) {
                             sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith {
-                                CardHealth(id, dnsHealth?.ok ?: true, dnsHealth?.text ?: "Напрямую, без сервера", System.currentTimeMillis()) }) }
+                                CardHealth(id, if (exit.smartDns) dnsHealth?.ok else true, if (exit.smartDns) dnsHealth?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера", System.currentTimeMillis()) }) }
                             return@forEachIndexed
                         }
                         val result = results[i] ?: return@forEachIndexed

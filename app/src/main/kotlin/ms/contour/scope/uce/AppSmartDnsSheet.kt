@@ -39,8 +39,8 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save:
         title = { Text("Smart DNS") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Работает только для приложений карточки. DNS идёт к провайдеру, соединения выходят через сеть телефона без прокси.")
-                Text("Одновременно с обычными карточками не запускается. Выключите их перед подключением.", style = MaterialTheme.typography.bodySmall)
+                Text("Приложения этой карточки выходят через сеть телефона без прокси. DNS для выбранных доменов направляется провайдеру.")
+                Text("Для совмещения с другими карточками укажите домены. В Android правила DNS по доменам общие для всех приложений внутри VPN.", style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = {
                     busy = true
                     scope.launch {
@@ -76,7 +76,7 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save:
                     }
                 }
                 OutlinedTextField(domains, { domains = it }, Modifier.fillMaxWidth(),
-                    placeholder = { Text("Пусто = все домены этих приложений") }, minLines = 2, maxLines = 4)
+                    placeholder = { Text("Пусто = все домены в режиме только Smart DNS") }, minLines = 2, maxLines = 4)
             }
         },
         confirmButton = { TextButton(enabled = valid, onClick = { parsed?.let(save) }) { Text("Сохранить") } },

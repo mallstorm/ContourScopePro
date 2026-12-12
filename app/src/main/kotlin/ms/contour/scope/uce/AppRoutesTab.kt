@@ -217,7 +217,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 save(routes + cards)
                 cards.firstOrNull()?.let { first ->
                     onOpenCard(first.id)
-                    toast(context, if (cards.size == 1) "Выберите Сервер, Напрямую или Smart DNS" else "Откройте карточки и выберите режим")
+                    toast(context, if (cards.size == 1) "Выберите «Через сервер» или «Напрямую»" else "Откройте карточки и выберите режим")
                 }
             }
         }, Modifier.fillMaxHeight(.90f), intoCard = target?.title, loading = availableApps == null, close = { addApp = false })

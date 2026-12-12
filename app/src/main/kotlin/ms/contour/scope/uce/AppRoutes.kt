@@ -214,7 +214,8 @@ data class AppExit(
     /** Сайты, которые у приложений этого выхода идут через выход [sitesVia]. */
     val sites: List<String> = emptyList(), val sitesVia: String = "",
     /** Узлы, которые приложениям выхода закрыты. */
-    val blocked: List<String> = emptyList()
+    val blocked: List<String> = emptyList(),
+    val smartDns: Boolean = false
 ) {
     /** Выход без пригодного сервера: приложения остаются в туннеле и не получают сеть. */
     val dead: Boolean get() = outbound.optString("protocol") == "blackhole"
@@ -417,7 +418,10 @@ object AppRouteConfig {
 
         val rules = JSONArray()
         if (options.smartDns != null) {
-            require(exits.all { it.direct && !it.decrypt } && siteExits.isEmpty()) { "Smart DNS нельзя смешивать с прокси" }
+            require(exits.any { it.smartDns } && exits.filter { it.smartDns }.all { it.direct && !it.decrypt })
+                { "Smart DNS требует прямой выход без расшифровки" }
+            require(options.smartDns.policy.domains.isNotEmpty() || (exits.all { it.smartDns } && siteExits.isEmpty()))
+                { "Для смешанных маршрутов Smart DNS нужны явные домены" }
             // Resolve the provider hostname on the underlying network, not through itself.
             exitOut(SMART_DNS_DIRECT, JSONObject().put("protocol", "freedom"))
             rules.put(rule().put("inboundTag", tags(SMART_DNS)).put("outboundTag", SMART_DNS_DIRECT))

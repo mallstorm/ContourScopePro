@@ -25,7 +25,10 @@ class AppSmartDnsTest {
 
     @Test fun refusesConflictingSharedDnsPolicies() {
         assertNull(AppSmartDns.conflict(listOf(card)))
-        assertNotNull(AppSmartDns.conflict(listOf(card, AppRoute("other", "Other", 1))))
+        assertNull(AppSmartDns.conflict(listOf(card, AppRoute("other", "Other", 1))))
+        assertNotNull(AppSmartDns.conflict(listOf(card.copy(smartDns = policy.copy(domains = emptyList())), AppRoute("other", "Other", 1))))
+        val second = card.copy(pkg = "other", smartDns = policy.copy(domains = listOf("claude.ai")))
+        assertEquals(listOf("chatgpt.com", "claude.ai", "openai.com"), AppSmartDns.activePolicy(listOf(card, second))?.domains)
         assertNull(AppSmartDns.conflict(listOf(card, AppRoute("other", "Other", 1, enabled = false))))
         assertNotNull(AppSmartDns.conflict(listOf(card, card.copy(pkg = "other", smartDns = policy.copy(providerId = "malw-link")))))
         assertNotNull(AppSmartDns.conflict(listOf(card.copy(decrypt = true))))
@@ -37,7 +40,7 @@ class AppSmartDnsTest {
         val options = AppRouteOptions(
             hosts = mapOf("api.openai.com" to listOf("1.2.3.4"), "openai.com.example" to listOf("2.3.4.5")),
             smartDns = smart)
-        val exit = AppExit("direct", AppExit.directOutbound(), listOf(10000))
+        val exit = AppExit("direct", AppExit.directOutbound(), listOf(10000), smartDns = true)
         val root = JSONObject(AppRouteConfig.build(listOf(exit), options = options))
         val dns = root.getJSONObject("dns")
         assertTrue(dns.getBoolean("disableFallbackIfMatch"))
@@ -54,6 +57,24 @@ class AppSmartDnsTest {
         assertEquals("853", rules.getJSONObject(1).getString("port"))
         assertEquals(AppRouteConfig.BLOCK, rules.getJSONObject(1).getString("outboundTag"))
         assertEquals(AppRouteConfig.DNS_OUT, rules.getJSONObject(2).getString("outboundTag"))
+    }
+
+    @Test fun smartDnsAndV2rayHaveSeparateExitsAndDefaultDnsStillUsesProxy() {
+        val smart = AppExit("smart", AppExit.directOutbound(), listOf(10000), smartDns = true)
+        val link = "vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?security=tls&sni=vpn.example.com&type=tcp"
+        val provider = LinkParser.parse(link, "test", true)!!
+        val proxy = AppExit("proxy", AppRouteConfig.outbound(provider, null), listOf(10001))
+        val opts = AppRouteOptions(smartDns = AppSmartDnsRuntime(endpoint, policy))
+        val plan = AppRouteConfig.plan(listOf(proxy, smart), options = opts)
+        val arr = plan.routing.getJSONArray("rules")
+        val rules = (0 until arr.length()).map(arr::getJSONObject)
+        fun inbound(rule: JSONObject) = rule.optJSONArray("inboundTag")?.optString(0)
+        val dnsExit = rules.single { inbound(it) == "app-smart-dns" }.getString("outboundTag")
+        assertEquals("freedom", plan.outbounds.getValue(dnsExit).getString("protocol"))
+        val normalExit = rules.single { inbound(it) == "app-dns-0" }.getString("outboundTag")
+        assertEquals("vless", plan.outbounds.getValue(normalExit).getString("protocol"))
+        assertTrue(rules.any { it.optJSONArray("process")?.optString(0) == "10000" && it.optString("outboundTag") == "smart" })
+        assertTrue(rules.any { it.optJSONArray("process")?.optString(0) == "10001" && it.optString("outboundTag") == "proxy" })
     }
 
     @Test fun fullDnsScopeHasJustOneResolver() {
