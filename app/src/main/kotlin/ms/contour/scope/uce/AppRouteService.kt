@@ -541,39 +541,6 @@ class AppRouteService : VpnService() {
         }, "ContourScopeAppRouteStats").also { it.start() }
     }
 
-    private data class ExitCheck(val ok: Boolean, val text: String)
-
-    private fun exitIp(via: Upstream?): Pair<Pair<String, String>?, String> {
-        var reason = "нет ответа"
-        for (target in TargetManager.BUILT_IN.filter { it.category == TargetCategory.EXIT_IP }) {
-            if (Thread.currentThread().isInterrupted) break
-            try {
-                val response = ProxyClient.fetch(via, target.url, 8000)
-                val parsed = if (response.code == 200) TargetManager.parseExit(response.body) else null
-                if (parsed != null) return parsed to ""
-                reason = "ответ ${response.code}"
-            } catch (e: Exception) { reason = e.message ?: e.javaClass.simpleName }
-        }
-        return null to reason
-    }
-
-    /** Выход проверяется через работающее ядро: тем же сервером, которым идёт приложение. */
-    private fun checkExit(index: Int, probe: AppProbe): ExitCheck {
-        val via = Upstream(Protocol.SOCKS5, "127.0.0.1", probe.port, probe.user, probe.password)
-        val started = System.nanoTime()
-        val (found, reason) = exitIp(via)
-        val took = (System.nanoTime() - started) / 1_000_000
-        // Достаточно любого HTTP-ответа: проверяется, пропускает ли сервер соединение с DNS.
-        val dns = try { ProxyClient.fetch(via, AppRouteConfig.dnsUrl(index), 8000); "" }
-            catch (e: Exception) { "DNS через сервер недоступен: ${e.message ?: e.javaClass.simpleName}" }
-        // Сервис «мой IP» может быть недоступен через рабочий прокси: ответ DNS тоже подтверждает связь.
-        val ok = found != null || dns.isEmpty()
-        val text = (if (found != null) "Отвечает за $took мс · выход ${found.first} ${found.second}".trim()
-            else if (ok) "Отвечает, выходной IP не определён: $reason" else "Не отвечает: $reason") +
-            (if (dns.isEmpty()) "" else " · $dns")
-        return ExitCheck(ok, text)
-    }
-
     /** Provider check is not proof that the signed-in destination app is working. */
     private fun checkSmartDns(smart: AppSmartDnsRuntime): ExitCheck {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -592,7 +559,7 @@ class AppRouteService : VpnService() {
         if (wanted.isEmpty()) return emptyMap()
         val pool = Executors.newFixedThreadPool(minOf(PARALLEL_CHECKS, wanted.size))
         return try {
-            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to checkExit(i, probes[i]) } })
+            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i]) } })
             done.associate { it.get() }
         } finally { pool.shutdownNow() }
     }
@@ -605,7 +572,7 @@ class AppRouteService : VpnService() {
         monitor = Thread({
             try {
                 if (probes.isNotEmpty()) {
-                    val direct = exitIp(null).first?.first.orEmpty()
+                    val direct = AppRouteProbe.exitIp(null).first?.first.orEmpty()
                     if (number == generation && direct.isNotEmpty()) sessionState.update { it.copy(directIp = direct) }
                 }
                 while (number == generation) {
@@ -650,7 +617,7 @@ class AppRouteService : VpnService() {
     private fun failover(number: Int, down: List<Long>, snapshot: List<AppRoute>): Boolean {
         val engine = UceEngine.get(this)
         // Без основной сети серверы не виноваты и не заменяются.
-        if (!engine.online() || exitIp(null).first == null) { note("Нет основной сети: серверы не меняются"); watch.clear(); return false }
+        if (!engine.online() || AppRouteProbe.exitIp(null).first == null) { note("Нет основной сети: серверы не меняются"); watch.clear(); return false }
         if (limiter.waitMs() > 0) return false
         val now = System.currentTimeMillis()
         val choice = HashMap<String, Long>()
@@ -684,7 +651,7 @@ class AppRouteService : VpnService() {
         val due = snapshot.filter { it.rotateMinutes > 0 && it.chain().size > 1 && now - (since[it.id] ?: now) >= it.rotateMinutes * 60_000L }
         if (due.isEmpty()) return false
         val engine = UceEngine.get(this)
-        if (!engine.online() || exitIp(null).first == null) return false
+        if (!engine.online() || AppRouteProbe.exitIp(null).first == null) return false
         val excluded = failed.filterValues { it > System.currentTimeMillis() }.keys
         val choice = HashMap<String, Long>()
         val checked = HashMap<Long, Boolean>()
