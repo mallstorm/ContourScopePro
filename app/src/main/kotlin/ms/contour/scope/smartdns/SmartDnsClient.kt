@@ -5,6 +5,7 @@ import android.net.Network
 import android.util.AtomicFile
 import ms.contour.scope.diagnostics.BlockingProbe
 import ms.contour.scope.diagnostics.ProbeTarget
+import ms.contour.scope.network.SafeHttp
 import org.json.JSONObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -12,9 +13,7 @@ import java.io.File
 import java.io.InputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Proxy
 import java.net.URI
-import java.net.URL
 import java.net.Socket
 import java.util.Base64
 import javax.net.ssl.SNIHostName
@@ -134,18 +133,16 @@ internal object SmartDnsClient {
     }
 
     private fun get(net: Network, url: String, accept: String, limit: Int): ByteArray {
-        val conn = net.openConnection(URL(url), Proxy.NO_PROXY) as javax.net.ssl.HttpsURLConnection
-        try {
-            conn.connectTimeout = TIMEOUT; conn.readTimeout = TIMEOUT
-            conn.instanceFollowRedirects = false
-            conn.useCaches = false
-            conn.setRequestProperty("Accept", accept)
-            val status = conn.responseCode
-            if (status != 200) throw DnsResponseError("HTTP $status у DNS/реестра")
-            if (accept == "application/dns-message" && !conn.contentType.orEmpty().substringBefore(';').trim().equals(accept, true))
-                throw DnsResponseError("Ответ не в формате DNS")
-            return conn.inputStream.use { bounded(it, limit) }
-        } finally { conn.disconnect() }
+        val response = SafeHttp.onNetwork(net).get(SafeHttp.Request(
+            url = url, userProvided = false, requireHttps = true, maxBytes = limit, maxRedirects = 0,
+            connectTimeoutMs = TIMEOUT, readTimeoutMs = TIMEOUT, deadlineMs = 7500,
+            headers = mapOf("Accept" to accept),
+            acceptType = { accept != "application/dns-message" || it.substringBefore(';').trim() == accept },
+        ))
+        if (response.failure == SafeHttp.Failure.TYPE) throw DnsResponseError("Ответ не в формате DNS")
+        if (response.status != 0 && response.status != 200) throw DnsResponseError("HTTP ${response.status} у DNS/реестра")
+        if (!response.ok) throw DnsResponseError("Сбой DNS/реестра: ${response.detail.ifBlank { response.failure.name }}")
+        return response.body
     }
 
     private fun bounded(input: InputStream, limit: Int): ByteArray {

@@ -1,9 +1,11 @@
 package ms.contour.scope.network
 
+import android.net.Network
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.URL
 
 /**
@@ -101,6 +103,11 @@ class SafeHttp(
     }
 
     companion object {
+        /** Keep resolution and transport on the same Android network selected for a diagnostic run. */
+        fun onNetwork(network: Network): SafeHttp = SafeHttp(network::getAllByName) { target ->
+            network.openConnection(target, Proxy.NO_PROXY) as HttpURLConnection
+        }
+
         /**
          * Разбор терпим к ссылкам из публичных источников: `_` в имени узла, национальные домены и
          * незакодированные `| { }` или пробелы допустимы, как в java.net.URL. Схема, узел и отсутствие
