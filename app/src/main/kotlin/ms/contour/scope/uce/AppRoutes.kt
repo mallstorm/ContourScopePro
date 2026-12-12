@@ -29,7 +29,8 @@ data class AppRoute(
     /** Постоянное имя карточки, когда оно не совпадает с [pkg]: первое приложение можно убрать. */
     val key: String = "",
     /** Узлы, которые приложениям карточки запрещено открывать (реклама, слежка). Поддомены входят. */
-    val blocked: List<String> = emptyList()
+    val blocked: List<String> = emptyList(),
+    val smartDns: AppSmartDns? = null
 ) {
     val id: String get() = key.ifEmpty { pkg }
     val apps: List<AppRef> get() = listOf(AppRef(pkg, label)) + extra
@@ -45,7 +46,8 @@ data class AppRoute(
         return copy(pkg = first.pkg, label = first.label, extra = list.drop(1), key = if (id == first.pkg) "" else id)
     }
 
-    val direct: Boolean get() = serverId == AppRoutes.DIRECT
+    val direct: Boolean get() = smartDns != null || serverId == AppRoutes.DIRECT
+    val effectiveServerId: Long get() = if (smartDns != null) AppRoutes.DIRECT else serverId
     val assigned: Boolean get() = serverId > 0 || direct
     /** «Напрямую» бывает только основным: запасные и автозамена не переводят приложение на прямой выход и обратно. */
     fun chain(): List<Long> = if (direct) listOf(AppRoutes.DIRECT)
@@ -127,6 +129,7 @@ object AppRoutes {
         routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
             .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)
             .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes).put("id", it.key).put("blocked", JSONArray(it.blocked))
+            .put("smartDns", it.smartDns?.let { dns -> JSONObject().put("provider", dns.providerId).put("domains", JSONArray(dns.domains)) })
             .put("apps", JSONArray(it.extra.map { app -> JSONObject().put("pkg", app.pkg).put("label", app.label) }))) }
     }.toString()
 
@@ -146,7 +149,12 @@ object AppRoutes {
                     val app = list.getJSONObject(n)
                     app.optString("pkg").takeIf { it.isNotEmpty() }?.let { AppRef(it, app.optString("label", it)) }
                 } } ?: emptyList(), o.optString("id"),
-                o.optJSONArray("blocked")?.let { list -> parseBlocked((0 until list.length()).joinToString(" ") { list.getString(it) }) } ?: emptyList())
+                o.optJSONArray("blocked")?.let { list -> parseBlocked((0 until list.length()).joinToString(" ") { list.getString(it) }) } ?: emptyList(),
+                o.optJSONObject("smartDns")?.let { dns ->
+                    val names = dns.optJSONArray("domains")
+                    AppSmartDns.parse(dns.optString("provider"), if (names == null) "" else
+                        (0 until names.length()).joinToString(" ") { names.optString(it) })
+                })
         }.let(::normalize)
     }.getOrDefault(emptyList())
 
@@ -227,7 +235,8 @@ data class MitmSetup(val certificate: String, val key: String, val keyLog: Strin
 data class AppRouteOptions(
     val hosts: Map<String, List<String>> = emptyMap(),
     val dns: List<String> = emptyList(),
-    val mitm: MitmSetup? = null
+    val mitm: MitmSetup? = null,
+    val smartDns: AppSmartDnsRuntime? = null
 )
 
 /** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
@@ -238,6 +247,8 @@ object AppRouteConfig {
     const val TUN_TAG = "app-tun"
     const val DNS_OUT = "app-dns-out"
     const val BLOCK = "app-block"
+    private const val SMART_DNS = "app-smart-dns"
+    private const val SMART_DNS_DIRECT = "app-smart-dns-direct"
     const val VPN_DNS = "10.10.16.2"
     const val MTU = 1500
 
@@ -351,12 +362,23 @@ object AppRouteConfig {
         val custom = userDns(options.dns)
         val servers = JSONArray()
         // Обычный DNS пользователя всегда идёт по TCP: он работает и напрямую, и через прокси.
-        repeat(DNS_SLOTS) { i -> servers.put(JSONObject().put("address", dnsAddress(custom, i, false)).put("tag", "app-dns-$i")) }
+        val smart = options.smartDns
+        if (smart != null) {
+            val entry = JSONObject().put("address", smart.doh).put("tag", SMART_DNS)
+            if (smart.policy.domains.isNotEmpty()) entry.put("domains", domains(smart.policy.domains)).put("skipFallback", true)
+            servers.put(entry)
+        }
+        if (smart == null || smart.policy.domains.isNotEmpty()) {
+            repeat(DNS_SLOTS) { i -> servers.put(JSONObject().put("address", dnsAddress(custom, i, false)).put("tag", "app-dns-$i")) }
+        }
         val dns = JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4")
             // Устаревший не более часа ответ DNS отдаётся сразу и обновляется в фоне.
             .put("serveStale", true).put("serveExpiredTTL", 3600)
+        if (smart != null) {
+            dns.put("disableFallbackIfMatch", true).put("serveStale", false)
+        }
         if (options.hosts.isNotEmpty()) dns.put("hosts", JSONObject().also { h ->
-            options.hosts.forEach { (name, list) -> h.put(name, if (list.size == 1) list.first() else JSONArray(list)) }
+            options.hosts.filterKeys { smart == null || !smart.policy.covers(it) }.forEach { (name, list) -> h.put(name, if (list.size == 1) list.first() else JSONArray(list)) }
         })
         // Имя сайта читается только для выбора пути (routeOnly): адрес назначения остаётся прежним,
         // иначе Android не смог бы назвать приложение соединения.
@@ -394,6 +416,13 @@ object AppRouteConfig {
         require(decrypting.isEmpty() || options.mitm != null) { "Нет сертификата расшифровки" }
 
         val rules = JSONArray()
+        if (options.smartDns != null) {
+            require(exits.all { it.direct && !it.decrypt } && siteExits.isEmpty()) { "Smart DNS нельзя смешивать с прокси" }
+            // Resolve the provider hostname on the underlying network, not through itself.
+            exitOut(SMART_DNS_DIRECT, JSONObject().put("protocol", "freedom"))
+            rules.put(rule().put("inboundTag", tags(SMART_DNS)).put("outboundTag", SMART_DNS_DIRECT))
+            rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", BLOCK))
+        }
         // DNS приложений запрашивает система, поэтому он обрабатывается встроенным DNS Xray через DoH.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "53").put("outboundTag", DNS_OUT))
         // QUIC (UDP 443) блокируется: многие прокси не передают UDP, а браузеры и так умеют работать по TCP.
@@ -465,7 +494,7 @@ object AppRouteConfig {
         }
         // «Частный DNS»: проверка встроенного адреса отклоняется (Android перейдёт на порт 53), заданный сервер идёт через выход DNS.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("ip", tags(VPN_DNS)).put("outboundTag", BLOCK))
-        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", dnsTags.first()))
+        if (options.smartDns == null) rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", dnsTags.first()))
         // Всё, что не удалось отнести к приложению, не выходит наружу.
         rules.put(rule().put("network", "tcp,udp").put("outboundTag", BLOCK))
         return AppPlan(outbounds, inbounds, JSONObject().put("domainStrategy", "AsIs").put("rules", rules))

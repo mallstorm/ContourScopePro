@@ -32,7 +32,7 @@
     {
       "id": "comss-one",
       "name": "Comss.one DNS",
-      "enabled": true,
+      "enabled": false,
       "priority": 20,
       "protocols": {
         "doh": "https://dns.comss.one/dns-query"

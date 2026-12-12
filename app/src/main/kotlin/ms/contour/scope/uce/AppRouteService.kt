@@ -169,14 +169,27 @@ class AppRouteService : VpnService() {
      */
     private fun apply() {
         check(ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)) { "VPN-сеанс отменён" }
-        pauseWatch()
         check(Build.VERSION.SDK_INT >= 29) { "Маршруты по приложениям работают с Android 10" }
         val engine = UceEngine.get(this)
         val applied = AppRoutes.load(engine.db)
+        val nextCards = applied.filter { it.enabled && it.assigned }
+        val conflict = AppSmartDns.conflict(nextCards)
+        val smart = nextCards.firstNotNullOfOrNull { it.smartDns }
+        val link = if (smart == null) null else runCatching {
+            ms.contour.scope.smartdns.SmartDnsClient.offline(this).providers.firstOrNull { it.id == smart.providerId }?.doh
+        }.getOrNull()
+        val failure = conflict ?: if (smart != null && link == null) "Провайдер Smart DNS недоступен в реестре. Обновите профиль или выберите другой." else null
+        if (failure != null) {
+            note(failure)
+            if (tun == null) error(failure)
+            sessionState.update { it.copy(message = failure) }
+            return
+        }
+        pauseWatch()
         val previous = if (core == null) emptyList() else cards
         val running = HashMap(current)
         val started = HashMap(since)
-        cards = applied.filter { it.enabled && it.assigned }
+        cards = nextCards
         check(cards.isNotEmpty()) { "Нет ни одной включённой карточки с сервером" }
         failed.clear(); watch.clear(); limiter.reset()
         val fresh = core == null || tun == null
@@ -187,7 +200,7 @@ class AppRouteService : VpnService() {
             val old = previous.firstOrNull { it.id == card.id } ?: previous.firstOrNull { card.pkg in it.packages }
             // Карточка с прежним набором серверов остаётся на том, которым идёт сейчас, даже если это запасной.
             val keep = old != null && old.chain() == card.chain() && old.id in running
-            current[card.id] = if (keep) running.getValue(old!!.id) else card.serverId
+            current[card.id] = if (keep) running.getValue(old!!.id) else card.effectiveServerId
             since[card.id] = (if (keep) started[old!!.id] else null) ?: SystemClock.elapsedRealtime()
         }
         if (fresh) {
@@ -196,7 +209,7 @@ class AppRouteService : VpnService() {
         } else {
             val kept = cards.map { it.id }.toSet()
             sessionState.update { s -> s.copy(applied = AppRoutes.encode(applied), traffic = s.traffic.filterKeys { it in kept },
-                health = s.health.filterKeys { it in kept }) }
+                health = s.health.filterKeys { id -> id in kept && previous.firstOrNull { it.id == id }?.smartDns == cards.first { it.id == id }.smartDns }) }
         }
 
         if (tun == null) {
@@ -210,7 +223,8 @@ class AppRouteService : VpnService() {
         check(wanted.isNotEmpty()) { "Приложения из карточек не установлены" }
         if (tun == null || tunApps != wanted) establish(wanted)
         if (cards.none { it.record }) stopRecording()
-        appliedOptions = AppRouteEnv.load(this, engine.db)
+        appliedOptions = AppRouteEnv.load(this, engine.db).copy(smartDns =
+            if (smart == null || link == null) null else AppSmartDnsRuntime(link, smart))
         sync()
     }
 
@@ -223,7 +237,7 @@ class AppRouteService : VpnService() {
         pauseWatch()
         guarded {
             note("${card.title}: возврат на основной сервер")
-            current[id] = card.serverId
+            current[id] = card.effectiveServerId
             since[id] = SystemClock.elapsedRealtime()
             failed.remove(card.serverId); watch.forget(card.serverId); addresses.remove(card.serverId)
             sync()
@@ -312,14 +326,18 @@ class AppRouteService : VpnService() {
 
         val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
             val server = current.getValue(card.id)
-            val sites = if (card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked)
+            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked)
             Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
         val relayedNow = HashSet<Long>()
         fun exitFor(serverId: Long, uids: List<Int>, decrypt: Boolean): AppExit {
             val tag = "$serverId"
-            if (serverId == AppRoutes.DIRECT) return AppExit(tag, AppExit.directOutbound(), uids, 0)
+            if (serverId == AppRoutes.DIRECT) {
+                val outbound = AppExit.directOutbound()
+                if (appliedOptions.smartDns != null) outbound.getJSONObject("settings").put("domainStrategy", "ForceIPv4")
+                return AppExit(tag, outbound, uids, 0)
+            }
             return try {
                 val server = engine.server(serverId) ?: error("Сервер удалён из базы")
                 check(!server.blocked) { "Сервер в чёрном списке" }
@@ -369,7 +387,7 @@ class AppRouteService : VpnService() {
         val checked = exits + siteExits
         val probes = checked.map { exit -> probeOf.getOrPut(exit.tag) { AppProbe(freePort(), "probe", UUID.randomUUID().toString()) } }
         var options = appliedOptions
-        val signature = AppRouteEnv.signature(options)
+        val signature = AppRouteEnv.runtimeSignature(options)
         val decrypting = exits.filter { it.decrypt && !it.dead }
         if (decrypting.isNotEmpty()) {
             val certificate = Mitm.ensureCa(this)
@@ -408,17 +426,18 @@ class AppRouteService : VpnService() {
         val controller = core ?: error("Ядро остановлено")
         running = true
         val remote = (exits + siteExits).count { e -> !e.dead && !e.direct }
+        val mode = options.smartDns?.let { "Smart DNS: ${it.policy.providerId}" } ?: "серверов: $remote"
         if (dead) {
             val reason = problems.values.firstOrNull() ?: "Нет пригодного сервера"
-            sessionState.update { it.copy(phase = AppRoutesPhase.BLOCKED, tapped = true, settings = signature,
+            sessionState.update { it.copy(phase = AppRoutesPhase.BLOCKED, tapped = true, settings = AppRouteEnv.signature(options),
                 message = "$reason. Приложения туннеля без сети, напрямую они не выходят. Исправьте карточки и нажмите «Применить» или «Выключить»") }
             foreground("Сеть приложений из карточек закрыта")
         } else {
-            sessionState.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size}, серверов: $remote", tapped = true, settings = signature, suggest = emptyMap()) }
-            foreground("Приложений: ${ownerOf.size} · серверов: $remote")
+            sessionState.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size} · $mode", tapped = true, settings = AppRouteEnv.signature(options), suggest = emptyMap()) }
+            foreground("Приложений: ${ownerOf.size} · $mode")
         }
         startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] })
-        startMonitor(number, probes, exits, exitCards, siteExits, siteCards)
+        startMonitor(number, probes, exits, exitCards, siteExits, siteCards, options.smartDns)
     }
 
     /** Запускает ядро только с неизменной частью: без карточек оно не выпускает ничего. */
@@ -555,6 +574,19 @@ class AppRouteService : VpnService() {
         return ExitCheck(ok, text)
     }
 
+    /** Provider check is not proof that the signed-in destination app is working. */
+    private fun checkSmartDns(smart: AppSmartDnsRuntime): ExitCheck {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = connectivity.activeNetwork?.takeIf {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == false
+        } ?: return ExitCheck(false, "Smart DNS: основная сеть недоступна")
+        val host = smart.policy.domains.firstOrNull() ?: "chatgpt.com"
+        val profile = ms.contour.scope.smartdns.DnsProfile(smart.policy.providerId, smart.policy.providerId, smart.doh, null)
+        val resolved = ms.contour.scope.smartdns.SmartDnsClient.resolve(network, profile, host)
+        return if (resolved.ips.isNotEmpty()) ExitCheck(true, "DoH отвечает для $host · проверьте вход в приложении")
+            else ExitCheck(false, "DoH не вернул адрес для $host · ${resolved.details}")
+    }
+
     private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>): Map<Int, ExitCheck> {
         val wanted = checked.indices.filter { !checked[it].dead && !checked[it].direct && it < probes.size }
         if (wanted.isEmpty()) return emptyMap()
@@ -567,7 +599,7 @@ class AppRouteService : VpnService() {
 
     /** Периодический контроль каждого выхода и замена отказавшего сервера. */
     private fun startMonitor(number: Int, probes: List<AppProbe>, exits: List<AppExit>, exitCards: List<List<String>>,
-                             siteExits: List<AppExit>, siteCards: List<List<String>>) {
+                             siteExits: List<AppExit>, siteCards: List<List<String>>, smartDns: AppSmartDnsRuntime?) {
         wake.drainPermits()
         val snapshot = cards.toList()
         monitor = Thread({
@@ -580,6 +612,7 @@ class AppRouteService : VpnService() {
                     val down = mutableListOf<Long>()
                     // Серверов может быть много: проверяются по нескольку сразу, иначе круг затянулся бы.
                     val results = checkMany(exits + siteExits, probes)
+                    val dnsHealth = smartDns?.let(::checkSmartDns)
                     if (number != generation) return@Thread
                     exits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread
@@ -587,7 +620,7 @@ class AppRouteService : VpnService() {
                         if (exit.dead) { down += id; return@forEachIndexed }
                         if (exit.direct) {
                             sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith {
-                                CardHealth(id, true, "Напрямую, без сервера", System.currentTimeMillis()) }) }
+                                CardHealth(id, dnsHealth?.ok ?: true, dnsHealth?.text ?: "Напрямую, без сервера", System.currentTimeMillis()) }) }
                             return@forEachIndexed
                         }
                         val result = results[i] ?: return@forEachIndexed

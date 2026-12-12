@@ -132,4 +132,5 @@ object AppRouteEnv {
 
     /** Отпечаток общих настроек: по нему видно, что туннель надо применить заново. */
     fun signature(options: AppRouteOptions) = "${options.hosts.hashCode()}:${options.dns.hashCode()}"
+    fun runtimeSignature(options: AppRouteOptions) = signature(options) + ":" + (options.smartDns?.hashCode() ?: 0)
 }

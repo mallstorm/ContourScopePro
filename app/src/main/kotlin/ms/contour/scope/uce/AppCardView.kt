@@ -35,6 +35,7 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
     !route.direct && server != null && !AppRoutes.usable(server) -> "Сервер не годится, выберите другой" to CardTone.BAD
     pending -> "Ждёт кнопки «Применить»" to CardTone.WAIT
     health?.ok == false -> "Не отвечает" to CardTone.BAD
+    route.smartDns != null -> "Smart DNS · ${route.smartDns.providerId}" to if (health?.ok == true) CardTone.GOOD else CardTone.IDLE
     route.direct -> "Напрямую, без сервера" to if (health?.ok == true) CardTone.GOOD else CardTone.IDLE
     else -> listOfNotNull(
         server?.country?.takeIf { it.isNotBlank() }?.let { flag(it) },
@@ -52,7 +53,7 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
 @Composable
 internal fun AppCardView(
     route: AppRoute, servers: Map<Long, ServerRecord>, live: LiveCard?, pending: Boolean, open: Boolean,
-    onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit,
+    onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit, onSmartDns: () -> Unit,
     onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
     checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
     onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}
@@ -60,7 +61,7 @@ internal fun AppCardView(
     val health = live?.health
     val activeId = health?.serverId ?: route.serverId
     val server = servers[activeId]
-    val spare = health != null && health.serverId != route.serverId
+    val spare = health != null && health.serverId != route.effectiveServerId
     val (summary, tone) = cardSummary(route, server, health, pending)
     val t = tones
     val dot = when (tone) { CardTone.GOOD -> t.good; CardTone.WAIT -> t.warn; CardTone.BAD -> t.bad; CardTone.IDLE -> MaterialTheme.colorScheme.outline }
@@ -84,9 +85,14 @@ internal fun AppCardView(
     }) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             CardApps(route, onAddApps, onSplitApp, onRemoveApp)
-            SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
-                { if (it == 0) onServers() else onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
-            if (route.direct) Note("Без внешнего сервера: сайты видят ваш IP. Действуют свои адреса и DNS")
+            SegmentedTabs(listOf("Сервер", "Напрямую", "Smart DNS"), if (route.smartDns != null) 2 else if (route.direct) 1 else if (route.assigned) 0 else -1,
+                { when (it) { 0 -> onServers(); 1 -> onDirect(); 2 -> onSmartDns() } },
+                listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid, Icons.Rounded.Language))
+            if (route.smartDns != null) {
+                Note(if (route.smartDns.domains.isEmpty()) "Smart DNS для всех доменов этих приложений"
+                    else "Smart DNS только для указанных доменов: ${route.smartDns.domains.size}")
+                TextButton(onClick = onSmartDns) { Text("Провайдер и домены") }
+            } else if (route.direct) Note("Без внешнего сервера: сайты видят ваш IP. Действуют свои адреса и DNS")
             else {
                 if (route.assigned) RouteRail(route, servers, activeId, health, onServers)
                 else OutlinedButton(onClick = onServers, modifier = Modifier.fillMaxWidth()) { Text("Выбрать серверы") }
@@ -101,7 +107,7 @@ internal fun AppCardView(
                     else -> "Общий резерв из той же страны"
                 })
             }
-            if (route.sites.isNotEmpty()) Note("Сайты (${route.sites.size}) " + when {
+            if (route.smartDns == null && route.sites.isNotEmpty()) Note("Сайты (${route.sites.size}) " + when {
                 !route.siteRuleActive -> "— путь для них не выбран, идут как всё приложение"
                 route.siteServer == AppRoutes.DIRECT -> "→ напрямую"
                 else -> "→ " + (servers[route.siteServer]?.let { "${flag(it.country)} ${it.protocol.title} · ${it.endpoint}" } ?: "сервер удалён из базы")
@@ -125,8 +131,8 @@ internal fun AppCardView(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ActionTile(Icons.Rounded.FiberManualRecord, "Запись", route.record, Modifier.weight(1f), onClick = onRecord)
-                ActionTile(Icons.Rounded.LockOpen, "Расшифровка", route.decrypt, Modifier.weight(1.25f), onClick = onDecrypt)
-                ActionTile(Icons.Rounded.Language, "Сайты", route.sites.isNotEmpty(), Modifier.weight(1f), onClick = onSites)
+                ActionTile(Icons.Rounded.LockOpen, "Расшифровка", route.decrypt, Modifier.weight(1.25f), enabled = route.smartDns == null, onClick = onDecrypt)
+                ActionTile(Icons.Rounded.Language, "Сайты", route.sites.isNotEmpty(), Modifier.weight(1f), enabled = route.smartDns == null, onClick = onSites)
                 ActionTile(Icons.Rounded.Speed, checkTitle, false, Modifier.weight(1f), enabled = onCheck != null) { onCheck?.invoke() }
             }
             ActionTile(Icons.Rounded.Block, if (route.blocked.isEmpty()) "Реклама и слежка: найти и заблокировать" else "Реклама и слежка · закрыто узлов: ${route.blocked.size}",

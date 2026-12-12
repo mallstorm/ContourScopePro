@@ -1,0 +1,85 @@
+package ms.contour.scope.uce
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ms.contour.scope.smartdns.DnsCatalog
+import ms.contour.scope.smartdns.SmartDnsClient
+
+@Composable
+internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save: (AppSmartDns) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var catalog by remember { mutableStateOf<DnsCatalog?>(null) }
+    var provider by remember { mutableStateOf(initial?.providerId.orEmpty()) }
+    var domains by remember { mutableStateOf(initial?.domains.orEmpty().joinToString("\n")) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        catalog = withContext(Dispatchers.IO) { runCatching { SmartDnsClient.offline(context) }.getOrNull() }
+        if (provider.isBlank()) provider = catalog?.providers?.firstOrNull { it.doh != null && it.id != "comss-one" }?.id.orEmpty()
+    }
+    val rows = catalog?.providers.orEmpty().filter { it.doh != null && it.id != "comss-one" }
+    val selected = rows.firstOrNull { it.id == provider }
+    val parsed = AppSmartDns.parse(provider, domains)
+    val valid = parsed != null && selected != null && (domains.isBlank() || parsed.domains.isNotEmpty())
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Smart DNS") },
+        text = {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Работает только для приложений карточки. DNS идёт к провайдеру, соединения выходят через сеть телефона без прокси.")
+                Text("Одновременно с обычными карточками не запускается. Выключите их перед подключением.", style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            val latest = withContext(Dispatchers.IO) {
+                                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                                val network = cm.activeNetwork ?: error("Нет сети")
+                                val cap = cm.getNetworkCapabilities(network) ?: error("Нет сети")
+                                check(!cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) { "Для обновления сначала выключите VPN" }
+                                SmartDnsClient.refresh(context, network)
+                            }
+                            catalog = latest
+                            if (latest.providers.none { it.id == provider && it.doh != null }) provider = ""
+                            error = ""
+                        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                        catch (e: Exception) { error = e.message ?: "Не удалось обновить список" }
+                        finally { busy = false }
+                    }
+                }, enabled = !busy) { Text(if (busy) "Обновляю…" else "Обновить из GitHub") }
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+                rows.forEach { item ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        RadioButton(selected = item.id == provider, onClick = { provider = item.id })
+                        TextButton(onClick = { provider = item.id }) { Text(item.name) }
+                    }
+                }
+                selected?.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+                Text("Домены", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    listOf("ChatGPT" to AppSmartDns.chatGpt, "Gemini" to AppSmartDns.gemini, "Claude" to AppSmartDns.claude).forEach { (label, names) ->
+                        TextButton(onClick = { domains = (AppRoutes.parseSites(domains) + names).distinct().joinToString("\n") },
+                            contentPadding = PaddingValues(horizontal = 5.dp)) { Text(label) }
+                    }
+                }
+                OutlinedTextField(domains, { domains = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Пусто = все домены этих приложений") }, minLines = 2, maxLines = 4)
+            }
+        },
+        confirmButton = { TextButton(enabled = valid, onClick = { parsed?.let(save) }) { Text("Сохранить") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Отмена") } }
+    )
+}

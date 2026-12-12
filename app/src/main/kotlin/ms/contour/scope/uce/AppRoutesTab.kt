@@ -48,6 +48,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     var protect by remember { mutableStateOf(AppRoutes.protect(engine.db)) }
     var inheritDnsHosts by remember { mutableStateOf(AppRouteEnv.inherit(engine.db)) }
     var recordsOpen by remember { mutableStateOf(false) }
+    var smartDnsOf by remember { mutableStateOf<String?>(null) }
     var sitesOf by remember { mutableStateOf<String?>(null) }
     var adsOf by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
@@ -68,6 +69,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         if (it.resultCode == Activity.RESULT_OK) startRoutes() else { ms.contour.scope.vpn.session.VpnSessionManager.consentDenied(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES); toast(context, "Разрешение VPN не предоставлено") }
     }
     fun launch() {
+        AppSmartDns.conflict(routes)?.let { toast(context, it); return }
         // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
         if (engine.connectionActive) { toast(context, "Сначала выключите локальный прокси и дождитесь остановки"); return }
         val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
@@ -77,6 +79,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val scope = rememberCoroutineScope()
     val blockedNow = state.phase == AppRoutesPhase.BLOCKED
     val on = state.phase == AppRoutesPhase.ON || blockedNow
+    val smartConflict = AppSmartDns.conflict(routes)
     val ready = routes.any { it.enabled && it.assigned }
     // «Свои адреса» и DNS меняются в разделе VPN: туннель с прежними надо применить заново.
     val signature by produceState("", state.settings, inheritDnsHosts) {
@@ -102,6 +105,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
             message = when {
                 Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
                 state.phase == AppRoutesPhase.ERROR || blockedNow -> state.message
+                smartConflict != null -> smartConflict
                 changed -> "Изменения ещё не применены"
                 on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
                 state.message.isNotEmpty() -> state.message
@@ -165,10 +169,11 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
             items(routes, key = { it.id }) { route ->
                 // Результаты и счётчики относятся только к набору серверов, с которым запущен туннель.
                 val appliedCard = appliedRoutes.firstOrNull { it.id == route.id && it.enabled }
-                val live = on && route.enabled && appliedCard != null && appliedCard.chain() == route.chain()
+                val live = on && route.enabled && appliedCard != null && appliedCard.chain() == route.chain() && appliedCard.smartDns == route.smartDns
                 val health = if (live) state.health[route.id] else null
                 val server = servers[health?.serverId ?: route.serverId]
                 val check: (() -> Unit)? = when {
+                    route.smartDns != null && live -> ({ AppRouteService.checkNow(context) })
                     route.direct -> null
                     live -> ({ AppRouteService.checkNow(context) })
                     server != null && !scan.running -> ({ if (!engine.recheck(longArrayOf(server.id))) toast(context, "Дождитесь окончания проверки в сканере") })
@@ -183,7 +188,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onEnabled = { v -> change { it.copy(enabled = v) } },
                     onDelete = { save(routes.filter { it.id != route.id }) },
                     onServers = { onPick(route.id, false) },
-                    onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList()) } },
+                    onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList(), smartDns = null) } },
+                    onSmartDns = { smartDnsOf = route.id },
                     onRecord = { change { it.copy(record = !it.record) } },
                     onDecrypt = { change { it.copy(decrypt = !it.decrypt) } },
                     onSites = { sitesOf = route.id },
@@ -211,10 +217,17 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 save(routes + cards)
                 cards.firstOrNull()?.let { first ->
                     onOpenCard(first.id)
-                    if (cards.size == 1) onPick(first.id, false) else toast(context, "Откройте каждую карточку и выберите, как ей выходить в сеть")
+                    toast(context, if (cards.size == 1) "Выберите Сервер, Напрямую или Smart DNS" else "Откройте карточки и выберите режим")
                 }
             }
         }, Modifier.fillMaxHeight(.90f), intoCard = target?.title, loading = availableApps == null, close = { addApp = false })
+    }
+
+    routes.firstOrNull { it.id == smartDnsOf }?.let { card ->
+        AppSmartDnsDialog(card.smartDns, { smartDnsOf = null }) { policy ->
+            save(routes.map { if (it.id == card.id) it.copy(smartDns = policy, decrypt = false) else it })
+            smartDnsOf = null
+        }
     }
 
     if (savedProfile) RetiredProfilePanel(engine, routes, apps, { savedProfile = false }, ::save)
@@ -235,7 +248,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
 
 internal fun AppRoute.withChain(ids: List<Long>): AppRoute {
     val unique = ids.distinct()
-    return copy(serverId = unique.firstOrNull() ?: 0, reserve = unique.drop(1).take(AppReserve.BACKUPS))
+    return copy(serverId = unique.firstOrNull() ?: 0, reserve = unique.drop(1).take(AppReserve.BACKUPS), smartDns = null)
 }
 
 internal fun rotationText(minutes: Int) = when {
