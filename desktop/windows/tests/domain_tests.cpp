@@ -1,0 +1,88 @@
+#include "contour/domain.hpp"
+#include "contour/store.hpp"
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <thread>
+#include <cmath>
+#include <stdexcept>
+using namespace contour;
+namespace {
+int checks=0;
+void require(bool v,const std::string& label){++checks;if(!v)throw std::runtime_error(label);}
+template<class F>void rejects(F f,const std::string& label){bool rejected=false;try{f();}catch(const std::exception&){rejected=true;}require(rejected,label);}
+}
+int main() {
+ try {
+    std::ifstream input(std::filesystem::path(FIXTURES_PATH)/"site-rules.json");Json fixtures;input>>fixtures;
+    for(auto& f:fixtures["cases"]) {
+        auto rule=SiteRule::parse(f["expected"],f["marker"]);
+        require(status_name(rule.evaluate(f["code"],f["body"],f["read"]))==f["result"].get<std::string>(),"Android site rule fixture");
+    }
+    for(auto code:{"099","300","0200","+204","20x","٢٠٠"}) rejects([&]{SiteRule::parse(code,"");},"reject expected code");
+    rejects([]{SiteRule::parse("","bad\nmarker");},"marker controls");
+    rejects([]{SiteRule::parse("",std::string(161,'x'));},"marker limit");
+    auto subnet=Subnet4::parse("192.168.1.5/24");
+    require(subnet.cidr()=="192.168.1.0/24","network normalization");
+    require(Subnet4::text(subnet.broadcast())=="192.168.1.255","broadcast");
+    require(subnet.usable()==254&&subnet.total()==256,"host count");
+    require(Subnet4::parse("0.0.0.0/0").total()==4294967296ULL,"IPv4 /0 overflow");
+    require(Subnet4::parse("10.0.0.4/31").usable()==2,"RFC3021");
+    require(Subnet4::parse("10.0.0.4/32").first()==Subnet4::parse("10.0.0.4/32").last(),"host /32");
+    require(Subnet4::parse("10.0.0.5 255.255.255.0").prefix==24,"netmask");
+    require(Subnet4::parse("10.0.0.5 0.0.0.255").prefix==24,"wildcard");
+    for(auto text:{"256.0.0.1","1.2.3","1.2.3.4/33","1.2.3.4/255.0.255.0","1.2.3.4/24 extra"})
+        rejects([&]{Subnet4::parse(text);},"invalid subnet");
+    require(Subnet4::parse("0.0.0.0/0").split(32).size()==1024,"bounded split");
+    auto allocations=vlsm(Subnet4::parse("192.0.2.0/24"),{{"a",20},{"b",70},{"c",4},{"too large",500}});
+    require(allocations[0].network&&allocations[0].network->cidr()=="192.0.2.128/27","VLSM allocation order");
+    require(allocations[1].network&&allocations[1].network->cidr()=="192.0.2.0/25","VLSM large first");
+    require(!allocations[3].network,"VLSM overflow refused");
+    const auto v6=Subnet6::parse("2001:db8:1::42/64");
+    require(Subnet6::text(v6.network)=="2001:db8:1::","IPv6 network");
+    require(Subnet6::text(v6.last)=="2001:db8:1:0:ffff:ffff:ffff:ffff","IPv6 last");
+    require(v6.count()=="18446744073709551616","IPv6 count");
+    require(Subnet6::parse("::/0").count()=="340282366920938463463374607431768211456","IPv6 /0");
+    require(Subnet6::text(Subnet6::parse("::ffff:192.0.2.1").address)=="::ffff:c000:201","IPv4-mapped literal");
+    require(Subnet6::text(Subnet6::parse("::").address)=="::","all zero");
+    for(auto text:{"::::","1:2:3","1::2::3","::/129","fe80::1%3","1:2:3:4:5:6:7:8:"})rejects([&]{Subnet6::parse(text);},"invalid IPv6");
+    auto angles=dish_angles(0,0,0);require(!angles.azimuth&&std::abs(angles.elevation-90)<1e-9,"satellite zenith");
+    auto pole=dish_angles(90,0,0);require(!pole.azimuth,"pole azimuth undefined");
+    rejects([]{dish_angles(NAN,0,0);},"non-finite coordinate");
+    require(Url::parse("https://EXAMPLE.test/a?q=x#fragment").string()=="https://example.test/a?q=x","URL canonical");
+    require(Url::parse("http://[::1]:8123").port==8123,"IPv6 URL");
+    for(auto s:{"file:///c:/test","http://user:pass@host/","http://host:","https://x/\r\nX:y","http://x\\@y","https://host:65536","https://a b/"})
+        rejects([&]{Url::parse(s);},"unsafe URL");
+    require(redact_url("https://user:secret@host/token?key=secret").find("secret")==std::string::npos,"URL secret redaction");
+    require(html_escape("<script>&")=="&lt;script&gt;&amp;","HTML escaping");
+    require(tools().size()==28,"28 Android tool entries");
+    Json backup={{"format","ContourScopeProBackup"},{"schemaVersion",14},{"database",{{"projects",Json::array({{{"name","Home"}}})}}},{"secretsIncluded",false}};
+    require(preview_android_backup(backup.dump()).sections.size()==1,"backup preview");
+    backup["schemaVersion"]=15;rejects([&]{preview_android_backup(backup.dump());},"future backup blocked");
+    rejects([]{preview_android_backup("{");},"corrupt JSON");
+    auto dir=std::filesystem::temp_directory_path()/("contour-domain-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    {
+        Store s(dir);Report r;r.title="Test";r.target="http://127.0.0.1/";r.started=utc_now();r.state=TaskState::running;s.save(r);
+        require(r.id>0,"report persisted");s.set("theme","dark");s.add_project("Home");
+    }
+    {
+        Store s(dir);auto r=s.reports();
+        require(r.size()==1&&r[0].state==TaskState::interrupted,"crashed task is interrupted");
+        require(s.get("theme")=="dark"&&s.projects().size()==1,"settings and projects persisted");
+        auto path=dir/"snapshot.sqlite3";s.backup(path);require(std::filesystem::file_size(path)>0,"consistent backup");
+        rejects([&]{s.backup(path);},"backup never overwrites");
+        s.clear_report(r[0].id);require(s.reports().empty(),"addressed deletion");
+        Report html;html.title="<script>alert(1)</script>";html.target="https://host/token?secret=x";
+        require(report_html(html).find("<script>")==std::string::npos,"report active HTML is escaped");
+        require(report_html(html).find("secret=x")==std::string::npos,"export drops query/path secrets");
+    }
+    {
+        Store read(dir,true);require(read.readonly(),"read-only viewer");
+        rejects([&]{read.add_project("fail");},"read-only writes blocked");
+    }
+    std::filesystem::remove_all(dir);
+    std::cout<<"PASS "<<checks<<" domain/store checks; Android site-rule fixtures included\n";return 0;
+ } catch(const std::exception& e) {std::cerr<<"FAIL after "<<checks<<" checks: "<<e.what()<<"\n";return 1;}
+}

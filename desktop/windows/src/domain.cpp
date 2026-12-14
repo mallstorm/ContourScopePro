@@ -1,0 +1,340 @@
+#include "contour/domain.hpp"
+#include <algorithm>
+#include <bit>
+#include <charconv>
+#include <cmath>
+#include <ctime>
+#include <iomanip>
+#include <limits>
+#include <numeric>
+#include <sstream>
+#include <stdexcept>
+namespace contour {
+std::string trim(std::string v) {
+    const auto first=v.find_first_not_of(" \r\n\t");
+    if(first==std::string::npos) return {};
+    return v.substr(first,v.find_last_not_of(" \r\n\t")-first+1);
+}
+static int integer(const std::string& s, int low, int high) {
+    int v{}; auto [p,e]=std::from_chars(s.data(),s.data()+s.size(),v);
+    if(e!=std::errc{} || p!=s.data()+s.size() || v<low || v>high) throw std::invalid_argument("Invalid integer: "+s);
+    return v;
+}
+std::string utc_now() {
+    const auto now=std::chrono::system_clock::now();
+    const auto t=std::chrono::system_clock::to_time_t(now);
+    std::tm tm{};
+#ifdef _WIN32
+    gmtime_s(&tm,&t);
+#else
+    gmtime_r(&t,&tm);
+#endif
+    std::ostringstream s; s<<std::put_time(&tm,"%Y-%m-%dT%H:%M:%SZ"); return s.str();
+}
+Url Url::parse(const std::string& input) {
+    auto v=trim(input);
+    if(v.empty() || v.size()>4096 || std::any_of(v.begin(),v.end(),[](unsigned char c){return c<=32 || c==127 || c=='\\';}))
+        throw std::invalid_argument("URL must be 1..4096 characters without whitespace or backslashes");
+    const auto sep=v.find("://");
+    if(sep==std::string::npos) throw std::invalid_argument("Use an explicit http:// or https:// URL");
+    Url u; u.scheme=v.substr(0,sep);
+    std::transform(u.scheme.begin(),u.scheme.end(),u.scheme.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+    if(u.scheme!="http" && u.scheme!="https") throw std::invalid_argument("Only HTTP and HTTPS are supported here");
+    const auto end=v.find_first_of("/?#",sep+3);
+    const auto auth=v.substr(sep+3,end==std::string::npos?std::string::npos:end-sep-3);
+    if(auth.empty() || auth.find('@')!=std::string::npos) throw std::invalid_argument("Empty host or credentials in URL");
+    std::string port;
+    if(auth[0]=='[') {
+        const auto close=auth.find(']');
+        if(close==std::string::npos) throw std::invalid_argument("Unclosed IPv6 literal");
+        u.host=auth.substr(1,close-1);
+        if(close+1<auth.size()) {
+            if(auth[close+1]!=':') throw std::invalid_argument("Invalid authority");
+            port=auth.substr(close+2);
+            if(port.empty()) throw std::invalid_argument("Missing port");
+        }
+        (void)Subnet6::parse(u.host);
+    } else {
+        const auto colon=auth.find(':');
+        u.host=auth.substr(0,colon);
+        if(colon!=std::string::npos) {
+            port=auth.substr(colon+1);
+            if(port.empty() || port.find(':')!=std::string::npos) throw std::invalid_argument("Bracket IPv6 literals");
+        }
+        if(u.host.empty() || !std::all_of(u.host.begin(),u.host.end(),[](unsigned char c){return std::isalnum(c) || c=='.' || c=='-';}))
+            throw std::invalid_argument("Use an ASCII hostname (IDN must use punycode)");
+    }
+    std::transform(u.host.begin(),u.host.end(),u.host.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+    u.port=static_cast<unsigned short>(port.empty()?(u.secure()?443:80):integer(port,1,65535));
+    u.path=end==std::string::npos?"/":v.substr(end);
+    const auto fragment=u.path.find('#'); if(fragment!=std::string::npos) u.path.resize(fragment);
+    if(u.path.empty() || u.path[0]=='?') u.path="/"+u.path;
+    return u;
+}
+std::string Url::origin() const {
+    return scheme+"://"+(host.find(':')!=std::string::npos?"["+host+"]":host)+
+        ((port==(secure()?443:80))?"":":"+std::to_string(port));
+}
+std::string Url::string() const { return origin()+path; }
+std::string redact_url(const std::string& value) {
+    const auto sep=value.find("://");
+    if(sep==std::string::npos) return value.size()>4096?"[oversized value]":value;
+    auto clean=value;
+    auto end=clean.find_first_of("/?#",sep+3);
+    auto at=clean.find('@',sep+3);
+    if(at!=std::string::npos && (end==std::string::npos || at<end)) clean.replace(sep+3,at-sep-2,"[redacted]@");
+    auto query=clean.find_first_of("?#",sep+3);
+    if(query!=std::string::npos) clean=clean.substr(0,query)+"?[redacted]";
+    // A URL path can itself carry a credential. Exports retain only the origin.
+    auto slash=clean.find('/',sep+3);
+    if(slash!=std::string::npos) clean=clean.substr(0,slash)+"/[path redacted]";
+    return clean;
+}
+std::string html_escape(const std::string& v) {
+    std::string out;
+    for(char c:v) switch(c) {case '&':out+="&amp;";break;case '<':out+="&lt;";break;case '>':out+="&gt;";break;case '"':out+="&quot;";break;case '\'':out+="&#39;";break;default:out+=c;}
+    return out;
+}
+PageStatus page_status(int c) {
+    if(c>=200 && c<=299) return PageStatus::success;
+    if(c>=300 && c<=399) return PageStatus::redirect;
+    if(c==401 || c==403) return PageStatus::access_denied;
+    if(c==404 || c==410) return PageStatus::not_found;
+    if(c==429) return PageStatus::rate_limited;
+    if(c>=400 && c<=499) return PageStatus::client_error;
+    if(c>=500 && c<=599) return PageStatus::server_error;
+    return PageStatus::no_http;
+}
+std::string status_name(PageStatus s) {
+    static const char* names[]={"success","redirect","access_denied","not_found","rate_limited","client_error","server_error",
+        "unexpected_code","marker_not_found","no_content","no_http"};
+    return names[static_cast<int>(s)];
+}
+SiteRule SiteRule::parse(std::string code,std::string marker) {
+    code=trim(code); marker=trim(marker); SiteRule r;
+    if(!code.empty()) {
+        if(code.size()!=3 || !std::all_of(code.begin(),code.end(),[](char c){return c>='0'&&c<='9';}))
+            throw std::invalid_argument("Expected code must be three ASCII digits in 200..299");
+        r.expected_code=integer(code,200,299);
+    }
+    // Android measures UTF-16 code units; a stricter UTF-8 byte cap is reported in acceptance.
+    if(marker.size()>160 || std::any_of(marker.begin(),marker.end(),[](unsigned char c){return c<32 || c==127;}))
+        throw std::invalid_argument("Marker exceeds 160 UTF-8 bytes or contains controls");
+    r.marker=marker; return r;
+}
+PageStatus SiteRule::evaluate(int code,const std::string& body,bool read) const {
+    auto status=page_status(code); if(status!=PageStatus::success) return status;
+    if(expected_code && code!=*expected_code) return PageStatus::unexpected_code;
+    if(marker.empty()) return status;
+    if(!read) return PageStatus::no_content;
+    return body.find(marker)!=std::string::npos?status:PageStatus::marker_not_found;
+}
+std::uint32_t Subnet4::ip(const std::string& text) {
+    std::uint32_t value=0; std::size_t pos=0;
+    for(int i=0;i<4;++i) {
+        auto end=text.find('.',pos);
+        if((i<3 && end==std::string::npos)||(i==3&&end!=std::string::npos)) throw std::invalid_argument("Invalid IPv4");
+        auto part=text.substr(pos,end==std::string::npos?end:end-pos);
+        value=(value<<8)|static_cast<unsigned>(integer(part,0,255)); pos=end+1;
+    }
+    return value;
+}
+std::string Subnet4::text(std::uint32_t v) {
+    return std::to_string(v>>24)+"."+std::to_string((v>>16)&255)+"."+std::to_string((v>>8)&255)+"."+std::to_string(v&255);
+}
+std::uint32_t Subnet4::mask() const {
+    if(prefix<0 || prefix>32) throw std::invalid_argument("Prefix must be 0..32");
+    return prefix==0?0:0xffffffffu<<(32-prefix);
+}
+static int mask_prefix(std::uint32_t mask) {
+    const int p=std::popcount(mask);
+    if(Subnet4{0,p}.mask()!=mask) throw std::invalid_argument("Non-contiguous mask");
+    return p;
+}
+Subnet4 Subnet4::parse(std::string v) {
+    v=trim(v); const auto end=v.find_first_of("/ \t");
+    Subnet4 n{ip(v.substr(0,end)),32};
+    if(end!=std::string::npos) {
+        auto rest=trim(v.substr(end+1));
+        if(rest.find_first_of("/ \t")!=std::string::npos) throw std::invalid_argument("Extra subnet fields");
+        if(rest.find('.')!=std::string::npos) {
+            const auto m=ip(rest);
+            try { n.prefix=mask_prefix(m); } catch(const std::invalid_argument&) { n.prefix=mask_prefix(~m); }
+        } else n.prefix=integer(rest,0,32);
+    }
+    return n;
+}
+std::string Subnet4::cidr() const { return text(network())+"/"+std::to_string(prefix); }
+std::vector<Subnet4> Subnet4::split(int p,std::size_t limit) const {
+    if(p<prefix||p>32||limit>1024) throw std::invalid_argument("Invalid split or limit");
+    const auto count=std::min<std::uint64_t>(std::uint64_t{1}<<(p-prefix),limit);
+    std::vector<Subnet4> out;
+    for(std::uint64_t i=0;i<count;++i) out.push_back({static_cast<std::uint32_t>(network()+i*(std::uint64_t{1}<<(32-p))),p});
+    return out;
+}
+std::vector<Allocation> vlsm(Subnet4 net,const std::vector<std::pair<std::string,int>>& needs) {
+    if(needs.size()>1024) throw std::invalid_argument("VLSM limit 1024");
+    std::vector<std::size_t> order(needs.size()); std::iota(order.begin(),order.end(),0);
+    std::stable_sort(order.begin(),order.end(),[&](auto a,auto b){return needs[a].second>needs[b].second;});
+    std::vector<Allocation> out(needs.size()); std::uint64_t cursor=net.network();
+    for(auto i:order) {
+        auto [name,needed]=needs[i]; if(needed<1) throw std::invalid_argument("Positive host count required");
+        int p=30; while(p>0 && Subnet4{0,p}.usable()<static_cast<unsigned>(needed)) --p;
+        p=std::max(p,net.prefix); const auto size=Subnet4{0,p}.total();
+        const auto start=((cursor+size-1)/size)*size;
+        out[i]={name,needed,{}};
+        if(start+size-1<=net.broadcast() && Subnet4{0,p}.usable()>=static_cast<unsigned>(needed)) {
+            out[i].network=Subnet4{static_cast<std::uint32_t>(start),p}; cursor=start+size;
+        }
+    }
+    return out;
+}
+Subnet6 Subnet6::parse(std::string v) {
+    v=trim(v); Subnet6 result; auto slash=v.find('/');
+    result.prefix=slash==std::string::npos?128:integer(v.substr(slash+1),0,128);
+    v=v.substr(0,slash);
+    if(v.find(':')==std::string::npos || v.find('%')!=std::string::npos) throw std::invalid_argument("Invalid IPv6 literal");
+    auto dbl=v.find("::"); if(dbl!=std::string::npos && v.find("::",dbl+2)!=std::string::npos) throw std::invalid_argument("Multiple ::");
+    auto groups=[](std::string s) {
+        std::vector<unsigned> out;
+        if(s.empty()) return out;
+        std::size_t start=0;
+        while(start<s.size()) {
+            auto end=s.find(':',start); auto t=s.substr(start,end==std::string::npos?end:end-start);
+            if(t.empty()) throw std::invalid_argument("Empty IPv6 group");
+            if(t.find('.')!=std::string::npos) {
+                if(end!=std::string::npos) throw std::invalid_argument("Embedded IPv4 must be last");
+                auto x=Subnet4::ip(t); out.push_back(x>>16);out.push_back(x&65535);
+            } else {
+                unsigned x{}; auto [p,e]=std::from_chars(t.data(),t.data()+t.size(),x,16);
+                if(t.size()>4||e!=std::errc{}||p!=t.data()+t.size()) throw std::invalid_argument("Invalid IPv6 group");
+                out.push_back(x);
+            }
+            if(end==std::string::npos) break; start=end+1;
+            if(start==s.size()) throw std::invalid_argument("Trailing colon");
+        }
+        return out;
+    };
+    auto left=groups(v.substr(0,dbl)); auto right=dbl==std::string::npos?std::vector<unsigned>{}:groups(v.substr(dbl+2));
+    if((dbl==std::string::npos&&left.size()!=8)||(dbl!=std::string::npos&&left.size()+right.size()>=8))
+        throw std::invalid_argument("Invalid IPv6 length");
+    std::vector<unsigned> all=left; if(dbl!=std::string::npos) all.resize(8-right.size(),0); all.insert(all.end(),right.begin(),right.end());
+    for(std::size_t i=0;i<8;++i) {result.address[i*2]=static_cast<unsigned char>(all[i]>>8);result.address[i*2+1]=static_cast<unsigned char>(all[i]);}
+    for(int i=0;i<16;++i) {
+        int bits=std::clamp(result.prefix-i*8,0,8); auto mask=static_cast<unsigned char>(bits?255<<(8-bits):0);
+        result.network[i]=result.address[i]&mask; result.last[i]=result.network[i]|static_cast<unsigned char>(~mask);
+    }
+    return result;
+}
+std::string Subnet6::text(const std::array<unsigned char,16>& a) {
+    std::array<unsigned,8> g{}; for(int i=0;i<8;++i) g[i]=(a[i*2]<<8)|a[i*2+1];
+    int best=-1,length=1;
+    for(int i=0;i<8;) {if(g[i]) {++i;continue;}int j=i;while(j<8&&!g[j])++j;if(j-i>length){best=i;length=j-i;}i=j;}
+    std::ostringstream out;
+    for(int i=0;i<8;++i) {
+        if(i==best) {out<<"::";i+=length-1;continue;}
+        if(i>0&&i!=best+length) out<<':'; out<<std::hex<<g[i];
+    }
+    return out.str();
+}
+std::string Subnet6::count() const {
+    std::string s="1"; for(int i=0;i<128-prefix;++i) {int carry=0;for(auto p=s.rbegin();p!=s.rend();++p){int n=(*p-'0')*2+carry;*p=char('0'+n%10);carry=n/10;}if(carry)s.insert(s.begin(),char('0'+carry));}return s;
+}
+DishAngles dish_angles(double lat,double lon,double orbital) {
+    if(!std::isfinite(lat)||!std::isfinite(lon)||!std::isfinite(orbital)||std::abs(lat)>90||std::abs(lon)>180||std::abs(orbital)>180)
+        throw std::invalid_argument("Coordinates out of range");
+    constexpr double pi=3.14159265358979323846;
+    auto rad=[&](double x){return x*pi/180;};auto deg=[&](double x){return x*180/pi;};
+    auto phi=rad(lat); auto d=rad(std::remainder(orbital-lon,360.0));
+    constexpr double e2=6.69437999014e-3;
+    auto radius=6378.137/std::sqrt(1-e2*std::pow(std::sin(phi),2));
+    auto x=42164*std::cos(d)-radius*std::cos(phi),east=42164*std::sin(d),z=-radius*(1-e2)*std::sin(phi);
+    auto north=-x*std::sin(phi)+z*std::cos(phi),up=x*std::cos(phi)+z*std::sin(phi),flat=std::hypot(east,north);
+    DishAngles a; if(flat>=0.000001&&std::abs(lat)!=90) a.azimuth=std::fmod(deg(std::atan2(east,north))+360,360);
+    a.elevation=deg(std::atan2(up,flat)); a.range_km=std::hypot(up,flat);
+    if(std::hypot(std::sin(d)*std::cos(phi),std::sin(phi))>=1e-10) a.skew=std::fmod(deg(std::atan2(std::sin(d)*std::cos(phi),std::sin(phi)))+270,180)-90;
+    return a;
+}
+std::string task_state_name(TaskState state) {
+    static const char* names[]={"queued","running","completed","failed","cancelled","interrupted"};return names[static_cast<int>(state)];
+}
+TaskState task_state_from(const std::string& s) {
+    for(int i=0;i<6;++i) if(task_state_name(static_cast<TaskState>(i))==s)return static_cast<TaskState>(i);
+    throw std::invalid_argument("Invalid task state");
+}
+void to_json(Json& j,const Fact& f) {j={{"stage",f.stage},{"state",f.state},{"detail",f.detail},{"elapsed_ms",f.elapsed_ms}};}
+void from_json(const Json& j,Fact& f) {j.at("stage").get_to(f.stage);j.at("state").get_to(f.state);j.at("detail").get_to(f.detail);j.at("elapsed_ms").get_to(f.elapsed_ms);}
+void to_json(Json& j,const Report& r) {
+    j={{"id",r.id},{"title",r.title},{"target",r.target},{"started",r.started},{"finished",r.finished},{"route",r.route},{"dns",r.dns},
+        {"interface",r.interface_name},{"state",task_state_name(r.state)},{"result",r.result},{"facts",r.facts}};
+}
+void from_json(const Json& j,Report& r) {
+    j.at("id").get_to(r.id);j.at("title").get_to(r.title);j.at("target").get_to(r.target);j.at("started").get_to(r.started);
+    j.at("finished").get_to(r.finished);j.at("route").get_to(r.route);j.at("dns").get_to(r.dns);j.at("interface").get_to(r.interface_name);
+    r.state=task_state_from(j.at("state").get<std::string>());j.at("result").get_to(r.result);j.at("facts").get_to(r.facts);
+}
+std::string report_text(const Report& r,bool redact) {
+    std::ostringstream s;
+    s<<r.title<<"\r\n"<<(redact?redact_url(r.target):r.target)<<"\r\n"<<r.started<<" — "<<r.finished<<"\r\n"
+        <<"State: "<<task_state_name(r.state)<<" / "<<r.result<<"\r\nRoute: "<<r.route<<"\r\nDNS: "<<(redact?"[local context redacted]":r.dns)
+        <<"\r\nInterface: "<<(redact?"[local context redacted]":r.interface_name)<<"\r\n\r\n";
+    for(auto& f:r.facts) s<<f.stage<<" ["<<f.state<<"] "<<f.elapsed_ms<<" ms\r\n"
+        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
+    s<<"A server response is not proof of login, calls, QUIC or service functionality. No attribution of blocking is inferred.\r\n"; return s.str();
+}
+std::string report_html(const Report& r) {
+    return "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\"><title>Contour report</title><style>body{font:16px system-ui;max-width:70em;margin:2em auto;padding:1em}pre{white-space:pre-wrap;overflow-wrap:anywhere}</style><h1>Contour Scope Pro</h1><pre>"+html_escape(report_text(r,true))+"</pre></html>";
+}
+ImportPreview preview_android_backup(const std::string& bytes) {
+    if(bytes.size()>64u*1024u*1024u) throw std::invalid_argument("Backup limit: 64 MiB");
+    std::size_t depth=0;
+    auto callback=[&](int d,Json::parse_event_t,const Json&) {depth=std::max(depth,static_cast<std::size_t>(std::max(d,0)));if(depth>64)throw std::invalid_argument("Backup nesting limit: 64");return true;};
+    auto j=Json::parse(bytes,callback);
+    if(!j.is_object() || j.value("format",std::string{})!="ContourScopeProBackup" || !j.contains("schemaVersion") || !j["schemaVersion"].is_number_integer() || j["schemaVersion"]!=14)
+        throw std::invalid_argument("Expected Android ContourScopeProBackup schema 14");
+    ImportPreview p; p.schema=14; p.payload=j;
+    for(auto section:{"database","tv","field","preferences"}) {
+        if(j.contains(section) && !j[section].is_object()) throw std::invalid_argument(std::string("Section must be an object: ")+section);
+        if(j.contains(section)) for(auto it=j[section].begin();it!=j[section].end();++it) {
+            if(it.key().size()>256) throw std::invalid_argument("Oversized section name");
+            if(it.value().is_array()&&it.value().size()>100000) throw std::invalid_argument("Section item limit: 100000");
+            p.sections.emplace_back(std::string(section)+"/"+it.key(),it.value().is_structured()?it.value().size():1);
+        }
+    }
+    if(j.value("secretsIncluded",false)) p.warnings.push_back("Backup claims to include secrets; restore is blocked");
+    p.warnings.push_back("Preview only. No profiles, routes or Android package mappings are activated.");
+    return p;
+}
+const std::vector<Tool>& tools() {
+    static const std::vector<Tool> t={
+        {"audit","Быстрый аудит","Сайты и SEO","Анализ","available","DNS / TCP / TLS / HTTP; без SEO-оценки"},
+        {"crawl","Полный обход сайта","Сайты и SEO","Анализ","unavailable","Ограниченный обход ещё не перенесён"},
+        {"metrics","Метрики поиска","Сайты и SEO","Анализ","unavailable","Нужны поддержанный API и авторизация"},
+        {"batch","Проверка списка сайтов","Сайты и SEO","Анализ","unavailable","Пакетный режим ещё не перенесён"},
+        {"ipsearch","Поиск IP / ASN","IP и подсети","Сеть","unavailable","RDAP и ASN ещё не перенесены"},
+        {"subnets","Калькулятор подсетей","IP и подсети","Сеть","available","IPv4 / IPv6, маски, VLSM"},
+        {"myip","Мой адрес","IP и подсети","Сеть","partial","Локальные адреса адаптеров; внешний IP не измеряется"},
+        {"ipdb","База адресов DB-IP","IP и подсети","Анализ","unavailable","База и лицензия не включены"},
+        {"devices","Устройства","Моя сеть","Сеть","partial","Локальные адаптеры; обнаружение LAN не запускается"},
+        {"scanner","Сканер портов","Моя сеть","Сеть","unavailable","Сканер диапазонов ещё не перенесён"},
+        {"connections","Подключения","Моя сеть","Сеть","unavailable","SSH / SFTP / RDP / VNC ждут встроенных модулей"},
+        {"radio","Радиомонитор","Моя сеть","Сеть","unavailable","WWAN / GNSS не подтверждены"},
+        {"survey","Карта покрытия","Моя сеть","Сеть","unavailable","Импорт полевых сессий ещё не перенесён"},
+        {"wifi","Wi-Fi диагностика","Моя сеть","Сеть","partial","Текущее подключение WLAN без активного сканирования"},
+        {"speed","Скорость сети","Моя сеть","Сеть","unavailable","Нужен свой измерительный стенд"},
+        {"external","Доступ извне","Моя сеть","Сеть","unavailable","Нет внешней авторизованной точки"},
+        {"routers","Роутеры","Моя сеть","Сеть","unavailable","RouterOS / OpenWrt ещё не перенесены"},
+        {"satellite","Спутниковая антенна","Телевидение","ТВ","available","Расчёт WGS84; без камеры и DVB-тюнера"},
+        {"channels","Каналы","Телевидение","ТВ","unavailable","Встроенный медиамодуль не подключён"},
+        {"sources","Источники","Телевидение","ТВ","unavailable","M3U / EPG ещё не перенесены"},
+        {"streamcheck","Проверка потоков","Телевидение","ТВ","unavailable","HTTP-ответ не равен первому кадру"},
+        {"tvlan","ТВ в локальной сети","Телевидение","ТВ","unavailable","Multicast требует разрешённого LAN-стенда"},
+        {"tvmask","Поиск по маске","Телевидение","ТВ","unavailable","Поиск ещё не перенесён"},
+        {"smartdns","Smart DNS","Защита и доступ","Защита и доступ","unavailable","Провайдер и эффективный маршрут не проверены"},
+        {"blocking","Диагностика блокировок","Защита и доступ","Защита и доступ","partial","Факты DNS / TCP / TLS / HTTP без вывода о виновнике"},
+        {"dpi","DPI byedpi","Защита и доступ","Защита и доступ","unavailable","Движок и стенд не подключены"},
+        {"anon","Веб / Tor / I2P","Защита и доступ","Защита и доступ","unavailable","Встроенный браузер и изоляция не проверены"},
+        {"keys","Маршрутизация","Защита и доступ","Защита и доступ","unavailable","Системный туннель выключен; нет принятого Full-комплекта"}
+    }; return t;
+}
+}

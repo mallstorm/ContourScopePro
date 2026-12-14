@@ -1,0 +1,48 @@
+name: Windows portable development
+on:
+  push:
+    branches: ['desktop/windows-port']
+    paths: ['desktop/windows/**', '.github/workflows/windows.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and compile MSVC x64 static CRT
+        shell: pwsh
+        run: |
+          cmake -S desktop/windows -B windows-build -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build windows-build --config Release --parallel 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Test domain, store, real loopback and GUI entry point
+        shell: pwsh
+        run: |
+          python desktop/windows/scripts/test_windows.py windows-build Release
+          exit $LASTEXITCODE
+      - name: Package unsigned development artifact and evidence
+        shell: pwsh
+        run: |
+          ./desktop/windows/scripts/package.ps1 -BuildDir windows-build -Configuration Release -OutputDir windows-artifacts
+      - name: Keep test evidence even when a test fails
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Contour-Windows-${{ matrix.os }}-${{ github.sha }}
+          path: |
+            windows-artifacts/
+            windows-build/Testing/
+            windows-build/ui-evidence/
+          if-no-files-found: warn
+          retention-days: 30

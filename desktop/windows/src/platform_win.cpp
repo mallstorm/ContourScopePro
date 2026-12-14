@@ -1,0 +1,227 @@
+#include "contour/platform.hpp"
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <winhttp.h>
+#include <wlanapi.h>
+#include <memory>
+#include <sstream>
+#include <stdexcept>
+#include <algorithm>
+namespace contour {
+std::wstring wide(const std::string& s) {
+    if(s.empty())return {};
+    int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),nullptr,0);
+    if(!n)throw std::invalid_argument("Invalid UTF-8");
+    std::wstring w(static_cast<std::size_t>(n),0);
+    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),static_cast<int>(s.size()),w.data(),n);return w;
+}
+std::string utf8(const std::wstring& w) {
+    if(w.empty())return {};
+    int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,w.data(),static_cast<int>(w.size()),nullptr,0,nullptr,nullptr);
+    if(!n)throw std::invalid_argument("Invalid UTF-16");
+    std::string s(static_cast<std::size_t>(n),0);
+    WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,w.data(),static_cast<int>(w.size()),s.data(),n,nullptr,nullptr);return s;
+}
+namespace {
+struct Wsa { Wsa(){WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("WSAStartup failed");}~Wsa(){WSACleanup();} };
+std::string numeric(const sockaddr* addr,int len) {
+    wchar_t out[NI_MAXHOST]{};
+    if(GetNameInfoW(addr,len,out,NI_MAXHOST,nullptr,0,NI_NUMERICHOST))return "[address unavailable]";
+    return utf8(out);
+}
+std::string error_text(DWORD code) {
+    // Numeric errors avoid inadvertently logging a URL or credential from OS messages.
+    return "Windows error "+std::to_string(code);
+}
+struct Internet {
+    HINTERNET h{};
+    explicit Internet(HINTERNET v):h(v){}
+    ~Internet(){if(h)WinHttpCloseHandle(h);}
+    Internet(const Internet&)=delete;
+};
+struct Socket {SOCKET s=INVALID_SOCKET;~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}};
+struct Cancelled {};
+}
+std::vector<Adapter> local_adapters() {
+    Wsa wsa; ULONG size=16384; std::vector<unsigned char> data(size);
+    ULONG result{};
+    for(int attempt=0;attempt<3;++attempt) {
+        auto* first=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());
+        result=GetAdaptersAddresses(AF_UNSPEC,GAA_FLAG_INCLUDE_GATEWAYS,nullptr,first,&size);
+        if(result!=ERROR_BUFFER_OVERFLOW)break;
+        if(size>4u*1024u*1024u)throw std::runtime_error("Adapter list budget exceeded");data.resize(size);
+    }
+    if(result!=NO_ERROR)throw std::runtime_error("GetAdaptersAddresses: "+error_text(result));
+    std::vector<Adapter> out;
+    for(auto* a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());a;a=a->Next) {
+        Adapter v;v.name=a->FriendlyName?utf8(a->FriendlyName):"Adapter";v.up=a->OperStatus==IfOperStatusUp;v.index=a->IfIndex;
+        for(auto* p=a->FirstUnicastAddress;p;p=p->Next) v.addresses+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+"/"+std::to_string(p->OnLinkPrefixLength)+" ";
+        for(auto* p=a->FirstDnsServerAddress;p;p=p->Next) v.dns+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+" ";
+        for(auto* p=a->FirstGatewayAddress;p;p=p->Next) v.gateway+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+" ";
+        out.push_back(std::move(v));
+    }
+    return out;
+}
+std::vector<Fact> wlan_status() {
+    HANDLE h{};DWORD version{};
+    auto code=WlanOpenHandle(2,nullptr,&version,&h);
+    if(code!=ERROR_SUCCESS)return {{"WLAN","unavailable","WLAN API: "+error_text(code),0}};
+    struct Close {HANDLE h;~Close(){WlanCloseHandle(h,nullptr);}} close{h};
+    PWLAN_INTERFACE_INFO_LIST list=nullptr;
+    code=WlanEnumInterfaces(h,nullptr,&list);
+    if(code!=ERROR_SUCCESS)return {{"WLAN","unavailable","WlanEnumInterfaces: "+error_text(code),0}};
+    struct Free {void* p;~Free(){if(p)WlanFreeMemory(p);}} free{list};
+    std::vector<Fact> out;
+    for(DWORD i=0;i<list->dwNumberOfItems;++i) {
+        auto& item=list->InterfaceInfo[i];std::string label=utf8(item.strInterfaceDescription);
+        if(item.isState!=wlan_interface_state_connected){out.push_back({"WLAN","disconnected",label+"; no active connection",0});continue;}
+        DWORD bytes=0;void* raw=nullptr;WLAN_OPCODE_VALUE_TYPE type{};
+        code=WlanQueryInterface(h,&item.InterfaceGuid,wlan_intf_opcode_current_connection,nullptr,&bytes,&raw,&type);
+        Free f{raw};
+        if(code!=ERROR_SUCCESS){out.push_back({"WLAN","unavailable",label+"; "+error_text(code),0});continue;}
+        const auto* attr=static_cast<WLAN_CONNECTION_ATTRIBUTES*>(raw);
+        out.push_back({"WLAN","snapshot",label+"; signal quality "+std::to_string(attr->wlanAssociationAttributes.wlanSignalQuality)+
+            "%; passive current-connection snapshot, not an active scan or speed measurement",0});
+    }
+    if(out.empty())out.push_back({"WLAN","unavailable","No WLAN interfaces; no hardware readings are fabricated",0});
+    return out;
+}
+Report diagnose_local(std::stop_token stop,Progress progress) {
+    Report r;r.title="Локальная диагностика";r.target="local://adapters";r.started=utc_now();r.state=TaskState::running;
+    r.dns="Configured resolver candidates are listed per adapter, actual selected resolver is not known";
+    auto add=[&](Fact f){r.facts.push_back(f);if(progress)progress(f);};
+    try {
+        for(const auto& a:local_adapters()) {
+            if(stop.stop_requested())throw Cancelled{};
+            add({"Adapter",a.up?"up":"down",a.name+" (index "+std::to_string(a.index)+")\r\nAddresses: "+a.addresses+"\r\nDNS candidates: "+a.dns+"\r\nGateway: "+a.gateway,0});
+        }
+        if(stop.stop_requested())throw Cancelled{};
+        for(auto& f:wlan_status())add(f);
+        if(stop.stop_requested())throw Cancelled{};
+        r.state=TaskState::completed;r.result="passive_snapshot";
+    } catch(const Cancelled&){r.state=TaskState::cancelled;r.result="Cancelled by user";}
+      catch(const std::exception& e){r.state=TaskState::failed;r.result=e.what();}
+    r.finished=utc_now();return r;
+}
+Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progress) {
+    Report r;r.title="Проверка сайта";r.target=redact_url(options.target.string());r.started=utc_now();r.state=TaskState::running;
+    r.dns="Windows resolver; actual resolver server not exposed by this measurement";
+    const auto start=std::chrono::steady_clock::now();
+    auto check=[&] {
+        if(stop.stop_requested())throw Cancelled{};
+        if(std::chrono::steady_clock::now()-start>std::chrono::milliseconds(options.total_timeout_ms))throw std::runtime_error("Total diagnostic time budget exceeded");
+    };
+    auto add=[&](std::string stage,std::string state,std::string detail,std::chrono::steady_clock::time_point since) {
+        Fact f{std::move(stage),std::move(state),std::move(detail),std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-since).count()};
+        r.facts.push_back(f);if(progress)progress(f);
+    };
+    try {
+        if(options.body_limit>2u*1024u*1024u||options.timeout_ms<100||options.timeout_ms>10000||options.redirect_limit<0||options.redirect_limit>5)
+            throw std::invalid_argument("Probe budget out of range");
+        Wsa wsa;check();auto since=std::chrono::steady_clock::now();
+        ADDRINFOEXW hints{};hints.ai_family=AF_UNSPEC;hints.ai_socktype=SOCK_STREAM;PADDRINFOEXW raw=nullptr;
+        timeval timeout{options.timeout_ms/1000,(options.timeout_ms%1000)*1000};
+        const auto host=wide(options.target.host),port=std::to_wstring(options.target.port);
+        auto code=GetAddrInfoExW(host.c_str(),port.c_str(),NS_DNS,nullptr,&hints,&raw,&timeout,nullptr,nullptr,nullptr);
+        struct FreeAddr {PADDRINFOEXW p;~FreeAddr(){if(p)FreeAddrInfoExW(p);}} free{raw};
+        check();
+        if(code!=0){add("DNS","error",error_text(static_cast<DWORD>(code)),since);throw std::runtime_error("DNS failed");}
+        std::string addresses;int count=0;
+        for(auto* p=raw;p&&count<16;p=p->ai_next,++count)addresses+=numeric(p->ai_addr,static_cast<int>(p->ai_addrlen))+" ";
+        add("DNS","ok","A/AAAA candidates: "+addresses,since);check();since=std::chrono::steady_clock::now();
+        bool connected=false;DWORD last_error=0;
+        for(auto* p=raw;p&&count-- > -16;p=p->ai_next) {
+            check();Socket s;s.s=socket(p->ai_family,p->ai_socktype,p->ai_protocol);
+            if(s.s==INVALID_SOCKET)continue;
+            u_long nonblock=1;ioctlsocket(s.s,FIONBIO,&nonblock);
+            int result=connect(s.s,p->ai_addr,static_cast<int>(p->ai_addrlen));
+            if(result==SOCKET_ERROR && WSAGetLastError()!=WSAEWOULDBLOCK) {last_error=static_cast<DWORD>(WSAGetLastError());continue;}
+            const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(options.timeout_ms);
+            while(result!=0 && std::chrono::steady_clock::now()<deadline) {
+                check();fd_set writable,errors;FD_ZERO(&writable);FD_ZERO(&errors);FD_SET(s.s,&writable);FD_SET(s.s,&errors);
+                timeval tick{0,50000};
+                auto ready=select(0,nullptr,&writable,&errors,&tick);
+                if(ready>0){int error=0;int length=sizeof(error);getsockopt(s.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&length);
+                    if(error==0){result=0;break;}last_error=static_cast<DWORD>(error);break;}
+                if(ready<0){last_error=static_cast<DWORD>(WSAGetLastError());break;}
+            }
+            if(result==0){connected=true;add("TCP","ok","Independent TCP probe to "+numeric(p->ai_addr,static_cast<int>(p->ai_addrlen))+":"+std::to_string(options.target.port),since);break;}
+        }
+        if(!connected){add("TCP","error",last_error?error_text(last_error):"Connect timeout",since);throw std::runtime_error("TCP failed");}
+        check();
+        Internet session(WinHttpOpen(L"ContourScopePro/0.1",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
+        if(!session.h)throw std::runtime_error("WinHttpOpen failed");
+        WinHttpSetTimeouts(session.h,options.timeout_ms,options.timeout_ms,options.timeout_ms,options.timeout_ms);
+        Url current=options.target;int final_code=0;std::string body;bool complete=false;
+        for(int hop=0;hop<=options.redirect_limit;++hop) {
+            check();const auto h=wide(current.host);const auto path=wide(current.path);
+            Internet connection(WinHttpConnect(session.h,h.c_str(),current.port,0));
+            if(!connection.h)throw std::runtime_error("WinHttpConnect failed");
+            Internet request(WinHttpOpenRequest(connection.h,L"GET",path.c_str(),nullptr,WINHTTP_NO_REFERER,WINHTTP_DEFAULT_ACCEPT_TYPES,current.secure()?WINHTTP_FLAG_SECURE:0));
+            if(!request.h)throw std::runtime_error("WinHttpOpenRequest failed");
+            DWORD policy=WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            if(!WinHttpSetOption(request.h,WINHTTP_OPTION_REDIRECT_POLICY,&policy,sizeof(policy)))throw std::runtime_error("Cannot disable automatic redirects");
+            DWORD disable=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION;
+            if(!WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&disable,sizeof(disable)))throw std::runtime_error("Cannot disable cookies/authentication");
+            since=std::chrono::steady_clock::now();
+            BOOL sent=WinHttpSendRequest(request.h,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0);
+            if(!sent || !WinHttpReceiveResponse(request.h,nullptr)) {
+                auto error=GetLastError();check();
+                add(current.secure()?"TLS/HTTP":"HTTP","error",error_text(error)+(error==ERROR_WINHTTP_SECURE_FAILURE?"; certificate or TLS validation failed":""),since);
+                throw std::runtime_error(error==ERROR_WINHTTP_TIMEOUT?"HTTP timeout":"HTTPS/HTTP request failed");
+            }
+            check();
+            if(current.secure())add("TLS","ok","Schannel certificate and hostname validation enabled; no validation bypass",since);
+            else add("TLS","not_applicable","Plain HTTP; no encrypted transport",since);
+            DWORD status=0,length=sizeof(status);
+            if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&length,WINHTTP_NO_HEADER_INDEX))
+                throw std::runtime_error("Cannot read HTTP status");
+            final_code=static_cast<int>(status);
+            add("HTTP","response","Final response at this hop: "+std::to_string(status),since);
+            WINHTTP_CONNECTION_INFO info{};info.cbSize=sizeof(info);DWORD size=sizeof(info);
+            if(WinHttpQueryOption(request.h,WINHTTP_OPTION_CONNECTION_INFO,&info,&size)) {
+                DWORD index{};
+                if(GetBestInterfaceEx(reinterpret_cast<sockaddr*>(&info.RemoteAddress),&index)==NO_ERROR)r.interface_name="Best-route snapshot index "+std::to_string(index);
+                add("Connection","observed","WinHTTP remote endpoint: "+numeric(reinterpret_cast<sockaddr*>(&info.RemoteAddress),info.RemoteAddress.ss_family==AF_INET?sizeof(sockaddr_in):sizeof(sockaddr_in6)),since);
+            }
+            if(status>=300&&status<=399) {
+                DWORD bytes=0;WinHttpQueryHeaders(request.h,WINHTTP_QUERY_LOCATION,WINHTTP_HEADER_NAME_BY_INDEX,nullptr,&bytes,WINHTTP_NO_HEADER_INDEX);
+                if(bytes==0||bytes>16384)break;
+                std::wstring location(bytes/sizeof(wchar_t),0);
+                if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_LOCATION,WINHTTP_HEADER_NAME_BY_INDEX,location.data(),&bytes,WINHTTP_NO_HEADER_INDEX))break;
+                location.resize(wcslen(location.c_str()));
+                auto next=utf8(location);
+                if(next.starts_with("//"))next=current.scheme+":"+next;
+                else if(next.starts_with("/"))next=current.origin()+next;
+                else if(next.find("://")==std::string::npos)next=current.origin()+current.path.substr(0,current.path.find_last_of('/')+1)+next;
+                Url candidate=Url::parse(next);
+                if(candidate.origin()!=options.target.origin()){add("Redirect","blocked","Cross-origin redirect requires a separate confirmed target; no request sent",since);break;}
+                if(hop==options.redirect_limit){add("Redirect","limit","Same-origin redirect limit reached",since);break;}
+                add("Redirect","followed","Same-origin redirect "+std::to_string(hop+1),since);current=candidate;continue;
+            }
+            since=std::chrono::steady_clock::now();
+            for(;;) {
+                check();DWORD available=0;
+                if(!WinHttpQueryDataAvailable(request.h,&available)){check();throw std::runtime_error("Response body read failed");}
+                if(!available){complete=true;break;}
+                if(available>options.body_limit-body.size()){add("Body","limit","2 MiB body budget reached; marker result is incomplete",since);break;}
+                std::string chunk(available,0);DWORD read=0;
+                if(!WinHttpReadData(request.h,chunk.data(),available,&read)){check();throw std::runtime_error("Response body read failed");}
+                if(!read){complete=true;break;}
+                body.append(chunk.data(),read);
+            }
+            add("Body",complete?"complete":"partial",std::to_string(body.size())+" bytes; response content is not stored",since);
+            break;
+        }
+        check();
+        const auto result=options.rule.evaluate(final_code,body,complete);
+        r.result=status_name(result);
+        add("Rule",result==PageStatus::success?"pass":"fail",r.result+"; HTTP response and rule outcome are separate facts",std::chrono::steady_clock::now());
+        r.state=TaskState::completed; // A completed measurement can truthfully contain a failed availability rule.
+    } catch(const Cancelled&) {r.state=TaskState::cancelled;r.result="Cancelled by user";}
+      catch(const std::exception& e) {r.state=TaskState::failed;r.result=e.what();}
+    r.finished=utc_now();return r;
+}
+}

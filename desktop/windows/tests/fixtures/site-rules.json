@@ -1,0 +1,19 @@
+{
+ "source_commit":"a3d5ae41541ba47e83f86b862e1436d9246c4050",
+ "source":"app/src/test/kotlin/ms/contour/scope/site/SitePageStatusTest.kt",
+ "cases":[
+  {"code":200,"body":"","read":true,"expected":"","marker":"","result":"success"},
+  {"code":204,"body":"","read":false,"expected":"","marker":"","result":"success"},
+  {"code":302,"body":"","read":false,"expected":"","marker":"","result":"redirect"},
+  {"code":403,"body":"ready.*","read":true,"expected":"200","marker":"ready.*","result":"access_denied"},
+  {"code":404,"body":"","read":true,"expected":"","marker":"","result":"not_found"},
+  {"code":429,"body":"","read":true,"expected":"","marker":"","result":"rate_limited"},
+  {"code":503,"body":"","read":true,"expected":"","marker":"","result":"server_error"},
+  {"code":0,"body":"","read":false,"expected":"200","marker":"ready.*","result":"no_http"},
+  {"code":200,"body":"status: ready.*","read":true,"expected":"200","marker":"ready.*","result":"success"},
+  {"code":200,"body":"status: READY.*","read":true,"expected":"200","marker":"ready.*","result":"marker_not_found"},
+  {"code":200,"body":"status: ready-host1","read":true,"expected":"200","marker":"ready.*","result":"marker_not_found"},
+  {"code":200,"body":"","read":false,"expected":"200","marker":"ready.*","result":"no_content"},
+  {"code":204,"body":"","read":false,"expected":"200","marker":"ready.*","result":"unexpected_code"}
+ ]
+}

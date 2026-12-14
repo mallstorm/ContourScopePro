@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "distribution": "development",
+  "full_ready": false,
+  "modules": [
+    {"id":"sing-box","state":"not_bundled","source":"https://github.com/SagerNet/sing-box","license":"GPL-3.0-or-later","reason":"Windows integration, routing rollback and scenario acceptance pending"},
+    {"id":"wintun","state":"not_bundled","source":"https://www.wintun.net/","reason":"Vendor-signed driver, redistribution and clean-machine tests pending"},
+    {"id":"xray","state":"not_bundled","source":"https://github.com/XTLS/Xray-core","reason":"Config compatibility and lifecycle tests pending"},
+    {"id":"browser","state":"not_bundled","reason":"Fixed-version supported engine, licensing, updater and isolation acceptance pending"},
+    {"id":"media","state":"not_bundled","reason":"Embedded decoder and first-frame/recording acceptance pending"},
+    {"id":"rdp","state":"not_bundled","reason":"ActiveX or FreeRDP embedded panel acceptance pending"}
+  ]
+}

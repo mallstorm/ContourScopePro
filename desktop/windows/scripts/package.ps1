@@ -1,0 +1,43 @@
+param(
+  [string]$BuildDir = "windows-build",
+  [string]$Configuration = "Release",
+  [string]$OutputDir = "windows-artifacts"
+)
+$ErrorActionPreference = "Stop"
+$build = (Resolve-Path $BuildDir).Path
+$out = New-Item -ItemType Directory -Force $OutputDir
+$stage = Join-Path $build "portable-stage"
+cmake --install $build --config $Configuration --prefix $stage
+if ($LASTEXITCODE) { throw "Install failed" }
+$exe = Join-Path $stage "Contour.exe"
+$signature = Get-AuthenticodeSignature $exe
+$signature | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content (Join-Path $out "authenticode.json")
+# This pipeline never reads Android signing secrets and never publishes a release.
+if ($signature.Status -ne "NotSigned") { Write-Host "Observed Authenticode status: $($signature.Status)" }
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+$vs = & $vswhere -latest -property installationPath
+$dumpbin = Get-ChildItem (Join-Path $vs "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName -Descending | Select-Object -First 1
+$imports = & $dumpbin.FullName /dependents $exe
+if ($LASTEXITCODE) { throw "dumpbin failed" }
+$imports | Set-Content (Join-Path $out "pe-imports.txt")
+if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|WebView2Loader|Qt[56]|node)\S*\.dll") {
+  throw "Unexpected non-system runtime dependency"
+}
+$zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
+Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
+$hashes = @($exe,$zip) | ForEach-Object {
+  $hash = Get-FileHash -Algorithm SHA256 $_
+  "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_))"
+}
+$hashes | Set-Content (Join-Path $out "SHA256SUMS.txt")
+@{
+  schema=1
+  classification="development-unsigned"
+  full_ready=$false
+  revision=$env:GITHUB_SHA
+  os=(Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber)
+  architecture=$env:PROCESSOR_ARCHITECTURE
+  compiler=(& $dumpbin.FullName /headers $exe | Select-String "machine")
+  target_os_acceptance="Windows 10 22H2 and Windows 11 remain pending; hosted Windows Server is not equivalent"
+} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $out "build-environment.json")
+Copy-Item (Join-Path $build "ctest-results.xml") $out -ErrorAction SilentlyContinue

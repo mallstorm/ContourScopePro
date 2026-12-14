@@ -1,0 +1,13 @@
+# Dependencies, provenance and distribution boundary
+| Component | Pinned version | Source | SHA-256 / terms |
+|---|---|---|---|
+| SQLite amalgamation | 3.50.4 | https://www.sqlite.org/2025/sqlite-amalgamation-3500400.zip | 1d3049dd0f830a025a53105fc79fd2ab9431aea99e137809d064d8ee8356b032; public domain (https://www.sqlite.org/copyright.html) |
+| nlohmann/json | 3.11.3 | https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz | d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d; MIT, bundled license installed |
+| Win32, Direct2D, DirectWrite, WinHTTP, Schannel, IP Helper, WLAN, UI Automation | Windows inbox | Microsoft Windows SDK / OS | System components, no third-party runtime distribution |
+| llvm-mingw (cross-build tool only) | 20261202, Clang 23.1.7 | https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202 | a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b; official asset digest verified |
+| CMake / Ninja (build only) | 4.5.1 / 1.13.2 in cloud | Official PyPI distributions | Not shipped |
+The authoritative dependency archive hashes are also enforced by CMake. JSON's MIT license is included in the package. SQLite's public-domain statement is reproduced by reference; no extension loading is enabled.
+
+Contour source ownership/redistribution terms and approval for original artwork need documenting before public distribution: the Android baseline has no top-level LICENSE. No release is authorized or published. Test-only unsigned development binaries must not be described as signed.
+
+Full modules are listed explicitly in resources/modules.json as not bundled. No downloaded executable is launched, no module is installed automatically and no unverified module is advertised as active. Wintun vendor signatures, sing-box/Xray redistribution obligations, supported browser updates and codec licensing remain release gates.

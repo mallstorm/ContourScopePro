@@ -1,0 +1,21 @@
+# Contour Scope Pro · Windows development build
+Native C++20 / Win32 / Direct2D / DirectWrite. Windows 10 22H2 x64 and Windows 11 x64 are the intended targets. This initial implementation is not Portable Core, Portable Full or accepted parity.
+
+Build with Visual Studio 2022 C++ Desktop tools, Windows SDK and CMake 3.25+:
+```powershell
+cmake -S desktop/windows -B windows-build -A x64
+cmake --build windows-build --config Release --parallel 2
+python desktop/windows/scripts/test_windows.py windows-build Release
+./desktop/windows/scripts/package.ps1
+```
+Dependencies are fetched at build time from pinned official URLs with SHA-256. SQLite and the CRT are static. Running the client needs no .NET/JVM/Node/WebView2/VC Redist. That property must still be verified on clean target Windows machines.
+
+Unzip the development package into a writable folder and run Contour.exe normally. Data is in Data/ beside the EXE; --data-dir accepts an explicit absolute directory. In a protected folder the app offers read-only viewing and a folder picker. The app makes no startup network requests or system network changes.
+
+Use Обзор → input your own URL → Открыть → review budgets/route and confirm ownership → Начать проверку. Reports open inside Задачи and Данные. The same app includes passive adapter/WLAN snapshots, IPv4/IPv6/VLSM calculation and satellite geometry. Ctrl+1..4 switches roots, Ctrl+K focuses input, Tab/Shift+Tab and Esc navigate. Settings include theme, zoom and window presets. Closing with an active task offers tray continuation or cancellation.
+
+The current route is direct. No tunnel/UAC helper/driver, embedded browser/PDF/media/RDP or external-client substitution is implemented. Each unavailable tool gives its reason. No captured HTTP body, password or subscription token is stored. HTML exports redact URL paths/queries and local endpoints. SQLite snapshots may contain local addresses; the UI explicitly previews that fact.
+
+To stop: cancel the active task or use tray → Выход. No system DNS/proxy/hosts, adapter, service, startup entry or route needs rolling back because this build creates none. Back up Data/ before removing the portable folder.
+
+See STATUS.md, docs/ACCEPTANCE.md, docs/IMPLEMENTATION.md and docs/DEPENDENCIES.md for exact coverage and outstanding acceptance.

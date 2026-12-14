@@ -1,0 +1,33 @@
+#include "loopback.hpp"
+#include "contour/platform.hpp"
+#include <iostream>
+#include <stdexcept>
+using namespace contour;
+int main() {
+ try {
+    LoopbackFixture fixture;int checks=0;
+    auto require=[&](bool ok,const std::string& label){++checks;if(!ok)throw std::runtime_error(label);};
+    for(auto [path,result]:std::vector<std::pair<std::string,std::string>>{{"/200","success"},{"/403","access_denied"},{"/404","not_found"},{"/429","rate_limited"},{"/503","server_error"},{"/redirect","success"},{"/cross","redirect"},{"/loop","redirect"}}) {
+        ProbeOptions options;options.target=Url::parse(fixture.url(path));
+        auto report=diagnose(options);
+        std::cout<<path<<" "<<task_state_name(report.state)<<" "<<report.result<<"\n";
+        require(report.state==TaskState::completed&&report.result==result,"HTTP fixture "+path);
+        require(!report.facts.empty(),"Measured facts");
+    }
+    ProbeOptions rule;rule.target=Url::parse(fixture.url());rule.rule=SiteRule::parse("200","missing");auto report=diagnose(rule);
+    require(report.result=="marker_not_found","literal marker mismatch");
+    rule.rule=SiteRule::parse("200","ready.*");report=diagnose(rule);require(report.result=="success","literal marker match");
+    rule.target=Url::parse(fixture.url("/large"));rule.body_limit=32;report=diagnose(rule);require(report.result=="no_content","body budget not false marker failure");
+    std::stop_source cancelled;cancelled.request_stop();report=diagnose(rule,cancelled.get_token());require(report.state==TaskState::cancelled,"cancel before first request");
+    rule.target=Url::parse(fixture.url("/slow"));rule.timeout_ms=500;
+    std::jthread run([&](std::stop_token stop){report=diagnose(rule,stop);});
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));run.request_stop();run.join();require(report.state==TaskState::cancelled,"cancel during response wait");
+    if(const char* tls=std::getenv("CONTOUR_TEST_TLS_URL")) {
+        rule.target=Url::parse(tls);rule.timeout_ms=1000;report=diagnose(rule);
+        require(report.state==TaskState::failed,"untrusted TLS must fail closed");
+        bool secure_error=false;for(auto& f:report.facts)if(f.stage=="TLS/HTTP"&&f.state=="error")secure_error=true;
+        require(secure_error,"TLS failure is a distinct observation");
+    }
+    std::cout<<"PASS "<<checks<<" Windows platform checks on loopback only\n";return 0;
+ }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}
+}
