@@ -9,6 +9,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <algorithm>
+#include <atomic>
 namespace contour {
 std::wstring wide(const std::string& s) {
     if(s.empty())return {};
@@ -42,6 +43,28 @@ struct Internet {
     Internet(const Internet&)=delete;
 };
 struct Socket {SOCKET s=INVALID_SOCKET;~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}};
+struct AsyncLookup {
+    WSAOVERLAPPED overlapped{};
+    PADDRINFOEXW result=nullptr;
+    HANDLE event=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    std::atomic<int> references{2},error{WSA_IO_PENDING};
+    AsyncLookup(){if(!event)throw std::runtime_error("Cannot create DNS completion event");}
+    ~AsyncLookup(){if(result)FreeAddrInfoExW(result);if(event)CloseHandle(event);}
+    void release(){if(--references==0)delete this;}
+};
+void CALLBACK lookup_complete(DWORD error,DWORD,LPWSAOVERLAPPED overlapped) {
+    auto* lookup=reinterpret_cast<AsyncLookup*>(overlapped);
+    lookup->error.store(static_cast<int>(error),std::memory_order_release);
+    SetEvent(lookup->event);lookup->release();
+}
+struct LookupOwner {
+    AsyncLookup* query=new AsyncLookup;
+    HANDLE cancel=nullptr;
+    ~LookupOwner(){
+        if(query->error.load(std::memory_order_acquire)==WSA_IO_PENDING&&cancel)GetAddrInfoExCancel(&cancel);
+        query->release();
+    }
+};
 struct Cancelled {};
 }
 std::vector<Adapter> local_adapters() {
@@ -121,11 +144,20 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
         if(options.body_limit>2u*1024u*1024u||options.timeout_ms<100||options.timeout_ms>10000||options.redirect_limit<0||options.redirect_limit>5)
             throw std::invalid_argument("Probe budget out of range");
         Wsa wsa;check();auto since=std::chrono::steady_clock::now();
-        ADDRINFOEXW hints{};hints.ai_family=AF_UNSPEC;hints.ai_socktype=SOCK_STREAM;PADDRINFOEXW raw=nullptr;
+        ADDRINFOEXW hints{};hints.ai_family=AF_UNSPEC;hints.ai_socktype=SOCK_STREAM;
+        LookupOwner lookup;
         timeval timeout{options.timeout_ms/1000,(options.timeout_ms%1000)*1000};
         const auto host=wide(options.target.host),port=std::to_wstring(options.target.port);
-        auto code=GetAddrInfoExW(host.c_str(),port.c_str(),NS_DNS,nullptr,&hints,&raw,&timeout,nullptr,nullptr,nullptr);
-        struct FreeAddr {PADDRINFOEXW p;~FreeAddr(){if(p)FreeAddrInfoExW(p);}} free{raw};
+        auto code=GetAddrInfoExW(host.c_str(),port.c_str(),NS_DNS,nullptr,&hints,&lookup.query->result,&timeout,&lookup.query->overlapped,lookup_complete,&lookup.cancel);
+        if(code!=WSA_IO_PENDING)lookup_complete(static_cast<DWORD>(code),0,&lookup.query->overlapped);
+        const auto dns_deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(options.timeout_ms);
+        while(WaitForSingleObject(lookup.query->event,50)==WAIT_TIMEOUT){
+            check();
+            if(std::chrono::steady_clock::now()>=dns_deadline){add("DNS","timeout","DNS response deadline exceeded",since);throw std::runtime_error("DNS timeout");}
+        }
+        code=lookup.query->error.load(std::memory_order_acquire);
+        if(code==WSA_IO_PENDING)throw std::runtime_error("DNS completion wait failed");
+        auto* raw=lookup.query->result;
         check();
         if(code!=0){add("DNS","error",error_text(static_cast<DWORD>(code)),since);throw std::runtime_error("DNS failed");}
         std::string addresses;int count=0;
