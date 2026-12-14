@@ -1,5 +1,6 @@
 #include "loopback.hpp"
 #include <windows.h>
+#include <ole2.h>
 #include <uiautomation.h>
 #include <wincodec.h>
 #include <filesystem>

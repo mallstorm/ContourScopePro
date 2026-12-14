@@ -1,4 +1,5 @@
 #include "contour/ui.hpp"
+#include <ole2.h>
 #include <uiautomation.h>
 #include <atomic>
 #include <new>

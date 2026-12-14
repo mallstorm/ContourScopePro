@@ -14,3 +14,5 @@ Implementation in progress; this is a development build, not Core/Full acceptanc
 
 Verification: domain/store compilation started on Linux with official llvm-mingw Clang targeting Linux. Windows cross-build and MSVC/GUI CI are next. Do not interpret source presence as device acceptance.
 Next: complete compiler checks; run Windows loopback/GUI fixture tests; capture CI evidence; then continue missing matrix rows.
+
+MSVC correction checkpoint: Windows SDK COM prerequisites are included explicitly before UI Automation in the app and GUI test. Owner authorized this correction in desktop/windows-port and Windows CI on 2026-12-14. Runtime results will be recorded after the new run. This commit contains only the header correction and this status note; local parity work is kept separate.

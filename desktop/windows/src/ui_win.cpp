@@ -9,6 +9,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <ole2.h>
 #include <uiautomation.h>
 #include <algorithm>
 #include <atomic>
