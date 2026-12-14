@@ -265,21 +265,21 @@ TaskState task_state_from(const std::string& s) {
 void to_json(Json& j,const Fact& f) {j={{"stage",f.stage},{"state",f.state},{"detail",f.detail},{"elapsed_ms",f.elapsed_ms}};}
 void from_json(const Json& j,Fact& f) {j.at("stage").get_to(f.stage);j.at("state").get_to(f.state);j.at("detail").get_to(f.detail);j.at("elapsed_ms").get_to(f.elapsed_ms);}
 void to_json(Json& j,const Report& r) {
-    j={{"id",r.id},{"title",r.title},{"target",r.target},{"started",r.started},{"finished",r.finished},{"route",r.route},{"dns",r.dns},
+    j={{"id",r.id},{"parent_id",r.parent_id},{"batch_index",r.batch_index},{"units_done",r.units_done},{"units_total",r.units_total},{"source_key",r.source_key},{"title",r.title},{"target",r.target},{"started",r.started},{"finished",r.finished},{"route",r.route},{"dns",r.dns},
         {"interface",r.interface_name},{"state",task_state_name(r.state)},{"result",r.result},{"facts",r.facts}};
 }
 void from_json(const Json& j,Report& r) {
-    j.at("id").get_to(r.id);j.at("title").get_to(r.title);j.at("target").get_to(r.target);j.at("started").get_to(r.started);
+    j.at("id").get_to(r.id);r.parent_id=j.value("parent_id",std::int64_t{0});r.batch_index=j.value("batch_index",std::size_t{0});r.units_done=j.value("units_done",std::size_t{0});r.units_total=j.value("units_total",std::size_t{0});r.source_key=j.value("source_key",std::string{});j.at("title").get_to(r.title);j.at("target").get_to(r.target);j.at("started").get_to(r.started);
     j.at("finished").get_to(r.finished);j.at("route").get_to(r.route);j.at("dns").get_to(r.dns);j.at("interface").get_to(r.interface_name);
     r.state=task_state_from(j.at("state").get<std::string>());j.at("result").get_to(r.result);j.at("facts").get_to(r.facts);
 }
 std::string report_text(const Report& r,bool redact) {
     std::ostringstream s;
     s<<r.title<<"\r\n"<<(redact?redact_url(r.target):r.target)<<"\r\n"<<r.started<<" — "<<r.finished<<"\r\n"
-        <<"State: "<<task_state_name(r.state)<<" / "<<r.result<<"\r\nRoute: "<<r.route<<"\r\nDNS: "<<(redact?"[local context redacted]":r.dns)
+        <<(r.units_total?("Progress: "+std::to_string(r.units_done)+"/"+std::to_string(r.units_total)+"\r\n"):std::string{})<<"State: "<<task_state_name(r.state)<<" / "<<r.result<<"\r\nRoute: "<<r.route<<"\r\nDNS: "<<(redact?"[local context redacted]":r.dns)
         <<"\r\nInterface: "<<(redact?"[local context redacted]":r.interface_name)<<"\r\n\r\n";
     for(auto& f:r.facts) s<<f.stage<<" ["<<f.state<<"] "<<f.elapsed_ms<<" ms\r\n"
-        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
+        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"||f.stage=="Connection"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
     s<<"A server response is not proof of login, calls, QUIC or service functionality. No attribution of blocking is inferred.\r\n"; return s.str();
 }
 std::string report_html(const Report& r) {
@@ -287,8 +287,13 @@ std::string report_html(const Report& r) {
 }
 ImportPreview preview_android_backup(const std::string& bytes) {
     if(bytes.size()>64u*1024u*1024u) throw std::invalid_argument("Backup limit: 64 MiB");
-    std::size_t depth=0;
-    auto callback=[&](int d,Json::parse_event_t,const Json&) {depth=std::max(depth,static_cast<std::size_t>(std::max(d,0)));if(depth>64)throw std::invalid_argument("Backup nesting limit: 64");return true;};
+    std::size_t depth=0,nodes=0;
+    auto callback=[&](int d,Json::parse_event_t event,const Json& value) {
+        depth=std::max(depth,static_cast<std::size_t>(std::max(d,0)));
+        if(depth>64)throw std::invalid_argument("Backup nesting limit: 64");
+        if(++nodes>500000)throw std::invalid_argument("Backup structure budget exceeded");
+        if((event==Json::parse_event_t::key||event==Json::parse_event_t::value)&&value.is_string()&&value.get_ref<const std::string&>().size()>1024u*1024u)throw std::invalid_argument("Backup string limit: 1 MiB");
+        return true;};
     auto j=Json::parse(bytes,callback);
     if(!j.is_object() || j.value("format",std::string{})!="ContourScopeProBackup" || !j.contains("schemaVersion") || !j["schemaVersion"].is_number_integer() || j["schemaVersion"]!=14)
         throw std::invalid_argument("Expected Android ContourScopeProBackup schema 14");
@@ -298,6 +303,17 @@ ImportPreview preview_android_backup(const std::string& bytes) {
         if(j.contains(section)) for(auto it=j[section].begin();it!=j[section].end();++it) {
             if(it.key().size()>256) throw std::invalid_argument("Oversized section name");
             if(it.value().is_array()&&it.value().size()>100000) throw std::invalid_argument("Section item limit: 100000");
+            if(std::string(section)=="database") {
+                const std::vector<std::string> arrays={"projects","audits","scans","iptvHistory","connectionProfiles","connectionEvents","inventorySnapshots","inventoryAliases","hostsProfiles","routerLeaseLinks"};
+                if(std::find(arrays.begin(),arrays.end(),it.key())!=arrays.end()) {
+                    if(!it.value().is_array())throw std::invalid_argument("Database row container must be an array: "+it.key());
+                    for(const auto& row:it.value()) {
+                        if(!row.is_object())throw std::invalid_argument("Database rows must be objects");
+                        auto nested=it.key()=="hostsProfiles"?"entries":it.key()=="inventorySnapshots"?"devices":it.key()=="scans"?"openResults":"";
+                        if(*nested&&row.contains(nested)) {if(!row[nested].is_array())throw std::invalid_argument("Nested rows must be an array");for(const auto& child:row[nested])if(!child.is_object())throw std::invalid_argument("Nested rows must be objects");}
+                    }
+                }
+            }
             p.sections.emplace_back(std::string(section)+"/"+it.key(),it.value().is_structured()?it.value().size():1);
         }
     }
@@ -310,7 +326,7 @@ const std::vector<Tool>& tools() {
         {"audit","Быстрый аудит","Сайты и SEO","Анализ","available","DNS / TCP / TLS / HTTP; без SEO-оценки"},
         {"crawl","Полный обход сайта","Сайты и SEO","Анализ","unavailable","Ограниченный обход ещё не перенесён"},
         {"metrics","Метрики поиска","Сайты и SEO","Анализ","unavailable","Нужны поддержанный API и авторизация"},
-        {"batch","Проверка списка сайтов","Сайты и SEO","Анализ","unavailable","Пакетный режим ещё не перенесён"},
+        {"batch","Проверка списка сайтов","Сайты и SEO","Анализ","partial","До 32 локальных URL 127.0.0.0/8 или ::1; последовательный режим"},
         {"ipsearch","Поиск IP / ASN","IP и подсети","Сеть","unavailable","RDAP и ASN ещё не перенесены"},
         {"subnets","Калькулятор подсетей","IP и подсети","Сеть","available","IPv4 / IPv6, маски, VLSM"},
         {"myip","Мой адрес","IP и подсети","Сеть","partial","Локальные адреса адаптеров; внешний IP не измеряется"},
@@ -325,7 +341,7 @@ const std::vector<Tool>& tools() {
         {"external","Доступ извне","Моя сеть","Сеть","unavailable","Нет внешней авторизованной точки"},
         {"routers","Роутеры","Моя сеть","Сеть","unavailable","RouterOS / OpenWrt ещё не перенесены"},
         {"satellite","Спутниковая антенна","Телевидение","ТВ","available","Расчёт WGS84; без камеры и DVB-тюнера"},
-        {"channels","Каналы","Телевидение","ТВ","unavailable","Встроенный медиамодуль не подключён"},
+        {"channels","Каналы","Телевидение","ТВ","partial","Локальный WAV/MP3/MP4 на Media Foundation; IPTV и запись недоступны; Windows-проверка плеера ожидается"},
         {"sources","Источники","Телевидение","ТВ","unavailable","M3U / EPG ещё не перенесены"},
         {"streamcheck","Проверка потоков","Телевидение","ТВ","unavailable","HTTP-ответ не равен первому кадру"},
         {"tvlan","ТВ в локальной сети","Телевидение","ТВ","unavailable","Multicast требует разрешённого LAN-стенда"},

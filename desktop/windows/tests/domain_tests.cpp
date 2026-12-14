@@ -61,6 +61,9 @@ int main() {
     require(preview_android_backup(backup.dump()).sections.size()==1,"backup preview");
     backup["schemaVersion"]=15;rejects([&]{preview_android_backup(backup.dump());},"future backup blocked");
     rejects([]{preview_android_backup("{");},"corrupt JSON");
+    backup["schemaVersion"]=14;backup["database"]["projects"]=Json::array({"invalid row"});rejects([&]{preview_android_backup(backup.dump());},"typed rows before restore");
+    backup["database"]["projects"]=Json::array();backup["database"]["scans"]=Json::array({{{"openResults",Json::array({12})}}});rejects([&]{preview_android_backup(backup.dump());},"typed nested rows");
+    std::string nested(70,'[');nested+="0";nested+=std::string(70,']');rejects([&]{preview_android_backup(nested);},"import nesting budget");
     auto dir=std::filesystem::temp_directory_path()/("contour-domain-test-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::filesystem::create_directories(dir);
     {
@@ -81,6 +84,13 @@ int main() {
     {
         Store read(dir,true);require(read.readonly(),"read-only viewer");
         rejects([&]{read.add_project("fail");},"read-only writes blocked");
+    }
+    {
+        std::atomic<int> failed=0;
+        std::vector<std::thread> writers;
+        for(int i=0;i<4;++i)writers.emplace_back([&,i]{try{Store store(dir);for(int j=0;j<20;++j)store.add_project("writer-"+std::to_string(i)+"-"+std::to_string(j));}catch(...){++failed;}});
+        for(auto& thread:writers)thread.join();
+        require(failed==0,"concurrent writers obey SQLite locking");Store s(dir);require(s.projects().size()==81,"concurrent inserts preserved");
     }
     std::filesystem::remove_all(dir);
     std::cout<<"PASS "<<checks<<" domain/store checks; Android site-rule fixtures included\n";return 0;

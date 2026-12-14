@@ -1,5 +1,6 @@
 #include "loopback.hpp"
 #include "contour/platform.hpp"
+#include "contour/batch.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace contour;
@@ -28,6 +29,9 @@ int main() {
         bool secure_error=false;for(auto& f:report.facts)if(f.stage=="TLS/HTTP"&&f.state=="error")secure_error=true;
         require(secure_error,"TLS failure is a distinct observation");
     }
+    auto plan=BatchPlan::parse_loopback(fixture.url("/200")+"\n"+fixture.url("/403")+"\n"+fixture.url("/429"));
+    auto batch=run_batch(plan,[](const Url& target,const SiteRule& rule,std::stop_token stop,int remaining){ProbeOptions p;p.target=target;p.rule=rule;p.total_timeout_ms=std::min(remaining,20000);return diagnose(p,stop);});
+    require(batch.children.size()==3&&batch.aggregate.result=="partial_failure","real WinHTTP loopback batch");
     std::cout<<"PASS "<<checks<<" Windows platform checks on loopback only\n";return 0;
  }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}
 }

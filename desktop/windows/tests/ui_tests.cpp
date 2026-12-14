@@ -1,5 +1,9 @@
 #include "loopback.hpp"
+#include "media_fixture.hpp"
+#include <commdlg.h>
+#include <dlgs.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <ole2.h>
 #include <uiautomation.h>
 #include <wincodec.h>
@@ -31,7 +35,8 @@ void snapshot(HWND hwnd,const std::filesystem::path& path) {
     SelectObject(memory,old);DeleteObject(bitmap);DeleteDC(memory);ReleaseDC(hwnd,dc);
 }
 int wmain(int argc,wchar_t** argv) {
-    if(argc!=3)return 2;
+    if(argc!=3&&argc!=4)return 2;
+    const bool media_only=argc==4&&std::wstring(argv[3])==L"--media";
     PROCESS_INFORMATION process{};HWND hwnd=nullptr;
     try {
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");LoopbackFixture fixture;
@@ -49,14 +54,93 @@ int wmain(int argc,wchar_t** argv) {
             Ptr<IUIAutomationInvokePattern> invoke;check(element->GetCurrentPatternAs(UIA_InvokePatternId,__uuidof(IUIAutomationInvokePattern),reinterpret_cast<void**>(invoke.put())),"Invoke provider");
             check(invoke->Invoke(),"Invoke action");
         };
+        auto invoke_name=[&](const wchar_t* name) {
+            Ptr<IUIAutomationElement> page;check(automation->ElementFromHandle(hwnd,page.put()),"page element");
+            VARIANT value;VariantInit(&value);value.vt=VT_BSTR;value.bstrVal=SysAllocString(name);Ptr<IUIAutomationCondition> condition;
+            check(automation->CreatePropertyCondition(UIA_NamePropertyId,value,condition.put()),"Name condition");VariantClear(&value);
+            Ptr<IUIAutomationElement> control;check(page->FindFirst(TreeScope_Descendants,condition.p,control.put()),"named control");
+            if(!control.p)throw std::runtime_error("Named button not exposed");
+            Ptr<IUIAutomationInvokePattern> action;check(control->GetCurrentPatternAs(UIA_InvokePatternId,__uuidof(IUIAutomationInvokePattern),reinterpret_cast<void**>(action.put())),"named Invoke");check(action->Invoke(),"named action");
+        };
+        auto read_edit=[&](int id) {
+            Ptr<IUIAutomationElement> control;check(automation->ElementFromHandle(child(hwnd,id),control.put()),"edit element");
+            Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"edit value");
+            BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
+        };
+        if(media_only) {
+            auto text=[](HWND control){if(!control)return std::wstring{};auto n=GetWindowTextLengthW(control);std::wstring value(static_cast<std::size_t>(n)+1,0);GetWindowTextW(control,value.data(),n+1);value.resize(n);return value;};
+            auto wav=evidence/L"owned-silence.wav";media_wav_fixture(wav);
+            invoke_hwnd(child(hwnd,103));
+            if(!until([&]{return child(hwnd,209)!=nullptr;}))throw std::runtime_error("Media entry absent from Data");
+            invoke_hwnd(child(hwnd,209));
+            if(!until([&]{return child(hwnd,210)!=nullptr;}))throw std::runtime_error("Local player page missing");
+            invoke_hwnd(child(hwnd,210));HWND dialog=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t name[64]{};GetClassNameW(w,name,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(name)==L"#32770"){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;}))throw std::runtime_error("Native file dialog missing");
+            // Operate the ordinary Windows open dialog; no test-only app command line.
+            SendMessageW(dialog,CDM_SETCONTROLTEXT,edt1,reinterpret_cast<LPARAM>(wav.c_str()));
+            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),0);
+            if(!until([&]{auto status=text(child(hwnd,220));return status.find(L"Готов к запуску")!=std::wstring::npos||status.find(L"недоступна")!=std::wstring::npos||status.find(L"Ошибка")!=std::wstring::npos;},20))throw std::runtime_error("Media opening timed out");
+            auto status=text(child(hwnd,220));snapshot(hwnd,evidence/L"08-media-ready.png");int result=0;
+            if(status.find(L"недоступна")!=std::wstring::npos){std::ofstream receipt(evidence/L"media-entry-point.txt");receipt<<"SKIP: optional Media Foundation unavailable; normal Contour entry and local-file UI observed. Playback NOT verified.\n";result=77;}
+            else {
+                if(status.find(L"Готов к запуску")==std::wstring::npos)throw std::runtime_error("Media engine failed before ready");
+                invoke_hwnd(child(hwnd,211));if(!until([&]{return text(child(hwnd,220)).find(L"Воспроизведение")!=std::wstring::npos&&text(child(hwnd,221)).starts_with(L"00:00:01");}))throw std::runtime_error("GUI native playback clock did not advance");
+                invoke_hwnd(child(hwnd,212));if(!until([&]{return text(child(hwnd,220)).find(L"Пауза")!=std::wstring::npos;}))throw std::runtime_error("GUI pause was not observed");
+                invoke_hwnd(child(hwnd,101));std::this_thread::sleep_for(std::chrono::milliseconds(150));invoke_hwnd(child(hwnd,103));
+                if(!until([&]{return child(hwnd,220)!=nullptr;}))throw std::runtime_error("Media page lost after root switch");
+                if(text(child(hwnd,220)).find(L"Пауза")==std::wstring::npos)throw std::runtime_error("Media native state lost after root switch");
+                SetWindowPos(hwnd,nullptr,0,0,1200,780,SWP_NOMOVE|SWP_NOZORDER);std::this_thread::sleep_for(std::chrono::milliseconds(150));
+                if(text(child(hwnd,220)).find(L"Пауза")==std::wstring::npos)throw std::runtime_error("Media native state lost after resize");
+                invoke_hwnd(child(hwnd,214));if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("Media report missing");auto report=read_edit(400);
+                if(report.find(L"native_first_frame=no")==std::wstring::npos||report.find(wav.wstring())!=std::wstring::npos)throw std::runtime_error("Media report invents a frame or leaks source path");
+                snapshot(hwnd,evidence/L"09-media-observation.png");
+                std::ofstream receipt(evidence/L"media-entry-point.txt");receipt<<"PASS: ordinary Contour.exe -> Data -> local player -> native file dialog -> owned silent WAV -> real CANPLAY/PLAYING/clock/PAUSE; root and resize preserve state; in-app observation omits source path and never claims audio first frame. Seek/reopen are covered separately by windows-native-media. No MP4/video acceptance claimed.\n";
+            }
+            PostMessageW(hwnd,WM_CLOSE,0,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Media app did not close");DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Media app exit was not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return result;
+        }
         for(int tab=0;tab<4;++tab) {
             invoke_hwnd(child(hwnd,100+tab));std::this_thread::sleep_for(std::chrono::milliseconds(250));
             snapshot(hwnd,evidence/(L"0"+std::to_wstring(tab+1)+L"-screen.png"));
         }
+        SetWindowPos(hwnd,HWND_TOP,10,10,680,550,SWP_SHOWWINDOW);
+        for(int tab=0;tab<4;++tab) {
+            invoke_hwnd(child(hwnd,100+tab));std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            HWND viewport=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);
+            if(!viewport)throw std::runtime_error("Dashboard viewport missing");
+            RECT area{};GetClientRect(viewport,&area);
+            for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)) {
+                if(!IsWindowVisible(control))continue;
+                RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);
+                if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))
+                    throw std::runtime_error("Compact dashboard control overflows horizontally");
+            }
+            snapshot(hwnd,evidence/(L"compact-"+std::to_wstring(tab+1)+L".png"));
+        }
+        SetWindowPos(hwnd,HWND_TOP,10,10,1069,650,SWP_SHOWWINDOW);
+        invoke_hwnd(child(hwnd,100));std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        {Ptr<IUIAutomationElement> input;check(automation->ElementFromHandle(child(hwnd,10),input.put()),"quick input");
+        Ptr<IUIAutomationValuePattern> value;check(input->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"quick Value");
+        auto text=SysAllocString(L"localhost");auto result=value->SetValue(text);SysFreeString(text);check(result,"set bare host");}
+        invoke_name(L"Открыть");
+        if(!until([&]{return child(hwnd,14)!=nullptr;}))throw std::runtime_error("Bare host did not navigate to consent preview");
+        if(read_edit(10)!=L"https://localhost/")throw std::runtime_error("Bare host was not normalized to HTTPS");
+        invoke_name(L"Назад");std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        {Ptr<IUIAutomationElement> input;check(automation->ElementFromHandle(child(hwnd,10),input.put()),"quick input after back");
+        Ptr<IUIAutomationValuePattern> value;check(input->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"quick value after back");
+        auto empty=SysAllocString(L"");auto result=value->SetValue(empty);SysFreeString(empty);check(result,"reset quick address");}
+        invoke_hwnd(child(hwnd,103));std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        invoke_name(L"Новый проект");
+        if(!until([&]{return child(hwnd,13)!=nullptr;}))throw std::runtime_error("New project form missing");
+        {Ptr<IUIAutomationElement> control;check(automation->ElementFromHandle(child(hwnd,13),control.put()),"project name element");Ptr<IUIAutomationValuePattern> pattern;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(pattern.put())),"project Value");auto name=SysAllocString(L"CI project");auto result=pattern->SetValue(name);SysFreeString(name);check(result,"set project name");}
+        invoke_name(L"Создать проект");std::this_thread::sleep_for(std::chrono::milliseconds(200));
         invoke_hwnd(child(hwnd,100));std::this_thread::sleep_for(std::chrono::milliseconds(200));
         auto edit=child(hwnd,10);Ptr<IUIAutomationElement> input;check(automation->ElementFromHandle(edit,input.put()),"input element");
         Ptr<IUIAutomationValuePattern> value;check(input->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"input Value pattern");
         std::string url=fixture.url();std::wstring target(url.begin(),url.end());auto target_bstr=SysAllocString(target.c_str());auto set_result=value->SetValue(target_bstr);SysFreeString(target_bstr);check(set_result,"set target");
+        invoke_hwnd(child(hwnd,101));std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if(!read_edit(10).empty())throw std::runtime_error("Overview input leaked into tools search");
+        invoke_hwnd(child(hwnd,100));std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if(read_edit(10)!=target)throw std::runtime_error("Overview input was lost after root switch");
         // The first root's Open button is located by its accessible Name and type.
         Ptr<IUIAutomationElement> root;check(automation->ElementFromHandle(hwnd,root.put()),"root");
         VARIANT name;VariantInit(&name);name.vt=VT_BSTR;name.bstrVal=SysAllocString(L"Открыть");Ptr<IUIAutomationCondition> byname;
@@ -76,12 +160,30 @@ int wmain(int argc,wchar_t** argv) {
             page->FindFirst(TreeScope_Descendants,condition.p,result.put());return result.p!=nullptr;
         },20))throw std::runtime_error("GUI diagnostic did not complete");
         snapshot(hwnd,evidence/L"05-completed.png");
+        invoke_name(L"Смотреть отчёт");
+        if(!until([&]{return child(hwnd,407)!=nullptr;}))throw std::runtime_error("Structured report missing");
+        snapshot(hwnd,evidence/L"06-structured-report.png");
+        invoke_hwnd(child(hwnd,407));
+        if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("In-app report missing");
+        auto report=read_edit(400);if(report.find(L"HTTP [response]")==std::wstring::npos||report.find(L"Rule [pass]")==std::wstring::npos)throw std::runtime_error("Report has no verified HTTP/rule facts");
+        snapshot(hwnd,evidence/L"06-report.png");
+        HANDLE processes=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(processes==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot observe processes");
+        PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);bool children=false;if(Process32FirstW(processes,&entry))do{if(entry.th32ParentProcessID==process.dwProcessId)children=true;}while(Process32NextW(processes,&entry));CloseHandle(processes);
+        if(children)throw std::runtime_error("Diagnostic path unexpectedly launched a child process");
         PostMessageW(hwnd,WM_CLOSE,0,0);
         if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("App did not exit");
         DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("App exit was not clean");
         CloseHandle(process.hProcess);process.hProcess=nullptr;
         if(!std::filesystem::exists(data/L"contour.sqlite3"))throw std::runtime_error("GUI result database missing");
-        std::ofstream receipt(evidence/L"ui-entry-point.txt");receipt<<"PASS: Contour.exe launch, four real tabs via UI Automation Invoke, input via Value, explicit ownership Toggle, loopback HTTP diagnostic, completed GUI task, clean exit, SQLite database present.\n";
+        if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("Restart Contour");
+        CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);hwnd=nullptr;
+        if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("No restarted window");
+        invoke_hwnd(child(hwnd,103));std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        invoke_name(L"CI project");
+        if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("Persisted project did not open in app");
+        snapshot(hwnd,evidence/L"07-persisted-project.png");
+        PostMessageW(hwnd,WM_CLOSE,0,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted app did not close");CloseHandle(process.hProcess);process.hProcess=nullptr;
+        std::ofstream receipt(evidence/L"ui-entry-point.txt");receipt<<"PASS: Contour.exe launch, four real tabs via UI Automation Invoke, input via Value, explicit ownership Toggle, loopback HTTP diagnostic, completed GUI task, in-app report facts, no child processes in diagnostic path, independent input state, persisted project after normal restart and clean exit.\n";
         std::cout<<"PASS GUI entry point and UI Automation; PNGs in evidence directory\n";CoUninitialize();return 0;
     }catch(const std::exception& e) {
         if(hwnd)PostMessageW(hwnd,WM_CLOSE,0,0);

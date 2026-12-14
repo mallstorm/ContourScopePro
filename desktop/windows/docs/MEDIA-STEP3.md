@@ -1,0 +1,36 @@
+# Native local media increment · 0.1.2-dev
+
+This is local source implementation, not accepted playback or IPTV parity. Parent checkpoint: 3379a3e7cfaa056fde9a0ca5b9555f47cf05541a. No functional changes were pushed, no new CI run or release was requested.
+
+## User entry and actual implementation
+Run Contour.exe normally → Данные → Локальный плеер → Выбрать локальный файл. Инструменты → Телевидение → Каналы also leads to this partial local player. The ordinary Windows open dialog accepts WAV, MP3 and MP4; file selection does not autoplay. Play, pause, seek, per-player volume, close/reopen and an embedded video HWND call IMFMediaEngine directly. Root navigation, resizing and zoom rebuild controls while preserving the media engine and its HWND. No ShellExecute, external player, browser or process launch implements playback.
+
+mfplat.dll and mfmediaengine.dll load lazily from System32 only when a local file is opened. MFStartup/Shutdown are balanced; COM/byte stream/notify objects are released and engine Shutdown precedes release. The media engine COM server is pinned for process lifetime to protect callbacks during teardown; this is one OS module reference, not a per-file allocation. Missing Media Foundation produces a visible unavailable state, without installation or an external fallback. No Media Foundation DLL is in the PE static import table, so an absent optional component must not prevent diagnostic startup (Windows N runtime test pending).
+
+The file opener accepts an absolute drive path, rejects URL/UNC/alternate streams and mapped remote drives before file opening, then checks the final local drive and regular-file type. It holds a read-only validation handle without write/delete sharing until MFCreateFile opens the final path. Prefix inspection is limited to 64 KiB and file size to 2 GiB. Extension and RIFF/WAVE, ID3/MPEG or MP4 ftyp signature must agree. This is container identification; the system decoder decides whether the content is playable. No own decoder is invented. The input is an IMFByteStream and a controlled file hint, not a user URL. Do not infer a network sandbox from this: junctions, external container references and optional system codec behavior need a Windows traffic test before any stronger isolation claim.
+
+## Observable state and data
+A callback posts only the native event and file generation to the owning STA window. Replacing/closing a source increments generation; stale events cannot revive it. PLAYING is a native event, not the result of a successful Play request. CANPLAY and PLAYING never prove a first video frame; only FIRSTFRAMEREADY sets that observation. Native GetCurrentTime/GetDuration supply the clock. NaN/infinite/negative clock values are bounded before UI conversion. Pause and seek wait for native events. The 250 ms timer runs while opening/starting/playing/seeking, not while idle or paused. TIMEUPDATE/PROGRESS callbacks are not queued individually. An opening watchdog is 20 s; play/pause/seek waits have a 10 s watchdog, reporting a failure rather than hanging indefinitely.
+
+Source bytes, full path, filename and media metadata are not copied to SQLite. Volume lives only in this app session and does not change master volume. An optional explicit “Сохранить показания без пути” action stores state, duration/position, audio/video booleans, native first-frame boolean and a sanitized HRESULT, target local://media. It is an observation, not a pass result. Close releases the byte stream; exiting shuts down media before destroying its owner HWND.
+
+## Acceptance supplement to revision 4
+1. On clean Windows 10/11 with Media Foundation and an available audio device, the owned PCM WAV fixture must reach CANPLAY, start on explicit Play, advance the native clock, pause, seek to 4 s, close and reopen. Audio must never be labelled a rendered video frame.
+2. Through ordinary Contour.exe, UI Automation must use Data → local player → real file dialog, open the fixture, observe real ready/playing/clock/pause, preserve the paused state across roots/resize and save an in-app report without source path. No special playback command-line test hook.
+3. On Windows N without the optional media pack, diagnostics must start and media must report unavailable. It must not install anything or launch another app. A test returning SKIP 77 is not acceptance of playback.
+4. An owned self-contained H.264/AAC MP4 must show a real video frame in the child HWND; check aspect ratio, seek, DPI/zoom, window occlusion, keyboard and audio-device changes. FIRSTFRAMEREADY availability in HWND mode must be established on target systems before first-frame acceptance. No video fixture/runtime evidence currently exists.
+5. Observe traffic while opening owned files, test malformed/truncated samples, removable disks, denial of file access and rapid replace/close/exit. No process-wide interception, DNS changes, network playback, M3U/EPG, archive, recording, multicast or Android TV-data import is implemented.
+
+## Evidence and remaining boundary
+Executed here: Linux portable CTest regression, including 35 media lifecycle/container assertions and 4096 malformed-prefix cases; all Windows application/test targets cross-compiled with the pinned llvm-mingw toolchain. This does not execute Media Foundation. AddressSanitizer/UndefinedBehaviorSanitizer also passed the media regression and malformed-prefix cases with detect_leaks=0; LeakSanitizer could not run under this host’s ptrace environment, so no leak-check result is claimed.
+Authored and cross-compiled, not executed here: windows-native-media (real silent WAV decode/play/pause/clock/seek/reopen) and windows-media-ui-entry-point (ordinary GUI/native file dialog). They return SKIP 77 only for an observed missing optional Media Foundation component. Device/codec/timeouts fail; no fake pass.
+No Windows/Wine host was attached, and the current authority does not include publishing a new functional commit to run hosted Windows CI. Existing successful run 49341037643 is for 8e76d214 only and contains no media module. Video, first-frame, audio output, clean Win10/11, N, DPI and performance remain unverified.
+
+## Priority routing blocker
+A verified signed process-routing/TUN/WFP backend is not bundled. There is no authorized local Windows runtime to demonstrate process capture/binding, TCP/UDP/DNS/IPv6 behavior and rollback. Direct → Smart DNS is NOT implemented. This fallback follows the delegated instruction to continue genuine native media work while that prerequisite is unavailable. No driver was installed, no machine DNS/proxy/hosts/routes changed. Next Windows lab run must verify this media entry and the earlier batch/import portion independently; routing remains a separate matrix gate.
+
+## Microsoft API references
+- https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengineclassfactory-createinstance
+- https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengineex-setsourcefrombytestream
+- https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaengineex-updatevideostream
+- https://learn.microsoft.com/en-us/windows/win32/api/mfmediaengine/nf-mfmediaengine-imfmediaenginenotify-eventnotify

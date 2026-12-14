@@ -8,6 +8,10 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#if defined(__MINGW32__)
+// Present in Windows 8+ and the import library; missing from this MinGW header.
+extern "C" WINSOCK_API_LINKAGE int WSAAPI GetAddrInfoExCancel(LPHANDLE handle);
+#endif
 #include <algorithm>
 #include <atomic>
 namespace contour {
@@ -79,13 +83,26 @@ std::vector<Adapter> local_adapters() {
     if(result!=NO_ERROR)throw std::runtime_error("GetAdaptersAddresses: "+error_text(result));
     std::vector<Adapter> out;
     for(auto* a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());a;a=a->Next) {
-        Adapter v;v.name=a->FriendlyName?utf8(a->FriendlyName):"Adapter";v.up=a->OperStatus==IfOperStatusUp;v.index=a->IfIndex;
+        Adapter v;v.name=a->FriendlyName?utf8(a->FriendlyName):"Adapter";v.up=a->OperStatus==IfOperStatusUp;v.index=a->IfIndex;v.type=a->IfType;
         for(auto* p=a->FirstUnicastAddress;p;p=p->Next) v.addresses+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+"/"+std::to_string(p->OnLinkPrefixLength)+" ";
         for(auto* p=a->FirstDnsServerAddress;p;p=p->Next) v.dns+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+" ";
         for(auto* p=a->FirstGatewayAddress;p;p=p->Next) v.gateway+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+" ";
         out.push_back(std::move(v));
     }
     return out;
+}
+std::string local_connection_label() {
+    unsigned route_candidates=0;bool wifi=false,ethernet=false;
+    for(const auto& item:local_adapters()) {
+        if(!item.up||item.gateway.empty()||item.type==IF_TYPE_SOFTWARE_LOOPBACK)continue;
+        ++route_candidates;
+        wifi|=item.type==IF_TYPE_IEEE80211;
+        ethernet|=item.type==IF_TYPE_ETHERNET_CSMACD;
+    }
+    if(!route_candidates)return "Нет активного шлюза";
+    if(route_candidates==1&&wifi)return "Wi-Fi";
+    if(route_candidates==1&&ethernet)return "Ethernet";
+    return route_candidates==1?"Сетевой интерфейс":"Интерфейсов: "+std::to_string(route_candidates);
 }
 std::vector<Fact> wlan_status() {
     HANDLE h{};DWORD version{};
@@ -164,7 +181,7 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
         for(auto* p=raw;p&&count<16;p=p->ai_next,++count)addresses+=numeric(p->ai_addr,static_cast<int>(p->ai_addrlen))+" ";
         add("DNS","ok","A/AAAA candidates: "+addresses,since);check();since=std::chrono::steady_clock::now();
         bool connected=false;DWORD last_error=0;
-        for(auto* p=raw;p&&count-- > -16;p=p->ai_next) {
+        int attempted=0;for(auto* p=raw;p&&attempted<16;p=p->ai_next,++attempted) {
             check();Socket s;s.s=socket(p->ai_family,p->ai_socktype,p->ai_protocol);
             if(s.s==INVALID_SOCKET)continue;
             u_long nonblock=1;ioctlsocket(s.s,FIONBIO,&nonblock);

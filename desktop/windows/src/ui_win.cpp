@@ -1,6 +1,13 @@
 #include "contour/ui.hpp"
 #include "contour/platform.hpp"
 #include "contour/store.hpp"
+#include "contour/batch.hpp"
+#include "contour/import.hpp"
+#include "contour/media_win.hpp"
+#include "contour/dashboard_layout.hpp"
+#include "contour/workflow.hpp"
+#include <cmath>
+#include <cstdio>
 #include <windowsx.h>
 #include <commctrl.h>
 #include <commdlg.h>
@@ -23,7 +30,8 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20;
+constexpr UINT_PTR media_timer=20,progress_timer=21;
 constexpr int target_id=10,code_id=11,marker_id=12,extra_id=13,consent_id=14;
 ID2D1Factory* factory=nullptr;
 IDWriteFactory* writer=nullptr;
@@ -36,8 +44,10 @@ struct Skin {
     IDWriteTextFormat* format=nullptr;
     Palette palette;
     float font=15,zoom=1;
-    bool bold=false,button=false,card=false,draw_text=true;
-    ~Skin(){release(brush);release(target);release(format);}
+    bool bold=false,button=false,card=false,draw_text=true,tile=false,active_tab=false,hero=false;
+    std::wstring subtitle;
+    IDWriteTextFormat* detail_format=nullptr;
+    ~Skin(){release(brush);release(target);release(format);release(detail_format);}
     void paint(HWND hwnd) {
         PAINTSTRUCT ps;BeginPaint(hwnd,&ps);RECT rc{};GetClientRect(hwnd,&rc);
         auto dpi=static_cast<float>(GetDpiForWindow(hwnd))*zoom;
@@ -51,19 +61,40 @@ struct Skin {
             target->BeginDraw();target->Clear(color(palette.bg));
             auto size=target->GetSize();auto bounds=D2D1::RectF(1,1,size.width-1,size.height-1);
             if(button||card) {
-                brush->SetColor(color(button?palette.selected:palette.panel));
+                brush->SetColor(color(button?(tile&&!active_tab?palette.panel:palette.selected):palette.panel));
                 target->FillRoundedRectangle(D2D1::RoundedRect(bounds,button?8.0f:12.0f,button?8.0f:12.0f),brush);
                 brush->SetColor(color(GetFocus()==hwnd?palette.accent:palette.border));
                 target->DrawRoundedRectangle(D2D1::RoundedRect(bounds,button?8.0f:12.0f,button?8.0f:12.0f),brush,GetFocus()==hwnd?2.0f:1.0f);
             }
+            if(hero&&size.width>=420.0f) {
+                const auto cx=size.width-65.0f,cy=size.height*0.49f;
+                brush->SetColor(color(palette.border));brush->SetOpacity(0.65f);
+                for(float r=21;r<76;r+=12)target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx,cy),r,r),brush,1);
+                brush->SetColor(color(palette.accent));brush->SetOpacity(0.65f);
+                target->DrawLine(D2D1::Point2F(cx-64,cy+35),D2D1::Point2F(cx-23,cy+12),brush,1.3f);
+                target->DrawLine(D2D1::Point2F(cx-23,cy+12),D2D1::Point2F(cx+3,cy+19),brush,1.3f);
+                target->DrawLine(D2D1::Point2F(cx+3,cy+19),D2D1::Point2F(cx+18,cy-16),brush,1.3f);
+                target->DrawLine(D2D1::Point2F(cx+18,cy-16),D2D1::Point2F(cx+52,cy-34),brush,1.3f);
+                for(auto point:{D2D1::Point2F(cx-23,cy+12),D2D1::Point2F(cx+3,cy+19),D2D1::Point2F(cx+18,cy-16)})
+                    target->FillEllipse(D2D1::Ellipse(point,2.1f,2.1f),brush);
+                brush->SetOpacity(1.0f);
+            }
             if(draw_text) {
                 if(!format) {
                     writer->CreateTextFormat(L"Segoe UI",nullptr,bold?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,font,L"ru-RU",&format);
-                    if(format){format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);format->SetParagraphAlignment(button?DWRITE_PARAGRAPH_ALIGNMENT_CENTER:DWRITE_PARAGRAPH_ALIGNMENT_NEAR);format->SetTextAlignment(button?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);}
+                    if(format){format->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);format->SetParagraphAlignment(button&&!tile?DWRITE_PARAGRAPH_ALIGNMENT_CENTER:DWRITE_PARAGRAPH_ALIGNMENT_NEAR);format->SetTextAlignment(button&&!tile?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);}
                 }
                 int n=GetWindowTextLengthW(hwnd);std::wstring text(static_cast<std::size_t>(n)+1,0);GetWindowTextW(hwnd,text.data(),n+1);
                 brush->SetColor(color(IsWindowEnabled(hwnd)?palette.text:palette.muted));
-                if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(button?8.0f:0,button?2.0f:0,size.width-(button?8.0f:0),size.height),brush);
+                if(tile) {
+                    const float title_end=subtitle.empty()?size.height-5:34.0f;
+                    if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(15,10,size.width-13,title_end),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if(!subtitle.empty()) {
+                        if(!detail_format)writer->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,13,L"ru-RU",&detail_format);
+                        brush->SetColor(color(palette.muted));
+                        if(detail_format)target->DrawText(subtitle.data(),static_cast<UINT32>(subtitle.size()),detail_format,D2D1::RectF(15,35,size.width-13,size.height-5),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    }
+                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(button?8.0f:0,button?2.0f:0,size.width-(button?8.0f:0),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             auto result=target->EndDraw();
             if(result==D2DERR_RECREATE_TARGET){release(brush);release(target);InvalidateRect(hwnd,nullptr,FALSE);}
@@ -77,38 +108,44 @@ LRESULT CALLBACK skin_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
     case WM_PAINT:s->paint(hwnd);return 0;
     case WM_ERASEBKGND:return 1;
     case WM_SIZE:if(s->target)s->target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));InvalidateRect(hwnd,nullptr,FALSE);break;
-    case WM_SETFOCUS:if(s->button)automation_focus(hwnd);[[fallthrough]];
+    case WM_SETFOCUS:if(s->button)automation_focus(hwnd);PostMessageW(GetParent(hwnd),focus_message,reinterpret_cast<WPARAM>(hwnd),0);[[fallthrough]];
     case WM_KILLFOCUS:case WM_ENABLE:InvalidateRect(hwnd,nullptr,FALSE);break;
     case WM_GETOBJECT:if(s->button&&static_cast<LONG>(lp)==UiaRootObjectId)return automation_object(hwnd,wp,lp);break;
     case WM_NCDESTROY:{auto result=DefSubclassProc(hwnd,msg,wp,lp);RemoveWindowSubclass(hwnd,skin_proc,1);delete s;return result;}
     }
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
-struct RootState {std::string page,filter="Все",group;std::vector<std::string> back;std::map<std::string,std::map<int,std::string>> inputs;int report_line=0;int scroll=0;std::int64_t selected=0;bool consent=false;};
+struct RootState {std::string page,filter="Все",group;std::vector<std::string> back;std::map<std::string,std::map<int,std::string>> inputs;std::size_t history_page=0,report_page=0,project_page=0;int report_line=0;bool technical=false;int scroll=0;std::int64_t selected=0,selected_project=0;std::map<std::string,bool> consents;};
 struct App {
     HINSTANCE instance{};
     HWND hwnd{},viewport{},input{};
     HFONT input_font{};
+    HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     Palette palette;
     std::filesystem::path directory;
     std::unique_ptr<Store> store;
     std::string storage_error,theme="dark";
     double zoom=1;
     int root=0,next_id=500,content_height=0;
-    bool rebuilding=false,running=false,exiting=false;
+    bool rebuilding=false,running=false,exiting=false;int rendered_root=0;std::string rendered_page;
     std::array<RootState,4> roots;
-    std::vector<HWND> widgets;
+    std::vector<HWND> widgets,backdrops;
     std::map<int,std::function<void()>> actions;
     std::vector<Report> history;
     std::mutex live_mutex;
     Report live;
-    std::jthread worker;
+    std::optional<BatchOutcome> live_batch;
+    std::optional<AndroidImportPlan> import_plan;
+    std::jthread worker,connection_worker;
+    std::mutex connection_mutex;
+    std::string connection="Определение сети…";
+    bool progress_pending=false;
     std::atomic<bool> done=false;
     std::string preview_text;
     Skin background,viewport_background;
     App(HINSTANCE h,std::filesystem::path d):instance(h),directory(std::move(d)) {
         open_store();
-        if(store){history=store->reports();theme=store->get("theme","dark");try{zoom=std::stod(store->get("zoom","1"));}catch(...){zoom=1;}}
+        if(store){history=store->reports();try{roots[3].selected_project=std::stoll(store->get("selected-project","0"));}catch(...){}theme=store->get("theme","dark");try{zoom=std::stod(store->get("zoom","1"));}catch(...){zoom=1;}}
         zoom=std::clamp(zoom,0.85,1.15);
     }
     void open_store() {
@@ -119,9 +156,10 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
+    bool& ownership_confirmed(){return state().consents[state().page];}
     float factor()const{return static_cast<float>(GetDpiForWindow(hwnd))/96.0f*static_cast<float>(zoom);}
     int px(float dip)const{return static_cast<int>(dip*factor()+0.5f);}
     void colors() {
@@ -132,7 +170,7 @@ struct App {
         if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0)&&(contrast.dwFlags&HCF_HIGHCONTRASTON)) {
             auto rgb=[](COLORREF c){return (static_cast<unsigned>(GetRValue(c))<<16)|(static_cast<unsigned>(GetGValue(c))<<8)|GetBValue(c);};
             palette.bg=palette.panel=rgb(GetSysColor(COLOR_WINDOW));palette.text=palette.muted=rgb(GetSysColor(COLOR_WINDOWTEXT));
-            palette.selected=rgb(GetSysColor(COLOR_HIGHLIGHT));palette.accent=palette.border=rgb(GetSysColor(COLOR_HIGHLIGHTTEXT));
+            palette.selected=palette.bg;palette.accent=palette.border=rgb(GetSysColor(COLOR_WINDOWTEXT));palette.accentText=palette.bg;
         }
         background.palette=palette;background.draw_text=false;background.zoom=static_cast<float>(zoom);
         release(background.brush);release(background.target);viewport_background.palette=palette;viewport_background.draw_text=false;viewport_background.zoom=static_cast<float>(zoom);release(viewport_background.brush);release(viewport_background.target);if(viewport)InvalidateRect(viewport,nullptr,FALSE);
@@ -140,17 +178,18 @@ struct App {
     }
     void capture() {
         if(rebuilding||!viewport)return;
+        auto& rendered=roots[static_cast<std::size_t>(rendered_root)];
         for(int id:{target_id,code_id,marker_id,extra_id})if(auto edit=GetDlgItem(viewport,id)) {
             int n=GetWindowTextLengthW(edit);std::wstring value(static_cast<std::size_t>(n)+1,0);GetWindowTextW(edit,value.data(),n+1);value.resize(n);
-            values()[id]=utf8(value);
+            rendered.inputs[rendered_page][id]=utf8(value);
         }
-        if(auto report=GetDlgItem(viewport,400))state().report_line=static_cast<int>(SendMessageW(report,EM_GETFIRSTVISIBLELINE,0,0));
-        if(auto c=GetDlgItem(viewport,consent_id))state().consent=SendMessageW(c,BM_GETCHECK,0,0)==BST_CHECKED;
+        if(auto report=GetDlgItem(viewport,400))rendered.report_line=static_cast<int>(SendMessageW(report,EM_GETFIRSTVISIBLELINE,0,0));
+        if(auto c=GetDlgItem(viewport,consent_id))rendered.consents[rendered_page]=SendMessageW(c,BM_GETCHECK,0,0)==BST_CHECKED;
     }
     std::string value(int id){capture();return values()[id];}
     HWND widget(const wchar_t* type,const std::string& text,int id,float x,float y,float w,float h,DWORD style=0,HWND parent=nullptr) {
         if(!parent)parent=viewport;
-        auto window=CreateWindowExW(0,type,wide(text).c_str(),WS_CHILD|WS_VISIBLE|style,px(x),px(y-(parent==viewport?state().scroll:0)),px(w),px(h),parent,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);
+        auto window=CreateWindowExW(0,type,wide(text).c_str(),WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|style,px(x),px(y-(parent==viewport?state().scroll:0)),px(w),px(h),parent,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);
         if(!window)throw std::runtime_error("Cannot create Windows control");
         widgets.push_back(window);return window;
     }
@@ -158,18 +197,46 @@ struct App {
         auto* s=new Skin;s->palette=palette;s->palette.bg=bg;s->palette.text=text;s->font=font;s->bold=bold;s->button=button;s->card=card;s->zoom=static_cast<float>(zoom);
         SetWindowSubclass(control,skin_proc,1,reinterpret_cast<DWORD_PTR>(s));
     }
-    void label(const std::string& text,float x,float y,float w,float h,float size=15,bool bold=false,bool panel=false,unsigned tint=0) {
+    HWND label(const std::string& text,float x,float y,float w,float h,float size=15,bool bold=false,bool panel=false,unsigned tint=0) {
         auto c=widget(L"STATIC",text,next_id++,x,y,w,h);
-        skin(c,size,bold,false,false,panel?palette.panel:palette.bg,tint?tint:palette.text);
+        skin(c,size,bold,false,false,panel?palette.panel:palette.bg,tint?tint:palette.text);return c;
     }
-    void panel(float x,float y,float w,float h) {
+    void panel(float x,float y,float w,float h,bool hero=false) {
         auto c=widget(L"STATIC","",next_id++,x,y,w,h);skin(c,15,false,false,true,palette.bg,palette.text);
+        DWORD_PTR data=0;if(hero&&GetWindowSubclass(c,skin_proc,1,&data))reinterpret_cast<Skin*>(data)->hero=true;
+        backdrops.push_back(c);
     }
     void button(const std::string& text,float x,float y,float w,float h,std::function<void()> action,bool primary=false,HWND parent=nullptr,int fixed_id=0) {
         int id=fixed_id?fixed_id:next_id++;auto c=widget(L"BUTTON",text,id,x,y,w,h,WS_TABSTOP|BS_PUSHBUTTON,parent);
         auto pal=palette;if(primary){pal.selected=palette.accent;pal.text=palette.accentText;}
         auto* s=new Skin;s->palette=pal;s->font=15;s->bold=primary;s->button=true;s->zoom=static_cast<float>(zoom);
         SetWindowSubclass(c,skin_proc,1,reinterpret_cast<DWORD_PTR>(s));actions[id]=std::move(action);
+    }
+    void line(float x,float y,float w,float h,unsigned rgb) {
+        if(w<1||h<1)return;
+        auto c=widget(L"STATIC","",next_id++,x,y,w,h);
+        auto* skin=new Skin;skin->palette=palette;skin->palette.bg=rgb;skin->draw_text=false;
+        skin->zoom=static_cast<float>(zoom);
+        SetWindowSubclass(c,skin_proc,1,reinterpret_cast<DWORD_PTR>(skin));
+    }
+    void tile(const std::string& title,const std::string& detail,float x,float y,float w,float h,std::function<void()> action,bool active=false,int fixed_id=0) {
+        const int id=fixed_id?fixed_id:next_id++;
+        auto ctl=widget(L"BUTTON",title,id,x,y,w,h,WS_TABSTOP|BS_PUSHBUTTON);
+        auto* skin=new Skin;skin->palette=palette;skin->font=15;skin->bold=true;
+        skin->button=skin->tile=true;skin->active_tab=active;skin->subtitle=wide(detail);skin->zoom=static_cast<float>(zoom);
+        SetWindowSubclass(ctl,skin_proc,1,reinterpret_cast<DWORD_PTR>(skin));actions[id]=std::move(action);
+    }
+    void chips(std::initializer_list<const char*> names,float width,float y,bool backup_action=false) {
+        const bool right=backup_action&&width>=730;
+        const float span=right?width-174:width;
+        const float cw=std::min(dashboard::cell(span,static_cast<int>(names.size()),8),146.0f);
+        float x=0;
+        for(const auto name:names) {
+            std::string value=name;
+            button(value,x,y,cw,34,[this,value]{capture();state().filter=value;state().scroll=0;build();},state().filter==value);
+            x+=cw+8;
+        }
+        if(right)button("Резервная копия",width-158,y,158,34,[&]{backup();});
     }
     HWND edit(int id,const std::string& hint,float x,float y,float w,float h,bool multi=false,const std::string& preset={}) {
         if(!values().contains(id))values()[id]=preset;
@@ -191,41 +258,103 @@ struct App {
         auto p=std::find_if(history.begin(),history.end(),[&](const auto& h){return h.id==r.id;});
         if(p==history.end())history.insert(history.begin(),r);else *p=r;
     }
+        void checkpoint_batch() {
+        BatchOutcome copy;
+        {std::lock_guard lock(live_mutex);if(!live_batch)return;copy=*live_batch;}
+        if(!store||store->readonly())return;
+        try {store->save_batch(copy.aggregate,copy.children);history=store->reports();}
+        catch(const std::exception& e){storage_error=e.what();}
+    }
+    void start_batch() {
+        capture();if(running)throw std::runtime_error("Stop the current task first");
+        if(!ownership_confirmed())throw std::runtime_error("Confirm ownership of all loopback targets");
+        if(!store||store->readonly())throw std::runtime_error("Batch history requires a writable data directory");
+        auto plan=BatchPlan::parse_loopback(values()[target_id],SiteRule::parse(values()[code_id],values()[marker_id]));
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="Пакетная проверка";initial.target="batch://loopback";initial.started=utc_now();initial.state=TaskState::running;initial.units_total=plan.targets.size();
+        store->save(initial);history.insert(history.begin(),initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch=BatchOutcome{initial,{}};}
+        running=true;done=false;const auto id=initial.id;
+        worker=std::jthread([this,plan,id](std::stop_token stop) {
+            auto update=[this,id](const BatchOutcome& progress) {
+                auto copy=progress;copy.aggregate.id=id;for(auto& child:copy.children)child.parent_id=id;
+                {std::lock_guard lock(live_mutex);live=copy.aggregate;live_batch=std::move(copy);}
+                PostMessageW(hwnd,progress_message,0,0);
+            };
+            auto probe=[](const Url& target,const SiteRule& rule,std::stop_token token,int remaining) {
+                ProbeOptions options;options.target=target;options.rule=rule;options.timeout_ms=std::clamp(remaining,100,3000);options.total_timeout_ms=std::min(remaining,20000);
+                return diagnose(options,token);
+            };
+            auto result=run_batch(plan,probe,stop,update);result.aggregate.id=id;for(auto& child:result.children)child.parent_id=id;
+            {std::lock_guard lock(live_mutex);live=result.aggregate;live_batch=std::move(result);}
+            done=true;PostMessageW(hwnd,done_message,0,0);
+        });
+        root=2;state().selected=id;state().page.clear();state().filter="Все";state().scroll=0;build();tray();
+    }
+    float batch_form(float w) {
+        label("Локальная пакетная проверка",0,8,w,36,22,true);
+        label("До 32 HTTP(S) URL, по одному в строке. Только числовые 127.0.0.0/8 и [::1]. Один запрос одновременно, общий бюджет 90 с. Дубликаты объединяются до запуска.",0,52,w,78,15,false,false,palette.muted);
+        edit(target_id,"http://127.0.0.1:8080/health",0,140,w,150,true);
+        label("Код 2xx и буквальная метка — общие для пакета, необязательно",0,306,w,42);
+        edit(code_id,"200",0,354,140,40);edit(marker_id,"Метка тела",156,354,w-156,40);
+        auto consent=widget(L"BUTTON","Все цели принадлежат моему локальному стенду",consent_id,0,410,w,42,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
+        SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);
+        button("Начать пакет",0,468,240,44,[&]{start_batch();},true,nullptr,111);
+        return 536;
+    }
+    void apply_import() {
+        if(!import_plan)throw std::runtime_error("Prepare the import preview first");
+        if(!store||store->readonly())throw std::runtime_error("Choose a writable data directory");
+        auto question=L"Добавить проекты: "+std::to_wstring(import_plan->projects.size())+L"; исторические HTTP-записи: "+std::to_wstring(import_plan->reports.size())+L"? Существующие данные сохраняются. Профили и сеть не запускаются.";
+        if(MessageBoxW(hwnd,question.c_str(),L"Состав импорта Android v14",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        auto result=store->import_android(*import_plan);import_plan.reset();history=store->reports();
+        preview_text="Импорт завершён транзакцией.\r\nПроектов добавлено: "+std::to_string(result.projects_added)+"\r\nИсторических записей добавлено: "+std::to_string(result.reports_added)+"\r\nПовторов пропущено: "+std::to_string(result.duplicates)+"\r\nПрофили, ключи, маршруты, настройки, заметки и тела страниц не переносились.";
+        build();
+    }
+    void delete_selected_report() {
+        auto report=selected_report();if(!report||!store)return;
+        if(MessageBoxW(hwnd,L"Удалить выбранный отчёт и его пакетные подотчёты? Активные задачи защищены.",L"Выборочная очистка",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(!store->clear_report(report->id))throw std::runtime_error("The report or its parent is active, or the report is already absent");
+        history=store->reports();back();
+    }
+
     void start(bool local) {
         capture();
         if(running){MessageBoxW(hwnd,L"Дождитесь текущей задачи или остановите её.",L"Контур",MB_OK);return;}
         ProbeOptions options;
         if(!local) {
-            if(!state().consent){MessageBoxW(hwnd,L"Подтвердите, что цель принадлежит вам или разрешена владельцем.",L"Подтверждение цели",MB_ICONINFORMATION);return;}
-            options.target=Url::parse(values()[target_id]);options.rule=SiteRule::parse(values()[code_id],values()[marker_id]);
+            if(!ownership_confirmed()){MessageBoxW(hwnd,L"Подтвердите, что цель принадлежит вам или разрешена владельцем.",L"Подтверждение цели",MB_ICONINFORMATION);return;}
+            const auto target=parse_quick_target(values()[target_id]);
+            if(target.kind!=QuickKind::http)throw std::invalid_argument("Для проверки сайта укажите URL. Для IP можно написать http:// или https://.");
+            options.target=Url::parse(target.value);options.rule=SiteRule::parse(values()[code_id],values()[marker_id]);
         }
         if(worker.joinable())worker.join();
         Report initial;initial.title=local?"Локальная диагностика":"Проверка сайта";initial.target=local?"local://adapters":redact_url(options.target.string());
         initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;}
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
         running=true;done=false;const auto id=initial.id;
         worker=std::jthread([this,local,options,id](std::stop_token stop) {
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=local?diagnose_local(stop,update):diagnose(options,stop,update);result.id=id;
             {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
         });
-        root=2;state().selected=id;state().page.clear();build();tray();
+        root=2;state().selected=id;state().page.clear();state().filter="Все";state().scroll=0;build();tray();
     }
     void finish() {
         if(!running||!done)return;
         if(worker.joinable())worker.join();
-        auto r=snapshot();persist(r);running=false;tray();build();
+        if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(running)worker.request_stop();}
-    void show_report(std::int64_t id){state().selected=id;push("report");}
+    void show_report(std::int64_t id){state().selected=id;state().technical=false;state().report_line=0;push("report");}
     std::optional<Report> selected_report() {
         if(running){auto s=snapshot();if(s.id==state().selected)return s;}
         auto it=std::find_if(history.begin(),history.end(),[&](const auto& r){return r.id==state().selected;});
-        if(it!=history.end())return *it;return {};
+        if(it!=history.end())return *it;if(store)return store->report(state().selected);return {};
     }
     std::filesystem::path file_dialog(bool save,const wchar_t* filter,const wchar_t* extension) {
         std::vector<wchar_t> file(32768);OPENFILENAMEW ofn{sizeof(ofn)};ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter;ofn.lpstrFile=file.data();ofn.nMaxFile=static_cast<DWORD>(file.size());
-        ofn.lpstrDefExt=extension;ofn.Flags=OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+        ofn.lpstrDefExt=extension;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
         if(save?GetSaveFileNameW(&ofn):GetOpenFileNameW(&ofn))return file.data();return {};
     }
     void export_html() {
@@ -235,7 +364,7 @@ struct App {
         if(std::filesystem::exists(temporary))throw std::runtime_error("Temporary export path already exists");
         {std::ofstream f(temporary,std::ios::binary);auto bytes=report_html(*report);f.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));if(!f)throw std::runtime_error("Export write failed");}
         if(!MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::filesystem::remove(temporary);throw std::runtime_error("Cannot publish export");}
-        MessageBoxW(hwnd,L"HTML сохранён. Секреты, путь URL и локальные адреса скрыты. Отчёт не содержит активного кода.",L"Экспорт",MB_OK);
+        MessageBoxW(hwnd,L"HTML сохранён без активного кода. Путь и параметры URL, контекст адаптера/DNS скрыты. Origin цели сохраняется.",L"Экспорт",MB_OK);
     }
     void choose_directory() {
         if(running)throw std::runtime_error("Stop the active task before changing the data directory");
@@ -261,21 +390,43 @@ struct App {
     void import_preview() {
         auto path=file_dialog(false,L"Android backup v14\0*.json\0\0",L"json");if(path.empty())return;
         if(std::filesystem::file_size(path)>64u*1024u*1024u)throw std::runtime_error("Backup limit: 64 MiB");
-        std::ifstream input_file(path,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(input_file)),{});
-        const auto preview=preview_android_backup(bytes);std::ostringstream s;s<<"Android v"<<preview.schema<<"\r\n";
-        for(auto& [name,count]:preview.sections)s<<name<<": "<<count<<"\r\n";
-        for(auto& warning:preview.warnings)s<<"\r\n"<<warning;
-        s<<"\r\nТранзакционное восстановление Android пока недоступно. Ничего не импортировано и не запущено.";
-        preview_text=s.str();push("import");
+        std::ifstream file(path,std::ios::binary);std::string bytes((std::istreambuf_iterator<char>(file)),{});
+        if(!file.eof()&&file.fail())throw std::runtime_error("Cannot read backup");
+        import_plan.reset();const auto preview=preview_android_backup(bytes);std::ostringstream text;text<<"Android v14\r\n";
+        for(auto& [name,count]:preview.sections)text<<name<<": "<<count<<"\r\n";
+        try {
+            import_plan=prepare_android_import(preview);
+            text<<"\r\nГотовы к добавлению: "<<import_plan->projects.size()<<" проектов и "<<import_plan->reports.size()<<" исторических HTTP-записей.\r\n";
+            for(auto& warning:import_plan->warnings)text<<warning<<"\r\n";
+        }catch(const std::exception& e){text<<"\r\nИмпорт заблокирован: "<<e.what()<<"\r\n";}
+        text<<"\r\nДо подтверждения ничего не изменяется.";
+        preview_text=text.str();push("import");
+    }
+    void refresh_connection() {
+        if(connection_worker.joinable())connection_worker.join();
+        const auto window=hwnd;
+        connection_worker=std::jthread([this,window](std::stop_token stop){
+            std::string label;
+            try{label=local_connection_label();}catch(...){label="Сведения недоступны";}
+            if(stop.stop_requested())return;
+            {std::lock_guard lock(connection_mutex);connection=std::move(label);}
+            PostMessageW(window,connection_message,0,0);
+        });
     }
     void input_open() {
-        auto text=value(target_id);
-        if(text.find("://")!=std::string::npos) {
-            if(text.starts_with("http://")||text.starts_with("https://")){(void)Url::parse(text);push("probe");}
-            else {preview_text="Распознана ссылка профиля. Импорт и запуск этого формата ещё недоступны. Ссылка и её секреты не сохранены.";push("import");}
-        }else {
-            if(text.find(':')!=std::string::npos)(void)Subnet6::parse(text);else (void)Subnet4::parse(text);
-            capture();root=1;state().inputs["tool:subnets"][target_id]=text;push("tool:subnets");
+        const auto target=parse_quick_target(value(target_id));
+        if(target.kind==QuickKind::http){push("probe");values()[target_id]=target.value;
+            rebuilding=true;if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,wide(target.value).c_str());rebuilding=false;
+            ownership_confirmed()=false;
+            if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);
+        } else if(target.kind==QuickKind::profile){
+            // Erase the source input before push() captures the displayed text again.
+            if(input)SetWindowTextW(input,L"");
+            values()[target_id].clear();import_plan.reset();
+            preview_text="Ссылка распознана, но схемы подключения в этой сборке не поддерживаются. Содержимое ссылки удалено из формы.";
+            push("import");
+        } else {
+            root=1;state().inputs["tool:subnets"][target_id]=target.value;push("tool:subnets");
         }
     }
     void calculate_subnet() {
@@ -300,54 +451,113 @@ struct App {
         r.facts.push_back({"WGS84","calculated","Azimuth: "+display(a.azimuth)+" deg\r\nElevation: "+std::to_string(a.elevation)+" deg\r\nSkew: "+display(a.skew)+" deg\r\nRange: "+std::to_string(a.range_km)+" km\r\n"+(a.elevation<0?"Below horizon; no reception expected":"Geometric calculation; no RF signal measured"),0});
         persist(r);show_report(r.id);
     }
+    static LRESULT CALLBACK media_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
+        auto* app=reinterpret_cast<App*>(data);
+        if(msg==WM_PAINT){PAINTSTRUCT paint{};auto dc=BeginPaint(surface,&paint);FillRect(dc,&paint.rcPaint,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));EndPaint(surface,&paint);if(app->media)app->media->repaint();return 0;}
+        if(msg==WM_SIZE&&app->media)app->media->repaint();
+        if(msg==WM_ERASEBKGND)return 1;
+        return DefSubclassProc(surface,msg,wp,lp);
+    }
+    void refresh_media() {
+        if(!media)return;media->poll();const auto& m=media->state();
+        if(m.ticking())SetTimer(hwnd,media_timer,250,nullptr);else KillTimer(hwnd,media_timer);
+        if(!media_visible)return;
+        auto status=media_phase_name(m.phase)+(m.error.empty()?"":" · "+m.error);
+        if(m.has_video)status+=m.first_frame?" · первый кадр: событие получено":" · первый кадр ещё не подтверждён";
+        if(auto c=GetDlgItem(viewport,220)){SetWindowTextW(c,wide(status).c_str());InvalidateRect(c,nullptr,FALSE);}
+        auto time=[](double seconds){auto n=static_cast<unsigned long long>(std::isfinite(seconds)?std::clamp(seconds,0.0,359999999.0):0);char text[40]{};std::snprintf(text,sizeof(text),"%02llu:%02llu:%02llu",n/3600,n/60%60,n%60);return std::string(text);};
+        if(auto c=GetDlgItem(viewport,221)){SetWindowTextW(c,wide(time(m.position)+" / "+time(m.duration)).c_str());InvalidateRect(c,nullptr,FALSE);}
+        if(auto c=GetDlgItem(viewport,222)){EnableWindow(c,m.playable()&&m.duration>0);if(!seek_drag)SendMessageW(c,TBM_SETPOS,TRUE,m.duration>0?static_cast<LPARAM>(m.position/m.duration*1000):0);}
+        for(int id:{211,212,214})if(auto c=GetDlgItem(viewport,id))EnableWindow(c,id==211?m.playable():id==212?(m.ticking()&&m.phase!=MediaPhase::opening):m.phase!=MediaPhase::empty&&m.phase!=MediaPhase::closed);
+    }
+    void open_media() {
+        auto path=file_dialog(false,L"Локальные медиа WAV, MP3, MP4\0*.wav;*.mp3;*.mp4\0\0",nullptr);if(path.empty())return;
+        seek_drag=false;media->open(path);refresh_media();InvalidateRect(media_surface,nullptr,FALSE);
+    }
+    void media_report() {
+        if(!media)return;media->poll();auto m=media->state();Report r;r.title="Локальное медиа";r.target="local://media";r.started=r.finished=utc_now();r.state=TaskState::completed;r.result="media_observation";
+        r.facts.push_back({"Media Foundation","observed",media_phase_name(m.phase)+"; position="+std::to_string(m.position)+"; duration="+std::to_string(m.duration)+"; audio="+(m.has_audio?"yes":"no")+"; video="+(m.has_video?"yes":"no")+"; native_first_frame="+(m.first_frame?"yes":"no")+(m.error.empty()?"":"; "+m.error),0});
+        persist(r);show_report(r.id);
+    }
+    float media_view(float w) {
+        media_visible=true;
+        if(!media_surface){media_surface=CreateWindowExW(0,L"STATIC",L"Область локального видео",WS_CHILD|SS_NOTIFY,0,0,1,1,viewport,reinterpret_cast<HMENU>(225),instance,nullptr);if(!media_surface)throw std::runtime_error("Video surface unavailable");SetWindowSubclass(media_surface,media_proc,2,reinterpret_cast<DWORD_PTR>(this));media=std::make_unique<NativeMedia>(hwnd,media_message,media_surface);}
+        label("Локальный плеер",0,8,w,36,24,true);
+        label("WAV, MP3, MP4 · системные кодеки Windows · без автозапуска. IPTV, запись и сетевые потоки ещё недоступны. Файл и его путь в базу не копируются.",0,52,w,64,15,false,false,palette.muted);
+        button("Выбрать локальный файл",0,126,w,42,[&]{open_media();},true,nullptr,210);
+        auto status=label("Файл не выбран",0,180,w,44);SetWindowLongPtrW(status,GWLP_ID,220);
+        media_y=232;media_height=std::clamp(w*9/16,180.0f,320.0f);float y=media_y+media_height+12;
+        auto clock=label("00:00:00 / 00:00:00",0,y,w,26);SetWindowLongPtrW(clock,GWLP_ID,221);y+=32;
+        auto seek=widget(TRACKBAR_CLASSW,"Позиция воспроизведения",222,0,y,w,32,WS_TABSTOP|TBS_HORZ);SendMessageW(seek,TBM_SETRANGE,TRUE,MAKELPARAM(0,1000));y+=42;
+        button("Воспроизвести",0,y,(w-24)/3,42,[&]{media->play();refresh_media();},true,nullptr,211);
+        button("Пауза",(w-24)/3+12,y,(w-24)/3,42,[&]{media->pause();refresh_media();},false,nullptr,212);
+        button("Закрыть файл",2*((w-24)/3+12),y,(w-24)/3,42,[&]{media->close();refresh_media();},false,nullptr,213);y+=54;
+        label("Громкость плеера",0,y,190,32);auto volume=widget(TRACKBAR_CLASSW,"Громкость плеера",223,200,y,w-200,32,WS_TABSTOP|TBS_HORZ);SendMessageW(volume,TBM_SETRANGE,TRUE,MAKELPARAM(0,100));SendMessageW(volume,TBM_SETPOS,TRUE,static_cast<LPARAM>(media->state().volume*100));y+=50;
+        button("Сохранить показания без пути",0,y,w,42,[&]{media_report();},false,nullptr,214);
+        return y+62;
+    }
     float overview(float w) {
-        const bool narrow=w<850;const float side=narrow?w:(w-16)*0.65f;
-        panel(0,8,side,140);label("МАРШРУТИЗАЦИЯ",20,24,side-40,22,14,true,true,palette.accent);
-        label("Напрямую",20,48,side-40,38,28,true,true);label("Системный туннель выключен",20,91,side-40,22,15,false,true);
-        button("Настроить",20,118,150,32,[&]{root=1;push("tool:keys");},true);
-        float y=164;
-        if(!narrow) {
-            panel(side+16,8,w-side-16,66);label("ПОДКЛЮЧЕНИЕ",side+30,18,w-side-42,20,14,true,true,palette.accent);
-            label("Не измерено",side+30,43,w-side-42,25,17,true,true);
-            panel(side+16,82,w-side-16,66);label("ЗАДАЧИ",side+30,92,w-side-42,20,14,true,true,0xbcc8ff);
-            label(running?"Выполняется 1 задача":"Нет активных задач",side+30,117,w-side-42,25,17,true,true);
+        const auto cols=dashboard::split(w,0.65f);
+        panel(0,8,cols.first,130,true);
+        const float hero_text=cols.first>=420?cols.first-148:cols.first-36;
+        line(9,24,3,71,palette.accent);
+        label("МАРШРУТИЗАЦИЯ",18,20,hero_text,20,13,true,true,palette.accent);
+        label("Напрямую",18,44,hero_text,33,27,true,true);
+        label("Системный туннель выключен",18,78,hero_text,20,14,false,true,palette.muted);
+        button("Настроить",18,102,134,29,[&]{capture();root=1;push("tool:keys");},true);
+        const auto compact=dashboard::cell(w,2,12);
+        const float sx=cols.two?cols.second_x:0, sw=cols.two?cols.second:compact;
+        const float sy=cols.two?8.0f:150.0f, tx=cols.two?sx:compact+12;
+        const float ty=cols.two?76.0f:150.0f;
+        panel(sx,sy,sw,62);panel(tx,ty,sw,62);
+        label("ПОДКЛЮЧЕНИЕ",sx+14,sy+8,sw-28,18,12,true,true,palette.accent);
+        {std::lock_guard lock(connection_mutex);auto status=label(connection,sx+14,sy+29,sw-28,27,16,true,true);SetWindowLongPtrW(status,GWLP_ID,226);}
+        label("ЗАДАЧИ",tx+14,ty+8,sw-28,18,12,true,true,palette.accent);
+        label(running?"В работе: 1":"Нет активных задач",tx+14,ty+29,sw-28,27,17,true,true);
+        float y=cols.two?150.0f:224.0f;
+        label("Быстрый запуск",0,y,w,24,15,true);y+=26;
+        edit(target_id,"Сайт, IP, сеть или ссылка",0,y,dashboard::edit_width(w),39);
+        button("Открыть",w-128,y,128,39,[&]{input_open();},true);y+=50;
+        label("Что проверим?",0,y,w,27,19,true);y+=31;
+        struct Card {const char* title;const char* id;const char* detail;};
+        const Card cards[]={{"Проверить сайт","audit","Доступность и SEO"},{"Моя сеть","devices","Wi-Fi и устройства"},{"Найти блокировку","blocking","DNS, TLS и маршрут"},{"Телевидение","channels","Плеер и спутники"}};
+        const int n=w>=760?4:2;
+        const float cw=dashboard::cell(w,n);
+        for(int i=0;i<4;++i){
+            const auto card=cards[i];const std::string id=card.id;
+            tile(card.title,card.detail,(i%n)*(cw+12),y+(i/n)*80,cw,70,[this,id]{capture();root=1;push("tool:"+id);});
         }
-        label("Быстрый запуск",0,y,w,24,15,true);y+=30;
-        edit(target_id,"Сайт, IP, сеть или ссылка",0,y,w-140,42);
-        button("Открыть",w-128,y,128,42,[&]{input_open();},true);y+=58;
-        label("Что проверим?",0,y,w,30,20,true);y+=38;
-        const std::array<std::pair<std::string,std::string>,4> cards={{{"Проверить сайт","audit"},{"Моя сеть","devices"},{"Найти блокировку","blocking"},{"Смотреть ТВ","channels"}}};
-        float cardw=(w-(narrow?12:36))/(narrow?2:4);
-        for(std::size_t i=0;i<cards.size();++i) {
-            auto col=narrow?i%2:i;auto row=narrow?i/2:0;auto title=cards[i].first;auto id=cards[i].second;
-            button(title,static_cast<float>(col)*(cardw+12),y+static_cast<float>(row)*70,cardw,58,[this,id]{capture();root=1;push("tool:"+id);});
-        }
-        y+=narrow?140:70;
-        button("Локальная диагностика",0,y,260,40,[&]{start(true);});
-        label("Данные локальны. Проверка запускается по вашему действию.",0,y+52,w,44,14,false,false,palette.muted);
-        return y+106;
+        y+=n==4?80:160;
+        button("Локальная диагностика",0,y,234,36,[&]{start(true);});
+        label("Данные локальны. Проверка запускается по вашему действию.",0,y+44,w,40,13,false,false,palette.muted);
+        return y+88;
     }
     float tool_catalog(float w) {
-        edit(target_id,"Найти инструмент: сайт, DNS, камера…",0,8,w,42);
-        button("Найти",w-120,60,120,36,[&]{capture();build();});
-        const std::vector<std::string> filters={"Все","Анализ","Сеть","Защита и доступ","ТВ"};float x=0;
-        for(auto filter:filters){float width=filter=="Защита и доступ"?172.0f:filter=="Анализ"?100.0f:76.0f;button(filter,x,108,width,36,[this,filter]{capture();state().filter=filter;build();},state().filter==filter);x+=width+8;}
-        float y=164;auto query=values()[target_id];auto fold=[](std::string s){auto ws=wide(s);if(!ws.empty())CharLowerBuffW(ws.data(),static_cast<DWORD>(ws.size()));return utf8(ws);};
+        edit(target_id,"Найти инструмент: сайт, DNS, камера…",0,8,dashboard::edit_width(w),40);
+        button("Найти",w-128,8,128,40,[&]{capture();state().scroll=0;build();});
+        chips({"Все","Анализ","Сеть","Защита и доступ","ТВ"},w,60);
+        float y=131;auto query=values()[target_id];
+        auto fold=[](std::string value){auto ws=wide(value);if(!ws.empty())CharLowerBuffW(ws.data(),static_cast<DWORD>(ws.size()));return utf8(ws);};
         auto q=fold(query);bool any=false;std::size_t group_index=0;
-        for(const auto& group:{"Сайты и SEO","IP и подсети","Моя сеть","Защита и доступ","Телевидение"}) {
-            std::vector<const Tool*> matches;
+        label(q.empty()?"Основные разделы":"Результаты поиска",0,101,w,26,18,true);
+        struct Group {const char* title;const char* detail;};
+        const Group groups[]={{"Сайты и SEO","Аудит, статус и скорость ответа"},{"IP и подсети","Провайдер, адреса и расчёт подсетей"},{"Моя сеть","Устройства, скорость, роутеры и камеры"},{"Защита и доступ","Маршруты, Smart DNS и проверка блокировок"},{"Телевидение","Локальное медиа, спутники и IPTV"}};
+        const auto layout=dashboard::split(w,0.5f,288,288);
+        for(const auto& item:groups) {
+            const std::string group=item.title;std::vector<const Tool*> matches;
             for(auto& t:tools())if(t.group==group&&(state().filter=="Все"||t.category==state().filter)&&(q.empty()||fold(t.title+" "+t.group+" "+t.reason).find(q)!=std::string::npos))matches.push_back(&t);
-            if(matches.empty())continue;any=true;
+            if(matches.empty())continue;
+            any=true;
             if(q.empty()) {
-                const bool columns=w>=850;const float cardw=columns?(w-16)/2:w;
-                const float gx=columns&&group_index%2?cardw+16:0;const float gy=164+static_cast<float>(columns?group_index/2:group_index)*100;
-                button(group,gx,gy,cardw,88,[this,group]{state().group=group;push("group");});
-                label(std::to_string(matches.size())+" инструментов · статусы внутри",gx+16,gy+58,cardw-32,22,14,false,true,palette.muted);++group_index;
-                y=gy+100;
-            }else for(auto* t:matches){auto id=t->id;button(t->title+" · "+t->state,0,y,w,52,[this,id]{push("tool:"+id);});y+=62;}
+                const bool right=layout.two&&group_index%2==1;
+                const float gy=131+static_cast<float>(layout.two?group_index/2:group_index)*81;
+                tile(group,item.detail,right?layout.second_x:0,gy,right?layout.second:layout.first,70,[this,group]{state().group=group;push("group");});
+                ++group_index;y=gy+81;
+            }else for(auto* t:matches){const auto id=t->id;tile(t->title,t->state,0,y,w,62,[this,id]{push("tool:"+id);});y+=72;}
         }
-        if(!any){label("По этому запросу инструментов нет.",0,y,w,48);y+=64;}
-        return y+8;
+        if(!any){label("По этому запросу инструментов нет.",0,y,w,48);y+=54;}
+        label("Инструмент открывается в этом же окне.",0,y,w,25,13,false,false,palette.muted);
+        return y+32;
     }
     float tool_group(float w) {
         float y=8;label(state().group,0,y,w,32,22,true);y+=44;
@@ -358,24 +568,33 @@ struct App {
         return y;
     }
     float probe_form(float w) {
-        label("Предпросмотр проверки",0,8,w,32,22,true);
-        label("Прямой маршрут. Windows DNS. До 5 перенаправлений того же origin; тело ≤2 МиБ.",0,48,w,48,15,false,false,palette.muted);
-        edit(target_id,"https://ваш-сайт/",0,104,w,42);
-        label("Ожидаемый код 2xx (необязательно)",0,160,w,24);
-        edit(code_id,"200",0,190,180,40);
-        label("Буквальная метка тела (необязательно)",0,244,w,24);
-        edit(marker_id,"До 160 UTF-8 байт",0,274,w,40);
-        auto consent=widget(L"BUTTON","Цель моя или проверка разрешена владельцем",consent_id,0,330,w,42,BS_AUTOCHECKBOX|WS_TABSTOP);
+        const auto cols=dashboard::split(w,0.65f,345,246);
+        panel(0,8,cols.first,303);
+        label("Проверить сайт",16,20,cols.first-32,32,23,true,true);
+        label("Адрес",16,61,cols.first-32,22,14,true,true);
+        edit(target_id,"example.com или https://ваш-сайт/",16,88,cols.first-32,38);
+        const auto x=dashboard::cell(cols.first-32,2,12);
+        label("Код 2xx (необязательно)",16,140,x,27,13,false,true);
+        label("Метка (необязательно)",28+x,140,x,27,13,false,true);
+        edit(code_id,"Например 200",16,170,x,37);
+        edit(marker_id,"Текст страницы",28+x,170,x,37);
+        auto consent=widget(L"BUTTON","Мне разрешено проверять этот сайт",consent_id,16,215,cols.first-32,32,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
         SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
-        SendMessageW(consent,BM_SETCHECK,state().consent?BST_CHECKED:BST_UNCHECKED,0);
-        button("Начать проверку",0,386,240,44,[&]{start(false);},true,nullptr,110);
-        label("403 и 429 — факты ответа. Они не доказывают блокировку или работу входа, чатов и звонков.",0,444,w,60,14,false,false,palette.muted);
-        return 516;
+        SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);
+        button("Начать проверку",16,257,205,38,[&]{start(false);},true,nullptr,110);
+        const float sx=cols.second_x, sy=cols.two?8.f:323.f;
+        panel(sx,sy,cols.second,148);
+        label("Что проверяется",sx+15,sy+12,cols.second-30,26,17,true,true);
+        label("DNS → TCP → TLS → HTTP",sx+15,sy+48,cols.second-30,25,14,true,true,palette.accent);
+        label("Прямое соединение. Ответ 403 или 429 сам по себе не доказывает блокировку.",sx+15,sy+88,cols.second-30,51,13,false,true,palette.muted);
+        return (cols.two?311:471)+12;
     }
     float tool_view(float w,const std::string& id) {
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
+        if(id=="channels"){button("Открыть локальный плеер",0,128,320,44,[&]{push("media");},true);return 216;}
+        if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
         if(id=="audit"||id=="blocking") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
         if(id=="devices"||id=="myip"||id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
         if(id=="subnets") {
@@ -394,57 +613,172 @@ struct App {
         return 290;
     }
     float task_list(float w) {
-        float x=0;for(auto filter:{"Все","В работе","Завершены","С ошибкой"}){std::string f=filter;button(f,x,8,144,36,[this,f]{state().filter=f;build();},state().filter==f);x+=152;}
-        float y=64;bool any=false;const bool wide=w>=850;const float list_width=wide?(w-20)*0.56f:w;
-        if(wide) {
-            auto selected=selected_report();float dx=list_width+20;float dw=w-dx;panel(dx,64,dw,300);
-            label(selected?selected->title:"Детали задачи",dx+20,84,dw-40,56,20,true,true);
-            label(selected?(task_state_name(selected->state)+" · "+selected->result):"Выберите задачу в списке",dx+20,152,dw-40,70,15,false,true,palette.muted);
-            if(selected){auto id=selected->id;button("Смотреть отчёт",dx+20,252,dw-40,44,[this,id]{show_report(id);},true);}
-            if(running)button("Остановить",dx+20,310,dw-40,36,[&]{cancel();});
+        chips({"Все","В работе","Завершены","С ошибкой"},w,8);
+        const auto layout=dashboard::split(w,0.56f);
+        auto permitted=[&](const Report& r) {
+            if(r.parent_id>0||r.result=="imported_history")return false;
+            if(state().filter=="В работе")return r.state==TaskState::running;
+            if(state().filter=="Завершены")return r.state==TaskState::completed;
+            if(state().filter=="С ошибкой")return task_has_problem(r);
+            return true;
+        };
+        auto selected=selected_report();
+        if(selected&&!permitted(*selected))selected.reset();
+        float y=82;const float box_y=54,box_h=224;
+        if(layout.two||selected) {
+            const float dx=layout.second_x,dw=layout.second;
+            panel(dx,box_y,dw,box_h);
+            label(selected?selected->title:"Детали задачи",dx+16,box_y+12,dw-32,30,19,true,true);
+            if(selected) {
+                const auto& r=*selected;
+                const auto count=r.units_total?std::to_string(r.units_done)+" / "+std::to_string(r.units_total):std::to_string(r.facts.size())+" этапов";
+                label(count,dx+16,box_y+46,dw-32,32,24,true,true,palette.accent);
+                if(r.units_total) {
+                    line(dx+16,box_y+76,dw-32,3,palette.border);
+                    line(dx+16,box_y+76,(dw-32)*dashboard::progress(r.units_done,r.units_total),3,palette.accent);
+                }
+                label((r.route=="direct"?"Напрямую":r.route)+" · "+task_result_title(r),dx+16,box_y+83,dw-32,24,14,false,true,palette.muted);
+                label(r.started.empty()?"Время запуска не записано":r.started,dx+16,box_y+109,dw-32,24,13,false,true,palette.muted);
+                auto id=r.id;
+                button("Смотреть отчёт",dx+16,box_y+142,dw-32,36,[this,id]{show_report(id);},true);
+                if(running&&r.state==TaskState::running)button("Остановить",dx+16,box_y+183,dw-32,30,[&]{cancel();});
+            } else label("Выберите задачу в списке.",dx+16,box_y+55,dw-32,52,15,false,true,palette.muted);
+            if(!layout.two)y=box_y+box_h+40;
         }
-        auto display=history;if(running){auto s=snapshot();for(auto& r:display)if(r.id==s.id)r=s;}
-        for(auto& r:display) {
-            if(state().filter=="В работе"&&r.state!=TaskState::running)continue;
-            if(state().filter=="Завершены"&&r.state!=TaskState::completed)continue;
-            if(state().filter=="С ошибкой"&&!(r.state==TaskState::failed||r.state==TaskState::interrupted||(r.state==TaskState::completed&&r.result!="success"&&r.result!="calculated"&&r.result!="passive_snapshot")))continue;
-            any=true;auto id=r.id;button(r.title+" · "+task_state_name(r.state),0,y,list_width,50,[this,id,wide]{if(wide){state().selected=id;build();}else show_report(id);});
-            label(r.state==TaskState::running?"Выполнено этапов: "+std::to_string(r.facts.size()):r.result,12,y+56,list_width-24,30,14,false,false,palette.muted);y+=100;
+        label("Задачи и история запусков",0,y-27,layout.first,24,16,true);
+        bool any=false;
+        auto display=history;
+        if(running){auto status=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& r){return r.id==status.id;});if(same==display.end())display.insert(display.begin(),status);else *same=status;}
+        for(const auto& r:display) {
+            if(!permitted(r))continue;
+            any=true;const auto id=r.id;
+            const auto detail=r.units_total?std::to_string(r.units_done)+" / "+std::to_string(r.units_total)+" проверено":task_result_title(r);
+            tile(r.title+" · "+task_state_name(r.state),detail,0,y,layout.first,63,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id);
+            y+=72;
         }
-        if(!any){label("Задач пока нет. Начните локальную диагностику или проверку своего сайта.",0,y,w,72);y+=88;}
-        if(running){button("Остановить",0,y,200,42,[&]{cancel();});y+=60;}
-        return wide?std::max(y,384.0f):y;
+        if(!any){label("Задач пока нет. Начните локальную диагностику или проверку своего сайта.",0,y,layout.first,58);y+=64;}
+        if(running&&(!selected||selected->state!=TaskState::running)){button("Остановить текущую задачу",0,y,246,36,[&]{cancel();});y+=45;}
+        return layout.two?std::max(y,box_y+box_h+16):y+8;
     }
     float report_view(float w,float available) {
-        auto report=selected_report();if(!report){label("Отчёт не найден.",0,8,w,48);return 80;}
-        label(report->title+" · "+task_state_name(report->state),0,8,w,38,22,true);
-        auto height=std::max(200.0f,available-126);
-        report_box(report_text(*report),0,58,w,height);
-        if(report->state==TaskState::running)button("Остановить",0,70+height,180,42,[&]{cancel();});
-        else button("Экспорт HTML",0,70+height,200,42,[&]{export_html();});
-        return 126+height;
+        const auto r=selected_report();
+        if(!r){label("Отчёт не найден.",0,8,w,48);return 80;}
+        const float action=dashboard::cell(w,3,8);
+        label(r->title,0,6,w,30,22,true);
+        panel(0,44,w,95);
+        label(task_result_title(*r),15,56,w-30,30,20,true,true,task_has_problem(*r)?palette.text:palette.accent);
+        label(r->target,15,91,w-30,36,13,false,true,palette.muted);
+        if(r->state==TaskState::running)button("Остановить",0,151,action,36,[&]{cancel();});
+        else button("Экспорт HTML",0,151,action,36,[&]{export_html();});
+        button(state().technical?"Краткий отчёт":"Технические детали",action+8,151,action,36,[&]{state().technical=!state().technical;build();},false,nullptr,407);
+        if(r->state!=TaskState::running&&r->state!=TaskState::queued&&store&&!store->readonly())
+            button("Удалить отчёт",2*(action+8),151,action,36,[&]{delete_selected_report();});
+        float y=202;
+        if(state().technical) {
+            const float size=std::clamp(available-215,200.f,440.f);
+            report_box(report_text(*r),0,y,w,size);y+=size+12;
+        }else{
+            label("Этапы и результаты",0,y,w,26,16,true);y+=30;
+            if(r->facts.empty()){label("Показаний пока нет.",0,y,w,35,14,false,false,palette.muted);y+=47;}
+            const std::size_t limit=std::min<std::size_t>(r->facts.size(),32);
+            for(std::size_t i=0;i<limit;++i){
+                const auto& f=r->facts[i];
+                const auto columns=dashboard::split(w,0.30f,170,260);
+                panel(0,y,w,columns.two?72:102);
+                const auto name=fact_title(f)+" · "+fact_status(f);
+                label(name,13,y+10,columns.first-26,32,14,true,true);
+                const std::string detail=f.detail+(f.elapsed_ms>0?" · "+std::to_string(f.elapsed_ms)+" мс":"");
+                label(detail,columns.two?columns.second_x:13,y+(columns.two?10:43),columns.second-(columns.two?13:26),58,13,false,true,palette.muted);
+                y+=columns.two?80:110;
+            }
+            if(r->facts.size()>limit){label("Остальные этапы доступны в технических деталях.",0,y,w,28);y+=38;}
+        }
+        if(store)for(auto& child:store->children(r->id)){
+            const auto id=child.id;
+            tile(std::to_string(child.batch_index)+" · "+child.target,task_result_title(child),0,y,w,60,[this,id]{show_report(id);});
+            y+=70;
+        }
+        return y+6;
+    }
+    void storage_panel(float x,float y,float w) {
+        const std::array<std::pair<const char*,const char*>,3> files={{{"contour.sqlite3","База данных"},{"contour.sqlite3-wal","Журнал SQLite"},{"contour.sqlite3-shm","Служебные данные"}}};
+        std::array<std::uintmax_t,3> sizes{};std::uintmax_t total=0;
+        for(std::size_t i=0;i<files.size();++i) {
+            std::error_code error;
+            const auto path=directory/files[i].first;
+            if(std::filesystem::is_regular_file(path,error)&&!error) {
+                const auto n=std::filesystem::file_size(path,error);
+                if(!error){sizes[i]=n;total+=n;}
+            }
+        }
+        const auto size_label=[](std::uintmax_t bytes) {
+            if(bytes<1024)return std::to_string(bytes)+" Б";
+            return std::to_string(bytes/1024)+" КБ";
+        };
+        panel(x,y,w,194);
+        label("Хранилище",x+16,y+12,w-32,29,18,true,true);
+        label(size_label(total),x+16,y+45,w-32,35,27,true,true,palette.accent);
+        label("Локальная база и файлы SQLite",x+16,y+83,w-32,26,13,false,true,palette.muted);
+        for(std::size_t i=0;i<files.size();++i)
+            label(std::string(files[i].second)+" · "+size_label(sizes[i]),x+16,y+113+21*static_cast<float>(i),w-32,22,13,false,true);
     }
     float data_view(float w) {
-        float x=0;for(auto filter:{"Проекты","История","Отчёты","Хранилище"}){std::string f=filter;button(f,x,8,144,36,[this,f]{state().filter=f;build();},state().filter==f);x+=152;}
-        float y=64;
-        if(state().filter=="Все"||state().filter=="Проекты") {
-            label("Мои проекты",0,y,w,32,22,true);y+=44;
-            if(store)for(auto& [id,name]:store->projects()){label(name+(state().selected==id?" · выбран":""),12,y,w-24,30);auto chosen=id;button("Выбрать проект "+name,0,y+36,w,40,[this,chosen]{state().selected=chosen;build();});y+=90;}
-            button("Новый проект",0,y,210,42,[&]{push("newproject");},true);y+=62;
+        if(state().filter=="Все")state().filter="Проекты";
+        chips({"Проекты","История","Отчёты","Хранилище"},w,8,true);
+        float y=56;
+        if(state().filter=="Проекты") {
+            const auto layout=dashboard::split(w,0.63f);
+            auto rows=store?store->projects(50,state().project_page*50):std::vector<std::pair<std::int64_t,std::string>>{};
+            const auto count=static_cast<int>(rows.size());
+            const float header=54;
+            const float pg=(state().project_page||count==50)?45.0f:0.0f;
+            const float body=count?count*62.0f:57.0f;
+            const float project_height=header+body+pg+61;
+            panel(0,y,layout.first,project_height);
+            if(layout.two)storage_panel(layout.second_x,y,layout.second);
+            label("Мои проекты",16,y+12,layout.first-32,30,19,true,true);
+            float row_y=y+header;
+            if(rows.empty()){label("Создайте первый проект.",16,row_y,layout.first-32,38,14,false,true,palette.muted);row_y+=body;}
+            for(const auto& [id,name]:rows){
+                const bool current=state().selected_project==id;
+                tile(name,current?"Выбранный проект · открыть":"Открыть проект",12,row_y,layout.first-24,56,[this,id]{
+                    state().selected_project=id;if(store)store->set("selected-project",std::to_string(id));push("project");
+                },current);
+                row_y+=62;
+            }
+            if(pg>0){
+                const float bw=dashboard::cell(layout.first-24,2,8);
+                if(state().project_page)button("Предыдущие 50",12,row_y,bw,35,[&]{--state().project_page;state().scroll=0;build();});
+                if(count==50)button("Следующие 50",20+bw,row_y,bw,35,[&]{++state().project_page;state().scroll=0;build();});
+                row_y+=pg;
+            }
+            button("Новый проект",12,row_y+4,178,38,[&]{push("newproject");},true);
+            y+=layout.two?std::max(project_height,194.0f)+14:project_height+14;
+            if(!layout.two){storage_panel(0,y,w);y+=208;}
         }else if(state().filter=="История"||state().filter=="Отчёты") {
-            if(history.empty()){label("Сохранённых отчётов нет.",0,y,w,60);y+=76;}
-            for(auto& r:history){auto id=r.id;button(r.title+" · "+r.started,0,y,w,48,[this,id]{show_report(id);});y+=60;}
+            const bool final=state().filter=="Отчёты";
+            auto& index=final?state().report_page:state().history_page;
+            label(final?"Сохранённые отчёты":"История запусков",0,y,w,28,18,true);y+=36;
+            auto page=store?store->reports(100,index*100,final?ReportList::final_top:ReportList::history):history;
+            if(final&&!store)std::erase_if(page,[](const auto& r){return r.parent_id>0||r.state==TaskState::running||r.state==TaskState::queued;});
+            if(page.empty()){label(final?"Завершённых отчётов пока нет.":"Запусков пока нет.",0,y,w,50);y+=58;}
+            for(const auto& r:page){const auto id=r.id;tile((r.parent_id?"↳ ":"")+r.title,task_result_title(r)+" · "+r.started,0,y,w,60,[this,id]{show_report(id);});y+=68;}
+            if(index){button("Предыдущие 100",0,y,220,40,[this,final]{--(final?state().report_page:state().history_page);state().scroll=0;build();});y+=52;}
+            if(page.size()==100){button("Следующие 100",0,y,220,40,[this,final]{++(final?state().report_page:state().history_page);state().scroll=0;build();});y+=52;}
         }else {
-            std::uintmax_t bytes=0;std::size_t count=0;std::error_code error;
-            for(std::filesystem::recursive_directory_iterator i(directory,std::filesystem::directory_options::skip_permission_denied,error),end;i!=end&&!error;i.increment(error))if(i->is_regular_file(error)){bytes+=i->file_size(error);++count;}
-            label("Хранилище: "+std::to_string(bytes)+" байт · "+std::to_string(count)+" файлов",0,y,w,52,22,true);y+=66;
-            label("Данные: "+utf8(directory.wstring())+"\r\nЗаписи и медиа в этой сборке не создаются.",0,y,w,76);y+=96;
+            storage_panel(0,y,std::min(w,520.0f));y+=207;
+            label("Каталог данных: "+utf8(directory.wstring()),0,y,w,50,14,false,false,palette.muted);y+=60;
         }
-        button("Резервная копия",0,y,230,42,[&]{backup();});y+=54;
-        button("Предпросмотр Android v14",0,y,310,42,[&]{import_preview();});y+=54;
-        button("Выбрать каталог данных",0,y,310,42,[&]{choose_directory();});y+=64;
-        label(storage_error.empty()?"Проекты и история хранятся локально.":("Режим просмотра / сохранение недоступно: "+storage_error),0,y,w,80,14,false,false,palette.muted);
-        return y+96;
+        label("Локальные действия",0,y,w,26,16,true);y+=32;
+        const int n=w>=710?4:2;
+        const float cw=dashboard::cell(w,n);
+        button("Локальный плеер",0,y,cw,38,[&]{push("media");},false,nullptr,209);
+        button("Импорт Android v14",cw+12,y,cw,38,[&]{import_preview();});
+        button("Каталог данных",n==4?2*(cw+12):0,y+(n==4?0:46),cw,38,[&]{choose_directory();});
+        if(w<730)button("Резервная копия",n==4?3*(cw+12):cw+12,y+(n==4?0:46),cw,38,[&]{backup();});
+        y+=n==4?52:98;
+        label(storage_error.empty()?"Проекты и история хранятся локально.":("Режим просмотра / сохранение недоступно: "+storage_error),0,y,w,54,13,false,false,palette.muted);
+        return y+60;
     }
     void settings() {
         auto menu=CreatePopupMenu();
@@ -464,30 +798,43 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
-        for(auto c:widgets)DestroyWindow(c);widgets.clear();actions.clear();next_id=500;
+        capture();rebuilding=true;media_visible=false;seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
         RECT rc;GetClientRect(hwnd,&rc);float w=rc.right/factor(),h=rc.bottom/factor();float contentw=w-48;
-        MoveWindow(viewport,px(24),px(72),px(contentw),std::max(1,px(h-140)),TRUE);
-        auto heading=widget(L"STATIC",std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root],next_id++,24,18,w-240,44,0,hwnd);
+        constexpr float shell_height=119;
+        MoveWindow(viewport,px(24),px(63),px(contentw),std::max(1,px(h-shell_height)),TRUE);
+        auto heading=widget(L"STATIC",std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root],next_id++,24,12,w-240,42,0,hwnd);
         skin(heading,28,true,false,false,palette.bg,palette.text);
-        button("Настройки",w-190,20,166,38,[&]{settings();},false,hwnd,190);
+        button("Настройки",w-190,12,166,36,[&]{settings();},false,hwnd,190);
+        auto dock=widget(L"STATIC","",next_id++,14,h-49,w-28,42,0,hwnd);
+        skin(dock,14,false,false,true,palette.bg,palette.text);backdrops.push_back(dock);
         for(int tab=0;tab<4;++tab) {
             const auto title=std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[tab];
-            button(title,24+tab*(w-48)/4,h-55,(w-60)/4,40,[this,tab]{navigate(tab);},tab==root,hwnd,100+tab);
+            button(title,24+tab*(w-48)/4,h-45,(w-60)/4,34,[this,tab]{navigate(tab);},tab==root,hwnd,100+tab);
         }
         float offset=0;auto page=state().page;
         if(!page.empty()){button("Назад",0,0,128,36,[&]{back();});offset=52;}
         // Put detail controls in a common translated content area without losing the viewport clip.
         const auto before=widgets.size();
         float end=0;
-        if(page=="report")end=report_view(contentw,h-140-offset);
+        if(page=="media")end=media_view(contentw);
+        else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
-        else if(page=="import"){label("Предпросмотр импорта",0,8,contentw,36,22,true);report_box(preview_text,0,58,contentw,300);end=380;}
+        else if(page=="batch")end=batch_form(contentw);
+        else if(page=="import"){label("Предпросмотр импорта",0,8,contentw,36,22,true);report_box(preview_text,0,58,contentw,300);if(import_plan)button("Импортировать проекты и историю",0,374,contentw,44,[&]{apply_import();},true,nullptr,142);end=440;}
+        else if(page=="project"){
+            panel(0,8,contentw,110);label("ЛОКАЛЬНЫЕ ПРОЕКТЫ",16,20,contentw-32,21,13,true,true,palette.accent);
+            auto name=store?store->project_name(state().selected_project):std::optional<std::string>{};
+            label(name.value_or("Проект недоступен"),16,50,contentw-32,47,24,true,true);
+            label("Сведения о проекте",0,133,contentw,28,17,true);
+            if(name)report_box(store->project_details(state().selected_project),0,169,contentw,158);
+            end=name?344:180;
+        }
         else if(page=="newproject") {
             label("Новый проект",0,8,contentw,36,22,true);edit(extra_id,"Название проекта",0,60,contentw,42);
-            button("Создать проект",0,120,230,44,[&]{if(!store)throw std::runtime_error("Choose a writable data directory");state().selected=store->add_project(value(extra_id));values()[extra_id].clear();back();},true);end=190;
+            button("Создать проект",0,120,230,44,[&]{if(!store)throw std::runtime_error("Choose a writable data directory");state().selected_project=store->add_project(value(extra_id));store->set("selected-project",std::to_string(state().selected_project));back();state().inputs["newproject"][extra_id].clear();},true);end=190;
         }else if(page=="group")end=tool_group(contentw);
         else if(page.starts_with("tool:"))end=tool_view(contentw,page.substr(5));
         else if(root==0)end=overview(contentw);
@@ -498,15 +845,32 @@ struct App {
             RECT control;GetWindowRect(widgets[i],&control);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&control),2);
             SetWindowPos(widgets[i],nullptr,control.left,control.top+px(offset),0,0,SWP_NOSIZE|SWP_NOZORDER);
         }
+        for(auto backdrop:backdrops)SetWindowPos(backdrop,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
         content_height=static_cast<int>(end+offset);
-        SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-140)),state().scroll,0};
+        const int visible=std::max(1,static_cast<int>(h-shell_height));
+        const int clamped=std::clamp(state().scroll,0,std::max(0,content_height-visible));
+        if(clamped!=state().scroll){const int delta=px(static_cast<float>(state().scroll-clamped));for(auto control:widgets)if(GetParent(control)==viewport){RECT bounds{};GetWindowRect(control,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);SetWindowPos(control,nullptr,bounds.left,bounds.top+delta,0,0,SWP_NOSIZE|SWP_NOZORDER);}state().scroll=clamped;}
+        SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
-        rebuilding=false;if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
+        if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
+        rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
     }
     void scroll(int amount) {
         RECT r;GetClientRect(viewport,&r);int visible=static_cast<int>(r.bottom/factor());
         auto next=std::clamp(state().scroll+amount,0,std::max(0,content_height-visible));
-        if(next!=state().scroll){capture();state().scroll=next;build();}
+        if(next==state().scroll)return;
+        const int distance=px(static_cast<float>(state().scroll))-px(static_cast<float>(next));
+        state().scroll=next;
+        // Position clipped child controls without destroying them or moving keyboard focus.
+        for(HWND child=GetWindow(viewport,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)) {
+            if(!IsWindowVisible(child))continue;
+            RECT bounds{};GetWindowRect(child,&bounds);
+            MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);
+            SetWindowPos(child,nullptr,bounds.left,bounds.top+distance,0,0,
+                         SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOREDRAW);
+        }
+        SetScrollPos(hwnd,SB_VERT,next,TRUE);
+        RedrawWindow(viewport,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
     }
     void tray(bool remove=false) {
         NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
@@ -527,34 +891,50 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;if(worker.joinable()){worker.request_stop();worker.join();}
-        if(running){auto result=snapshot();persist(result);running=false;}
+        exiting=true;if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
             store->set("placement",Json({{"x",r.left/f},{"y",r.top/f},{"w",(r.right-r.left)/f},{"h",(r.bottom-r.top)/f}}).dump());
         }catch(...){}
+        KillTimer(hwnd,media_timer);media.reset();MSG pending{};while(PeekMessageW(&pending,hwnd,media_message,media_message,PM_REMOVE)){}
         tray(true);DestroyWindow(hwnd);
     }
     LRESULT message(UINT msg,WPARAM wp,LPARAM lp) {
         switch(msg) {
         case WM_CREATE:
-            viewport=CreateWindowExW(0,L"ContourViewport",L"",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,0,0,1,1,hwnd,nullptr,instance,this);
-            colors();position();build();tray();return 0;
+            viewport=CreateWindowExW(WS_EX_CONTROLPARENT,L"ContourViewport",L"",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,0,0,1,1,hwnd,nullptr,instance,this);
+            colors();position();build();tray();refresh_connection();return 0;
         case WM_PAINT:background.paint(hwnd);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_SIZE:if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
         case WM_DPICHANGED:{auto* rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER);colors();build();return 0;}
         case WM_SETTINGCHANGE:colors();build();return 0;
         case WM_GETMINMAXINFO:{auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(440)};return 0;}
+        case media_message:if(media){media->native_event(static_cast<std::uint64_t>(wp),static_cast<DWORD>(lp));refresh_media();}return 0;
+        case connection_message:{
+            if(auto control=GetDlgItem(viewport,226);control&&root==0&&state().page.empty()){
+                std::lock_guard lock(connection_mutex);SetWindowTextW(control,wide(connection).c_str());InvalidateRect(control,nullptr,FALSE);
+            }
+            return 0;
+        }
+        case WM_TIMER:
+            if(wp==media_timer){refresh_media();return 0;}
+            if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
+            break;
+        case WM_HSCROLL:if(media&&lp){auto control=reinterpret_cast<HWND>(lp);auto id=GetDlgCtrlID(control);if(id==223){media->volume(SendMessageW(control,TBM_GETPOS,0,0)/100.0);refresh_media();return 0;}if(id==222){auto code=LOWORD(wp);seek_drag=code==TB_THUMBTRACK;if(code!=TB_THUMBTRACK&&code!=TB_ENDTRACK){media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}if(code==TB_ENDTRACK){seek_drag=false;media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}refresh_media();return 0;}}break;
         case WM_COMMAND:
+            if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
+            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{
             auto dc=reinterpret_cast<HDC>(wp);SetTextColor(dc,RGB((palette.text>>16)&255,(palette.text>>8)&255,palette.text&255));
             SetBkColor(dc,RGB((palette.panel>>16)&255,(palette.panel>>8)&255,palette.panel&255));
             SetDCBrushColor(dc,RGB((palette.panel>>16)&255,(palette.panel>>8)&255,palette.panel&255));return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));}
+        case focus_message:{auto control=reinterpret_cast<HWND>(wp);if(IsWindow(control)&&GetParent(control)==viewport){RECT bounds{},area{};GetWindowRect(control,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);GetClientRect(viewport,&area);if(bounds.top<0)scroll(static_cast<int>(bounds.top/factor())-8);else if(bounds.bottom>area.bottom)scroll(static_cast<int>((bounds.bottom-area.bottom)/factor())+8);}return 0;}
         case WM_MOUSEWHEEL:scroll(-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*60);return 0;
         case WM_VSCROLL:{int code=LOWORD(wp);if(code==SB_THUMBTRACK){SCROLLINFO s{sizeof(s),SIF_TRACKPOS};GetScrollInfo(hwnd,SB_VERT,&s);scroll(s.nTrackPos-state().scroll);}else scroll(code==SB_LINEUP?-40:code==SB_LINEDOWN?40:code==SB_PAGEUP?-240:240);return 0;}
-        case progress_message:if(root==2)build();return 0;
+        case progress_message:checkpoint_batch();if(root==2&&!progress_pending){progress_pending=SetTimer(hwnd,progress_timer,160,nullptr)!=0;}return 0;
         case done_message:finish();return 0;
         case tray_message:
             if(lp==WM_LBUTTONDBLCLK){ShowWindow(hwnd,SW_RESTORE);SetForegroundWindow(hwnd);}
@@ -582,7 +962,7 @@ LRESULT CALLBACK viewport_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     auto* app=reinterpret_cast<App*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
     if(app&&msg==WM_PAINT){app->viewport_background.paint(hwnd);return 0;}
     if(app&&msg==WM_SIZE){if(app->viewport_background.target)app->viewport_background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));InvalidateRect(hwnd,nullptr,FALSE);}
-    if(msg==WM_COMMAND||msg==WM_CTLCOLORSTATIC||msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORBTN||msg==WM_MOUSEWHEEL)return SendMessageW(GetParent(hwnd),msg,wp,lp);
+    if(msg==WM_HSCROLL||msg==focus_message||msg==WM_COMMAND||msg==WM_CTLCOLORSTATIC||msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORBTN||msg==WM_MOUSEWHEEL)return SendMessageW(GetParent(hwnd),msg,wp,lp);
     if(msg==WM_ERASEBKGND)return 1;
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
@@ -590,7 +970,7 @@ LRESULT CALLBACK viewport_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
 int run_ui(HINSTANCE instance,int show,const std::filesystem::path& directory) {
     auto initialized=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
     if(FAILED(initialized))return 2;
-    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES};InitCommonControlsEx(&controls);
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_STANDARD_CLASSES|ICC_BAR_CLASSES};InitCommonControlsEx(&controls);
     if(FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,&factory))||
        FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,__uuidof(IDWriteFactory),reinterpret_cast<IUnknown**>(&writer)))) {
         MessageBoxW(nullptr,L"Direct2D / DirectWrite недоступны.",L"Контур",MB_ICONERROR);release(factory);CoUninitialize();return 2;
@@ -600,7 +980,7 @@ int run_ui(HINSTANCE instance,int show,const std::filesystem::path& directory) {
         App app(instance,directory);
         WNDCLASSEXW wc{sizeof(wc)};wc.lpfnWndProc=window_proc;wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);wc.lpszClassName=L"ContourScopeProWindow";RegisterClassExW(&wc);
         wc.lpfnWndProc=viewport_proc;wc.lpszClassName=L"ContourViewport";RegisterClassExW(&wc);
-        auto hwnd=CreateWindowExW(0,L"ContourScopeProWindow",L"Contour Scope Pro · Windows 0.1.0-dev",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL,CW_USEDEFAULT,CW_USEDEFAULT,1069,576,nullptr,nullptr,instance,&app);
+        auto hwnd=CreateWindowExW(0,L"ContourScopeProWindow",L"Contour Scope Pro · Windows 0.1.4-dev",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL,CW_USEDEFAULT,CW_USEDEFAULT,1069,576,nullptr,nullptr,instance,&app);
         if(!hwnd)throw std::runtime_error("Window creation failed");
         ShowWindow(hwnd,show);UpdateWindow(hwnd);
         MSG msg{};

@@ -1,18 +1,64 @@
-# Windows port checkpoint · 2026-12-14
-Base: Android 1.10.18 / build 279 / a3d5ae41541ba47e83f86b862e1436d9246c4050.
-Branch: desktop/windows-port. Android sources, signing and release workflow are untouched.
+# Windows checkpoint · 2026-12-14
+Android reference: 1.10.18 / Actions build 279 / a3d5ae41541ba47e83f86b862e1436d9246c4050.
+Working directory: desktop/windows. Branch: desktop/windows-port.
+Android files, package, signing keys, main and releases are unchanged. No release was published.
 
-Implementation in progress; this is a development build, not Core/Full acceptance or parity.
-- Final revision 4 and four approved dark PNGs reviewed. Atlas is excluded.
-- C++20 Win32/Direct2D/DirectWrite source exists, native controls with UI Automation, four roots and independent input state, tray, themes, DPI and zoom.
-- Implemented diagnostic path: preview and ownership confirmation, direct Windows DNS/TCP/Schannel+WinHTTP, explicit HTTP/rule outcomes, bounded bodies/redirects/timeouts, cooperative cancellation, in-app text report and redacted offline HTML export.
-- SQLite statically linked, WAL + transactions, startup interruption recovery, project/settings/report persistence, consistent backup, read-only fallback.
-- IPv4/IPv6 subnet rules, bounded splitting/VLSM and WGS84 satellite calculation ported.
-- All 28 Android tool entries are represented with explicit available/partial/unavailable reasons.
-- Android backup v14 has a bounded, non-mutating section preview; restore is not implemented.
-- System tunnel, browser, PDF renderer, media, RDP and other protocol modules are not claimed. No external fallback or system network changes exist.
+## Verified Windows CI baseline
+Exact tested commit: 8e76d2140037ccb002118c7afa7555e2abdad5b5.
+Run: https://github.com/mallstorm/ContourScopePro/actions/runs/49341037643
+Both windows-2022 and windows-2025 jobs passed MSVC x64 static-CRT compilation, all three CTest groups and unsigned ZIP packaging.
+- 78 domain/store assertions, including Android HTTP-rule fixtures.
+- 23 real Windows loopback assertions: HTTP 200/403/404/429/503, redirects and limits, literal marker, body budget, cancellation, untrusted TLS rejected.
+- Contour.exe launched through its ordinary entry point. UI Automation switched four roots, set a target, confirmed ownership, ran a loopback diagnostic, observed a completed GUI task and closed cleanly. Screenshots are in CI artifacts.
+- MSVC PE imports are 17 Windows system DLLs; no VC Redist, CLR/JVM/Node/WebView2 runtime import.
+- Server 2022 ZIP SHA-256: ffa36b2d58edc0fe0a68d5c919788f646bbb08b071d345bbdbdda9406c335a60.
+- Server 2022 EXE SHA-256: 38ec3a1952618912d1ec594902263f56861268cc5d314a5fff45f68c10a7df78.
+- Authenticode: unsigned development artifact.
+The owner explicitly authorized the corrective branch updates and Windows CI. The earlier publication denial was resolved for these corrections. COM header prerequisites, duplicate MSVC manifest, asynchronous DNS timeout/lifetime and viewport repaint were fixed in separate corrective commits.
 
-Verification: domain/store compilation started on Linux with official llvm-mingw Clang targeting Linux. Windows cross-build and MSVC/GUI CI are next. Do not interpret source presence as device acceptance.
-Next: complete compiler checks; run Windows loopback/GUI fixture tests; capture CI evidence; then continue missing matrix rows.
+## Local next portion · Windows 0.1.1-dev
+This portion is separate from the tested remote baseline and has NOT been pushed.
+- Loopback batch: 1..32 unique HTTP(S) literal targets in 127.0.0.0/8 or ::1, one probe at a time, 90-second group budget, cancellation and per-target reports. Public/DNS-named targets and invalid mixed lists are rejected before execution.
+- Parent/child history is checkpointed transactionally. Repeated checkpoints update child slots rather than duplicate them. Active groups protect their reports from deletion.
+- History pages contain at most 100 rows; project pages at most 50. Project metadata and child reports open inside Contour.
+- SQLite schema 2 preserves schema-1 data and takes a native snapshot before migration. Startup interruption recovery includes unfinished records beyond the newest 1000 rows.
+- Android v14: immutable preview followed by explicit confirmation, then one append-only transaction for sanitized project metadata and historical HTTP facts. Repeated sanitized records are idempotent. Credentials, URL path/query, notes/tags, page bodies, headers, profiles, preferences, TV and field records are excluded. Imported history is labelled historical, never a current Windows measurement. No imported profile/network action is started.
+- Local regression: 83 existing checks + 53 batch/import/history checks passed on Linux. The latter includes cancellation, budgets, secret exclusions, SQLite fault-injection rollback, migration and paged recovery.
+- Updated Windows x64 sources compile with llvm-mingw. The new batch/import GUI and extended GUI assertions have not been run on Windows. No local Windows host or Wine runtime was available.
 
-MSVC correction checkpoint: Windows SDK COM prerequisites are included explicitly before UI Automation in the app and GUI test. Owner authorized this correction in desktop/windows-port and Windows CI on 2026-12-14. Runtime results will be recorded after the new run. This commit contains only the header correction and this status note; local parity work is kept separate.
+## Remaining acceptance
+This is development progress, not Portable Core, Portable Full or parity.
+Clean Windows 10 22H2 / Windows 11 standard-user runs, DPI/zoom/Narrator/high contrast and performance measurements remain pending.
+The bundled tunnel/UAC helper/driver, browser/PDF/RDP, full media/TV acceptance, other protocols and hardware-dependent matrix rows remain incomplete and visibly unavailable.
+Signing and public distribution/licensing gates remain open. No hidden external fallback, driver install or system DNS/proxy/hosts/route change is implemented.
+Next: run the local batch/import and media increments on an authorized Windows host; keep the new functional commits local until separately authorized for publication/CI.
+
+## Local next portion · Windows 0.1.2-dev (parent 3379a3e7)
+- Implemented an optional native IMFMediaEngine module, not an external-player launch: read-only local IMFByteStream, embedded video HWND, explicit play/pause/seek, per-player volume, close/reopen and an explicit path-free observation report.
+- Engine and video HWND survive tab switches and UI rebuilding. File-generation callbacks reject stale events. Native first-frame is separate from ready/playing; a successful API call never fabricates a decoded frame.
+- Lazy System32 Media Foundation loading has no static MF import. Missing optional APIs show unavailable. No decoder/driver was downloaded or installed; no network playback input is exposed.
+- Container preflight: WAV/MP3/MP4 only, bounded 64 KiB prefix, 2 GiB file budget, no URL/UNC/ADS input or mapped remote drives. It identifies containers, not decoder validity or network isolation.
+- Passed Linux portable CTest: 3/3 groups (83 domain/store + 53 batch/import/history + 35 media checks + 4096 malformed-prefix cases). All Windows x64 application and test EXEs cross-compiled. Native Windows media/GUI entry tests were added and cross-compiled, NOT executed.
+- Media address/undefined-behavior sanitizer run passed with leak scanning disabled; LeakSanitizer is unsupported under this host’s ptrace environment.
+- No local Windows/Wine runtime was available. Existing CI success for 8e76d214 does not validate this local code. Playback, video first frame, Windows N behavior, audio devices, Win10/11 and DPI/performance are still pending.
+- Process binding/capture and Direct→Smart DNS remain unimplemented: a verified signed routing backend and a Windows lab to prove traffic/rollback are missing. Continued the expressly authorized genuine native media fallback. System DNS/proxy/hosts/routes remain untouched.
+- New functional work stays LOCAL ONLY. No push, CI dispatch, main/release/signing change. See docs/MEDIA-STEP3.md and the next checkpoint receipt/ZIPs for exact commit and artifact hashes.
+
+## Local design continuation · Windows 0.1.3-dev
+Base: saved media checkpoint 64231daf. Reviewed all four approved 1336×768 design images from revision 4, not the rejected Atlas mockup. No Android, main, release, signing or external routing changes.
+- Overview keeps the direct-route card, connection and active task cards at both compact and wide widths. Added short tile descriptions and moved quick launch onto one row.
+- Tools uses one-line search, category chips and the approved two-column grouping when space allows. Capability availability is still shown inside, no placeholders are presented as functional.
+- Tasks shows the selected task separately, with actual progress and in-app report access. Compact windows stack the detail and list. No fabricated progress or example task is rendered.
+- Data places projects next to the real SQLite usage card, opens projects directly, retains backup/import/media and stacks cards on small widths.
+- Light/dark/high-contrast roles remain distinct. Keyboard/invocation paths stay native. Added width-transition regression and extended the Windows smoke to exercise compact views and persisted in-app browsing.
+- Portable unsigned cross-build only for this increment. Native GUI smoke, display fidelity, Media Foundation and Windows 10/11 acceptance require a Windows runtime. PDF, system tunnel and per-app routing remain outside this checkpoint.
+
+## Local workflow continuation · Windows 0.1.4-dev
+Based on the 0.1.3 four-screen visual pass. This increment connects the design surfaces to working flows instead of adding sample data.
+- Overview has the approved route-card visual treatment and a local connection label. Adapter type is inferred only from the active interfaces with a configured gateway (Windows GetAdaptersAddresses with GAA_FLAG_INCLUDE_GATEWAYS). It does not claim internet access, infer the route chosen by an arbitrary application, probe a remote endpoint, or alter Windows DNS.
+- Quick launch accepts bare domains such as example.com, normalizes them to HTTPS and opens an explicit check preview. Literal standalone IP/CIDR opens the subnet tool. Explicit HTTP(S) preserves the entered path; no request is sent before ownership confirmation. Unsupported profile links are not forwarded, displayed or written to disk and are immediately cleared from the app field.
+- Tools opens a compact two-pane site-check form without an external browser. Task cards use the same result model as the in-app report, and scroll moves existing controls rather than re-creating them. Frequent display refreshes from the worker are coalesced.
+- Tasks opens an in-app report with an explicit finding and a list of observed DNS/TCP/TLS/HTTP or local stages; raw diagnostics remain available under Technical details. HTTP access denials and rate limiting remain server responses, not a blocking diagnosis.
+- Data distinguishes launch history from finished top-level reports using database-side filtering. Batch children remain accessible in the parent report. Projects open a named details view backed by SQLite. Backup/import and the separate local player are retained.
+- Browser, PDF, system tunnel and per-app routing are not implemented in this build. No new GitHub push, release, signing or Android modification is included.
+- Microsoft IP Helper API reference: https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getadaptersaddresses

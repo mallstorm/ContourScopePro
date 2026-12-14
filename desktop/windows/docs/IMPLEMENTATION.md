@@ -8,7 +8,7 @@ The unchanged final spec and four approved PNGs are in design/. The delegated in
 - contour-ui owns four per-root histories, per-page input values, scroll position, native keyboard semantics and UIA Invoke providers for painted native buttons. Native EDIT/checkbox controls expose Value/Toggle through system providers. Native report view is inert text, with a CSP-protected, escaped, redacted HTML export.
 - Worker cancellation is cooperative between bounded Windows API calls. A blocking WinHTTP call may take up to the configured per-call timeout to return; immediate abort is not promised.
 - Redirects are manual, max 5, same origin only. Cross-origin targets require a new preview and ownership action. TLS hostname/certificate checks remain enabled. Cookies and automatic authentication are disabled.
-- Limits: URL 4096 bytes; HTTP body 2 MiB; default call timeout 3s / total budget 20s checked between calls; Android preview 64 MiB and depth 64; 100000 items per array; VLSM/split max 1024 rows.
+- Limits: URL 4096 bytes; HTTP body 2 MiB; default call timeout 3s / total budget 20s checked between calls; Android preview 64 MiB and depth 64; 100000 items per section array, 500000 parser events, 1 MiB per string, typed database/nested row containers; VLSM/split max 1024 rows.
 - Android marker length is 160 UTF-16 code units. Initial Windows validation uses a stricter 160 UTF-8 byte cap. This deliberate difference is visible and not parity.
 - No raw HTTP bodies, URL credentials, paths/queries or marker contents are written into diagnostic reports. Export redaction also hides local adapter/DNS/TCP context. A native SQLite backup is a local snapshot that may include local addresses; its dialog states this.
 - SQLite data is portable; credentials are not implemented. DPAPI migration is pending, so no invented password portability is promised.
@@ -23,3 +23,7 @@ The unchanged final spec and four approved PNGs are in design/. The delegated in
 
 ## Additional acceptance clarifications
 A green build is evidence for that exact compiler/runtime host only. Windows Server CI cannot stand in for clean Windows 10/11, UAC refusal, WLAN/WWAN hardware, codecs or physical performance. Authenticode cannot be fabricated without an authorized certificate. No release key or paid service is requested by the current implementation.
+
+Local increment 0.1.1 adds batch/history/schema2/partial v14 restore; see PARITY-STEP2.md for exact bounds and exclusions. It is not part of the proven 8e76d214 Windows CI baseline.
+
+Local increment 0.1.2 adds a lazily loaded IMFMediaEngine local-file module; the engine/surface survive UI rebuilding, callbacks use generations and no source paths are persisted. MEDIA-STEP3.md adds concrete native runtime/GUI/video/N acceptance criteria and records the unresolved process-routing prerequisite.

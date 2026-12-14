@@ -1,0 +1,107 @@
+#include "contour/workflow.hpp"
+#include <algorithm>
+#include <cctype>
+#include <stdexcept>
+namespace contour {
+namespace {
+bool ascii_host(const std::string& host){
+    if(host.empty()||host.size()>253)return false;
+    auto remaining=std::string_view(host);
+    while(!remaining.empty()){
+        const auto stop=remaining.find('.');
+        const auto label=remaining.substr(0,stop);
+        if(label.empty()||label.size()>63||label.front()=='-'||label.back()=='-')return false;
+        if(!std::all_of(label.begin(),label.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-';}))return false;
+        if(stop==std::string_view::npos)return true;
+        remaining.remove_prefix(stop+1);
+    }
+    return false;
+}
+}
+QuickTarget parse_quick_target(const std::string& input) {
+    auto value=trim(input);
+    if(value.empty())throw std::invalid_argument("Введите адрес сайта или IP-сеть.");
+    if(value.size()>4096 || std::any_of(value.begin(),value.end(),[](unsigned char c){return c<=32||c==127||c=='\\';}))
+        throw std::invalid_argument("Адрес слишком длинный или содержит пробелы.");
+    const auto scheme_idx=value.find("://");
+    if(scheme_idx!=std::string::npos){
+        auto scheme=value.substr(0,scheme_idx);
+        std::transform(scheme.begin(),scheme.end(),scheme.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        if(scheme=="http"||scheme=="https"){
+            const auto url=Url::parse(value);
+            if(url.host.find(':')==std::string::npos&&!ascii_host(url.host))
+                throw std::invalid_argument("Некорректное имя сайта.");
+            return {QuickKind::http,url.string()};
+        }
+        // Never return the profile payload for display, storage, or logging.
+        return {QuickKind::profile,{}};
+    }
+    const auto first_end=value.find_first_of("/?#");
+    const auto hostpart=value.substr(0,first_end);
+    const auto host_colon=std::count(hostpart.begin(),hostpart.end(),':');
+    if(host_colon>=2 && !hostpart.starts_with("[")){(void)Subnet6::parse(value);return {QuickKind::network,value};}
+    if(value.starts_with("[")&&value.ends_with("]")){
+        auto bare=value.substr(1,value.size()-2);(void)Subnet6::parse(bare);return {QuickKind::network,bare};
+    }
+    const bool bare_ipv4=host_colon==0&&!hostpart.empty()&&
+        std::all_of(hostpart.begin(),hostpart.end(),[](char c){return (c>='0'&&c<='9')||c=='.';});
+    if(bare_ipv4&&(first_end==std::string::npos||value[first_end]=='/')){
+        (void)Subnet4::parse(value);return {QuickKind::network,value};
+    }
+    auto url=Url::parse("https://"+value);
+    if(url.host.find(':')==std::string::npos&&(!ascii_host(url.host)||(url.host.find('.')==std::string::npos&&url.host!="localhost")))
+        throw std::invalid_argument("Введите домен, URL или IP-сеть.");
+    return {QuickKind::http,url.string()};
+}
+bool task_has_problem(const Report& r) {
+    if(r.state==TaskState::failed||r.state==TaskState::interrupted)return true;
+    if(r.state!=TaskState::completed)return false;
+    return r.result!="success"&&r.result!="calculated"&&r.result!="passive_snapshot"&&
+           r.result!="media_observation"&&r.result!="imported_history";
+}
+std::string task_result_title(const Report& r) {
+    switch(r.state) {
+    case TaskState::queued:return "Ожидает запуска";
+    case TaskState::running:return "Проверка идёт";
+    case TaskState::cancelled:return "Остановлено";
+    case TaskState::interrupted:return "Проверка прервана";
+    case TaskState::failed:return "Проверка не завершена";
+    case TaskState::completed:break;
+    }
+    if(r.result=="success")return "Проверка пройдена";
+    if(r.result=="access_denied")return "Сайт ответил: доступ ограничен";
+    if(r.result=="rate_limited")return "Сайт ответил: лимит запросов";
+    if(r.result=="not_found")return "Сайт ответил: страница не найдена";
+    if(r.result=="unexpected_code"||r.result=="marker_not_found"||r.result=="no_content")return "Ответ есть, условие не выполнено";
+    if(r.result=="passive_snapshot")return "Сведения о сети получены";
+    if(r.result=="calculated")return "Расчёт готов";
+    if(r.result=="media_observation")return "Состояние плеера сохранено";
+    if(r.result=="imported_history")return "Импортированная запись";
+    if(r.result=="no_http")return "HTTP-ответ не подтверждён";
+    return task_has_problem(r)?"Проверка выявила отклонение":"Завершено";
+}
+std::string fact_title(const Fact& f) {
+    if(f.stage=="DNS")return "Разрешение адреса";
+    if(f.stage=="TCP")return "Соединение";
+    if(f.stage=="TLS")return "Шифрование";
+    if(f.stage=="HTTP")return "Ответ сайта";
+    if(f.stage=="Rule")return "Условие проверки";
+    if(f.stage=="Adapter")return "Сетевой интерфейс";
+    if(f.stage=="WLAN")return "Wi-Fi";
+    if(f.stage=="Subnet")return "Подсеть";
+    return f.stage;
+}
+std::string fact_status(const Fact& f) {
+    if(f.state=="response")return "Есть ответ";
+    if(f.state=="pass"||f.state=="ok")return "Пройдено";
+    if(f.state=="fail"||f.state=="error")return "Ошибка";
+    if(f.state=="up")return "Активен";
+    if(f.state=="down"||f.state=="disconnected")return "Не подключён";
+    if(f.state=="timeout")return "Тайм-аут";
+    if(f.state=="not_applicable")return "Не применяется";
+    if(f.state=="snapshot")return "Сведения получены";
+    if(f.state=="unavailable")return "Недоступно";
+    if(f.state=="calculated")return "Рассчитано";
+    return f.state;
+}
+}

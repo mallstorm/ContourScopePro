@@ -10,4 +10,6 @@ The authoritative dependency archive hashes are also enforced by CMake. JSON's M
 
 Contour source ownership/redistribution terms and approval for original artwork need documenting before public distribution: the Android baseline has no top-level LICENSE. No release is authorized or published. Test-only unsigned development binaries must not be described as signed.
 
-Full modules are listed explicitly in resources/modules.json as not bundled. No downloaded executable is launched, no module is installed automatically and no unverified module is advertised as active. Wintun vendor signatures, sing-box/Xray redistribution obligations, supported browser updates and codec licensing remain release gates.
+Full modules are listed explicitly in resources/modules.json with their actual state. No downloaded executable is launched, no module is installed automatically and no unverified module is advertised as active. Wintun vendor signatures, sing-box/Xray redistribution obligations, supported browser updates and codec licensing remain release gates.
+
+Media uses the optional Windows inbox Media Foundation/IMFMediaEngine, loaded lazily from System32. mfuuid/uuid are SDK GUID libraries, not shipped runtimes. No decoder binaries or codec packs are downloaded or bundled. Windows N may lack these APIs. Media runtime, codec/device support and redistribution/format acceptance remain unverified; see MEDIA-STEP3.md.

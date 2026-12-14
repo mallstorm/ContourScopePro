@@ -1,25 +1,34 @@
 #pragma once
 #include "domain.hpp"
+#include "import.hpp"
 #include <filesystem>
 struct sqlite3;
 namespace contour {
+enum class ReportList { history, final_top };
 class Store {
     sqlite3* db_{};
     bool readonly_{};
     void exec(const char* sql);
+    void save_row(Report& report);
 public:
-    explicit Store(const std::filesystem::path& directory, bool readonly=false);
+    explicit Store(const std::filesystem::path& directory,bool readonly=false);
     ~Store();
     Store(const Store&)=delete;
     Store& operator=(const Store&)=delete;
-    bool readonly() const { return readonly_; }
+    bool readonly()const{return readonly_;}
     void save(Report& report);
-    std::vector<Report> reports() const;
+    void save_batch(Report& parent,std::vector<Report>& children);
+    std::vector<Report> reports(std::size_t limit=1000,std::size_t offset=0,ReportList mode=ReportList::history)const;
+    std::optional<Report> report(std::int64_t id)const;
+    std::vector<Report> children(std::int64_t parent)const;
     std::int64_t add_project(const std::string& name);
-    std::vector<std::pair<std::int64_t,std::string>> projects() const;
+    std::vector<std::pair<std::int64_t,std::string>> projects(std::size_t limit=1000,std::size_t offset=0)const;
+    std::optional<std::string> project_name(std::int64_t id)const;
+    std::string project_details(std::int64_t id)const;
+    ImportReceipt import_android(const AndroidImportPlan& plan);
     void set(const std::string& key,const std::string& value);
-    std::string get(const std::string& key,const std::string& fallback={}) const;
-    void backup(const std::filesystem::path& destination) const;
-    void clear_report(std::int64_t id);
+    std::string get(const std::string& key,const std::string& fallback={})const;
+    void backup(const std::filesystem::path& destination)const;
+    bool clear_report(std::int64_t id);
 };
 }

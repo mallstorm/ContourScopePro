@@ -67,7 +67,9 @@ struct Fact {
     std::int64_t elapsed_ms{};
 };
 struct Report {
-    std::int64_t id{};
+    std::int64_t id{},parent_id{};
+    std::size_t batch_index{},units_done{},units_total{};
+    std::string source_key;
     std::string title, target, started, finished;
     std::string route="direct", dns="Windows resolver", interface_name="not selected";
     TaskState state=TaskState::queued;

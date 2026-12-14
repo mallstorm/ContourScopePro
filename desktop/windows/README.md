@@ -14,8 +14,12 @@ Unzip the development package into a writable folder and run Contour.exe normall
 
 Use Обзор → input your own URL → Открыть → review budgets/route and confirm ownership → Начать проверку. Reports open inside Задачи and Данные. The same app includes passive adapter/WLAN snapshots, IPv4/IPv6/VLSM calculation and satellite geometry. Ctrl+1..4 switches roots, Ctrl+K focuses input, Tab/Shift+Tab and Esc navigate. Settings include theme, zoom and window presets. Closing with an active task offers tray continuation or cancellation.
 
-The current route is direct. No tunnel/UAC helper/driver, embedded browser/PDF/media/RDP or external-client substitution is implemented. Each unavailable tool gives its reason. No captured HTTP body, password or subscription token is stored. HTML exports redact URL paths/queries and local endpoints. SQLite snapshots may contain local addresses; the UI explicitly previews that fact.
+The current route is direct. No tunnel/UAC helper/driver, embedded browser/PDF/RDP or external-client substitution is implemented. A local-only IMFMediaEngine player has been implemented in source; its Windows runtime acceptance is pending. Each unavailable tool gives its reason. No captured HTTP body, password or subscription token is stored. HTML exports redact URL paths/queries and local endpoints. SQLite snapshots may contain local addresses; the UI explicitly previews that fact.
 
 To stop: cancel the active task or use tray → Выход. No system DNS/proxy/hosts, adapter, service, startup entry or route needs rolling back because this build creates none. Back up Data/ before removing the portable folder.
 
 See STATUS.md, docs/ACCEPTANCE.md, docs/IMPLEMENTATION.md and docs/DEPENDENCIES.md for exact coverage and outstanding acceptance.
+
+Local 0.1.1-dev increment adds loopback-only batch diagnostics, transactional parent/child history and partial sanitized Android v14 restore. See docs/PARITY-STEP2.md and STATUS.md. The tested remote CI baseline and the unsubmitted local increment are tracked separately.
+
+Local 0.1.2-dev adds Данные → Локальный плеер, a native optional Media Foundation WAV/MP3/MP4 module with real COM playback controls and embedded video HWND. Source paths/media bytes are not stored. No URL/playlist/recording support. Playback has not been executed on Windows yet; see docs/MEDIA-STEP3.md. Missing optional Media Foundation must leave diagnostic startup usable; this still needs Windows N verification.

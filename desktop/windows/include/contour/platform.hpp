@@ -2,8 +2,9 @@
 #include "domain.hpp"
 #include <functional>
 namespace contour {
-struct Adapter { std::string name, addresses, dns, gateway; bool up{}; unsigned index{}; };
+struct Adapter { std::string name, addresses, dns, gateway; bool up{}; unsigned index{},type{}; };
 std::vector<Adapter> local_adapters();
+std::string local_connection_label();
 std::vector<Fact> wlan_status();
 struct ProbeOptions {
     Url target;
