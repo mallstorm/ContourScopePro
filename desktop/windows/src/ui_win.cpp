@@ -105,7 +105,7 @@ struct App {
     std::jthread worker;
     std::atomic<bool> done=false;
     std::string preview_text;
-    Skin background;
+    Skin background,viewport_background;
     App(HINSTANCE h,std::filesystem::path d):instance(h),directory(std::move(d)) {
         open_store();
         if(store){history=store->reports();theme=store->get("theme","dark");try{zoom=std::stod(store->get("zoom","1"));}catch(...){zoom=1;}}
@@ -135,7 +135,7 @@ struct App {
             palette.selected=rgb(GetSysColor(COLOR_HIGHLIGHT));palette.accent=palette.border=rgb(GetSysColor(COLOR_HIGHLIGHTTEXT));
         }
         background.palette=palette;background.draw_text=false;background.zoom=static_cast<float>(zoom);
-        release(background.brush);release(background.target);
+        release(background.brush);release(background.target);viewport_background.palette=palette;viewport_background.draw_text=false;viewport_background.zoom=static_cast<float>(zoom);release(viewport_background.brush);release(viewport_background.target);if(viewport)InvalidateRect(viewport,nullptr,FALSE);
         BOOL dark=light?FALSE:TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));
     }
     void capture() {
@@ -579,6 +579,9 @@ LRESULT CALLBACK window_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
 }
 LRESULT CALLBACK viewport_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(msg==WM_NCCREATE){auto* app=static_cast<App*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(app));}
+    auto* app=reinterpret_cast<App*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if(app&&msg==WM_PAINT){app->viewport_background.paint(hwnd);return 0;}
+    if(app&&msg==WM_SIZE){if(app->viewport_background.target)app->viewport_background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));InvalidateRect(hwnd,nullptr,FALSE);}
     if(msg==WM_COMMAND||msg==WM_CTLCOLORSTATIC||msg==WM_CTLCOLOREDIT||msg==WM_CTLCOLORBTN||msg==WM_MOUSEWHEEL)return SendMessageW(GetParent(hwnd),msg,wp,lp);
     if(msg==WM_ERASEBKGND)return 1;
     return DefWindowProcW(hwnd,msg,wp,lp);
