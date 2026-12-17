@@ -2,6 +2,7 @@
 
 package ms.contour.scope.net
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.ActionRow
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.BigField
@@ -90,7 +91,7 @@ internal fun WolSheet(vm: NetViewModel, onClose: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var mac by remember { mutableStateOf("") }
     var ip by remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text("Включить по сети", style = MaterialTheme.typography.titleLarge)
             Text("Будит компьютер или сервер, если в нём включена функция Wake-on-LAN. Нужен MAC-адрес сетевой карты — он указан в настройках устройства или роутера.",
@@ -233,7 +234,7 @@ fun PortRow(r: Models.PortResult, onClick: () -> Unit) {
         IconButton(onClick = { showIdentity = true }) { Icon(Icons.Rounded.Info, "Как определено устройство", tint = MaterialTheme.colorScheme.outline) }
         Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
     }
-    if (showIdentity) ModalBottomSheet(onDismissRequest = { showIdentity = false }) {
+    if (showIdentity) ContourSheet(onDismissRequest = { showIdentity = false }) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text("${r.ip.ifEmpty { r.host }}:${r.port} · ${r.service}", style = MaterialTheme.typography.titleMedium)
             val confidence = when (r.confidence) { "high" -> "Высокая"; "medium" -> "Средняя"; else -> "Низкая" }
@@ -305,7 +306,7 @@ private fun AddConnectionSheet(vm: NetViewModel, onClose: () -> Unit) {
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf(PROTOCOLS[0].port.toString()) }
     var name by remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text("Новое подключение", style = MaterialTheme.typography.titleLarge)
             FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -335,7 +336,7 @@ private fun EditConnectionSheet(vm: NetViewModel, p: ConnectionProfileStore.Prof
     var tags by remember { mutableStateOf(p.tags) }
     var pinned by remember { mutableStateOf(p.pinned) }
     var monitored by remember { mutableStateOf(p.monitored) }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text(p.protocol + " · " + p.host + ":" + p.port, style = MaterialTheme.typography.titleMedium)
             if (p.lastMessage.isNotEmpty()) Text(p.lastMessage, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

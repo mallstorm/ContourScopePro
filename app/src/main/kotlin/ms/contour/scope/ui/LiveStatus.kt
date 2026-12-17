@@ -135,7 +135,7 @@ private fun routingStatus(context: Context, vpn: String, apps: AppRoutesState, s
         HostsVpnService.STATE_STOPPING -> RoutingStatus("VPN: остановка…", "Остановка…", false, busy = true, route = "vpn")
         HostsVpnService.STATE_ERROR -> RoutingStatus("VPN: ошибка", "Ошибка VPN", false, route = "vpn")
         else -> if (apps.phase == AppRoutesPhase.ERROR) RoutingStatus("Маршруты: ошибка", apps.message, false)
-            else RoutingStatus("Маршруты: выкл", "Выключена", false)
+            else RoutingStatus("Маршруты: выкл", "Выключена · приложения, VPN и серверы", false)
     }
 }
 

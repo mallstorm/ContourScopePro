@@ -94,4 +94,12 @@ class SingBoxConfigTest {
         SingBoxConfig.build(SingBoxConfig.importProfile(
             "client\nremote example.com 1194\nca missing.crt").link, 32007)
     }
+    @Test fun cardSockCanRequireAPassword() {
+        val json = JSONObject(SingBoxConfig.build("anytls://secret@tls.example:443", 32010, "card", "local-secret"))
+        val inbound = json.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("127.0.0.1", inbound.getString("listen"))
+        val credentials = inbound.getJSONArray("users").getJSONObject(0)
+        assertEquals("card", credentials.getString("username"))
+        assertEquals("local-secret", credentials.getString("password"))
+    }
 }

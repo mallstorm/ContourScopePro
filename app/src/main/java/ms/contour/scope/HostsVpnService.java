@@ -244,7 +244,7 @@ public final class HostsVpnService extends VpnService {
             .addAddress("10.203.0.2", 32).addRoute("10.203.0.1", 32).addDnsServer("10.203.0.1");
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(false);
         if (underlay != null) builder.setUnderlyingNetworks(new Network[]{underlay});
-        try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
+        applyAppScope(builder);
         ParcelFileDescriptor local = builder.establish();
         if (local == null) throw new IllegalStateException("Android не создал VPN-интерфейс");
         tunnel = local;

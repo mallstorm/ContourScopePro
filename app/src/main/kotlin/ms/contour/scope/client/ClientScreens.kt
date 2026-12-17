@@ -2,6 +2,7 @@
 
 package ms.contour.scope.client
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.ErrorCard
@@ -185,7 +186,7 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
     }
 
     selected?.let { item ->
-        ModalBottomSheet(onDismissRequest = { selected = null }) {
+        ContourSheet(onDismissRequest = { selected = null }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
                 Text(item.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(item.path, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)

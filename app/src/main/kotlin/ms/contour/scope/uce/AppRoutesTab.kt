@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.ContourSheet
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -36,7 +37,7 @@ import kotlinx.coroutines.delay
 /** Каждому приложению свой сервер: карточки внутри одного VPN. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
+internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (String) -> Unit, onSettings: (Int) -> Unit, onPick: (pkg: String, forSites: Boolean) -> Unit) {
     val context = LocalContext.current
     val state by AppRouteService.state.collectAsStateWithLifecycle()
     val scan by engine.scan.collectAsStateWithLifecycle()
@@ -50,7 +51,9 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     var sitesOf by remember { mutableStateOf<String?>(null) }
     var adsOf by remember { mutableStateOf<String?>(null) }
     var menu by remember { mutableStateOf(false) }
-    val apps by produceState(emptyList<LaunchApp>()) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
+    var savedProfile by remember { mutableStateOf(false) }
+    val availableApps by produceState<List<LaunchApp>?>(null) { value = withContext(Dispatchers.IO) { AppGroups.load(context) } }
+    val apps = availableApps.orEmpty()
     val activeIds = state.health.values.map { it.serverId }.distinct()
     val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
         (routes.flatMap { it.chain() + it.siteServer } + activeIds).filter { it > 0 }.distinct().mapNotNull { server(it) }.associateBy { it.id }
@@ -66,7 +69,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     }
     fun launch() {
         // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
-        if (engine.connectionActive) { toast(context, "Сначала выключите подключение на вкладке «Один сервер» и дождитесь остановки"); return }
+        if (engine.connectionActive) { toast(context, "Сначала выключите локальный прокси и дождитесь остановки"); return }
         val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
         if (request != null) permission.launch(request) else startRoutes()
     }
@@ -121,7 +124,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                         DropdownMenuItem(text = { Text("Не выпускать напрямую при сбое") },
                             trailingIcon = { Checkbox(protect, null) },
                             onClick = { protect = !protect; AppRoutes.setProtect(engine.db, protect) })
-                        DropdownMenuItem(text = { Text("Наследовать DNS и Hosts из VPN") },
+                        DropdownMenuItem(text = { Text("Применять общие DNS и Hosts к карточкам") },
                             trailingIcon = { Checkbox(inheritDnsHosts, null) },
                             onClick = {
                                 inheritDnsHosts = !inheritDnsHosts
@@ -129,6 +132,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                                 menu = false
                                 if (on) toast(context, "Настройка вступит в силу после «Применить»")
                             })
+                        DropdownMenuItem(text = { Text("Свои адреса · Hosts") }, onClick = { menu = false; onSettings(0) })
+                        DropdownMenuItem(text = { Text("DNS-серверы") }, onClick = { menu = false; onSettings(2) })
+                        DropdownMenuItem(text = { Text("Журнал маршрутизации") }, onClick = { menu = false; onSettings(5) })
+                        DropdownMenuItem(text = { Text("Копировать настройки общего профиля") }, onClick = { menu = false; savedProfile = true })
                         DropdownMenuItem(text = { Text("Скопировать отчёт") }, onClick = {
                             menu = false
                             scope.launch {
@@ -140,11 +147,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     }
                 }
             })
-        if (on && state.directIp.isNotEmpty()) Text("Ваш IP без туннеля: ${state.directIp}. В приложениях из карточек он не должен появляться.",
+        if (on && state.directIp.isNotEmpty()) Text("IP без сервера: ${state.directIp}. На карточках «Напрямую» этот адрес ожидаем.",
             style = MaterialTheme.typography.bodySmall)
         if (certificateMissing) Text("Для расшифровки установите сертификат «Контур»: «Записи и TLS». Без него приложения с расшифровкой покажут ошибки.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        if (on && state.tapped && (routes.any { it.enabled && it.record } || state.recording.active)) RecordButton(context, state.recording)
         Row(verticalAlignment = Alignment.CenterVertically) {
             val total = routes.sumOf { it.apps.size }
             Text(if (total == routes.size) "Приложения: $total" else "Карточек: ${routes.size} · приложений: $total",
@@ -193,7 +199,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         }
     }
 
-    if (addApp) ModalBottomSheet(onDismissRequest = { addApp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    if (addApp) ContourSheet(onDismissRequest = { addApp = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         val target = routes.firstOrNull { it.id == addInto }
         val used = routes.flatMap { it.packages }.toSet()
         AddAppsPanel(apps.filter { it.pkg !in used }, { chosen, together ->
@@ -208,8 +214,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     if (cards.size == 1) onPick(first.id, false) else toast(context, "Откройте каждую карточку и выберите, как ей выходить в сеть")
                 }
             }
-        }, Modifier.fillMaxHeight(0.88f), intoCard = target?.title)
+        }, Modifier.fillMaxHeight(.90f), intoCard = target?.title, loading = availableApps == null, close = { addApp = false })
     }
+
+    if (savedProfile) RetiredProfilePanel(engine, routes, apps, { savedProfile = false }, ::save)
 
     if (recordsOpen) RecordsSheet(state, routes, certificateMissing) { recordsOpen = false }
 

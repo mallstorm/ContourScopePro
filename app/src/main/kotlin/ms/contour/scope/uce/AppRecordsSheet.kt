@@ -1,5 +1,7 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.SheetHeading
+import ms.contour.scope.design.ContourSheet
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -60,7 +62,7 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
     var note by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
         while (true) {
-            files = withContext(Dispatchers.IO) { CaptureHub.files(directory).filter { it.extension == "pcapng" } }
+            files = withContext(Dispatchers.IO) { CaptureHub.files(directory) }
             inspector = TlsInspectorHub.isEnabled()
             delay(1000)
         }
@@ -82,11 +84,11 @@ internal fun RecordsSheet(state: AppRoutesState, routes: List<AppRoute>, certifi
     fun open(screen: String) = context.startActivity(ms.contour.scope.core.Screens.tool(context).putExtra("screen", screen))
     val on = state.phase == AppRoutesPhase.ON
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ContourSheet(onDismissRequest = onDismiss) {
         LazyColumn(Modifier.fillMaxWidth().heightIn(max = 560.dp).padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
-                Text("Запись и расшифровка", style = MaterialTheme.typography.titleMedium)
+                SheetHeading("Запись и расшифровка", "Карточки приложений", Icons.Rounded.GraphicEq, onDismiss)
                 val recorded = routes.filter { it.enabled && it.record }
                 Text(when {
                     recorded.isEmpty() -> "Включите «Запись» в карточках нужных приложений и нажмите «Применить»"
@@ -166,9 +168,9 @@ internal fun SitesSheet(card: AppRoute, server: ServerRecord?, onDismiss: () -> 
     var text by remember(card.id) { mutableStateOf(card.sites.joinToString("\n")) }
     var via by remember(card.id) { mutableStateOf(card.siteServer) }
     fun edited(target: Long = via) = card.copy(sites = AppRoutes.parseSites(text), siteServer = target)
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ContourSheet(onDismissRequest = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Сайты по другому пути · ${card.title}", style = MaterialTheme.typography.titleMedium)
+            SheetHeading("Сайты по другому пути", card.title, Icons.Rounded.Language, onDismiss)
             Text("Например, сайт открывается только из Европы: впишите его и выберите европейский сервер. Поддомены входят.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(text, { text = it.take(6000) }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 6, label = { Text("Домены, по одному в строке") })

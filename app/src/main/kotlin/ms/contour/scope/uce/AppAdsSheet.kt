@@ -1,5 +1,9 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.SheetHeading
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Shield
+import ms.contour.scope.design.ContourSheet
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -32,9 +36,9 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, onDismiss: () -> Unit, onSa
     val fresh = seen.filter { it.host !in blocked && !blocked.any { b -> it.host.endsWith(".$b") } }
     val suspects = fresh.filter { AdDomains.classify(it.host) != null }
     val others = fresh - suspects.toSet()
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ContourSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 16.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Реклама и слежка · ${card.title}", style = MaterialTheme.typography.titleMedium)
+            SheetHeading("Реклама и слежка", card.title, Icons.Rounded.Shield, onDismiss)
             Text("Здесь узлы, к которым приложение обращалось через туннель. Отметьте лишние и заблокируйте: эти узлы и их поддомены перестанут открываться. Блокируется только то, что вы отметили.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (!live) Text("Включите маршруты, поработайте с приложением (например, посмотрите пару роликов) и вернитесь сюда.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)

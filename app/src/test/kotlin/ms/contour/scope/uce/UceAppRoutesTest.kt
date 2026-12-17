@@ -80,7 +80,8 @@ class UceAppRoutesTest {
     }
 
     @Test fun unsupportedAndConflictingCardsAreRefused() {
-        assertFalse(AppRoutes.supported(Protocol.HYSTERIA2))
+        assertFalse(AppRoutes.supported(Protocol.OPENVPN))
+        assertTrue(AppRoutes.supported(Protocol.HYSTERIA2))
         assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.outbound(server("socks4://1.2.3.4:1080"), ip) }
         assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.build(emptyList()) }
         val outbound = AppRouteConfig.outbound(server("socks5://1.2.3.4:1080"), ip)
@@ -100,6 +101,17 @@ class UceAppRoutesTest {
         assertTrue(AppRoutes.supported(Protocol.SOCKS4A))
         assertFalse(AppRoutes.worksWithDecrypt(Protocol.SOCKS4))
         assertTrue(AppRoutes.worksWithDecrypt(Protocol.SOCKS4A))
+    }
+
+    @Test fun singBoxCardUsesOnlyAnAuthenticatedLoopbackExit() {
+        val record = server("anytls://secret@tls.example:443")
+        assertFalse(AppRoutes.usable(record.copy(userProvided = false)))
+        assertTrue(AppRoutes.usable(record.copy(userProvided = true)))
+        assertThrows(IllegalArgumentException::class.java) { AppRouteConfig.outbound(record, ip) }
+        val outbound = AppRouteConfig.outbound(record, ip, AppProbe(40101, "card", "secret"))
+        val sock = outbound.getJSONObject("settings").getJSONArray("servers").getJSONObject(0)
+        assertEquals("127.0.0.1", sock.getString("address"))
+        assertEquals("secret", sock.getJSONArray("users").getJSONObject(0).getString("pass"))
     }
 
     @Test fun relaysCarrySocks4KeepTheirPortAndCloseWhenUnused() {
@@ -268,12 +280,15 @@ class UceAppRoutesTest {
         add("socks4://11.0.0.5:1080", false, true)
         add("vless://11111111-2222-3333-4444-555555555555@11.0.0.6:443?security=tls&sni=vpn.example.com&type=tcp", false, null)
         add("http://11.0.0.7:80", true, false)
+        add("anytls://secret@11.0.0.8:443", true, null)
+        add("anytls://secret@11.0.0.9:443", false, true)
+        add("anytls://secret@11.0.0.10:443", true, false)
         val all = db.page(Category.ALL, limit = 20)
         val offered = db.page(Category.ALL, limit = 20, forApps = true)
-        assertEquals(setOf("11.0.0.2", "11.0.0.4", "11.0.0.5", "11.0.0.6"), offered.map { it.host }.toSet())
+        assertEquals(setOf("11.0.0.2", "11.0.0.4", "11.0.0.5", "11.0.0.6", "11.0.0.8"), offered.map { it.host }.toSet())
         assertEquals("запрос и правило карточки совпадают", all.filter { AppRoutes.usable(it) }.map { it.id }.toSet(), offered.map { it.id }.toSet())
-        assertEquals(4, db.count(Category.ALL, forApps = true))
-        assertEquals(HiddenServers(unproven = 3, unsupported = 0), db.hiddenFromApps(Category.ALL))
+        assertEquals(5, db.count(Category.ALL, forApps = true))
+        assertEquals(HiddenServers(unproven = 5, unsupported = 0), db.hiddenFromApps(Category.ALL))
         assertEquals(setOf("11.0.0.2", "11.0.0.5"), db.candidates(forApps = true).map { it.host }.toSet())
         db.close()
     }

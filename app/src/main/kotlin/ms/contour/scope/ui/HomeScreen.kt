@@ -4,12 +4,10 @@ import ms.contour.scope.nav.AppState
 import ms.contour.scope.nav.Tab
 import ms.contour.scope.design.AppHeader
 import ms.contour.scope.design.HeaderMenu
-import ms.contour.scope.design.IconBadge
 import ms.contour.scope.design.SmartSearchBar
 import ms.contour.scope.design.ToolIcon
 import ms.contour.scope.design.open
 import ms.contour.scope.design.toast
-import ms.contour.scope.design.tones
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -30,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 /**
  * Главная: поиск и крупные сценарии, которые отвечают на вопрос
@@ -52,12 +49,9 @@ fun HomeScreen(state: AppState) {
             SmartSearchBar(input, { input = it }, "Сайт, IP, сеть или ссылка", onGo = { go() }, scan = true,
                 onPaste = { clipboard.getText()?.text?.let { input = it.trim().take(500) } })
 
-            val appRoutes by ms.contour.scope.uce.AppRouteService.state.collectAsStateWithLifecycle()
-            if (appRoutes.phase != ms.contour.scope.uce.AppRoutesPhase.OFF && appRoutes.phase != ms.contour.scope.uce.AppRoutesPhase.ERROR)
-                AppRoutesHero(appRoutes, onOpen = { state.openRoute("keys") }, onStop = { ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) })
-
+            val routing by rememberRoutingStatus()
             val tiles = listOf(
-                Scenario(Icons.Rounded.AltRoute, "Маршрутизация", "Приложения, VPN и серверы") { state.openRoute("keys") },
+                Scenario(Icons.Rounded.AltRoute, "Маршрутизация", routing.detail) { state.openRoute("keys") },
                 Scenario(Icons.Rounded.Language, "Проверить сайт", "SEO, скорость, безопасность") { state.openRoute("site") },
                 Scenario(Icons.Rounded.Lan, "Моя сеть", "Кто подключён и что открыто") { state.openRoute("network") },
                 Scenario(Icons.Rounded.LiveTv, "Телевидение", "Каналы и плейлисты") { state.openRoute("tv") },
@@ -77,27 +71,6 @@ fun HomeScreen(state: AppState) {
                 else OutlinedButton(onClick = { state.openRoute("data", 1) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Icon(Icons.Rounded.History, null, Modifier.size(20.dp)); Spacer(Modifier.width(8.dp)); Text("История") }
             }
         }
-    }
-}
-
-/** Пока работают маршруты по приложениям, главная кнопка управляет ими, а не запускает поверх другой VPN. */
-@Composable
-private fun AppRoutesHero(routes: ms.contour.scope.uce.AppRoutesState, onOpen: () -> Unit, onStop: () -> Unit) {
-    val t = tones
-    val blocked = routes.phase == ms.contour.scope.uce.AppRoutesPhase.BLOCKED
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 84.dp).shadow(2.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
-            .background(if (blocked) t.badSoft else t.goodSoft).clickable(onClick = onOpen).padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconBadge(Icons.Rounded.Shield, if (blocked) t.bad else t.good, MaterialTheme.colorScheme.surfaceContainerLow, 48.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text("Маршруты приложений", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(routes.phase.title, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(8.dp))
-        Button(onClick = onStop, modifier = Modifier.height(46.dp), colors = ButtonDefaults.buttonColors(containerColor = t.bad)) { Text("Выключить") }
     }
 }
 

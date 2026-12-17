@@ -2,6 +2,7 @@
 
 package ms.contour.scope.net
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.AppSlider
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.ErrorCard
@@ -374,7 +375,7 @@ private fun HistoryBlock(vm: SpeedViewModel) {
 @Composable
 private fun SpeedSettingsSheet(vm: SpeedViewModel, onClose: () -> Unit) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ContourSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxHeight(0.94f)) {
             PrimaryTabRow(selectedTabIndex = tab) {
                 Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Серверы") })

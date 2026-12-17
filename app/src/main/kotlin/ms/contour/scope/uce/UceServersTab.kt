@@ -1,5 +1,7 @@
 package ms.contour.scope.uce
 
+import ms.contour.scope.design.SheetHeading
+import ms.contour.scope.design.ContourSheet
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -230,6 +232,7 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                 InfoRow("Последний успех", if (s.successAt <= 0) "" else stamp(s.successAt))
                 InfoRow("Причина", s.lastError)
                 InfoRow("Задержка", if (s.latencyMs < 0) "" else "${s.latencyMs} мс · ${LatencyClass.of(s.latencyMs).title} · медиана ${s.medianMs}")
+                key(s.id) { ServerSpeedPanel(engine, s) }
                 InfoRow("Рейтинг", "${s.score} из 100 · успешных ${s.successes} из ${s.checks}")
                 InfoRow("HTTPS", when (s.https) { true -> "проходит, сертификат проверен"; false -> "не проходит"; null -> "не проверялся" })
                 InfoRow("Анонимность", s.anonymity.title)
@@ -256,7 +259,6 @@ private fun ServerDetails(engine: UceEngine, id: Long, close: () -> Unit) {
                 // Кнопки переносятся на новые строки: за краем экрана не остаётся ни одной, включая «Удалить».
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AssistChip(onClick = { close(); connect(UceMode.PROXY, s.id) }, enabled = !s.blocked, label = { Text("Через прокси") })
-                    AssistChip(onClick = { close(); connect(UceMode.VPN, s.id) }, enabled = !s.blocked && SelectionRules.vpnCapable(s), label = { Text("Через VPN") })
                     AssistChip(onClick = { engine.recheck(longArrayOf(s.id)) }, label = { Text("Проверить") })
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -340,18 +342,10 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
         }
     }
     val readyToImport = text.isNotBlank()
-    ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ContourSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Add, null, tint = MaterialTheme.colorScheme.onPrimary)
-                }
-                Column {
-                    Text("Импорт серверов", style = MaterialTheme.typography.titleLarge)
-                    Text("Список, ссылки профилей или вся подписка", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
+            SheetHeading("Импорт серверов", "Список, ссылки профилей или подписка", Icons.Rounded.Add, close)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AssistChip(onClick = {
                     val clip = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip

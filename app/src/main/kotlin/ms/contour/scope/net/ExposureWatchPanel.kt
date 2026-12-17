@@ -1,5 +1,6 @@
 package ms.contour.scope.net
 
+import ms.contour.scope.design.ContourSheet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,7 +12,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -97,7 +97,7 @@ internal fun ExposureWatchPanel(vm: ExposureViewModel, openChecks: () -> Unit) {
     }
 
     runs.firstOrNull { it.optString("id") == measurementId }?.let { run ->
-        ModalBottomSheet(onDismissRequest = { measurementId = null }) {
+        ContourSheet(onDismissRequest = { measurementId = null }) {
             LazyColumn(contentPadding = PaddingValues(16.dp)) { item { Measurement(run) } }
         }
     }

@@ -2,6 +2,7 @@
 
 package ms.contour.scope.ip
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.ConfirmDialog
 import ms.contour.scope.design.EmptyState
@@ -430,7 +431,7 @@ private fun PickRow(label: String, value: String, onClick: () -> Unit) {
 private fun PickSheet(title: String, values: List<String>, allowAny: Boolean, onClose: () -> Unit, onPick: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     val shown = values.filter { query.isBlank() || it.contains(query.trim(), true) }.take(200)
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(8.dp))

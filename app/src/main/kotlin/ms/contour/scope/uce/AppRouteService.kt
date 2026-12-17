@@ -66,7 +66,7 @@ class AppRouteService : VpnService() {
     /** Адреса серверов живут вместе с туннелем: новый ответ DNS не должен пересоздавать неизменный выход. */
     private val addresses = HashMap<Long, InetAddress?>()
     private val probeOf = HashMap<String, AppProbe>()
-    private val relays = AppRelays()
+    private val relays = AppRelays(this)
     private val mitmPorts = HashMap<String, Pair<Int, Int>>()
     private var recordSet: Pair<Set<Int>, Set<Int>>? = null
     private var poller: Thread? = null
@@ -329,10 +329,7 @@ class AppRouteService : VpnService() {
                 check(!decrypt || AppRoutes.worksWithDecrypt(server.protocol)) {
                     "SOCKS4 не подходит для расшифровки: имена сайтов узнал бы обычный DNS телефона. Выключите расшифровку или выберите другой сервер"
                 }
-                val relay = if (!AppRoutes.relayed(server.protocol)) null else {
-                    check(server.link.isNotEmpty()) { "Секрет сервера недоступен (Keystore)" }
-                    relays.endpoint(serverId, Upstream.fromLink(server.link, address)).also { relayedNow += serverId }
-                }
+                val relay = relays.forServer(server, address)?.also { relayedNow += serverId }
                 AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong())
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName
@@ -691,7 +688,7 @@ class AppRouteService : VpnService() {
     /** Классический прокси проверяется напрямую до переключения; профиль Xray проверит уже туннель. */
     private fun usable(engine: UceEngine, id: Long): Boolean {
         val server = engine.server(id) ?: return false
-        if (server.blocked || !AppRoutes.supported(server.protocol)) return false
+        if (server.blocked || !AppRoutes.supported(server.protocol) || server.engine == Engine.SINGBOX && !server.userProvided) return false
         val result = runCatching { runBlocking { engine.checkClassic(server) } }.getOrElse { return false } ?: return true
         engine.db.record(server.id, result); engine.changed()
         // Прокси, ответивший только на обычный HTTP, приложению не замена.

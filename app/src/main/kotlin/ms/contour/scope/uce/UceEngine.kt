@@ -71,6 +71,8 @@ class UceEngine private constructor(internal val context: Context) {
         runCatching { Migration.migrateSettings(db, Migration.readLegacySettings(context)) }
             .onSuccess { if (it > 0) log("Перенесено настроек комбайна: $it") }
             .onFailure { log("Настройки комбайна не перенесены и будут перенесены при следующем запуске") }
+        runCatching { Migration.syncRetiredProfiles(context, db) }
+            .onFailure { log("Сохранённые серверы общего профиля не скопированы; повторю при следующем открытии") }
         db.prune(); changed()
     }
 

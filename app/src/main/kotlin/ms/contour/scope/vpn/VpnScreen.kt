@@ -2,6 +2,7 @@
 
 package ms.contour.scope.vpn
 
+import ms.contour.scope.design.ContourSheet
 import ms.contour.scope.design.BigField
 import ms.contour.scope.design.Dot
 import ms.contour.scope.design.EmptyState
@@ -70,9 +71,9 @@ import java.io.File
 /** Режим, который выбирает человек: только свои адреса, через сервер или без сервера (для записи трафика). */
 enum class VpnMode(val title: String, val text: String) {
     HOSTS("Свои адреса", "Подменяет адреса выбранных сайтов. Остальной трафик идёт как обычно."),
-    SERVER("Через сервер", "Весь трафик телефона идёт через ваш сервер. Свои адреса и DNS действуют внутри туннеля."),
+    SERVER("Через сервер", "Трафик выбранного профиля идёт через ваш сервер. Свои адреса и DNS действуют внутри туннеля."),
     SINGBOX("sing-box", "Hysteria2, TUIC, WireGuard, OpenVPN и AnyTLS через проверенный ключ из раздела «Ключи»."),
-    LOCAL("Без сервера", "Трафик идёт как обычно, но проходит через приложение: можно записать его и применить свои адреса.")
+    LOCAL("Без сервера", "Трафик идёт без внешнего сервера. Можно применять свои адреса и DNS.")
 }
 
 private fun bytesText(v: Long): String = when {
@@ -117,8 +118,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     var finishing by mutableStateOf(false); private set
     var mitm by mutableStateOf(false); private set
     var blockQuic by mutableStateOf(true); private set
-    var targets by mutableStateOf<Set<String>>(emptySet()); private set
-    var targetsExcluded by mutableStateOf(false); private set
+    var targets by mutableStateOf(VpnSettings.targetApps(context)); private set
+    var targetsExcluded by mutableStateOf(VpnSettings.targetsExcluded(context)); private set
     var caInstalled by mutableStateOf(false); private set
     var caNote by mutableStateOf(""); private set
     var caFingerprint by mutableStateOf(""); private set
@@ -135,7 +136,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             try { ms.contour.scope.vpn.session.VpnSessionManager.recover(context) } catch (e: Throwable) { }
             dnsServers = VpnSettings.dnsServers(context).joinToString(", "); basicUpstream = VpnSettings.basicUpstream(context)
             appThroughTunnel = VpnSettings.appThroughTunnel(context)
-            mitm = VpnSettings.mitm(context); blockQuic = VpnSettings.blockQuic(context); targets = VpnSettings.targetApps(context); targetsExcluded = VpnSettings.targetsExcluded(context)
+            mitm = VpnSettings.mitm(context); blockQuic = VpnSettings.blockQuic(context)
             if (mitm) caInstalled = Mitm.caInstalled(context)
             val desired = state.getString("desiredMode", HostsVpnService.MODE_BASIC)
             mode = when (desired) {
@@ -293,15 +294,14 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 .filter { it.first != context.packageName }.distinctBy { it.first }.sortedBy { it.second.lowercase() }
         } catch (e: Exception) { emptyList() }
     }
-    /** Список приложений действует на уровне VPN, поэтому при включённом VPN он переподключается. */
-    fun chooseTargets(value: Set<String>, excluded: Boolean = targetsExcluded) {
-        VpnSettings.setTargetApps(context, value); targets = value
-        VpnSettings.setTargetsExcluded(context, excluded); targetsExcluded = excluded
-        if (active && runningMode == HostsVpnService.MODE_XRAY) {
-            mode = if (runningProfileId.isBlank()) VpnMode.LOCAL else VpnMode.SERVER
-            appliedNote = "VPN переподключается для выбранных приложений."
-            start()
-        }
+    /** Editing is explicit and never restarts a tunnel from a settings sheet. */
+    internal fun chooseTargets(scope: DeviceAppScope): Boolean {
+        val slot = ms.contour.scope.vpn.session.VpnSessionManager.slot
+        if (active || busy || slot.owner?.family == ms.contour.scope.vpn.session.VpnFamily.HOSTS && slot.phase.occupies) return false
+        val target = scope.savedSelection() ?: return false
+        VpnSettings.saveAppScope(context, target.first, target.second)
+        targets = target.first; targetsExcluded = target.second
+        return true
     }
     fun appLabel(pkg: String): String = apps.firstOrNull { it.first == pkg }?.second ?: pkg
 
@@ -432,64 +432,52 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-fun VpnScreen(initialTab: Int = 0, importLink: String? = null, onImportDone: () -> Unit = {}, showTabs: Boolean = true, onKeys: () -> Unit = {}, requestedServer: String? = null, vm: VpnViewModel = viewModel()) {
+internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: () -> Unit,
+                                requestedServer: String?, deviceProfile: Boolean,
+                                selectSingBox: Boolean, onScanner: () -> Unit, onPage: (Int) -> Unit,
+                                vm: VpnViewModel = viewModel()) {
     val context = LocalContext.current
-    var tab by remember { mutableIntStateOf(initialTab.coerceIn(0, 9)) }
-    androidx.activity.compose.BackHandler(enabled = !showTabs && tab in listOf(0, 2, 3, 4, 5)) { tab = 9 }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) vm.start() else toast(context, "Без разрешения VPN включить нельзя")
     }
     fun connect() {
-        if (vm.mode == VpnMode.SERVER && vm.selectedServer.isEmpty()) { toast(context, "Сначала добавьте сервер"); tab = 1; return }
+        if (vm.mode == VpnMode.SERVER && vm.selectedServer.isEmpty()) { toast(context, "Сначала добавьте сервер"); onPage(1); return }
         if (vm.mode == VpnMode.SINGBOX && context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
                 .getString(HostsVpnService.EXTRA_SINGBOX_ID, "").isNullOrBlank()) {
-            toast(context, "Сначала выберите проверенный ключ в разделе «Ключи»")
-            onKeys(); return
+            toast(context, "Сначала выберите проверенный профиль sing-box в сканере")
+            onScanner(); return
         }
-        val prepare = try { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) } catch (e: Exception) { null }
+        val prepare = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context) }.getOrElse {
+            toast(context, "Не удалось запросить разрешение VPN"); return
+        }
         if (prepare != null) permission.launch(prepare) else vm.start()
     }
+    LaunchedEffect(selectSingBox) { if (selectSingBox) vm.mode = VpnMode.SINGBOX }
     LaunchedEffect(requestedServer) { vm.refreshServers() }
-    var preparingServer by remember { mutableStateOf(false) }
-    fun connectServer(id: String) {
-        if (vm.busy || preparingServer) return
-        preparingServer = true
-        vm.prepareServerConnection(id) {
-            preparingServer = false
-            if (it) connect()
-        }
-    }
-    // Ссылка сервера из QR-кода: добавляем и показываем вкладку «Серверы».
     LaunchedEffect(importLink) {
         if (!importLink.isNullOrBlank()) {
-            tab = 1
             vm.addServer(importLink) { error -> toast(context, error ?: "Сервер добавлен из QR-кода") }
             onImportDone()
         }
     }
-
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Spacer(Modifier.height(8.dp))
-        StatusCard(vm, onConnect = { connect() }, onReason = { tab = 5 })
+        if (deviceProfile && page == 8) StatusCard(vm, onConnect = ::connect, onReason = { onPage(5) })
         if (vm.appliedNote.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { vm.appliedNote = "" }.padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Bolt, null, tint = tones.good, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
                 Text(vm.appliedNote, style = MaterialTheme.typography.bodySmall, color = tones.good)
             }
         }
-        if (showTabs) Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Адреса", "Серверы", "DNS", "Маршруты", "Запись", "Журнал", "Ротация").forEachIndexed { i, title -> FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(title) }) }
-        }
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
-            when (tab) {
+            when (page) {
                 0 -> HostsTab(vm)
-                1 -> ServersTab(vm, requestedServer, preparingServer, ::connectServer)
+                1 -> ServersTab(vm, requestedServer) { id -> vm.selectServer(id); vm.mode = VpnMode.SERVER; onPage(8) }
                 2 -> DnsTab(vm)
                 3 -> RoutesTab(vm)
-                4 -> CaptureTab(vm)
                 6 -> RotationTab(vm)
-                8 -> VpnMainTab(vm, onTab = { tab = it }, onKeys = onKeys)
-                9 -> MoreTab(onTab = { tab = it })
+                8 -> VpnMainTab(vm, onTab = onPage)
+                9 -> MoreTab(onTab = onPage)
                 else -> LogTab(vm)
             }
         }
@@ -584,7 +572,7 @@ private fun HostsTab(vm: VpnViewModel) {
     if (newProfile) TextDialog("Новый набор адресов", "", "Например: тестовый сервер", onClose = { newProfile = false }) { vm.createProfile(it); newProfile = false }
     if (importing) {
         var raw by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { importing = false }) {
+        ContourSheet(onDismissRequest = { importing = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
                 Text("Вставить списком", style = MaterialTheme.typography.titleLarge)
                 Text("По одной строке на правило: сначала IP, потом имена сайтов.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -605,7 +593,7 @@ private fun EntrySheet(vm: VpnViewModel, existing: HostsEntry?, onClose: () -> U
     var address by remember { mutableStateOf(existing?.address ?: "") }
     var names by remember { mutableStateOf(existing?.hostnames?.joinToString(" ") ?: "") }
     var comment by remember { mutableStateOf(existing?.comment ?: "") }
-    ModalBottomSheet(onDismissRequest = onClose) {
+    ContourSheet(onDismissRequest = onClose) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
             Text(if (existing == null) "Новое правило" else "Правило", style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(10.dp))
@@ -623,36 +611,26 @@ private fun EntrySheet(vm: VpnViewModel, existing: HostsEntry?, onClose: () -> U
 // ------------------------------------------------------------------ Серверы
 
 @Composable
-private fun ServersTab(vm: VpnViewModel, requestedServer: String?, preparing: Boolean, onConnectServer: (String) -> Unit) {
+private fun ServersTab(vm: VpnViewModel, requestedServer: String?, onSelectServer: (String) -> Unit) {
     val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
-    var pickingApps by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<XrayProfileStore.Info?>(null) }
     var rename by remember { mutableStateOf<XrayProfileStore.Info?>(null) }
     val t = tones
     SectionTitle("Серверы")
     Text("Серверы Xray и прокси SOCKS5 / HTTP CONNECT. HTTP CONNECT передаёт TCP.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(8.dp))
-    OutlinedButton(onClick = { vm.loadApps(); pickingApps = true }, enabled = !vm.busy && !preparing,
-        modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.Rounded.Apps, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-        Text(if (vm.targets.isEmpty()) "Приложения VPN · все" else if (vm.targetsExcluded) "Приложения VPN · все, кроме ${vm.targets.size}" else "Приложения VPN · ${vm.targets.size}")
-    }
-    if (pickingApps) AppPicker(vm.apps, vm.targets, vm.targetsExcluded, onClose = { pickingApps = false }) { chosen, excluded ->
-        pickingApps = false
-        if (chosen != vm.targets || excluded != vm.targetsExcluded) vm.chooseTargets(chosen, excluded)
-    }
     vm.serverList.firstOrNull { it.id == requestedServer }?.let { profile ->
         val connected = vm.serverActive && vm.runningProfileId == profile.id
         SoftCard(color = t.infoSoft, modifier = Modifier.padding(bottom = 8.dp)) {
             Text(profile.name, style = MaterialTheme.typography.titleSmall)
             Text("${profile.type} · ${profile.endpoint}", style = MaterialTheme.typography.bodySmall)
-            Button(onClick = { onConnectServer(profile.id) }, enabled = !preparing && !vm.busy && !connected,
+            Button(onClick = { onSelectServer(profile.id) }, enabled = !vm.busy && !connected,
                 modifier = Modifier.padding(top = 6.dp)) {
                 Text(when {
                     connected -> "Подключено"
                     vm.active -> "Переключить VPN"
-                    else -> "Подключить через этот сервер"
+                    else -> "Выбрать для подключения"
                 })
             }
         }
@@ -700,7 +678,7 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, preparing: Bo
 
     if (adding) {
         var raw by remember { mutableStateOf("") }
-        ModalBottomSheet(onDismissRequest = { adding = false }) {
+        ContourSheet(onDismissRequest = { adding = false }) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp).verticalScroll(rememberScrollState())) {
                 Text("Новый сервер", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))
@@ -890,146 +868,6 @@ private fun DnsTab(vm: VpnViewModel) {
 // ------------------------------------------------------------------ Запись
 
 @Composable
-private fun CaptureTab(vm: VpnViewModel) {
-    val context = LocalContext.current
-    var saving by remember { mutableStateOf<File?>(null) }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
-        val file = saving
-        if (uri != null && file != null) vm.copyFile(file, uri) { ok -> toast(context, if (ok) "Файл сохранён" else "Не удалось сохранить") }
-        saving = null
-    }
-    val t = tones
-    var picking by remember { mutableStateOf(false) }
-    val saveCa = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-x509-ca-cert")) { uri: Uri? ->
-        if (uri != null) vm.exportCa(uri) { ok -> toast(context, if (ok) "Сертификат сохранён. Теперь установите его в настройках." else "Не удалось сохранить") }
-    }
-    LaunchedEffect(Unit) { vm.loadApps(); vm.refreshCa(); vm.loadHostRules() }
-    val full = vm.mode != VpnMode.HOSTS || vm.runningMode == HostsVpnService.MODE_XRAY
-
-    SectionTitle("Что записывать")
-    SoftCard {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { picking = true }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Apps, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Приложения", style = MaterialTheme.typography.titleSmall)
-                Text(if (vm.targets.isEmpty()) "Все приложения телефона" else (if (vm.targetsExcluded) "Все, кроме: " else "") + vm.targets.take(3).joinToString(", ") { vm.appLabel(it) } + (if (vm.targets.size > 3) " и ещё ${vm.targets.size - 3}" else ""),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
-            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
-        }
-        if (vm.targets.isNotEmpty()) Text(if (vm.targetsExcluded) "Выбранные приложения идут в сеть мимо VPN и не записываются." else "VPN и запись действуют только для выбранных приложений. Остальные идут в сеть как обычно.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-        HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.LockOpen, null, tint = MaterialTheme.colorScheme.primary); Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Расшифровка TLS", style = MaterialTheme.typography.titleSmall)
-                Text("Ключи сеансов сохраняются в файл дампа: Wireshark покажет содержимое HTTPS", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Switch(checked = vm.mitm, onCheckedChange = { vm.switchMitm(it) })
-        }
-        if (vm.mitm) {
-            Spacer(Modifier.height(8.dp))
-            if (vm.caInstalled) Pill("Сертификат «Контур» установлен", t.good, t.goodSoft, icon = Icons.Rounded.Check)
-            else Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(t.warnSoft).padding(12.dp)) {
-                Text("Нужно один раз установить сертификат", style = MaterialTheme.typography.titleSmall)
-                Text("Пока сертификат не установлен, выключите «Расшифровку TLS»: иначе браузеры покажут ошибки сертификата. Сама запись трафика сертификата не требует.\n1. Сохраните файл сертификата.\n2. Откройте настройки безопасности → «Шифрование и учётные данные» → «Установить сертификат» → «Сертификат ЦС».\n3. Выберите сохранённый файл.",
-                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { saveCa.launch("contour-ca-" + vm.caFingerprint.ifEmpty { "new" } + ".crt") }) { Text("Сохранить файл") }
-                    OutlinedButton(onClick = { try { context.startActivity(Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS)) } catch (e: Exception) { toast(context, "Откройте Настройки → Безопасность") } }) { Text("Настройки") }
-                }
-                TextButton(onClick = { vm.checkCa { msg -> toast(context, msg) } }, contentPadding = PaddingValues(0.dp)) { Text("Я установил — проверить") }
-                if (vm.caNote.isNotEmpty()) Text(vm.caNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Запретить QUIC и закрытый DNS", style = MaterialTheme.typography.bodyMedium)
-                    Text("Иначе часть трафика уйдёт по протоколам, которые расшифровать нельзя", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Switch(checked = vm.blockQuic, onCheckedChange = { vm.switchQuic(it) })
-            }
-            Text("Расшифровка работает для браузеров и приложений, которые доверяют пользовательским сертификатам. Многие приложения (банки, мессенджеры) им не доверяют и при включённой расшифровке не соединятся — выбирайте конкретные приложения выше.",
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
-        }
-        if (!full) Text("Выбор приложений и расшифровка работают в режимах «Через сервер» и «Без сервера».", style = MaterialTheme.typography.labelSmall, color = t.warn, modifier = Modifier.padding(top = 6.dp))
-    }
-    if (picking) AppPicker(vm.apps, vm.targets, vm.targetsExcluded, onClose = { picking = false }) { chosen, excluded ->
-        picking = false; if (chosen != vm.targets || excluded != vm.targetsExcluded) vm.chooseTargets(chosen, excluded)
-    }
-
-    SectionTitle("Запись трафика")
-    SoftCard(color = if (vm.capturing) t.badSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
-        Text("Сохраняет сетевые пакеты в файл .pcapng — его открывает Wireshark. Записывается трафик приложений, который идёт через VPN: откройте нужный сайт или приложение, пока идёт запись.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(8.dp))
-        if (!vm.capturing) {
-            BigField(vm.filter, { vm.filter = it }, "Только этот сайт: example.com (необязательно)", leading = Icons.Rounded.FilterAlt)
-            Text(when {
-                !vm.active -> "Сначала включите VPN. Для полной записи выберите режим «Через сервер» или «Без сервера»."
-                vm.runningMode == HostsVpnService.MODE_BASIC -> "В режиме «Свои адреса» через приложение проходят только DNS-запросы — запишутся только они."
-                else -> "Запишется весь трафик или только выбранный сайт: его DNS-запросы и обмен с его адресами."
-            }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-            Button(onClick = { vm.startCapture() }, enabled = vm.active, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                Icon(Icons.Rounded.FiberManualRecord, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Начать запись")
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Dot(t.bad, 12.dp); Spacer(Modifier.width(8.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Идёт запись", style = MaterialTheme.typography.titleMedium)
-                    Text("В файле: ${vm.written} пакетов, ${bytesText(vm.writtenBytes)} · всего прошло: ${vm.seen}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Button(onClick = { vm.stopCapture() }, colors = ButtonDefaults.buttonColors(containerColor = t.bad)) { Text("Стоп") }
-            }
-        }
-    }
-    if (vm.capturing && vm.flows.isNotEmpty()) {
-        val exportJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
-            if (uri != null) {
-                val text = vm.exportFlowsJson()
-                try { context.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }; toast(context, "Соединения сохранены") }
-                catch (e: Exception) { toast(context, "Не удалось сохранить файл") }
-            }
-        }
-        SectionTitle("С кем идёт обмен", action = "Экспорт JSON", onAction = { exportJson.launch("flows-" + System.currentTimeMillis() + ".json") })
-        SoftCard(padding = 12.dp) {
-            vm.flows.forEach { f ->
-                val marked = vm.highlightedHosts.any { h -> f.host.equals(h, true) || f.host.endsWith(".$h", true) || f.remote == h }
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (marked) { Icon(Icons.Rounded.Highlight, null, tint = tones.info, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)) }
-                    Column(Modifier.weight(1f)) {
-                        Text(f.host.ifEmpty { f.remote }, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            color = if (marked) tones.info else MaterialTheme.colorScheme.onSurface)
-                        Text(f.protocol + " " + f.remote + ":" + f.port, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Text("↑" + bytesText(f.sent) + "  ↓" + bytesText(f.received), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
-    }
-    if (vm.finishing) { Spacer(Modifier.height(10.dp)); LoadingCard("Собираем файл дампа", "Вкладываем ключи TLS и пакеты") }
-    if (vm.files.isNotEmpty()) {
-        SectionTitle("Записанные файлы")
-        vm.files.take(30).forEach { file ->
-            SoftCard(padding = 12.dp, modifier = Modifier.padding(bottom = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconBadge(Icons.Rounded.Description, t.info, t.infoSoft, 40.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(file.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(bytesText(file.length()) + (if (file.name.contains("-tls.")) " · с ключами TLS" else ""), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-                    }
-                    IconButton(onClick = { saving = file; save.launch(file.name) }) { Icon(Icons.Rounded.SaveAlt, "Сохранить") }
-                    IconButton(onClick = { vm.deleteFile(file) }) { Icon(Icons.Rounded.DeleteOutline, "Удалить") }
-                }
-            }
-        }
-    }
-}
-
-// ------------------------------------------------------------------ Журнал
-
-@Composable
 private fun LogTab(vm: VpnViewModel) {
     val context = LocalContext.current
     var log by remember { mutableStateOf("") }
@@ -1050,42 +888,4 @@ private fun LogTab(vm: VpnViewModel) {
     Text("Что происходило при подключении. Пароли и ключи в журнал не попадают.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Spacer(Modifier.height(8.dp))
     MonoBlock(log.ifEmpty { "Пока пусто." })
-}
-
-
-@Composable
-internal fun AppPicker(apps: List<Pair<String, String>>, selected: Set<String>, excluded: Boolean, onClose: () -> Unit, onDone: (Set<String>, Boolean) -> Unit) {
-    var chosen by remember { mutableStateOf(selected) }
-    var except by remember { mutableStateOf(excluded) }
-    var query by remember { mutableStateOf("") }
-    val shown = apps.filter { query.isBlank() || it.second.contains(query.trim(), true) || it.first.contains(query.trim(), true) }
-        .sortedByDescending { it.first in selected }
-    ModalBottomSheet(onDismissRequest = onClose) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Text("Для каких приложений", style = MaterialTheme.typography.titleLarge)
-            Text(if (chosen.isEmpty()) "Сейчас: все приложения" else if (except) "Все приложения, кроме выбранных: ${chosen.size}" else "Только выбранные: ${chosen.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!except, { except = false }, { Text("VPN только для них") })
-                FilterChip(except, { except = true }, { Text("VPN для всех, кроме них") })
-            }
-            Spacer(Modifier.height(8.dp))
-            BigField(query, { query = it }, "Поиск приложения", keyboard = KeyboardType.Text)
-            androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 380.dp)) {
-                items(shown.size) { index ->
-                    val (pkg, label) = shown[index]
-                    Row(Modifier.fillMaxWidth().clickable { chosen = if (pkg in chosen) chosen - pkg else chosen + pkg }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = pkg in chosen, onCheckedChange = { chosen = if (it) chosen + pkg else chosen - pkg })
-                        Column(Modifier.weight(1f)) {
-                            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(pkg, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { chosen = emptySet() }, modifier = Modifier.weight(1f)) { Text("Все приложения") }
-                Button(onClick = { onDone(chosen, except) }, modifier = Modifier.weight(1f)) { Text("Готово") }
-            }
-        }
-    }
 }

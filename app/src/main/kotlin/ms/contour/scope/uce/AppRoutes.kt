@@ -102,7 +102,7 @@ object AppRoutes {
     /** Выход без внешнего сервера: трафик приложения идёт обычной сетью телефона. */
     const val DIRECT = -1L
     const val MAX_SITES = 100
-    val ROTATE_CHOICES = listOf(0, 10, 30, 60, 180)
+    val ROTATE_CHOICES = listOf(0, 10, 15, 30, 60, 120, 180, 360)
 
     /** Домены из свободного текста: без схемы, пути и «*.». IP-адреса и мусор отбрасываются. */
     fun parseSites(text: String): List<String> = text.split(',', ' ', '\n', '\r', '\t', ';').mapNotNull { token ->
@@ -112,6 +112,15 @@ object AppRoutes {
         ascii.takeIf { it.length in 3..253 && '.' in it && it.all { c -> c in 'a'..'z' || c.isDigit() || c == '.' || c == '-' || c == '_' } &&
             !it.all { c -> c.isDigit() || c == '.' } }
     }.distinct().take(MAX_SITES)
+    fun parseBlocked(text: String): List<String> =
+        (parseSites(text) + text.split(',', ' ', '\n', '\r', '\t', ';').map { it.trim().trim('[', ']') }
+            .filter { it.isNotEmpty() && it.length <= 45 && (
+                it.split('.').let { parts -> parts.size == 4 && parts.all { part -> part.isNotEmpty() && part.all(Char::isDigit) && (part.toIntOrNull() ?: -1) in 0..255 } } ||
+                ':' in it && it.all { ch -> ch in "abcdefABCDEF0123456789:." } &&
+                    runCatching { InetAddress.getByName(it) is java.net.Inet6Address }.getOrDefault(false)
+                ) })
+            .distinct().take(MAX_SITES)
+
     private const val KEY = "approutes.v1"
 
     fun encode(routes: List<AppRoute>): String = JSONArray().also { a ->
@@ -137,7 +146,7 @@ object AppRoutes {
                     val app = list.getJSONObject(n)
                     app.optString("pkg").takeIf { it.isNotEmpty() }?.let { AppRef(it, app.optString("label", it)) }
                 } } ?: emptyList(), o.optString("id"),
-                o.optJSONArray("blocked")?.let { list -> parseSites((0 until list.length()).joinToString(" ") { list.getString(it) }) } ?: emptyList())
+                o.optJSONArray("blocked")?.let { list -> parseBlocked((0 until list.length()).joinToString(" ") { list.getString(it) }) } ?: emptyList())
         }.let(::normalize)
     }.getOrDefault(emptyList())
 
@@ -167,10 +176,10 @@ object AppRoutes {
     }
 
     /** Протоколы, к которым Xray идёт через локальный посредник [AppRelays]. */
-    fun relayed(protocol: Protocol) = protocol == Protocol.SOCKS4 || protocol == Protocol.SOCKS4A
+    fun relayed(protocol: Protocol) = protocol.engine == Engine.SINGBOX || protocol == Protocol.SOCKS4 || protocol == Protocol.SOCKS4A
 
-    /** Протоколы, которые работают в карточках: профили Xray и обычные прокси. Остальным нужен отдельный движок. */
-    fun supported(protocol: Protocol) = protocol.engine == Engine.XRAY || protocol.classic
+    /** Карточки используют Xray или локальный посредник; OpenVPN пока зависит от возможностей конкретной сборки sing-box. */
+    fun supported(protocol: Protocol) = protocol != Protocol.OPENVPN
 
     /**
      * SOCKS4 не передаёт имена сайтов. Расшифровка меняет адрес назначения на имя, и его узнал бы
@@ -183,7 +192,11 @@ object AppRoutes {
      * ответа на обычный HTTP мало. Свой ещё не проверенный прокси не отсеивается.
      */
     fun usable(server: ServerRecord) = supported(server.protocol) &&
-        (server.protocol.engine == Engine.XRAY || server.https == true || server.userProvided && server.https == null)
+        when (server.protocol.engine) {
+            Engine.XRAY -> true
+            Engine.SINGBOX -> server.userProvided && server.https != false
+            Engine.NATIVE -> server.https == true || server.userProvided && server.https == null
+        }
 }
 
 /** Один выход Xray и приложения (UID), которые идут через него. */
@@ -438,7 +451,10 @@ object AppRouteConfig {
         exits.filter { it.uids.isNotEmpty() }.forEach { exit ->
             val uidList = JSONArray(exit.uids.map { it.toString() })
             fun appRule() = rule().put("inboundTag", tags(TUN_TAG)).put("process", uidList)
-            if (exit.blocked.isNotEmpty()) rules.put(appRule().put("domain", domains(exit.blocked)).put("outboundTag", BLOCK))
+            val blockedAddresses = exit.blocked.filter(ProxyClient::isIpLiteral)
+            val blockedDomains = exit.blocked - blockedAddresses.toSet()
+            if (blockedDomains.isNotEmpty()) rules.put(appRule().put("domain", domains(blockedDomains)).put("outboundTag", BLOCK))
+            if (blockedAddresses.isNotEmpty()) rules.put(appRule().put("ip", JSONArray(blockedAddresses)).put("outboundTag", BLOCK))
             if (exit.decrypt && !exit.dead) {
                 // Сайты со «своим адресом» идут мимо расшифровки, иначе подмена адреса потерялась бы.
                 if (ownAddresses.isNotEmpty()) rules.put(appRule().put("ip", JSONArray(ownAddresses)).put("outboundTag", exit.tag))

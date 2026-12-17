@@ -47,6 +47,42 @@ object Migration {
         return copied
     }
 
+    internal fun parseOwnProfile(raw: String): ServerRecord? {
+        val link = raw.trim()
+        val normalized = if (link.startsWith("httpproxy://", true)) "http://" + link.substringAfter("://") else link
+        return LinkParser.parse(normalized, "vpn-profiles", true)
+    }
+
+    /** Existing installations may have added servers after migration.v1 ran. Do not remove the original profiles. */
+    fun syncRetiredProfiles(context: Context, db: UceDatabase): Int {
+        val mark = "migration.retired-profile.v1"
+        if (db.setting(mark) != null) return 0
+        val store = XrayProfileStore(context)
+        val records = store.profiles().mapNotNull { parseOwnProfile(store.raw(it.id)) }.toMutableList()
+        val selected = context.getSharedPreferences(ms.contour.scope.HostsVpnService.PREFS, Context.MODE_PRIVATE)
+            .getString(ms.contour.scope.HostsVpnService.EXTRA_SINGBOX_ID, "").orEmpty()
+        if (selected.isNotEmpty()) (KeyStore.load(context) + KeyCandidateStore.load(context))
+            .firstOrNull { it.id == selected }?.let { key -> parseOwnProfile(key.link)?.let(records::add) }
+        var added = 0
+        db.transaction {
+            added = db.insert(records)
+            db.putSetting(mark, System.currentTimeMillis().toString())
+        }
+        return added
+    }
+
+    internal data class ProfileCopySources(val ids: List<String>, val active: String, val raw: (String) -> String,
+                                                 val singMode: Boolean, val selectedSing: String)
+    internal fun profileCopySources(context: Context): ProfileCopySources {
+        val store = XrayProfileStore(context)
+        val prefs = context.getSharedPreferences(ms.contour.scope.HostsVpnService.PREFS, Context.MODE_PRIVATE)
+        val sing = prefs.getString("desiredMode", "") == ms.contour.scope.HostsVpnService.MODE_SINGBOX
+        val selected = prefs.getString(ms.contour.scope.HostsVpnService.EXTRA_SINGBOX_ID, "").orEmpty()
+        val selectedLink = if (!sing || selected.isBlank()) "" else (KeyStore.load(context) + KeyCandidateStore.load(context))
+            .firstOrNull { it.id == selected }?.link.orEmpty()
+        return ProfileCopySources(store.profiles().map { it.id }, store.info().id, store::raw, sing, selectedLink)
+    }
+
     fun readLegacy(context: Context): LegacyData {
         val profiles = runCatching { XrayProfileStore(context).let { store -> store.profiles().map { store.raw(it.id) }.filter { it.isNotBlank() } } }.getOrDefault(emptyList())
         return LegacyData(
@@ -67,8 +103,7 @@ object Migration {
             val records = ArrayList<ServerRecord>()
             // Профили пользователя идут первыми: при совпадении сохраняется признак «задан пользователем».
             for (raw in data.profiles) {
-                val link = if (raw.startsWith("httpproxy://")) "http://" + raw.substringAfter("://") else raw
-                val record = LinkParser.parse(link, "vpn-profiles", true)
+                val record = parseOwnProfile(raw)
                 if (record == null) skipped++ else records += record
             }
             for (key in data.keys) {
