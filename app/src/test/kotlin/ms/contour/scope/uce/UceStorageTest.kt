@@ -261,6 +261,61 @@ class UceStorageTest {
         assertEquals(80, scanner.snapshot().checked)
     }
 
+    @Test fun reducedIntensitySharesOneLimitAcrossHttpAndSocks() = runBlocking {
+        val active = AtomicInteger(); val peak = AtomicInteger()
+        val validator = ServerValidator {
+            peak.accumulateAndGet(active.incrementAndGet(), ::maxOf)
+            try { delay(20); CheckResult(Outcome.SUCCESS, 10, https = true) }
+            finally { active.decrementAndGet() }
+        }
+        val mixed = Scanner(ScanLimits(1, 8, 1, 1, queue = 6, batch = 10),
+            { source -> SourceLoad(source, 200, (0 until 60).asSequence().map { i ->
+                if (i % 2 == 0) record(i)
+                else LinkParser.parse("socks5://11.0.0.$i:1080", source.id, false)!!
+            }, 1, "") },
+            { batch -> val before = db.maxId(); db.insert(batch); db.idsAfter(before) },
+            db::byId, { validator }, { server, result -> db.record(server.id, result) }, {},
+            governor = { 0.5 },
+            onProgress = { p -> assertEquals(p.planned, p.completed + p.remaining) })
+        kotlinx.coroutines.withTimeout(60_000) { mixed.run(listOf(Source("s", "s", "https://example.com/1"))) }
+        assertEquals(60, mixed.snapshot().checked)
+        assertEquals(0, mixed.snapshot().remaining)
+        assertTrue("combined peak ${peak.get()}", peak.get() in 1..4)
+    }
+
+    @Test fun guardedFailureIsCountedAsInconclusiveNotUnavailable() = runBlocking {
+        val scan = Scanner(ScanLimits(1, 2, 1, 1),
+            { source -> SourceLoad(source, 200, sequenceOf(record(1)), 1, "") },
+            { batch -> val before = db.maxId(); db.insert(batch); db.idsAfter(before) },
+            db::byId, { ServerValidator { CheckResult(Outcome.FAILURE) } },
+            { server, result -> db.record(server.id, result) }, {},
+            filterResult = { it.copy(outcome = Outcome.INCONCLUSIVE, reason = "Нет базовой сети") })
+        scan.run(listOf(Source("s", "s", "https://example.com/1")))
+        assertEquals(1, scan.snapshot().checked)
+        assertEquals(1, scan.snapshot().inconclusive)
+        assertEquals(0, scan.snapshot().remaining)
+        assertEquals(ServerStatus.INCONCLUSIVE, db.page(Category.ALL).single().status)
+        assertEquals(0, db.page(Category.ALL).single().failureStreak)
+    }
+
+    @Test fun routeChangeDuringProbeDoesNotCountAsFailure() = runBlocking {
+        var route = "wifi"
+        val scan = Scanner(ScanLimits(1, 1, 1, 1),
+            { source -> SourceLoad(source, 200, sequenceOf(record(1)), 1, "") },
+            { batch -> val before = db.maxId(); db.insert(batch); db.idsAfter(before) },
+            db::byId, { ServerValidator { route = "4g"; CheckResult(Outcome.FAILURE) } },
+            { server, result -> db.record(server.id, result) }, {}, networkStamp = { route })
+        scan.run(listOf(Source("s", "s", "https://example.com/1")))
+        assertEquals(1, scan.snapshot().inconclusive)
+        assertEquals(0, db.page(Category.ALL).single().failureStreak)
+    }
+
+    @Test fun remainingIncludesEveryIntermediateQueue() {
+        val p = ScanProgress(running = true, planned = 10004, checked = 1585, queued = 8131, active = 40)
+        assertEquals(8419, p.remaining)
+        assertEquals(8418, p.copy(skipped = 1).remaining)
+    }
+
     @Test fun sourcesAreCheckedInTurns() {
         val ids = RoundRobinIds()
         ids.add("a", listOf(1, 2, 3)); ids.add("b", listOf(10, 11)); ids.add("c", listOf(20))

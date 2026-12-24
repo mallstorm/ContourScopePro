@@ -52,12 +52,42 @@ data class ScanProgress(
     val queued: Int = 0, val active: Int = 0, val checked: Int = 0, val working: Int = 0, val inconclusive: Int = 0,
     val engineErrors: Int = 0, val throttle: String = "",
     /** Сколько серверов всего поставлено в план проверки; растёт, пока загружаются источники. */
-    val planned: Int = 0, val loading: Boolean = false, val startedAt: Long = 0
+    val planned: Int = 0, val loading: Boolean = false, val startedAt: Long = 0, val skipped: Int = 0
 ) {
+    val completed: Int get() = checked + skipped
+    val remaining: Int get() = (planned - completed).coerceAtLeast(0)
     /** Грубый прогноз по средней скорости; null, пока данных мало или план ещё растёт. */
     fun minutesLeft(now: Long): Long? {
-        if (!running || paused || loading || checked < 50 || startedAt == 0L || planned <= checked) return null
-        return ((now - startedAt) * (planned - checked) / checked + 59_999) / 60_000
+        if (!running || paused || loading || checked < 50 || startedAt == 0L || remaining == 0) return null
+        return ((now - startedAt) * remaining / checked + 59_999) / 60_000
+    }
+}
+
+/** Общий изменяемый предел полных HTTP/SOCKS-проверок, включая два разных канала. */
+internal class AdaptiveProxyPermits(private val maximum: Int) {
+    private val inUse = AtomicInteger()
+    private val changed = MutableStateFlow(0)
+    private fun tryAcquire(factor: Double): Boolean {
+        val allowed = if (factor <= 0.0) 0 else maxOf(1, (maximum * factor).toInt()).coerceAtMost(maximum)
+        while (true) {
+            val current = inUse.get()
+            if (current >= allowed) return false
+            if (inUse.compareAndSet(current, current + 1)) return true
+        }
+    }
+
+    suspend fun acquire(factor: () -> Double) {
+        while (true) {
+            val observed = changed.value
+            if (tryAcquire(factor())) return
+            // Освобождение будит ожидающих; таймер учитывает изменение нагрузки без освобождения.
+            withTimeoutOrNull(250) { changed.first { it != observed } }
+        }
+    }
+
+    fun release() {
+        inUse.decrementAndGet()
+        synchronized(changed) { changed.value = changed.value + 1 }
     }
 }
 
@@ -89,11 +119,13 @@ class Scanner(
     private val record: (ServerRecord, CheckResult) -> ServerRecord?,
     private val sourceDone: (Source) -> Unit,
     private val governor: () -> Double = { 1.0 },
-    private val onProgress: (ScanProgress) -> Unit = {}
+    private val onProgress: (ScanProgress) -> Unit = {},
+    private val networkStamp: () -> String = { "" },
+    private val filterResult: (CheckResult) -> CheckResult = { it }
 ) {
     private val paused = MutableStateFlow(false)
     private val sourcesDone = AtomicInteger(); private val received = AtomicInteger(); private val added = AtomicInteger()
-    private val planned = AtomicInteger(); private val taken = AtomicInteger(); private val buffered = AtomicInteger()
+    private val planned = AtomicInteger(); private val skipped = AtomicInteger()
     private val active = AtomicInteger(); private val checked = AtomicInteger()
     private val working = AtomicInteger(); private val inconclusive = AtomicInteger(); private val engineErrors = AtomicInteger()
     private val waiting = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
@@ -112,9 +144,14 @@ class Scanner(
     fun pause() { paused.value = true; publish(true) }
     fun resume() { paused.value = false; publish(true) }
 
-    fun snapshot(running: Boolean = true) = ScanProgress(running, paused.value, stage, total, sourcesDone.get(), received.get(), added.get(),
-        (planned.get() - taken.get()).coerceAtLeast(0), active.get(), checked.get(), working.get(), inconclusive.get(), engineErrors.get(), throttle,
-        planned.get(), running && sourcesDone.get() < total, startedAt)
+    fun snapshot(running: Boolean = true): ScanProgress {
+        val done = checked.get(); val omitted = skipped.get(); val plan = planned.get()
+        val current = if (running) active.get() else 0
+        return ScanProgress(running, paused.value, stage, total, sourcesDone.get(), received.get(), added.get(),
+            if (running) (plan - done - omitted - current).coerceAtLeast(0) else 0,
+            current, done, working.get(), inconclusive.get(), engineErrors.get(), throttle,
+            plan, running && sourcesDone.get() < total, startedAt, omitted)
+    }
 
     private fun publish(force: Boolean = false, running: Boolean = true) {
         val now = System.currentTimeMillis()
@@ -179,18 +216,18 @@ class Scanner(
                 // Классические прокси проходят очереди DNS → TCP → отдельно HTTP и SOCKS.
                 val resolved = Lane(limits.queue)
                 val resolvers = List(limits.dns) { index -> launch {
-                    sift(lanes.getValue(Engine.NATIVE), { resolved }, index, limits.dns, first = true) { validator(Engine.NATIVE).resolve(it) }
+                    sift(lanes.getValue(Engine.NATIVE), { resolved }, index, limits.dns) { validator(Engine.NATIVE).resolve(it) }
                 } }
                 val resolveEnd = launch { resolvers.joinAll(); resolved.fed = true; resolved.queue.close() }
                 val http = Lane(limits.queue); val socks = Lane(limits.queue)
                 val sieve = List(limits.tcp) { index -> launch {
-                    sift(resolved, { if (it.protocol == Protocol.HTTP || it.protocol == Protocol.HTTPS) http else socks }, index, limits.tcp, first = false) {
+                    sift(resolved, { if (it.protocol == Protocol.HTTP || it.protocol == Protocol.HTTPS) http else socks }, index, limits.tcp) {
                         validator(Engine.NATIVE).precheck(it)
                     }
                 } }
                 val sieveEnd = launch { sieve.joinAll(); for (lane in listOf(http, socks)) { lane.fed = true; lane.queue.close() } }
                 // Предел одновременных полных проверок прокси общий для HTTP и SOCKS.
-                val proxyPermits = Semaphore(limits.proxy)
+                val proxyPermits = AdaptiveProxyPermits(limits.proxy)
                 val workers = listOf(http, socks).flatMap { lane ->
                     List(limits.proxy) { index -> launch { work(lane, index, limits.proxy, Engine.NATIVE, true, proxyPermits) } }
                 } + listOf(Engine.XRAY to limits.xray, Engine.SINGBOX to limits.singbox).flatMap { (engine, count) ->
@@ -244,15 +281,14 @@ class Scanner(
     }
 
     /** Ступень отсева: отказ учитывается сразу, прошедшие идут в очередь [route]. */
-    private suspend fun sift(input: Lane, route: (ServerRecord) -> Lane, index: Int, count: Int, first: Boolean,
+    private suspend fun sift(input: Lane, route: (ServerRecord) -> Lane, index: Int, count: Int,
                              step: suspend (ServerRecord) -> CheckResult?) {
         while (true) {
             gate(index, count) { input.fed && input.inQueue.get() == 0 }
             val id = input.queue.receiveCatching().getOrNull() ?: break
             input.inQueue.decrementAndGet()
-            if (first) taken.incrementAndGet()
             val server = byId(id)
-            if (server == null || server.blocked) { waiting.remove(id); continue }
+            if (server == null || server.blocked) { skipped.incrementAndGet(); waiting.remove(id); publish(); continue }
             active.incrementAndGet(); inWork += id
             var passed = false
             try {
@@ -267,15 +303,14 @@ class Scanner(
         }
     }
 
-    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine, prechecked: Boolean, permits: Semaphore?) {
+    private suspend fun work(lane: Lane, index: Int, count: Int, engine: Engine, prechecked: Boolean, permits: AdaptiveProxyPermits?) {
         while (true) {
             gate(index, count) { lane.fed && lane.inQueue.get() == 0 }
             val id = lane.queue.receiveCatching().getOrNull() ?: break
             lane.inQueue.decrementAndGet()
-            if (!prechecked) taken.incrementAndGet()
             val server = byId(id)
-            if (server == null || server.blocked) { waiting.remove(id); continue }
-            permits?.acquire()
+            if (server == null || server.blocked) { skipped.incrementAndGet(); waiting.remove(id); publish(); continue }
+            permits?.acquire { if (paused.value) 0.0 else governor() }
             active.incrementAndGet(); inWork += id
             try {
                 val result = guarded(engine) { if (prechecked) validator(engine).checkPrechecked(server) else validator(engine).check(server) }
@@ -286,9 +321,12 @@ class Scanner(
 
     /** Ограничивает шаг по времени и превращает сбой проверяющего в неопределённый результат. */
     private suspend fun guarded(engine: Engine, step: suspend () -> CheckResult?): CheckResult? = try {
+        val before = networkStamp()
         var finished = false; var value: CheckResult? = null
         withTimeoutOrNull(90_000) { value = step(); finished = true }
-        if (finished) value else CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки")
+        if (before != networkStamp() && value?.quarantine != true)
+            CheckResult(Outcome.INCONCLUSIVE, reason = "Сеть изменилась во время проверки")
+        else if (finished) value else CheckResult(Outcome.INCONCLUSIVE, reason = "Превышено общее время проверки")
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) {
         if (engine != Engine.NATIVE) engineErrors.incrementAndGet()
@@ -296,9 +334,10 @@ class Scanner(
     }
 
     private fun account(server: ServerRecord, result: CheckResult) {
-        val stored = record(server, result)
+        val effective = filterResult(result)
+        val stored = record(server, effective)
         checked.incrementAndGet()
-        if (stored?.status?.working == true && result.outcome == Outcome.SUCCESS) working.incrementAndGet()
-        if (result.outcome == Outcome.INCONCLUSIVE) inconclusive.incrementAndGet()
+        if (stored?.status?.working == true && effective.outcome == Outcome.SUCCESS) working.incrementAndGet()
+        if (effective.outcome == Outcome.INCONCLUSIVE) inconclusive.incrementAndGet()
     }
 }

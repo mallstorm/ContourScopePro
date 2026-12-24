@@ -60,6 +60,35 @@ class UcePolicyTest {
         assertEquals(listOf(Outcome.FAILURE, Outcome.FAILURE, Outcome.INCONCLUSIVE, Outcome.INCONCLUSIVE, Outcome.INCONCLUSIVE), outcomes)
     }
 
+    @Test fun scanPreflightAndNetworkChangesProtectServerRating() {
+        var now = 0L
+        var route = MassFailureCause.NO_INTERNET
+        var probes = 0
+        val guard = FailureGuard(threshold = 3, ttlMs = 100, clock = { now }) { probes++; route }
+        assertEquals(MassFailureCause.NO_INTERNET, guard.prepare("wifi"))
+        assertEquals(Outcome.INCONCLUSIVE, guard.filter(bad(t0), "wifi").outcome)
+        assertEquals(1, probes)
+        route = MassFailureCause.SERVERS
+        // Старый результат, полученный в момент смены маршрута, не является отказом.
+        assertEquals(Outcome.INCONCLUSIVE, guard.filter(bad(t0), "4g").outcome)
+        assertEquals(2, probes)
+        assertEquals(Outcome.FAILURE, guard.filter(bad(t0), "4g").outcome)
+        now += 101
+        route = MassFailureCause.DNS
+        assertEquals(Outcome.INCONCLUSIVE, guard.filter(bad(t0), "4g").outcome)
+        assertEquals(3, probes)
+        route = MassFailureCause.FOREIGN_VPN
+        assertEquals(Outcome.INCONCLUSIVE, guard.filter(bad(t0), "vpn").outcome)
+        assertEquals(4, probes)
+    }
+
+    @Test fun mixedControlResourcesDoNotCondemnServers() {
+        assertEquals(MassFailureCause.RATE_LIMIT,
+            MassFailureAnalyzer.analyze(NetworkProbe(true, true, false, listOf(204 to 204, 429 to 204))))
+        assertEquals(MassFailureCause.TARGETS_DOWN,
+            MassFailureAnalyzer.analyze(NetworkProbe(true, true, false, listOf(204 to 204, 0 to 204))))
+    }
+
     @Test fun targetsAreExcludedAndRecovered() {
         var now = 0L
         val manager = TargetManager(clock = { now })

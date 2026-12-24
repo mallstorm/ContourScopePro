@@ -98,6 +98,20 @@ class UceEngine private constructor(internal val context: Context) {
 
     fun vpnPresent(): Boolean = connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
 
+    /** Идентичность активной и физической сети; не меняет системную маршрутизацию. */
+    private fun scanNetworkStamp(): String {
+        val cm = connectivity
+        val active = cm.activeNetwork
+        val physical = physicalNetwork()
+        fun stamp(network: Network?): String {
+            if (network == null) return "-"
+            val caps = cm.getNetworkCapabilities(network)
+            return listOf(network.networkHandle, caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)).joinToString("|")
+        }
+        return stamp(active) + ";" + stamp(physical)
+    }
+
     fun online(): Boolean = connectivity.allNetworks.any {
         connectivity.getNetworkCapabilities(it)?.let { c -> c.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) } == true
     }
@@ -218,26 +232,51 @@ class UceEngine private constructor(internal val context: Context) {
 
     private suspend fun runScan(sources: List<Source>, existing: LongArray, verify: Boolean) {
         var reported: MassFailureCause? = null
-        // В журнал попадает только смена причины, а не каждая повторная диагностика.
-        val guard = FailureGuard { diagnoseMassFailure(quiet = true).also { if (it != reported) { reported = it; log("Много отказов подряд. Проверка сети: ${it.title}") } } }
+        var preflight = true
+        // В журнал попадает первоначальная проверка и смена причины, а не каждый отказ.
+        val guard = FailureGuard { diagnoseMassFailure(quiet = true).also { cause ->
+            if (cause != reported) {
+                reported = cause
+                log((if (preflight) "Предварительная проверка сети: " else "Проверка сети сканера: ") +
+                    (if (preflight && cause == MassFailureCause.SERVERS) "Контрольные ресурсы доступны" else cause.title))
+            }
+        } }
         var lastRevision = 0L
         var lastSample = 0L; var factor = 1.0
+        val resourceLock = Any()
+        var scanStamp: String? = null
+        val routeLock = Any()
+        fun currentStamp(): String = synchronized(routeLock) {
+            val value = scanNetworkStamp()
+            if (scanStamp != null && scanStamp != value) {
+                referenceIp = ""
+                log("Сеть сканера изменилась, проверяем маршрут заново")
+            }
+            scanStamp = value
+            value
+        }
         val current = Scanner(
             config.limits, { runInterruptible(Dispatchers.IO) { load(it) } }, ::storeBatch, db::byId, validators(),
-            record = { server, result -> db.record(server.id, guard.filter(result)) },
+            record = { server, result -> db.record(server.id, result) },
             sourceDone = { source -> val (checked, working) = db.sourceResults(source.id); registry.save(source.copy(checked = checked, working = working)) },
-            governor = {
+            governor = { synchronized(resourceLock) {
                 val now = System.currentTimeMillis()
                 if (now - lastSample > 3000) { lastSample = now; factor = ResourceGovernor.factor(resources()) }
                 factor
-            },
-            onProgress = { p -> _scan.value = p; val now = System.currentTimeMillis(); if (now - lastRevision > 2000 || !p.running) { lastRevision = now; changed() } }
+            } },
+            onProgress = { p -> _scan.value = p; val now = System.currentTimeMillis(); if (now - lastRevision > 2000 || !p.running) { lastRevision = now; changed() } },
+            networkStamp = ::currentStamp,
+            filterResult = { result -> guard.filter(result, currentStamp()) }
         )
         scanner = current
         _scan.value = ScanProgress(running = true, stage = "Запуск", sourcesTotal = sources.size)
         currentCoroutineContext().ensureActive()
         try {
-            referenceIp = runInterruptible(Dispatchers.IO) { directExitIp() }
+            runInterruptible(Dispatchers.IO) {
+                guard.prepare(currentStamp())
+                referenceIp = directExitIp()
+                preflight = false
+            }
             currentCoroutineContext().ensureActive()
             log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")
             current.run(sources, existing, config.scanProtocols, verify)

@@ -118,8 +118,9 @@ object MassFailureAnalyzer {
     fun analyze(probe: NetworkProbe): MassFailureCause = when {
         !probe.hasNetwork -> MassFailureCause.NO_INTERNET
         !probe.dnsWorks -> MassFailureCause.DNS
-        probe.directCodes.any { it.first == it.second } -> if (probe.vpnActive) MassFailureCause.FOREIGN_VPN else MassFailureCause.SERVERS
         probe.directCodes.any { it.first == 429 } -> MassFailureCause.RATE_LIMIT
+        probe.directCodes.isNotEmpty() && probe.directCodes.all { it.first == it.second } ->
+            if (probe.vpnActive) MassFailureCause.FOREIGN_VPN else MassFailureCause.SERVERS
         probe.directCodes.any { it.first > 0 } -> MassFailureCause.TARGETS_DOWN
         else -> MassFailureCause.ROUTING
     }
@@ -136,14 +137,39 @@ class FailureGuard(private val threshold: Int = 40, private val ttlMs: Long = 60
     private var streak = 0
     private var cause: MassFailureCause? = null
     private var checkedAt = 0L
+    private var stamp: String? = null
+    private var thresholdChecked = false
 
-    @Synchronized fun filter(result: CheckResult): CheckResult {
-        // Вывод «виноваты серверы» действует до конца срока и после отдельных успехов; остальные причины перепроверяются.
-        if (result.outcome == Outcome.SUCCESS) { streak = 0; if (cause != MassFailureCause.SERVERS) cause = null; return result }
-        if (result.outcome != Outcome.FAILURE || result.quarantine) return result
-        if (++streak < threshold) return result
-        if (cause == null || clock() - checkedAt > ttlMs) { cause = probe(); checkedAt = clock() }
-        val found = cause!!
+    private fun refresh(): MassFailureCause {
+        val found = try { probe() } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { MassFailureCause.ROUTING }
+        cause = found; checkedAt = clock()
+        return found
+    }
+
+    /** Проверяем реальный путь до первого задания и при его изменении. */
+    @Synchronized fun prepare(networkStamp: String): MassFailureCause {
+        if (stamp != networkStamp || cause == null) {
+            stamp = networkStamp; streak = 0; thresholdChecked = false
+            return refresh()
+        }
+        return cause!!
+    }
+
+    @Synchronized fun filter(result: CheckResult, networkStamp: String? = null): CheckResult {
+        val changed = networkStamp != null && stamp != null && stamp != networkStamp
+        if (networkStamp != null && (stamp != networkStamp || cause == null)) prepare(networkStamp)
+        if (result.quarantine) return result
+        // Результат с предыдущего маршрута не должен портить статистику нового.
+        if (changed) return result.copy(outcome = Outcome.INCONCLUSIVE, reason = "Сеть изменилась во время проверки")
+        if (result.outcome == Outcome.SUCCESS) { streak = 0; thresholdChecked = false; return result }
+        if (result.outcome != Outcome.FAILURE) return result
+        streak++
+        if ((cause != null && clock() - checkedAt >= ttlMs) ||
+            (streak >= threshold && !thresholdChecked)) {
+            refresh(); if (streak >= threshold) thresholdChecked = true
+        }
+        val found = cause ?: return result
         return if (MassFailureAnalyzer.serversAtFault(found)) result else result.copy(outcome = Outcome.INCONCLUSIVE, reason = found.title)
     }
 
