@@ -29,6 +29,8 @@ public final class XrayConfigBuilder {
     public static final String SOCKS_TAG = "contour-socks";
     public static final String DNS_TAG = "contour-dns";
     public static final String PROXY_TAG = "contour-proxy";
+    public static final String FALLBACK_RULE_TAG = "contour-selected-exit";
+    public static final String RESOLVER_TAG = "contour-dns-resolver";
 
     public static final class ConfigResult {
         public String json;
@@ -46,6 +48,11 @@ public final class XrayConfigBuilder {
         JSONObject root;
         if (parsed.fullConfig != null) root = normalizeFullConfig(new JSONObject(parsed.fullConfig.toString()), overrides);
         else root = baseConfig(new JSONObject(parsed.outbound.toString()), overrides);
+        JSONArray compiledOutbounds = root.getJSONArray("outbounds");
+        for (int i = 0; i < compiledOutbounds.length(); i++) {
+            JSONObject outbound = compiledOutbounds.optJSONObject(i);
+            if (outbound != null) XrayTlsPolicy.normalizeOutbound(outbound);
+        }
         ConfigResult result = new ConfigResult();
         result.json = root.toString();
         result.profileName = parsed.name; result.profileType = parsed.type; result.endpoint = parsed.endpoint;
@@ -80,7 +87,7 @@ public final class XrayConfigBuilder {
         outbounds.put(new JSONObject().put("tag", "contour-direct").put("protocol", "freedom"));
         outbounds.put(new JSONObject().put("tag", "contour-block").put("protocol", "blackhole"));
         root.put("outbounds", outbounds);
-        root.put("routing", routingConfig(null, PROXY_TAG));
+        root.put("routing", routingConfig(null, PROXY_TAG, outbounds, null, root.getJSONObject("dns").optString("tag")));
         return root;
     }
 
@@ -114,10 +121,11 @@ public final class XrayConfigBuilder {
             outbounds.put(item);
         }
         outbounds.put(dnsOutbound());
+        JSONArray originalInbounds = root.optJSONArray("inbounds");
         root.put("outbounds", outbounds);
         root.put("inbounds", new JSONArray().put(socksInbound()));
         root.put("dns", dnsConfig(root.optJSONObject("dns"), overrides));
-        root.put("routing", routingConfig(root.optJSONObject("routing"), mainTag));
+        root.put("routing", routingConfig(root.optJSONObject("routing"), mainTag, outbounds, originalInbounds, root.getJSONObject("dns").optString("tag")));
         if (!root.has("log")) root.put("log", new JSONObject().put("loglevel", "warning"));
         return root;
     }
@@ -152,13 +160,19 @@ public final class XrayConfigBuilder {
             }
         }
         dns.put("hosts", hosts);
+        if (dns.optString("tag", "").isEmpty()) dns.put("tag", RESOLVER_TAG);
         if (!dns.has("servers")) dns.put("servers", new JSONArray().put("1.1.1.1").put("8.8.8.8").put("2606:4700:4700::1111"));
         if (!dns.has("queryStrategy")) dns.put("queryStrategy", "UseIP");
         if (!dns.has("disableCache")) dns.put("disableCache", false);
         return dns;
     }
 
-    private static JSONObject routingConfig(JSONObject existing, String mainTag) throws Exception {
+    /** DNS interception first, then eligible imported rules, then the selected-profile fallback.
+     * A general VPN remains a full tunnel: direct-only/ambiguous imported rules do not silently
+     * become system-wide bypasses. Direct routing belongs to the existing explicit UI modes.
+     */
+    private static JSONObject routingConfig(JSONObject existing, String mainTag, JSONArray outbounds,
+                                            JSONArray originalInbounds, String resolverTag) throws Exception {
         JSONObject routing = existing == null ? new JSONObject() : new JSONObject(existing.toString());
         JSONArray oldRules = routing.optJSONArray("rules");
         JSONArray rules = new JSONArray();
@@ -166,14 +180,37 @@ public final class XrayConfigBuilder {
         dnsRule.put("type", "field"); dnsRule.put("inboundTag", new JSONArray().put(SOCKS_TAG));
         dnsRule.put("network", "tcp,udp"); dnsRule.put("port", "53"); dnsRule.put("outboundTag", DNS_TAG);
         rules.put(dnsRule);
+        if (RESOLVER_TAG.equals(resolverTag)) {
+            rules.put(new JSONObject().put("type", "field").put("inboundTag", new JSONArray().put(RESOLVER_TAG))
+                .put("outboundTag", mainTag));
+        }
         JSONObject allRule = new JSONObject();
-        allRule.put("type", "field"); allRule.put("inboundTag", new JSONArray().put(SOCKS_TAG)); allRule.put("outboundTag", mainTag);
-        rules.put(allRule);
-        if (oldRules != null) for (int i = 0; i < oldRules.length(); i++) rules.put(oldRules.get(i));
+        allRule.put("type", "field"); allRule.put("ruleTag", FALLBACK_RULE_TAG); allRule.put("inboundTag", new JSONArray().put(SOCKS_TAG)); allRule.put("outboundTag", mainTag);
+        XrayImportedRouting.append(rules, allRule, oldRules, outbounds,
+            routing.optJSONArray("balancers"), originalInbounds, SOCKS_TAG);
         routing.put("domainStrategy", routing.optString("domainStrategy", "IPIfNonMatch"));
         routing.put("rules", rules);
         return routing;
     }
+    /** Locate the selected exit even after imported rules, capture and split rules have been inserted. */
+    public static String selectedExit(JSONArray rules) {
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject row = rules.optJSONObject(i);
+            if (row != null && FALLBACK_RULE_TAG.equals(row.optString("ruleTag")))
+                return row.optString("outboundTag", PROXY_TAG);
+        }
+        // Compatibility with a configuration generated by a previous release.
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject row = rules.optJSONObject(i); if (row == null) continue;
+            JSONArray tags = row.optJSONArray("inboundTag");
+            if (tags != null && tags.length() == 1 && SOCKS_TAG.equals(tags.optString(0)) &&
+                !row.has("port") && !row.has("network") && !row.has("domain") && !row.has("ip") &&
+                !row.has("process") && !row.has("source") && !row.has("sourcePort") && !row.has("protocol"))
+                return row.optString("outboundTag", PROXY_TAG);
+        }
+        return PROXY_TAG;
+    }
+
     /** Non-secret profile description used by diagnostics. */
     private static String safeTransportSummary(JSONObject root) {
         try {

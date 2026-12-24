@@ -228,7 +228,7 @@ public final class XrayProfileParser {
             JSONArray alpn = csv(q.get("alpn")); if (alpn.length() > 0) tls.put("alpn", alpn);
             putIfNotEmpty(tls, "echConfigList", q.get("ech"));
             putIfNotEmpty(tls, "verifyPeerCertByName", q.get("vcn"));
-            putIfNotEmpty(tls, "pinnedPeerCertificateChainSha256", q.get("pcs"));
+            putIfNotEmpty(tls, "pinnedPeerCertSha256", q.get("pcs"));
             stream.put("tlsSettings", tls);
         } else if ("reality".equals(security)) {
             JSONObject reality = new JSONObject();

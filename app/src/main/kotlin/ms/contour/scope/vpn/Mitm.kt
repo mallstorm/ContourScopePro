@@ -85,12 +85,7 @@ object Mitm {
             val ca = ensureCa(context)
             val root = JSONObject(result)
             val routing = root.getJSONObject("routing"); val old = routing.getJSONArray("rules")
-            var main = XrayConfigBuilder.PROXY_TAG
-            for (i in 0 until old.length()) {
-                val rule = old.optJSONObject(i) ?: continue
-                val inbound = rule.optJSONArray("inboundTag")
-                if (inbound != null && inbound.length() == 1 && inbound.optString(0) == XrayConfigBuilder.SOCKS_TAG && !rule.has("port") && !rule.has("network")) { main = rule.optString("outboundTag", main); break }
-            }
+            val main = XrayConfigBuilder.selectedExit(old)
             val mitmPort = freePort(); val relayPort = freePort()
             val inbounds = root.getJSONArray("inbounds")
             inbounds.put(JSONObject().put("tag", IN_TAG).put("listen", "127.0.0.1").put("port", mitmPort).put("protocol", "dokodemo-door")

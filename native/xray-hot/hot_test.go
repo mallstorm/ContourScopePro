@@ -153,8 +153,11 @@ func TestHotChangesLeaveOtherConnectionsAlone(t *testing.T) {
 	// Второе приложение выключили.
 	must(t, controller.ReplaceRules(rules("in-a", "a2")))
 	must(t, controller.RemoveExit("b1"))
-	if alive(second) || !alive(moved) {
-		t.Fatal("removing an app must close only its connections")
+	if alive(second) {
+		t.Fatal("removed app connection survived")
+	}
+	if !alive(moved) {
+		t.Fatal("removing an app interrupted the other app")
 	}
 	if alive(open(t, b, echo)) {
 		t.Fatal("a removed app must not get out")

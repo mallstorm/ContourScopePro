@@ -261,6 +261,7 @@ object AppRouteConfig {
             val parsed = XrayProfileParser.parse(server.link)
             val full = parsed.fullConfig
             val outbound = JSONObject((if (full == null) parsed.outbound else XrayProfileParser.findProxyOutbound(full.getJSONArray("outbounds"))).toString())
+            ms.contour.scope.XrayTlsPolicy.normalizeOutbound(outbound)
             val stream = outbound.optJSONObject("streamSettings")
             require(stream?.optJSONObject("sockopt")?.optString("dialerProxy").isNullOrEmpty() && !outbound.has("proxySettings")) {
                 "Профиль с цепочкой серверов в карточках пока не поддерживается"
@@ -318,7 +319,7 @@ object AppRouteConfig {
      * запросы напрямую, поэтому переводятся в обычные.
      */
     fun userDns(servers: List<String>): List<String> = servers.mapNotNull { raw ->
-        val value = raw.trim().replace("+local://", "://")
+        val value = ms.contour.scope.XrayDnsPolicy.insideTunnel(raw)
         when {
             value.startsWith("https://") || value.startsWith("tcp://") -> value
             value.matches(Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")) -> value

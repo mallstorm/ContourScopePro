@@ -22,7 +22,7 @@ object SplitRules {
             val root = JSONObject(json)
             val routing = root.getJSONObject("routing")
             val old = routing.getJSONArray("rules")
-            val mainTag = findMainTag(old)
+            val mainTag = XrayConfigBuilder.selectedExit(old)
 
             val outbounds = root.getJSONArray("outbounds")
             if (!hasTag(outbounds, DIRECT_TAG)) outbounds.put(JSONObject().put("tag", DIRECT_TAG).put("protocol", "freedom")
@@ -52,14 +52,4 @@ object SplitRules {
         return false
     }
 
-    /** Основной выход (реальный сервер) — правило без ограничений по порту/сети/домену. */
-    private fun findMainTag(rules: JSONArray): String {
-        for (i in 0 until rules.length()) {
-            val rule = rules.optJSONObject(i) ?: continue
-            val inbound = rule.optJSONArray("inboundTag")
-            if (inbound != null && inbound.length() == 1 && inbound.optString(0) == XrayConfigBuilder.SOCKS_TAG &&
-                !rule.has("port") && !rule.has("network") && !rule.has("domain") && !rule.has("ip")) return rule.optString("outboundTag", XrayConfigBuilder.PROXY_TAG)
-        }
-        return XrayConfigBuilder.PROXY_TAG
-    }
 }

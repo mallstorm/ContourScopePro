@@ -15,7 +15,7 @@ import libv2ray.Libv2ray;
 public final class XrayAssets {
     private static final String[] FILES = {"geoip.dat", "geosite.dat", "geoip-only-cn-private.dat"};
     private static boolean initialized;
-    private static final String BUNDLED_VERSION = "Lib v38, Xray-core v26.6.27";
+    private static final String BUNDLED_VERSION = "Lib v39, Xray-core v26.7.28";
 
     private XrayAssets() { }
 

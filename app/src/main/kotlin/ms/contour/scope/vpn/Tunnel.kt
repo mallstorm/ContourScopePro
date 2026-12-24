@@ -102,7 +102,7 @@ object VpnSettings {
         return try {
             val root = JSONObject(json)
             val dns = root.optJSONObject("dns") ?: JSONObject()
-            val array = JSONArray(); servers.forEach { array.put(it) }
+            val array = JSONArray(); servers.forEach { array.put(ms.contour.scope.XrayDnsPolicy.insideTunnel(it)) }
             dns.put("servers", array); root.put("dns", dns); root.toString()
         } catch (e: Exception) { json }
     }

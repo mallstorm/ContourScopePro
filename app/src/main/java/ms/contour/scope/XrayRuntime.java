@@ -135,11 +135,9 @@ public final class XrayRuntime {
             target.registerProcessFinder(new libv2ray.ProcessFinder() {
                 @Override public long findProcessByConnection(String network, String sourceIp, long sourcePort, String destinationIp, long destinationPort) {
                     try {
-                        if (android.os.Build.VERSION.SDK_INT < 29) return -1L;
                         android.net.ConnectivityManager cm = (android.net.ConnectivityManager)context.getSystemService(Context.CONNECTIVITY_SERVICE);
-                        if (cm == null) return -1L;
-                        int protocol = network != null && network.toLowerCase(java.util.Locale.US).startsWith("udp") ? 17 : 6;
-                        return cm.getConnectionOwnerUid(protocol, new InetSocketAddress(sourceIp, (int)sourcePort), new InetSocketAddress(destinationIp, (int)destinationPort));
+                        boolean udp = network != null && network.toLowerCase(java.util.Locale.US).startsWith("udp");
+                        return XrayProcessOwner.find(cm, udp, sourceIp, sourcePort, destinationIp, destinationPort);
                     } catch (Throwable ignored) { return -1L; }
                 }
             });

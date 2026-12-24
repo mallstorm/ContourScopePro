@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"strconv"
 	"sync"
 
 	"github.com/xtls/xray-core/common"
+	"github.com/xtls/xray-core/common/buf"
 	corenet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/common/session"
@@ -26,12 +28,20 @@ const anyUID = -2
 type liveConn struct {
 	uid    int
 	cancel context.CancelFunc
-	link   *transport.Link
+	reader buf.Reader
+	writer buf.Writer
+	flow   net.Conn
 }
 
 func (c *liveConn) abort() {
-	common.Interrupt(c.link.Reader)
-	common.Interrupt(c.link.Writer)
+	// TUN and SOCKS TCP may dispatch directly over an actual connection;
+	// their buf wrappers do not implement io.Closer. Close only the captured
+	// per-flow connection, never a shared inbound listener or UDP SOCKS association.
+	if c.flow != nil {
+		_ = c.flow.Close()
+	}
+	common.Interrupt(c.reader)
+	common.Interrupt(c.writer)
 	c.cancel()
 }
 
@@ -71,10 +81,48 @@ var uidOfConnection = func(ctx context.Context) int {
 	return uid
 }
 
+// The upstream TUN handler creates one net.Conn per flow and passes its writer
+// in a SequentialWriter/BufferToBytesWriter. SOCKS TCP has the same lifetime.
+// A SOCKS UDP association can multiplex destinations, so it is intentionally excluded.
+func flowConnection(ctx context.Context, writer buf.Writer) net.Conn {
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil {
+		return nil
+	}
+	outbounds := session.OutboundsFromContext(ctx)
+	if len(outbounds) == 0 {
+		return nil
+	}
+	if inbound.Name != "tun" && !(inbound.Name == "socks" && outbounds[len(outbounds)-1].Target.Network == corenet.Network_TCP) {
+		return nil
+	}
+	var conn net.Conn
+	switch w := writer.(type) {
+	case *buf.BufferToBytesWriter:
+		conn, _ = w.Writer.(net.Conn)
+	case *buf.SequentialWriter:
+		conn, _ = w.Writer.(net.Conn)
+	}
+	if conn == nil && inbound.Name == "socks" {
+		conn = inbound.Conn
+	}
+	return conn
+}
+
 func (e *trackedExit) Dispatch(ctx context.Context, link *transport.Link) {
+	// The raw socket splice path can bypass transport.Link entirely. A hot exit
+	// must remain interruptible through that link when its app is re-routed.
+	// Copy the connection metadata: never mutate the original inbound shared
+	// with the dispatcher. Ordinary non-hot exits retain the native fast path.
+	flow := flowConnection(ctx, link.Writer)
+	if inbound := session.InboundFromContext(ctx); flow == nil && inbound != nil && inbound.CanSpliceCopy != 3 {
+		controlled := *inbound
+		controlled.CanSpliceCopy = 3
+		ctx = session.ContextWithInbound(ctx, &controlled)
+	}
 	inner, cancel := context.WithCancel(ctx)
 	defer cancel()
-	conn := &liveConn{uid: uidOfConnection(ctx), cancel: cancel, link: link}
+	conn := &liveConn{uid: uidOfConnection(ctx), cancel: cancel, reader: link.Reader, writer: link.Writer, flow: flow}
 	e.mu.Lock()
 	if e.closed {
 		e.mu.Unlock()

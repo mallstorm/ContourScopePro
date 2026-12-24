@@ -35,7 +35,6 @@ import ms.contour.scope.vpn.TlsInspectorHub
 import ms.contour.scope.vpn.TunTee
 import java.io.File
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -483,13 +482,8 @@ class AppRouteService : VpnService() {
         liveApps = apps
     }
 
-    private fun owner(connectivity: ConnectivityManager, udp: Boolean, sourceIp: String?, sourcePort: Int, destinationIp: String?, destinationPort: Int): Int {
-        if (Build.VERSION.SDK_INT < 29) return -1
-        return try {
-            connectivity.getConnectionOwnerUid(if (udp) 17 else 6,
-                InetSocketAddress(sourceIp, sourcePort), InetSocketAddress(destinationIp, destinationPort))
-        } catch (e: Exception) { -1 }
-    }
+    private fun owner(connectivity: ConnectivityManager, udp: Boolean, sourceIp: String?, sourcePort: Int, destinationIp: String?, destinationPort: Int): Int =
+        ms.contour.scope.XrayProcessOwner.find(connectivity, udp, sourceIp, sourcePort.toLong(), destinationIp, destinationPort.toLong())
 
     private fun finder(): libv2ray.ProcessFinder {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -501,7 +495,7 @@ class AppRouteService : VpnService() {
                 val udp = network.orEmpty().startsWith("udp", true)
                 val key = "$udp $sourceIp $sourcePort $destinationIp $destinationPort"
                 synchronized(seen) { seen[key] }?.let { return it.toLong() }
-                val uid = owner(connectivity, udp, sourceIp, sourcePort.toInt(), destinationIp, destinationPort.toInt())
+                val uid = ms.contour.scope.XrayProcessOwner.find(connectivity, udp, sourceIp, sourcePort, destinationIp, destinationPort)
                 // Правила спрашивают приложение несколько раз: соединение учитывается один раз.
                 val first = synchronized(seen) { seen.put(key, uid) == null }
                 if (first && destinationPort != 53L) {

@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 
 public final class XrayConfigHarness {
+    private static String policyFixture;
     public static void main(String[] args) throws Exception {
         testVlessRealityTcp();
         testVlessWsTls();
@@ -22,8 +23,10 @@ public final class XrayConfigHarness {
         testVmess();
         testShadowsocks();
         testFullJsonAndHosts();
+        testImportedRulePriority();
         testRejectDirectOnlyJson();
         testRejectBadVmessPort();
+        if (args.length == 1) java.nio.file.Files.write(java.nio.file.Paths.get(args[0]), policyFixture.getBytes(StandardCharsets.UTF_8));
         System.out.println("XRAY_CONFIG_HARNESS_PASS");
     }
 
@@ -78,10 +81,12 @@ public final class XrayConfigHarness {
     }
 
     private static void testTlsAndRealityExtendedFields() throws Exception {
-        String tlsRaw = "vless://66666666-6666-4666-8666-666666666666@tls.example:443?encryption=none&security=tls&sni=tls.example&type=grpc&serviceName=svc&authority=auth.example&insecure=1&ech=ECHDATA&vcn=peer.example&pcs=PIN#TLS";
+        String tlsRaw = "vless://66666666-6666-4666-8666-666666666666@tls.example:443?encryption=none&security=tls&sni=tls.example&type=grpc&serviceName=svc&authority=auth.example&insecure=1&ech=ECHDATA&vcn=peer.example&pcs=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef#TLS";
         JSONObject tlsStream = new JSONObject(XrayConfigBuilder.build(tlsRaw, overrides()).json).getJSONArray("outbounds").getJSONObject(0).getJSONObject("streamSettings");
         JSONObject tls = tlsStream.getJSONObject("tlsSettings");
-        check(tls.getBoolean("allowInsecure"), "TLS insecure alias");
+        check(!tls.getBoolean("allowInsecure"), "Obsolete TLS skip replaced by verified-format pin");
+        check(tls.getString("pinnedPeerCertSha256").length() == 64, "Certificate pin uses new core field");
+        expectFailure("trojan://fixture@tls.example:443?security=tls&insecure=1", "Unsafe TLS profile requires explicit valid certificate pin");
         eq("auth.example", tlsStream.getJSONObject("grpcSettings").getString("authority"), "gRPC authority");
         eq("ECHDATA", tls.getString("echConfigList"), "TLS ECH");
 
@@ -124,8 +129,30 @@ public final class XrayConfigHarness {
         check(dnsOutbound != null && !dnsOutbound.has("settings"), "DNS outbound follows embedded v2rayNG form");
         JSONArray rules = built.getJSONObject("routing").getJSONArray("rules");
         eq(XrayConfigBuilder.DNS_TAG, rules.getJSONObject(0).getString("outboundTag"), "DNS routing first");
-        eq("proxy-main", rules.getJSONObject(1).getString("outboundTag"), "All SOCKS traffic forced through selected profile");
+        eq("proxy-main", rules.getJSONObject(2).getString("outboundTag"), "All SOCKS traffic forced through selected profile");
         check(built.getJSONArray("inbounds").length() == 1, "Only one private SOCKS inbound");
+    }
+
+    private static void testImportedRulePriority() throws Exception {
+        JSONObject proxy = new JSONObject().put("tag", "proxy-main").put("protocol", "trojan")
+            .put("settings", new JSONObject().put("servers", new JSONArray().put(new JSONObject().put("address", "json.example").put("port", 443).put("password", "fixture"))));
+        JSONObject other = new JSONObject(proxy.toString()).put("tag", "other");
+        JSONObject block = new JSONObject().put("tag", "deny").put("protocol", "blackhole");
+        JSONObject direct = new JSONObject().put("tag", "direct").put("protocol", "freedom");
+        JSONArray old = new JSONArray();
+        for (String tag : new String[]{"deny", "other", "direct"})
+            old.put(new JSONObject().put("type", "field").put("domain", new JSONArray().put("full:" + tag + ".example.test")).put("outboundTag", tag));
+        JSONObject json = new JSONObject().put("outbounds", new JSONArray().put(proxy).put(other).put(block).put(direct))
+            .put("routing", new JSONObject().put("rules", old));
+        policyFixture = XrayConfigBuilder.build(json.toString(), overrides()).json;
+        JSONArray rules = new JSONObject(policyFixture).getJSONObject("routing").getJSONArray("rules");
+        eq(XrayConfigBuilder.DNS_TAG, rules.getJSONObject(0).getString("outboundTag"), "DNS before imported rules");
+        eq(XrayConfigBuilder.RESOLVER_TAG, rules.getJSONObject(1).getJSONArray("inboundTag").getString(0), "DNS resolver routed explicitly");
+        eq("proxy-main", XrayConfigBuilder.selectedExit(rules), "Selected exit is stable despite imported rules");
+        eq("deny", rules.getJSONObject(2).getString("outboundTag"), "Imported blocking rule before fallback");
+        eq("other", rules.getJSONObject(3).getString("outboundTag"), "Imported remote route before fallback");
+        eq("proxy-main", rules.getJSONObject(4).getString("outboundTag"), "Pinned default fallback before imported direct");
+        eq(XrayConfigBuilder.SOCKS_TAG, rules.getJSONObject(2).getJSONArray("inboundTag").getString(0), "Reordered rules scoped to local ingress");
     }
 
     private static void testRejectDirectOnlyJson() throws Exception {

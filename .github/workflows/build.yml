@@ -100,6 +100,16 @@ jobs:
           file app/src/main/jniLibs/arm64-v8a/libsingbox_exec.so
           echo "Bundled native sing-box CLI; official release SHA256 verified"
 
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26.5', cache: false }
+      - name: Build and verify pinned Xray with Contour hot routing
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo y | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;29.0.14206865" >/dev/null
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          bash native/build-xray.sh
+
       - name: Test and build
         env:
           CONTOUR_SIGNING_PASSWORD: ${{ secrets.CONTOUR_SIGNING_PASSWORD }}
@@ -120,6 +130,9 @@ jobs:
             core/*/build/reports/
             core/*/build/test-results/
             build.log
+            go-xray-tests.log
+            xray-module-info.txt
+            xray-sha256.txt
           if-no-files-found: warn
 
       - name: Verify APK (apksigner, aapt2, zipalign)

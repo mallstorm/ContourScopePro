@@ -22,7 +22,10 @@ done
   "$OUT/src/org/json/JSON.java" "$OUT/src/org/json/JSONArray.java" "$OUT/src/org/json/JSONException.java" \
   "$OUT/src/org/json/JSONObject.java" "$OUT/src/org/json/JSONStringer.java" "$OUT/src/org/json/JSONTokener.java" \
   "$PROJ/tests/xray-jvm/android/util/Base64.java" \
-  "$PROJ/android-direct/src/ms/contour/scope/XrayProfileParser.java" \
-  "$PROJ/android-direct/src/ms/contour/scope/XrayConfigBuilder.java" \
+  "$PROJ/../app/src/main/java/ms/contour/scope/XrayProfileParser.java" \
+  "$PROJ/../app/src/main/java/ms/contour/scope/XrayConfigBuilder.java" \
+  "$PROJ/../app/src/main/java/ms/contour/scope/XrayImportedRouting.java" \
+  "$PROJ/../app/src/main/java/ms/contour/scope/XrayDnsPolicy.java" \
+  "$PROJ/../app/src/main/java/ms/contour/scope/XrayTlsPolicy.java" \
   "$PROJ/tests/xray-jvm/ms/contour/scope/XrayConfigHarness.java"
 "$JAVA_HOME/bin/java" -cp "$OUT/classes" ms.contour.scope.XrayConfigHarness

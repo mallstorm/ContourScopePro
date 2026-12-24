@@ -18,7 +18,7 @@ android {
         targetSdk = 36
         // Номер сборки CI служит кодом версии: каждая новая сборка выше предыдущей, обновление ставится поверх.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.10.18"
+        versionName = "1.10.19"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -104,7 +104,26 @@ val buildCiadpi = tasks.register("buildCiadpi") {
     }
 }
 android.sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("ciadpi/jniLibs"))
-tasks.named("preBuild") { dependsOn(buildCiadpi) }
+// Refuse accidental packaging with the older checked-in core. Native CI/local build must
+// install both files from the pinned AAR before Android preBuild.
+val verifyXrayCore = tasks.register("verifyXrayCore") {
+    val core = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libgojni.so")
+    val bindings = layout.projectDirectory.file("libs/libv2ray.jar")
+    inputs.files(core, bindings)
+    doLast {
+        val expected = "v1.260327.1-0.20260728075948-5ca6f4b7d4dc".toByteArray(Charsets.US_ASCII)
+        val bytes = core.asFile.readBytes()
+        var matched = false
+        for (i in 0..(bytes.size - expected.size)) {
+            if (bytes[i] != expected[0]) continue
+            if (expected.indices.all { j -> bytes[i+j] == expected[j] }) { matched = true; break }
+        }
+        check(matched && bindings.asFile.length() > 0) {
+            "Для 1.10.19 требуется Xray 26.7.28: сначала выполните native/build-xray.sh"
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(buildCiadpi, verifyXrayCore) }
 
 dependencies {
     implementation(project(":core:common"))

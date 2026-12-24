@@ -1,6 +1,9 @@
 # Библиотека Xray с изменениями на ходу
 
-`app/libs/libv2ray.jar` и `jniLibs/arm64-v8a/libgojni.so` собирает workflow `.github/workflows/xray-lib.yml`:
-AndroidLibXrayLite (коммит `74e47ac`, Xray 26.6.1, Go 1.26.4) плюс `xray-hot/hot.go`.
-Сборка запускается изменением файлов в `native/xray-hot/` или вручную (workflow «Xray library»). Результат и протокол Go-проверок — в артефакте `xray-library`.
-Файлы библиотеки в приложении берутся из `libv2ray.aar` этой ветки.
+Версия для ContourScope 1.10.19: AndroidLibXrayLite `b21389865ed69ba01e81c1521965c27832a33cf9` (тот же gitlink, что в v2rayNG 2.3.2), Xray 26.7.28, Go 1.26.5, NDK r29 + `xray-hot/*.go`.
+
+В APK используются согласованные `app/libs/libv2ray.jar` и `app/src/main/jniLibs/arm64-v8a/libgojni.so`, полученные из одного `libv2ray.aar`. При обновлении нельзя заменять только `.so` официальной библиотекой v2rayNG: в ней нет расширений Contour `AddExit`, `ReplaceRules`, `CloseUidConnections` и других команд горячих изменений. Проверки Go проходят с реальным core instance на хосте.
+
+Workflow `Xray library` строит библиотеку, выполняет Go-тесты и публикует AAR. Workflow `Build APK` дополнительно собирает эту же закреплённую библиотеку перед проверкой и сборкой Android, не полагаясь на старую копию из Git. GeoIP/GeoSite и HEV существующей версии сохраняются: их форматы и ABI не заменяются вслепую. Проверенный новый `.aar` может использоваться для локальной сборки после извлечения `classes.jar` и `jni/arm64-v8a/libgojni.so`.
+
+Xray 26.7.28 больше не поддерживает `allowInsecure=true`. Необходимо восстановить обычную проверку сертификатов либо использовать корректный SHA-256 конкретного сертификата (`pcs`), полученный и проверенный владельцем. Старый отпечаток цепочки нельзя автоматически переименовать в отпечаток сертификата.
