@@ -1,6 +1,8 @@
 @file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
-package ms.contour.scope.diagnostics
+package ms.contour.scope.accessdiagnostics
+
+import ms.contour.scope.diagnostics.*
 
 import android.content.Context
 import android.net.ConnectivityManager
