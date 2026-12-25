@@ -141,6 +141,14 @@ object VpnSessionManager {
             start(context, VpnOwner.DPI_VPN, VpnContract.intent(context, VpnContract.DPI_VPN_SERVICE, VpnContract.DPI_START), origin, "dpi"); true
         } catch (_: IllegalStateException) { false }
     }
+    /** Notification actions address the owning service and carry its session ticket. */
+    fun dpiStopPendingIntent(context: Context, ticket: Long): android.app.PendingIntent {
+        val target = if (ticket > 0L) VpnContract.DPI_VPN_SERVICE else VpnContract.DPI_PROXY_SERVICE
+        val intent = VpnContract.intent(context, target, VpnContract.DPI_STOP)
+        if (ticket > 0L) intent.putExtra(VpnContract.SESSION, ticket)
+        return android.app.PendingIntent.getService(context, if (ticket > 0L) 2 else 1, intent,
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+    }
     @Synchronized fun stopDpi(context: Context) {
         context.startService(VpnContract.intent(context, VpnContract.DPI_PROXY_SERVICE, VpnContract.DPI_STOP))
         stop(context, VpnFamily.DPI, VpnContract.DPI_VPN_SERVICE, VpnContract.DPI_STOP, slot.request)

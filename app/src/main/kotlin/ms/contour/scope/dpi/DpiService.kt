@@ -15,10 +15,7 @@ internal fun dpiNotification(context: Context, text: String, vpnTicket: Long = 0
     if (nm.getNotificationChannel("contour_dpi") == null)
         nm.createNotificationChannel(NotificationChannel("contour_dpi", "Обход DPI", NotificationManager.IMPORTANCE_LOW))
     val open = PendingIntent.getActivity(context, 0, ms.contour.scope.core.Screens.tool(context).putExtra("screen", "dpi"), PendingIntent.FLAG_IMMUTABLE)
-    val stopIntent = if (vpnTicket > 0) Intent(context, DpiVpnService::class.java).setAction(DpiService.ACTION_STOP)
-        .putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, vpnTicket)
-        else Intent(context, DpiService::class.java).setAction(DpiService.ACTION_STOP)
-    val stop = PendingIntent.getService(context, if (vpnTicket > 0) 2 else 1, stopIntent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    val stop = ms.contour.scope.vpn.session.VpnSessionManager.dpiStopPendingIntent(context, vpnTicket)
     return Notification.Builder(context, "contour_dpi").setSmallIcon(R.drawable.ic_launcher).setContentTitle("Обход DPI").setContentText(text)
         .setContentIntent(open).setOngoing(true).addAction(@Suppress("DEPRECATION") Notification.Action.Builder(0, "Остановить", stop).build()).build()
 }
