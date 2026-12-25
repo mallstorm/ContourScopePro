@@ -19,18 +19,20 @@ class DpiVpnService : VpnService() {
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         val ticket = ms.contour.scope.vpn.session.VpnSessionManager.ticket(intent)
         if (intent.action == DpiService.ACTION_STOP) {
-            if (ticket == sessionTicket && ticket > 0) shutdown()
+            if (ticket == sessionTicket && ticket > 0) { cancelled = true; shutdown() }
             return START_NOT_STICKY
         }
         if (!ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ticket)) { if (tun == null && !starting) stopSelf(startId); return START_NOT_STICKY }
         sessionTicket = ticket; cancelled = false; shutdownDone = false
-        startForeground(DpiService.NOTIFICATION_ID, dpiNotification(this, "Запуск VPN…"))
+        startForeground(DpiService.NOTIFICATION_ID, dpiNotification(this, "Запуск VPN…", sessionTicket))
         if (starting || tun != null) return START_NOT_STICKY
         starting = true
         failed = false
+        failureReason = ""
+        DpiRuntimeFail.set("")
         Thread({
-            try { start() } catch (e: Exception) {
-                DpiRuntime.stop()
+            try { start() } catch (e: Throwable) {
+                DpiRuntime.stopIfOwner("vpn")
                 DpiRuntimeFail.set(e.message ?: e.javaClass.simpleName)
                 fail(e.message ?: e.javaClass.simpleName)
                 shutdown()
@@ -42,14 +44,18 @@ class DpiVpnService : VpnService() {
     @Synchronized private fun start() {
         val cfg = DpiStore.load(this)
         if (cfg.mode == "vpn_only" && cfg.apps.none { it != packageName }) throw IllegalStateException("Режим «только выбранные»: отметьте приложения на вкладке «Приложения»")
-        if (!DpiRuntime.start(this, cfg, "vpn")) throw IllegalStateException(DpiRuntime.state.value.message)
+        if (!DpiRuntime.start(this, cfg, "vpn")) throw IllegalStateException(if (DpiRuntime.running) "Локальный DPI уже используется другим режимом" else DpiRuntime.state.value.message)
         val port = DpiRuntime.port
         val builder = Builder().setSession("«Контур» Обход DPI").setMtu(1500)
             .addAddress("10.10.14.1", 30).addRoute("0.0.0.0", 0).addDnsServer(cfg.dns.ifBlank { "1.1.1.1" })
         if (cfg.ipv6) builder.addAddress("fc00::10:10:14:1", 126).addRoute("::", 0).addDnsServer("2606:4700:4700::1111")
         if (android.os.Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
         when (cfg.mode) {
-            "vpn_only" -> cfg.apps.filter { it != packageName }.forEach { try { builder.addAllowedApplication(it) } catch (_: Exception) { } }
+            "vpn_only" -> {
+                var added = 0
+                cfg.apps.filter { it != packageName }.forEach { try { builder.addAllowedApplication(it); added++ } catch (_: android.content.pm.PackageManager.NameNotFoundException) { } }
+                check(added > 0) { "Выбранные приложения не установлены. Выберите хотя бы одно установленное приложение." }
+            }
             "vpn_except" -> { try { builder.addDisallowedApplication(packageName) } catch (_: Exception) { }; cfg.apps.forEach { try { builder.addDisallowedApplication(it) } catch (_: Exception) { } } }
             else -> try { builder.addDisallowedApplication(packageName) } catch (_: Exception) { }
         }
@@ -59,13 +65,17 @@ class DpiVpnService : VpnService() {
         val b = TProxyService(this, fd, port)
         b.startTun2Socks()
         bridge = b
-        ms.contour.scope.vpn.session.VpnSessionManager.report(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ms.contour.scope.vpn.session.VpnPhase.ACTIVE, "", sessionTicket)
+        check(!cancelled && ms.contour.scope.vpn.session.VpnSessionManager.report(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ms.contour.scope.vpn.session.VpnPhase.ACTIVE, "", sessionTicket)) { "VPN-сеанс отменён" }
         // Если движок окончательно упал, VPN нельзя оставлять включённым: весь трафик ушёл бы в «пустоту». Выключаем VPN и сообщаем причину.
         Thread({
-            while (tun != null) {
+            val ticket = sessionTicket
+            var notReadySince = 0L
+            while (tun != null && sessionTicket == ticket) {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 val st = DpiRuntime.state.value
-                if (tun != null && st.phase == DpiPhase.ERROR) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (st.phase != DpiPhase.RUNNING) { if (notReadySince == 0L) notReadySince = now } else notReadySince = 0L
+                if (tun != null && sessionTicket == ticket && (st.phase == DpiPhase.ERROR || st.phase == DpiPhase.STOPPED || !DpiRuntime.ownedBy("vpn") || (notReadySince > 0 && now - notReadySince > 15000))) {
                     DpiRuntimeFail.set("Обход остановился: " + st.message)
                     fail("Обход остановился: " + st.message)
                     shutdown()
@@ -73,7 +83,7 @@ class DpiVpnService : VpnService() {
                 }
             }
         }, "dpi-vpn-watch").apply { isDaemon = true }.start()
-        getSystemService(Context.NOTIFICATION_SERVICE).let { (it as android.app.NotificationManager).notify(DpiService.NOTIFICATION_ID, dpiNotification(this, "VPN активен · " + modeTitle(cfg))) }
+        getSystemService(Context.NOTIFICATION_SERVICE).let { (it as android.app.NotificationManager).notify(DpiService.NOTIFICATION_ID, dpiNotification(this, "VPN активен · " + modeTitle(cfg), sessionTicket)) }
     }
 
     private fun modeTitle(cfg: DpiConfig) = when (cfg.mode) {
@@ -104,8 +114,8 @@ class DpiVpnService : VpnService() {
         stopSelf()
     }
 
-    override fun onRevoke() { shutdown() }
-    override fun onDestroy() { shutdown(); super.onDestroy() }
+    override fun onRevoke() { cancelled = true; shutdown() }
+    override fun onDestroy() { cancelled = true; shutdown(); super.onDestroy() }
 }
 
 /** Последняя причина сбоя запуска VPN — для показа на экране. */

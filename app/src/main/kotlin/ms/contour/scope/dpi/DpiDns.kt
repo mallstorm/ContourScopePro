@@ -14,14 +14,15 @@ import javax.net.ssl.HttpsURLConnection
  * ни одна стратегия не поможет, и тест покажет «не открылось» у всех — хотя дело не в DPI.
  */
 object DpiDns {
-    private val cache = ConcurrentHashMap<String, String>()
+    private data class Cached(val address: String, val expires: Long)
+    private val cache = ConcurrentHashMap<String, Cached>()
     private val endpoints = listOf("https://1.1.1.1/dns-query?name=%s&type=A", "https://8.8.8.8/resolve?name=%s&type=A", "https://9.9.9.9:5053/dns-query?name=%s&type=A")
 
     fun clear() = cache.clear()
 
     /** IPv4 через DoH или null (DoH недоступен / имя не найдено). */
     fun doh(host: String, timeoutMs: Int = 2500): String? {
-        cache[host]?.let { return it }
+        cache[host]?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.let { return it.address }
         for (e in endpoints) {
             try {
                 val c = URL(e.format(host)).openConnection() as HttpsURLConnection
@@ -32,7 +33,7 @@ object DpiDns {
                     val answers = JSONObject(c.inputStream.bufferedReader().readText()).optJSONArray("Answer") ?: continue
                     for (i in 0 until answers.length()) {
                         val a = answers.getJSONObject(i)
-                        if (a.optInt("type") == 1) { val ip = a.optString("data"); if (ip.isNotBlank()) { cache[host] = ip; return ip } }
+                        if (a.optInt("type") == 1) { val ip = a.optString("data"); if (ip.isNotBlank() && !bogus(ip) && ip.split('.').let { parts -> parts.size == 4 && parts.all { (it.toIntOrNull() ?: -1) in 0..255 } }) { cache[host] = Cached(ip, android.os.SystemClock.elapsedRealtime() + a.optLong("TTL", 60L).coerceIn(10L, 300L) * 1000L); return ip } }
                     }
                 } finally { (c as HttpURLConnection).disconnect() }
             } catch (_: Exception) { }

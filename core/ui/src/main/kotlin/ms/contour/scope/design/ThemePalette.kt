@@ -72,7 +72,8 @@ object ThemePalette {
         val ceiling = minOf(maxBackground(warmText, 7.20f), maxBackground(warmDim, 4.70f))
         val floor = maxOf(minBackground(ink, 7.20f), minBackground(dimInk, 4.70f))
         val target = if (dark) .012f + (ceiling - .020f) * v else floor + (.89f - floor) * v
-        val saturation = if (dark) .18f + .64f * v else .62f - .26f * v
+        // Fixed saturation within each family keeps all RGB channels monotone after sRGB quantization.
+        val saturation = if (dark) .60f else .48f
         return bound(h, saturation, .5f, target, target)
     }
 
@@ -84,7 +85,7 @@ object ThemePalette {
         val fg = if (dark) warmText else ink
         val dim = if (dark) warmDim else dimInk
         val bg = fieldColor(hue, dark, v)
-        val surfaceSaturation = if (dark) .18f + .64f * v else .62f - .26f * v
+        val surfaceSaturation = if (dark) .60f else .48f
         val surfaceLum = luminance(bg)
         val mainLimit = if (dark) minOf(maxBackground(fg, 7.20f), maxBackground(dim, 4.70f))
                         else maxOf(minBackground(fg, 7.20f), minBackground(dim, 4.70f))

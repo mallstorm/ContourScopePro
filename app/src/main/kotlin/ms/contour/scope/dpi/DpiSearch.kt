@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -41,6 +42,10 @@ object DpiScoring {
 
     fun rank(list: List<StrategyScore>): List<StrategyScore> = list.sortedWith(comparator)
 
+    fun bestForAuto(progress: SearchProgress, network: String, vpnActive: Boolean, scores: List<StrategyScore>): StrategyScore? =
+        if (progress.verified && progress.finished && !progress.running && network.isNotEmpty() && progress.network == network && !vpnActive)
+            rank(scores).firstOrNull { it.full && it.controlOk && it.ok > 0 } else null
+
     /** Сайты для проверки: только те, что не открылись без обхода (если заблокированных нет — все). */
     fun targetSites(all: List<String>, baselineFailed: Set<String>): List<String> {
         val blocked = all.filter { it in baselineFailed }
@@ -63,6 +68,8 @@ data class SearchProgress(
     val baselineTotal: Int = 0,
     val message: String = "",
     val finished: Boolean = false,
+    val verified: Boolean = false,
+    val network: String = "",
 )
 
 /** Подбор стратегии: базовая проверка без обхода → быстрый прогон всех стратегий параллельно → полная проверка лучших. */
@@ -81,45 +88,81 @@ class DpiSearch(private val context: Context) {
     private val _results = MutableStateFlow<List<StrategyScore>>(emptyList())
     val results: StateFlow<List<StrategyScore>> = _results.asStateFlow()
 
-    private fun post(block: (SearchProgress) -> SearchProgress) { _progress.value = block(_progress.value) }
+    private fun post(block: (SearchProgress) -> SearchProgress) { _progress.update(block) }
+
+    @Synchronized private fun publish(scores: Collection<StrategyScore>) { _results.value = DpiScoring.rank(scores.toList()) }
 
     suspend fun run(config: Config) = coroutineScope {
+        _results.value = emptyList()
+        // Preserve the archive, but never auto-apply earlier results after a new failed attempt.
+        context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().remove("resultsNetwork").apply()
+        val network = networkKey(context)
         val blockedByVpn = vpnActive(context)
         if (blockedByVpn) { post { SearchProgress(message = "Выключите VPN: проверка должна идти по обычной сети, иначе результат неверный.", finished = true) }; return@coroutineScope }
         if (!DpiEngine.available(context)) { post { SearchProgress(message = "byedpi недоступен на этом устройстве (нужен arm64).", finished = true) }; return@coroutineScope }
         if (config.sites.isEmpty()) { post { SearchProgress(message = "Выберите сайты для проверки.", finished = true) }; return@coroutineScope }
-        _results.value = emptyList()
-        post { SearchProgress(running = true, phase = "Проверка без обхода", message = "Узнаю, какие сайты у вас действительно недоступны") }
+        if (network.isEmpty()) { post { SearchProgress(message = "Нет активной сети.", finished = true) }; return@coroutineScope }
+        fun checkNetwork() {
+            if (vpnActive(context) || networkKey(context) != network)
+                throw NetworkChanged()
+        }
+        post { SearchProgress(running = true, phase = "Проверка без обхода", message = "Проверяю доступность и DNS.", network = network) }
         val timeoutMs = config.timeoutSec * 1000
         val engines = ConcurrentLinkedQueue<DpiEngine>()
         var baseMsg = ""
         try {
-            // 1. Базовая проверка: простой прокси без десинхронизации.
+            // Ordinary DNS baseline first, then a second baseline on fixed addresses.
+            // Every candidate uses the SAME address plan as the second baseline.
             val all = (config.sites + DpiSites.control).distinct()
-            val base = withContext(Dispatchers.IO) { withEngine(engines, emptyList()) { port -> checkAll(all, port, timeoutMs, 12, viaDoh = false) } }
+            val base = withContext(Dispatchers.IO) { withEngine(engines, emptyList()) { port -> checkAll(all, port, timeoutMs, 8, emptyMap()) } }
             if (base == null) { post { SearchProgress(message = "Не удалось запустить byedpi.", finished = true) }; return@coroutineScope }
-            val baseFailed = base.filter { !it.ok }.map { it.host }.toSet()
-            val controlBroken = DpiSites.control.all { it in baseFailed }
-            if (controlBroken) { post { SearchProgress(message = "Нет интернета: даже контрольные сайты не открылись.", finished = true) }; return@coroutineScope }
-            val targets = DpiScoring.targetSites(config.sites, baseFailed)
-            val blockedCount = config.sites.count { it in baseFailed }
-            val why = base.filter { !it.ok && it.host in config.sites }.take(4).joinToString("\n") { it.host + " — " + it.reason }
-            // DNS провайдера: у недоступных сайтов сравниваем ответ системы и DoH.
-            val dnsBad = withContext(Dispatchers.IO) {
-                targets.filter { it in baseFailed }.take(6).map { h -> async { val s = DpiDns.system(h); val d = DpiDns.doh(h); h to ((s == null && d != null) || DpiDns.bogus(s)) } }.awaitAll().filter { it.second }.map { it.first }
-            }
-            val dnsNote = if (dnsBad.isEmpty()) "" else "\nDNS провайдера подменён: ${dnsBad.take(3).joinToString(", ")}. В VPN-режиме используется DNS 1.1.1.1; в режиме прокси включите «Частный DNS» (dns.google / one.one.one.one)."
-            baseMsg = "Без обхода не открылось:\n$why$dnsNote"
-            post { it.copy(baselineBlocked = blockedCount, baselineTotal = config.sites.size, message = baseMsg) }
-            // Запоминаем заблокированные сайты: по ним наблюдатель потом проверяет, что обход всё ещё работает.
-            if (blockedCount > 0) context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().putString("searchSites", targets.joinToString(" ")).apply()
-            if (blockedCount == 0) {
-                post { it.copy(running = false, finished = true, message = "Все выбранные сайты открываются без обхода. Подбор не нужен — выберите другие сайты или проверьте сети провайдера.") }
+            checkNetwork()
+            val transportFailed = base.filter { it.transportFailed && it.host in config.sites }.map { it.host }
+            val httpDenied = base.filter { !it.ok && it.httpReachable && it.host in config.sites }
+            if (transportFailed.isEmpty()) {
+                val denied = if (httpDenied.isEmpty()) "" else "\nСервер ответил, но доступ не подтверждён:\n" + httpDenied.take(4).joinToString("\n") { it.host + " — " + it.reason }
+                post { it.copy(running = false, finished = true, baselineBlocked = 0, baselineTotal = config.sites.size,
+                    message = "Транспортных сбоев не найдено. Подбор DPI не требуется.$denied") }
                 return@coroutineScope
             }
-
+            val candidates = (transportFailed + DpiSites.control).distinct()
+            // Resolve once, with a bounded shared pool; retain one fixed address across comparisons.
+            DpiDns.clear()
+            val addresses = withContext(Dispatchers.IO) { resolvePlan(candidates, timeoutMs) }
+            val unresolved = transportFailed.filterNot(addresses::containsKey)
+            val resolvedSites = candidates.filter(addresses::containsKey)
+            if (resolvedSites.none { it in DpiSites.control }) {
+                post { it.copy(running = false, finished = true, message = "DNS: не удалось получить адреса контрольных узлов.") }
+                return@coroutineScope
+            }
+            checkNetwork()
+            val fixedBase = withContext(Dispatchers.IO) {
+                withEngine(engines, emptyList()) { port -> checkAll(resolvedSites, port, timeoutMs, 8, addresses) }
+            }
+            if (fixedBase == null) { post { it.copy(running = false, finished = true, message = "Не удалось повторить контрольную проверку.") }; return@coroutineScope }
+            checkNetwork()
+            val controls = fixedBase.filter { it.host in DpiSites.control }
+            if (controls.none { it.ok }) {
+                post { it.copy(running = false, finished = true, message = "Контрольные сайты недоступны; сеть или DNS не подтверждены. Результат подбора был бы недостоверным.") }
+                return@coroutineScope
+            }
+            val fixedByHost = fixedBase.associateBy { it.host }
+            val dnsRecovered = transportFailed.filter { fixedByHost[it]?.ok == true }
+            val targets = transportFailed.filter { fixedByHost[it]?.transportFailed == true }
+            val why = fixedBase.filter { it.host in targets }.take(4).joinToString("\n") { it.host + " — " + it.reason }
+            val dnsNote = (if (dnsRecovered.isEmpty()) "" else "\nПосле смены DNS/адреса доступны без DPI: " + dnsRecovered.joinToString(", ")) +
+                (if (unresolved.isEmpty()) "" else "\nDNS-адрес не получен: " + unresolved.joinToString(", "))
+            val httpNote = if (httpDenied.isEmpty()) "" else "\nHTTP-отказы сервера (не доказательство DPI): " + httpDenied.take(4).joinToString(", ") { it.host + " " + it.status }
+            baseMsg = "Транспортно недоступно: ${targets.size}.\n$why$dnsNote$httpNote"
+            post { it.copy(baselineBlocked = targets.size, baselineTotal = config.sites.size, message = baseMsg) }
+            if (targets.isEmpty()) {
+                post { it.copy(running = false, finished = true, message = "DPI не подтверждён: $baseMsg") }
+                return@coroutineScope
+            }
+            // Only a completed search makes this set eligible for the watchdog.
+            val controlHosts = controls.filter { it.ok }.map { it.host }
             // 2. Быстрый прогон: часть заблокированных сайтов + контрольные.
-            val quickSites = DpiScoring.sample(targets, 6) + DpiSites.control.take(1)
+            val quickSites = DpiScoring.sample(targets, 6) + controlHosts.take(1)
             val strategies = config.strategies
             val quick = ConcurrentLinkedQueue<StrategyScore>()
             post { it.copy(phase = "Быстрый прогон", done = 0, total = strategies.size, message = "Стратегий: ${strategies.size}, параллельно: ${config.parallel}\n$baseMsg") }
@@ -128,15 +171,19 @@ class DpiSearch(private val context: Context) {
                 async(Dispatchers.IO) {
                     gate.withPermit {
                         if (!isActive) return@withPermit
-                        val score = evaluate(engines, line, quickSites, targets.toSet(), timeoutMs, config.sni, full = false)
+                        checkNetwork()
+                        val score = evaluate(engines, line, quickSites, targets.toSet(), timeoutMs, config.sni, addresses, full = false)
+                        checkNetwork()
                         quick += score
                         post { it.copy(done = it.done + 1) }
-                        _results.value = DpiScoring.rank(quick.toList())
+                        publish(quick)
                     }
                 }
             }.awaitAll()
 
             // 3. Полная проверка лучших на всех целевых сайтах.
+            checkNetwork()
+            publish(quick)
             val finalists = DpiScoring.rank(quick.toList()).filter { it.ok > 0 && it.controlOk }.take(config.finalists)
             post { it.copy(phase = "Полная проверка лучших", done = 0, total = finalists.size, message = "Проверяю ${targets.size} сайтов у каждой из ${finalists.size} стратегий\n$baseMsg") }
             val fullResults = ConcurrentLinkedQueue<StrategyScore>()
@@ -144,44 +191,54 @@ class DpiSearch(private val context: Context) {
                 async(Dispatchers.IO) {
                     gate.withPermit {
                         if (!isActive) return@withPermit
-                        val score = evaluate(engines, f.line, targets + DpiSites.control, targets.toSet(), timeoutMs, config.sni, full = true)
+                        checkNetwork()
+                        val score = evaluate(engines, f.line, targets + controlHosts, targets.toSet(), timeoutMs, config.sni, addresses, full = true)
+                        checkNetwork()
                         fullResults += score
                         post { it.copy(done = it.done + 1) }
                         val merged = quick.filter { q -> fullResults.none { it.line == q.line } } + fullResults
-                        _results.value = DpiScoring.rank(merged)
+                        publish(merged)
                     }
                 }
             }.awaitAll()
-            val ranked = _results.value
-            save(ranked)
-            val best = ranked.firstOrNull { it.full }
-            post { it.copy(running = false, finished = true, message = if (best == null) "Рабочих стратегий не найдено. Попробуйте полный список или другую сеть." else "Лучшая: ${best.ok} из ${best.total} сайтов") }
+            checkNetwork()
+            val ranked = DpiScoring.rank(fullResults.toList()) + DpiScoring.rank(quick.filter { q -> fullResults.none { it.line == q.line } })
+            _results.value = ranked
+            val best = ranked.firstOrNull { it.full && it.controlOk && it.ok > 0 }
+            save(ranked, network, targets)
+            post { it.copy(running = false, finished = true, verified = best != null, message = if (best == null) "Рабочих стратегий не найдено. Попробуйте полный список или другую сеть." else "Лучшая: ${best.ok} из ${best.total} сайтов") }
             if (best == null) post { it.copy(message = it.message + "\n" + baseMsg) }
+        } catch (_: NetworkChanged) {
+            _results.value = emptyList()
+            post { it.copy(running = false, finished = true, verified = false, message = "Сеть или VPN изменились. Подбор остановлен; начните заново.") }
         } catch (e: CancellationException) {
-            post { it.copy(running = false, finished = true, message = "Остановлено") }
-            save(_results.value)
+            _results.value = emptyList()
+            post { it.copy(running = false, finished = true, verified = false, message = "Остановлено") }
             throw e
+        } catch (e: Exception) {
+            _results.value = emptyList()
+            post { it.copy(running = false, finished = true, verified = false, message = "Проверка прервана: " + (e.message ?: e.javaClass.simpleName)) }
         } finally {
             engines.forEach { it.stop() }
         }
     }
 
-    private fun checkAll(hosts: List<String>, port: Int, timeoutMs: Int, concurrency: Int, viaDoh: Boolean = true): List<DpiProbe.Result> {
+    private fun checkAll(hosts: List<String>, port: Int, timeoutMs: Int, concurrency: Int, addresses: Map<String, String>): List<DpiProbe.Result> {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(concurrency.coerceAtMost(hosts.size).coerceAtLeast(1))
         try {
-            val futures = hosts.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, timeoutMs, ip = if (viaDoh) DpiDns.doh(h) else null) } }
+            val futures = hosts.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, timeoutMs, ip = addresses[h]) } }
             return futures.map { it.get() }
         } finally { pool.shutdownNow() }
     }
 
-    private fun evaluate(engines: ConcurrentLinkedQueue<DpiEngine>, line: String, sites: List<String>, targets: Set<String>, timeoutMs: Int, sni: String, full: Boolean): StrategyScore {
+    private fun evaluate(engines: ConcurrentLinkedQueue<DpiEngine>, line: String, sites: List<String>, targets: Set<String>, timeoutMs: Int, sni: String, addresses: Map<String, String>, full: Boolean): StrategyScore {
         val args = DpiArgs.build(line, 0, sni).drop(2) // порт подставит withEngine
-        val results = withEngine(engines, args) { port -> checkAll(sites, port, timeoutMs, 8) }
+        val results = withEngine(engines, args) { port -> checkAll(sites, port, timeoutMs, 4, addresses) }
             ?: return StrategyScore(line, 0, targets.size.coerceAtLeast(1), 0, false, full, note = "процесс не запустился")
         val tested = results.filter { it.host in targets }
         val ok = tested.count { it.ok }
         val control = results.filter { it.host in DpiSites.control }
-        val controlOk = control.isEmpty() || control.any { it.ok }
+        val controlOk = control.isNotEmpty() && control.all { it.ok }
         val okMs = tested.filter { it.ok }.map { it.ms }
         return StrategyScore(line, ok, tested.size, if (okMs.isEmpty()) 0 else okMs.average().toLong(), controlOk, full, tested.filter { !it.ok }.map { it.host + " — " + it.reason })
     }
@@ -200,13 +257,25 @@ class DpiSearch(private val context: Context) {
         }
     }
 
-    private fun save(list: List<StrategyScore>) {
+    private class NetworkChanged : CancellationException("Сеть изменилась")
+
+    private fun resolvePlan(hosts: List<String>, timeoutMs: Int): Map<String, String> {
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(6.coerceAtMost(hosts.size).coerceAtLeast(1))
+        try {
+            return hosts.map { host ->
+                pool.submit<Pair<String, String?>> { host to (DpiDns.doh(host, minOf(timeoutMs, 2000)) ?: DpiDns.system(host, minOf(timeoutMs, 3000).toLong())) }
+            }.map { it.get() }.mapNotNull { (host, ip) -> ip?.takeUnless { DpiDns.bogus(it) }?.let { host to it } }.toMap()
+        } finally { pool.shutdownNow() }
+    }
+
+    private fun save(list: List<StrategyScore>, network: String, sites: List<String>) {
         val arr = JSONArray()
         list.take(30).forEach { s ->
             arr.put(JSONObject().put("line", s.line).put("ok", s.ok).put("total", s.total).put("ms", s.avgMs).put("control", s.controlOk).put("full", s.full)
                 .put("failed", JSONArray(s.failed)))
         }
-        context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().putString("results", arr.toString()).putLong("resultsAt", System.currentTimeMillis()).apply()
+        context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().putString("results", arr.toString()).putLong("resultsAt", System.currentTimeMillis())
+            .putString("resultsNetwork", network).putString("searchSites", sites.joinToString(" ")).apply()
     }
 
     companion object {
@@ -219,10 +288,27 @@ class DpiSearch(private val context: Context) {
             }
         } catch (e: Exception) { emptyList() }
 
-        fun vpnActive(context: Context): Boolean {
+        fun loadSavedForNetwork(context: Context): List<StrategyScore> {
+            val prefs = context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE)
+            val current = networkKey(context)
+            return if (current.isNotEmpty() && current == prefs.getString("resultsNetwork", "") &&
+                System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context) else emptyList()
+        }
+
+        fun networkKey(context: Context): String { return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-            return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            val n = cm.activeNetwork ?: return ""
+            val caps = cm.getNetworkCapabilities(n) ?: return ""
+            val links = cm.getLinkProperties(n)
+            val transports = listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_ETHERNET)
+                .filter { caps.hasTransport(it) }
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) "" else "${n.networkHandle}:${transports.joinToString(",")}:${links?.interfaceName}:${links?.dnsServers?.joinToString(",") { it.hostAddress.orEmpty() }}"
+        } catch (_: Exception) { "" } }
+
+        fun vpnActive(context: Context): Boolean {
+            if (ms.contour.scope.vpn.session.VpnSessionManager.state.value.phase.occupies) return true
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            return cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }
     }
 }

@@ -6,6 +6,7 @@ import android.net.VpnService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 enum class DpiPhase { STOPPED, STARTING, RUNNING, ERROR }
 
@@ -43,6 +44,8 @@ object DpiRuntime {
     @Volatile private var supervisor: Thread? = null
     @Volatile private var watcher: Thread? = null
     @Volatile private var stopping = false
+    @Volatile private var generation = 0L
+    private fun current(token: Long) = !stopping && generation == token
     @Volatile private var planned = false
     @Volatile private var owner: String = ""
     @Volatile private var activeConfig: DpiConfig? = null
@@ -50,16 +53,21 @@ object DpiRuntime {
 
     val running: Boolean get() = _state.value.phase == DpiPhase.RUNNING
     val port: Int get() = if (running) _state.value.port else 0
+    fun ownedBy(who: String) = owner == who
 
     @Synchronized
     fun start(context: Context, config: DpiConfig, who: String): Boolean {
-        if (running) { if (owner.isEmpty()) owner = who; return true }
+        if (running) return owner == who // Shared clients use the existing port without acquiring ownership.
+        if (_state.value.phase == DpiPhase.STARTING && owner.isNotEmpty()) return false
         stopLocked()
         stopping = false
         planned = false
         owner = who
         val app = context.applicationContext
-        val wanted = if (DpiEngine.portFree(config.port)) config.port else DpiEngine.freePort()
+        val wanted = try { if (config.isVpn || !DpiEngine.portFree(config.port)) DpiEngine.freePort() else config.port } catch (x: Exception) {
+            _state.value = DpiState(DpiPhase.ERROR, config.mode, "Не удалось выделить локальный порт: " + (x.message ?: x.javaClass.simpleName))
+            owner = ""; return false
+        }
         _state.value = DpiState(DpiPhase.STARTING, config.mode, "Запуск byedpi…", wanted, line = config.effectiveLine())
         var cfg = config
         var e = DpiEngine(app)
@@ -67,10 +75,10 @@ object DpiRuntime {
         var note = ""
         if (err != null && err.startsWith("byedpi завершился") && cfg.effectiveLine() != DpiConfig.SAFE_LINE) {
             // Движок не принял строку (неверный ключ): откат на базовую стратегию, чтобы обход всё равно заработал.
-            val safe = cfg.copy(line = DpiConfig.SAFE_LINE, useSimple = false, hostsOnly = false)
+            val safe = cfg.copy(line = DpiConfig.SAFE_LINE, useSimple = false)
             val e2 = DpiEngine(app)
             val err2 = e2.start(safe.args(wanted))
-            if (err2 == null) { e = e2; err = null; cfg = safe; note = " · строка не принята byedpi, включена базовая" }
+            if (err2 == null) { e = e2; err = null; cfg = safe; note = " · строка не принята byedpi, включена базовая" } else e2.stop()
         }
         if (err != null) {
             _state.value = DpiState(DpiPhase.ERROR, config.mode, err, wanted, log = e.logLines, line = config.effectiveLine())
@@ -79,43 +87,56 @@ object DpiRuntime {
         }
         engine = e
         activeConfig = cfg
-        val portNote = if (wanted != cfg.port) "Порт ${cfg.port} занят, использован $wanted" else "Работает"
+        val portNote = if (cfg.isVpn) "Локальный прокси готов" else if (wanted != cfg.port) "Порт ${cfg.port} занят, использован $wanted" else "Локальный прокси готов"
         _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote + note, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine())
-        supervise(app, wanted)
-        watch(app, wanted)
+        supervise(app, wanted, generation)
+        watch(app, wanted, generation)
         return true
     }
 
-    private fun supervise(app: Context, wanted: Int) {
+    private fun supervise(app: Context, wanted: Int, token: Long) {
         val t = Thread({
             var restarts = 0
             val times = ArrayDeque<Long>()
-            while (!stopping) {
+            while (current(token)) {
                 val e = engine ?: break
                 e.waitExit()
-                if (stopping) break
-                val config = activeConfig ?: break
-                if (planned) {
-                    // Плановая смена стратегии: не считаем падением.
-                    planned = false
-                } else {
-                    val now = System.currentTimeMillis()
-                    times.addLast(now); while (times.isNotEmpty() && now - times.first() > 60_000) times.removeFirst()
-                    if (times.size > 5) {
-                        _state.value = _state.value.copy(phase = DpiPhase.ERROR, message = "byedpi постоянно падает: " + e.logLines.takeLast(3).joinToString(" | "), log = e.logLines)
-                        break
+                if (!current(token)) break
+                val config = synchronized(this) {
+                    if (!current(token)) null
+                    else {
+                        if (planned) planned = false
+                        else {
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            times.addLast(now); while (times.isNotEmpty() && now - times.first() > 60_000) times.removeFirst()
+                            restarts++
+                        }
+                        if (times.size > 5) {
+                            _state.update { it.copy(phase = DpiPhase.ERROR, message = "byedpi постоянно падает: " + e.logLines.takeLast(3).joinToString(" | "), log = e.logLines) }
+                            null
+                        } else {
+                            _state.update { it.copy(phase = DpiPhase.STARTING, message = "Перезапуск byedpi…", restarts = restarts, log = e.logLines) }
+                            activeConfig
+                        }
                     }
-                    restarts++
-                }
-                _state.value = _state.value.copy(phase = DpiPhase.STARTING, message = "Перезапуск byedpi…", restarts = restarts, log = e.logLines)
-                Thread.sleep(500)
+                } ?: break
+                try { Thread.sleep(500) } catch (_: InterruptedException) { break }
+                if (!current(token)) break
                 val fresh = DpiEngine(app)
-                val err = fresh.start(config.args(wanted))
-                if (err != null) { _state.value = _state.value.copy(phase = DpiPhase.ERROR, message = err, log = fresh.logLines); break }
-                engine = fresh
-                val cur = _state.value
-                _state.value = cur.copy(phase = DpiPhase.RUNNING, message = if (cur.switches > 0 && restarts == 0) "Работает (стратегия сменена автоматически: ${cur.switches})" else "Работает (перезапусков: $restarts)",
-                    since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine())
+                val err = try { fresh.start(config.args(wanted)) } catch (x: Exception) { x.message ?: "Сбой запуска" }
+                val accepted = synchronized(this) {
+                    if (!current(token)) false
+                    else if (err != null) {
+                        _state.update { it.copy(phase = DpiPhase.ERROR, message = err, log = fresh.logLines) }
+                        false
+                    } else {
+                        engine = fresh
+                        _state.update { it.copy(phase = DpiPhase.RUNNING, message = "Локальный прокси готов (перезапусков: $restarts)",
+                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine()) }
+                        true
+                    }
+                }
+                if (!accepted) { fresh.stop(); break }
             }
         }, "dpi-supervisor")
         t.isDaemon = true
@@ -124,30 +145,35 @@ object DpiRuntime {
     }
 
     /** Наблюдатель: проверяет работу обхода и при необходимости подменяет стратегию. */
-    private fun watch(app: Context, wanted: Int) {
+    private fun watch(app: Context, wanted: Int, token: Long) {
         val t = Thread({
             var bad = 0
             val tried = mutableSetOf<String>()
-            while (!stopping) {
+            var lastNetwork = DpiSearch.networkKey(app)
+            while (current(token)) {
                 try { Thread.sleep(WATCH_INTERVAL_MS) } catch (_: InterruptedException) { break }
-                if (stopping || !running) continue
+                if (!current(token) || !running) continue
+                val network = DpiSearch.networkKey(app)
+                if (network != lastNetwork) { bad = 0; tried.clear(); lastNetwork = network; DpiDns.clear() }
                 val cfg = activeConfig ?: continue
-                if (!cfg.watchdog) continue
-                val sites = DpiSites.parse(cfg.searchSites)
+                val saved = DpiStore.load(app)
+                if (!saved.watchdog) continue
+                val sites = DpiSites.parse(saved.searchSites)
                 if (sites.isEmpty()) continue
                 val probe = DpiScoring.sample(sites, 3)
                 val results = probe.map { DpiProbe.https(it, wanted, 6000) }
                 val control = DpiProbe.https(DpiSites.control.first(), wanted, 6000)
                 val opened = results.count { it.ok }
-                _state.value = _state.value.copy(lastCheck = "$opened из ${probe.size} заблокированных открылось" + if (control.ok) "" else ", контрольный сайт не открылся")
+                if (!current(token) || network != DpiSearch.networkKey(app)) { bad = 0; continue }
+                _state.update { it.copy(lastCheck = "$opened из ${probe.size} проверок успешны" + if (control.ok) "" else ", контрольный сайт не открылся") }
                 if (opened > 0) { bad = 0; tried.clear(); continue }
                 if (!control.ok) continue // нет сети вообще — стратегия ни при чём
                 bad++
                 if (bad < 2) continue
                 bad = 0
                 tried += cfg.line.trim()
-                val next = DpiSearch.loadSaved(app).filter { it.full && it.controlOk && it.ok > 0 && it.line.trim() !in tried }.firstOrNull() ?: continue
-                switchLine(app, next.line)
+                val next = DpiSearch.loadSavedForNetwork(app).filter { it.full && it.controlOk && it.ok > 0 && it.line.trim() !in tried }.firstOrNull() ?: continue
+                synchronized(this) { if (current(token) && running && network == DpiSearch.networkKey(app)) switchLine(app, next.line) }
             }
         }, "dpi-watchdog")
         t.isDaemon = true
@@ -162,8 +188,7 @@ object DpiRuntime {
         val fresh = DpiStore.load(app).copy(mode = old.mode, port = old.port)
         activeConfig = fresh
         planned = true
-        val cur = _state.value
-        _state.value = cur.copy(switches = cur.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine())
+        _state.update { it.copy(phase = DpiPhase.STARTING, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine()) }
         engine?.stop()
     }
 
@@ -173,17 +198,21 @@ object DpiRuntime {
         reload(app, true)
     }
 
-    fun refreshLog() { engine?.let { _state.value = _state.value.copy(log = it.logLines) } }
+    fun refreshLog() { engine?.let { e -> _state.update { it.copy(log = e.logLines) } } }
 
     @Synchronized
     fun stop() { stopLocked(); _state.value = DpiState(); owner = "" }
 
     /** Останавливает только если запускал [who] (цепочка Xray не должна гасить сервис пользователя). */
     @Synchronized
-    fun stopIfOwner(who: String) { if (owner == who) { stopLocked(); _state.value = DpiState(); owner = "" } }
+    fun stopIfOwner(who: String) { if (owner == who) {
+        val error = _state.value.takeIf { it.phase == DpiPhase.ERROR }
+        stopLocked(); _state.value = error ?: DpiState(); owner = ""
+    } }
 
     private fun stopLocked() {
         stopping = true
+        generation++
         engine?.stop(); engine = null
         supervisor?.interrupt(); supervisor = null
         watcher?.interrupt(); watcher = null
@@ -197,7 +226,7 @@ object DpiRuntime {
         return s == "ACTIVE" || s == "STARTING"
     }
 
-    fun startService(context: Context, config: DpiConfig) { ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, config.isVpn) }
+    fun startService(context: Context, config: DpiConfig): Boolean = ms.contour.scope.vpn.session.VpnSessionManager.startDpi(context, config.isVpn)
 
     fun stopService(context: Context) { ms.contour.scope.vpn.session.VpnSessionManager.stopDpi(context) }
 

@@ -35,6 +35,8 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     var parallel by mutableStateOf(4f)
     var timeout by mutableStateOf(5f)
     var fullList by mutableStateOf(false)
+    var autoApply by mutableStateOf(app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).getBoolean("auto_apply", false)); private set
+    fun changeAutoApply(value: Boolean) { autoApply = value; app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putBoolean("auto_apply", value).apply() }
     var saved by mutableStateOf(DpiSearch.loadSaved(app))
     var searching by mutableStateOf(false); private set
     var requestStart by mutableStateOf(false)
@@ -70,11 +72,13 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         checking = true
         health = emptyList()
         viewModelScope.launch {
-            health = withContext(Dispatchers.IO) {
+            try { health = withContext(Dispatchers.IO) {
                 val pool = Executors.newFixedThreadPool(sites.size.coerceAtLeast(1))
                 try { sites.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, 6000) } }.map { it.get() } } finally { pool.shutdownNow() }
             }
-            checking = false
+            } catch (x: kotlinx.coroutines.CancellationException) { throw x }
+            catch (x: Exception) { note = "Проверка прервана: " + (x.message ?: x.javaClass.simpleName) }
+            finally { checking = false }
         }
     }
 
@@ -100,8 +104,10 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
             try {
                 search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
+                cfg = DpiStore.load(app)
                 if (autoApply) {
-                    val best = search.results.value.firstOrNull { it.full && it.controlOk && it.ok > 0 }
+                    val p = search.progress.value
+                    val best = DpiScoring.bestForAuto(p, DpiSearch.networkKey(app), DpiSearch.vpnActive(app), search.results.value)
                     if (best != null) { applyLine(best.line); requestStart = true } else note = "Рабочая стратегия не найдена — запуск не выполнен"
                 }
             } finally { searching = false }

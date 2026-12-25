@@ -54,7 +54,8 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
     fun launch() {
         val cfg = vm.cfg
         if (!DpiEngine.available(context)) { vm.note = "byedpi недоступен: устройство не arm64 или файл не найден"; return }
-        DpiRuntime.startService(context, cfg)
+        try { if (!DpiRuntime.startService(context, cfg)) vm.note = "VPN занят другим режимом. Сначала остановите его." }
+        catch (e: Exception) { vm.note = e.message ?: "Android отклонил запуск" }
     }
     val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) launch() else vm.note = "Разрешение VPN не выдано"
@@ -93,7 +94,7 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
             tabs.forEachIndexed { i, t -> MiniChip(t, tab == i) { tab = i } }
         }
         when (tab) {
-            0 -> RunTab(vm, state, onToggle = { if (state.phase == DpiPhase.STOPPED || state.phase == DpiPhase.ERROR) begin() else DpiRuntime.stopService(context) })
+            0 -> RunTab(vm, state, onSearch = { tab = 1 }, onToggle = { if (state.phase == DpiPhase.STOPPED || state.phase == DpiPhase.ERROR) begin() else DpiRuntime.stopService(context) })
             1 -> SearchTab(vm)
             2 -> StrategyTab(vm)
             3 -> AppsTab(vm)
@@ -103,10 +104,11 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
 }
 
 @Composable
-private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
+private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onToggle: () -> Unit) {
     val context = LocalContext.current
     val cfg = vm.cfg
-    val progress by vm.search.progress.collectAsState()
+    val vpnSlot by ms.contour.scope.vpn.session.VpnSessionManager.state.collectAsState()
+    val vpnActive = vpnSlot.owner == ms.contour.scope.vpn.session.VpnOwner.DPI_VPN && vpnSlot.phase == ms.contour.scope.vpn.session.VpnPhase.ACTIVE
     var help by remember { mutableStateOf(false) }
     val running = state.phase == DpiPhase.RUNNING
     val shownPort = if (running) state.port else cfg.port
@@ -119,7 +121,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
                     Text("Обход блокировок (DPI)", style = MaterialTheme.typography.titleMedium)
                     Text(
                         when (state.phase) {
-                            DpiPhase.RUNNING -> state.message.ifBlank { "Работает" } + " · порт ${state.port}"
+                            DpiPhase.RUNNING -> if (state.mode.startsWith("vpn")) { if (vpnActive) "VPN активен" else "Прокси готов, VPN подключается" } else "Локальный прокси · порт ${state.port}"
                             DpiPhase.STARTING, DpiPhase.ERROR -> state.message
                             else -> if (!DpiEngine.available(context)) "Движок недоступен на этом устройстве" else "Выключен"
                         }, style = MaterialTheme.typography.bodySmall, color = if (state.phase == DpiPhase.ERROR) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -127,7 +129,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
                     )
                 }
                 val (label, c, s) = when (state.phase) {
-                    DpiPhase.RUNNING -> Triple("Работает", tones.good, tones.goodSoft)
+                    DpiPhase.RUNNING -> if (state.mode.startsWith("vpn") && !vpnActive) Triple("Запуск VPN", tones.warn, tones.warnSoft) else Triple(if (vpnActive) "VPN активен" else "Прокси готов", tones.good, tones.goodSoft)
                     DpiPhase.STARTING -> Triple("Запуск", tones.warn, tones.warnSoft)
                     DpiPhase.ERROR -> Triple("Ошибка", tones.bad, tones.badSoft)
                     else -> Triple("Выключен", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -137,42 +139,22 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
             Text("Стратегия: " + DpiPresets.titleOf(activeLine), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
             if (running && state.lastCheck.isNotBlank()) Text("Проверка наблюдателя: ${state.lastCheck}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (running && state.switches > 0) Text("Стратегия менялась автоматически: ${state.switches}", style = MaterialTheme.typography.bodySmall, color = tones.warn)
-            Button(onToggle, Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp), enabled = DpiEngine.available(context) && state.phase != DpiPhase.STARTING) {
-                Text(if (running) "Остановить" else "Запустить")
+            Button(onToggle, Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp), enabled = DpiEngine.available(context) && state.phase != DpiPhase.STARTING && !(running && state.mode == "chain")) {
+                Text(if (running && state.mode == "chain") "Используется другим разделом" else if (running) "Остановить" else "Запустить")
             }
             if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
             if (DpiRuntimeFail.last.isNotBlank() && !running) Text("Сбой VPN: " + DpiRuntimeFail.last, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
         }
 
-        // ───── автонастройка и проверка ─────
-        SoftCard {
-            Text("Автонастройка", style = MaterialTheme.typography.titleMedium)
-            Text("Не знаете, что выбрать? Отметьте сайты и нажмите «Подобрать и включить»: приложение проверит, что у вас реально заблокировано, найдёт рабочую стратегию и включит обход.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 6.dp))
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                DpiSites.groups.forEach { g -> MiniChip(g.title, g.id in vm.groups) { vm.toggleGroup(g.id) } }
-            }
-            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (vm.searching) Button({ vm.stopSearch() }, Modifier.weight(1f).height(40.dp)) { Text("Остановить подбор") }
-                else Button({ vm.startSearch(true) }, Modifier.weight(1f).height(40.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Подобрать и включить") }
-                OutlinedButton({ vm.runHealth() }, Modifier.weight(1f).height(40.dp), enabled = running && !vm.checking, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(if (vm.checking) "Проверяю…" else "Проверить сейчас") }
-            }
-            if (progress.running || progress.finished) {
-                Text(progress.phase.ifBlank { if (progress.finished) "Готово" else "" }, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                if (progress.running && progress.total > 0) LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total }, Modifier.fillMaxWidth().padding(vertical = 4.dp))
-                if (progress.baselineBlocked >= 0) Text("Без обхода недоступно: ${progress.baselineBlocked} из ${progress.baselineTotal}", style = MaterialTheme.typography.bodySmall)
-                if (progress.message.isNotBlank()) Text(progress.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (vm.health.isNotEmpty()) {
-                val opened = vm.health.count { it.ok }
-                Text("Через обход открылось: $opened из ${vm.health.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                vm.health.forEach { r ->
-                    Row(Modifier.fillMaxWidth().padding(vertical = 1.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (r.ok) "✓" else "✕", color = if (r.ok) tones.good else tones.bad, modifier = Modifier.width(18.dp))
-                        Text(r.host, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (r.ok) "${r.ms} мс" else r.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    }
+        // Подбор запускается только в одноимённой вкладке.
+        SoftCard(onClick = onSearch) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Подбор стратегии", style = MaterialTheme.typography.titleSmall)
+                    Text(if (vm.searching) "Подбор выполняется — открыть результаты" else "Проверка сервисов и автоматическая настройка",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                Icon(Icons.Rounded.ChevronRight, "Открыть подбор")
             }
         }
 
@@ -194,7 +176,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
                 Triple("proxy", "Прокси без VPN", "SOCKS5 127.0.0.1:${cfg.port}. Для встроенного браузера и приложений с настройкой прокси (Telegram). VPN-слот свободен."),
                 Triple("vpn_only", "VPN: только выбранные", "Через обход идут только отмеченные приложения (вкладка «Приложения»)."),
                 Triple("vpn_except", "VPN: все, кроме выбранных", "Всё в обходе, кроме отмеченных (банки, игры)."),
-                Triple("vpn_all", "VPN: все приложения", "Весь трафик телефона через обход."),
+                Triple("vpn_all", "VPN: все приложения", "Трафик приложений через обход, кроме самого Контура."),
             )
             modes.forEach { (id, title, text) ->
                 Row(Modifier.fillMaxWidth().clickable { vm.update(cfg.copy(mode = id)) }.padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
@@ -245,7 +227,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
 private const val DPI_HELP = "Что это. Многие провайдеры блокируют сайты не по адресу, а по «отпечатку» первого пакета защищённого соединения: в нём открытым текстом написано имя сайта (SNI). Это называется DPI. " +
     "byedpi — маленькая программа внутри приложения: она слегка ломает этот первый пакет (режет на куски, меняет порядок, добавляет фальшивый пакет), чтобы фильтр его не узнал, а сайт всё равно понял.\n\n" +
     "Это не VPN: трафик не шифруется дополнительно и ваш IP не меняется. Обход помогает, если блокировка идёт по имени сайта. Если сайт закрыт по IP целиком — нужен VPN-сервер (раздел VPN).\n\n" +
-    "Как пользоваться:\n1. Выключите VPN. Отметьте сайты и нажмите «Подобрать и включить» — приложение само найдёт стратегию и запустит обход.\n" +
+    "Как пользоваться:\n1. Выключите VPN. Откройте вкладку «Подбор», отметьте сайты и включите автоприменение при необходимости.\n" +
     "2. Выберите способ подключения. «Прокси» — для встроенного браузера «Контур» (включите переключатель) и приложений с настройкой SOCKS5, например Telegram. «VPN» — чтобы направить через обход выбранные или все приложения.\n" +
     "3. Нажмите «Проверить сейчас»: увидите, какие сайты открываются через обход.\n" +
     "4. Если сайты вдруг перестали открываться, наблюдатель сам переключит стратегию; можно и вручную выбрать профиль или повторить подбор.\n\n" +
@@ -268,19 +250,20 @@ private fun SearchTab(vm: DpiViewModel) {
     val context = LocalContext.current
     val progress by vm.search.progress.collectAsState()
     val results by vm.search.results.collectAsState()
-    val shown = if (results.isNotEmpty()) results else vm.saved
+    val shown = if (progress.running || results.isNotEmpty()) results else vm.saved
+    val historical = !progress.running && results.isEmpty() && vm.saved.isNotEmpty()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             SoftCard {
                 Text("Подбор стратегии", style = MaterialTheme.typography.titleMedium)
-                Text("Сначала проверяются сайты без обхода — так видно, что реально заблокировано. Затем все стратегии прогоняются параллельно, лучшие проверяются полностью. VPN на время подбора должен быть выключен.",
+                Text("Сначала идёт сравнение доступности и DNS без обхода, затем проверка стратегий на тех же адресах. VPN на время подбора должен быть выключен.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DpiSites.groups.forEach { g -> FilterChip(g.id in vm.groups, { vm.toggleGroup(g.id) }, label = { Text(g.title) }, enabled = !vm.searching) }
                 }
                 OutlinedTextField(vm.custom, { vm.custom = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Свои сайты (через пробел)") }, enabled = !vm.searching, minLines = 1, maxLines = 3)
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(!vm.fullList, { vm.fullList = false }, label = { Text("Быстро (${DpiStrategies.quick(48).size})") }, enabled = !vm.searching)
+                    FilterChip(!vm.fullList, { vm.fullList = false }, label = { Text("Быстро (${DpiStrategies.quick().size})") }, enabled = !vm.searching)
                     Spacer(Modifier.width(8.dp))
                     FilterChip(vm.fullList, { vm.fullList = true }, label = { Text("Полный (${DpiStrategies.all.size})") }, enabled = !vm.searching)
                 }
@@ -288,12 +271,14 @@ private fun SearchTab(vm: DpiViewModel) {
                 AppSlider(vm.parallel, { vm.parallel = it }, valueRange = 1f..8f, steps = 6, enabled = !vm.searching)
                 Text("Время ожидания: ${vm.timeout.toInt()} с", style = MaterialTheme.typography.labelMedium)
                 AppSlider(vm.timeout, { vm.timeout = it }, valueRange = 3f..10f, steps = 6, enabled = !vm.searching)
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (vm.searching) Button({ vm.stopSearch() }, Modifier.weight(1f)) { Text("Остановить") }
-                    else {
-                        Button({ vm.startSearch(false) }, Modifier.weight(1f)) { Text("Подобрать") }
-                        OutlinedButton({ vm.startSearch(true) }, Modifier.weight(1f)) { Text("Подобрать и включить") }
-                    }
+                SwitchLine("Автоматически применить и включить", "Только лучшая полностью проверенная стратегия текущей сети", vm.autoApply) { if (!vm.searching) vm.changeAutoApply(it) }
+                Button(onClick = { if (vm.searching) vm.stopSearch() else vm.startSearch(vm.autoApply) },
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text(if (vm.searching) "Остановить подбор" else "Подобрать стратегию")
+                }
+                OutlinedButton(onClick = { vm.runHealth() }, modifier = Modifier.fillMaxWidth(),
+                    enabled = DpiRuntime.running && !vm.checking && !vm.searching) {
+                    Text(if (vm.checking) "Проверяю…" else "Проверить активную стратегию")
                 }
             }
         }
@@ -301,25 +286,37 @@ private fun SearchTab(vm: DpiViewModel) {
             SoftCard {
                 Text(progress.phase.ifBlank { if (progress.finished) "Готово" else "" }, style = MaterialTheme.typography.titleSmall)
                 if (progress.running && progress.total > 0) LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total }, Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                if (progress.baselineBlocked >= 0) Text("Без обхода недоступно: ${progress.baselineBlocked} из ${progress.baselineTotal} сайтов", style = MaterialTheme.typography.bodyMedium)
+                if (progress.baselineBlocked >= 0) Text("Транспортные сбои: ${progress.baselineBlocked} из ${progress.baselineTotal} сайтов", style = MaterialTheme.typography.bodyMedium)
                 if (progress.message.isNotBlank()) Text(progress.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (progress.running && progress.total > 0) Text("${progress.done} / ${progress.total}", style = MaterialTheme.typography.bodySmall)
             }
         }
         if (vm.note.isNotBlank()) item { Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
-        if (shown.isNotEmpty()) item { SectionTitle("Результаты") }
+        if (vm.health.isNotEmpty()) item {
+            SoftCard {
+                Text("Проверка активной стратегии", style = MaterialTheme.typography.titleSmall)
+                vm.health.forEach { r ->
+                    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (r.ok) "✓" else "•", color = if (r.ok) tones.good else tones.warn, modifier = Modifier.width(18.dp))
+                        Text(r.host, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (r.ok) "${r.ms} мс" else r.reason, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Результаты") }
         items(shown.take(30), key = { it.line + it.full }) { s ->
             SoftCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${s.ok} / ${s.total}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), color = if (s.rate >= 0.8 && s.controlOk) tones.good else if (s.rate > 0) tones.warn else tones.bad)
                     if (s.avgMs > 0) Text("${s.avgMs} мс", style = MaterialTheme.typography.bodySmall)
                     if (!s.full) Pill("быстро", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
-                    if (!s.controlOk) Pill("ломает сайты", tones.bad, tones.badSoft, Modifier.padding(start = 8.dp))
+                    if (!s.controlOk) Pill("контроль не пройден", tones.bad, tones.badSoft, Modifier.padding(start = 8.dp))
                 }
                 Text(s.line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 6.dp), maxLines = 4, overflow = TextOverflow.Ellipsis)
                 if (s.failed.isNotEmpty()) Text("Не открылись:\n" + s.failed.take(4).joinToString("\n") + if (s.failed.size > 4) "\n…" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    Button({ vm.applyLine(s.line) }) { Text("Применить") }
+                    Button({ vm.applyLine(s.line) }, enabled = !vm.searching) { Text(if (s.full && s.controlOk && s.ok > 0) "Применить" else "Пробное применение") }
                     OutlinedButton({ copyText(context, s.line) }) { Text("Копировать") }
                 }
             }
@@ -356,12 +353,17 @@ private fun StrategyTab(vm: DpiViewModel) {
             Text("Итог: ${cfg.effectiveLine()}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
         SoftCard {
-            Text("Параметры", style = MaterialTheme.typography.titleMedium)
-            OutlinedTextField(cfg.port.toString(), { v -> v.toIntOrNull()?.let { if (it in 1024..65535) vm.update(cfg.copy(port = it)) } }, Modifier.fillMaxWidth().padding(top = 8.dp),
-                label = { Text("Порт SOCKS5") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            Text("Дополнительные параметры", style = MaterialTheme.typography.titleMedium)
+            var portDraft by remember(cfg.port) { mutableStateOf(cfg.port.toString()) }
+            if (!cfg.isVpn) OutlinedTextField(portDraft, { v -> portDraft = v.filter(Char::isDigit).take(5); portDraft.toIntOrNull()?.let { if (it in 1024..65535) vm.update(cfg.copy(port = it)) } },
+                Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Порт SOCKS5") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                isError = (portDraft.toIntOrNull() ?: 0) !in 1024..65535,
+                supportingText = { Text("По умолчанию 1080. При конфликте приложение выберет свободный порт.") })
+            else Text("В VPN-режиме локальный порт назначается автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(cfg.sni, { vm.update(cfg.copy(sni = it.trim())) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Поддельный SNI ({sni})") }, singleLine = true)
             OutlinedTextField(cfg.dns, { vm.update(cfg.copy(dns = it.trim())) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("DNS в VPN") }, singleLine = true)
-            SwitchLine("IPv6 в VPN", "Выключено: IPv6-трафик обходит VPN", cfg.ipv6) { vm.update(cfg.copy(ipv6 = it)) }
+            SwitchLine("IPv6 в VPN", "Выключено: IPv6-трафик выбранных приложений блокируется системой", cfg.ipv6) { vm.update(cfg.copy(ipv6 = it)) }
             SwitchLine("Применять только к доменам из списка", "Остальной трафик идёт без изменений", cfg.hostsOnly) { vm.update(cfg.copy(hostsOnly = it)) }
             if (cfg.hostsOnly) OutlinedTextField(cfg.hosts, { vm.update(cfg.copy(hosts = it)) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Домены через пробел") }, minLines = 2, maxLines = 6)
         }
@@ -419,7 +421,7 @@ private fun AppsTab(vm: DpiViewModel) {
                         "vpn_only" -> "Режим «VPN: только выбранные» — через обход пойдут только отмеченные приложения."
                         "vpn_except" -> "Режим «VPN: все, кроме выбранных» — отмеченные приложения идут напрямую."
                         "vpn_all" -> "Режим «VPN: все приложения» — список не используется."
-                        else -> "В режиме прокси список не используется: без VPN система не может направить приложение в прокси. Выберите режим VPN на вкладке «Запуск»."
+                        else -> "В режиме прокси список не используется: без VPN система не может направить приложение в прокси. Выберите режим VPN на вкладке «Старт»."
                     }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
                 )
                 OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Поиск") }, singleLine = true)

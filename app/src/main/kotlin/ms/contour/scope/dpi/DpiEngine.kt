@@ -35,10 +35,19 @@ class DpiEngine(private val context: Context) {
         Thread({
             try { p.inputStream.bufferedReader().forEachLine { tail.addLast(it); while (tail.size > 200) tail.pollFirst() } } catch (_: Exception) { }
         }, "dpi-log").apply { isDaemon = true }.start()
-        val deadline = System.currentTimeMillis() + readyTimeoutMs
-        while (System.currentTimeMillis() < deadline) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + readyTimeoutMs
+        while (android.os.SystemClock.elapsedRealtime() < deadline) {
             if (!p.isAlive) return "byedpi завершился (код ${p.exitValue()}): " + tail.joinToString(" | ").take(300)
-            try { Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 250); return null } } catch (_: Exception) { Thread.sleep(60) }
+            try {
+                Socket().use {
+                    it.connect(InetSocketAddress("127.0.0.1", port), 250)
+                    it.soTimeout = 250
+                    it.getOutputStream().apply { write(byteArrayOf(5, 1, 0)); flush() }
+                    val reply = java.io.DataInputStream(it.getInputStream())
+                    if (reply.readUnsignedByte() == 5 && reply.readUnsignedByte() == 0 && p.isAlive) return null
+                }
+            } catch (_: Exception) { }
+            try { Thread.sleep(60) } catch (_: InterruptedException) { stop(); Thread.currentThread().interrupt(); return "Запуск остановлен" }
         }
         stop()
         return "byedpi не открыл порт $port за ${readyTimeoutMs / 1000} с"
