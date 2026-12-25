@@ -314,7 +314,9 @@ internal fun ImportDialog(engine: UceEngine, close: () -> Unit) {
             status = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 try {
                     val (found, added) = engine.importText(content(), protocol)
-                    if (found == 0) "Ничего не распознано" else { done = true; "Найдено профилей: $found, новых добавлено: $added. Они в списке «Все», статус появится после проверки." }
+                    if (found == 0) "Ничего не распознано" else { done = true
+                        "Распознано профилей: $found, новых: $added, уже в базе: ${found - added}. Список «Все»; статус появится после проверки."
+                    }
                 } catch (e: IllegalArgumentException) { e.message ?: "Ошибка импорта" } catch (e: Exception) { "Ошибка: ${e.javaClass.simpleName}" }
             }
             busy = false

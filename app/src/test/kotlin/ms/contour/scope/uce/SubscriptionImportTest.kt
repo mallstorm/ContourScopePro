@@ -25,6 +25,30 @@ class SubscriptionImportTest {
         assertNull(SubscriptionImport.urlOf("https://a.org/x\nhttps://b.org/y"))
     }
 
+    private val placeholder = "vless://11111111-2222-4333-8444-555555555555@error.example.org:443?security=tls#%D0%9E%D0%A8%D0%98%D0%91%D0%9A%D0%90_%D0%98%D0%9C%D0%9F%D0%9E%D0%A0%D0%A2%D0%90_%D0%9A%D0%9B%D0%AE%D0%A7%D0%90"
+    private val good = "vless://11111111-2222-4333-8444-555555555555@valid.example.org:443?security=tls#Example"
+    private fun response(body: String) = SourceFetcher.Result(200, body, body.toByteArray(), 0L)
+
+    @Test fun errorPlaceholderTriggersCompatibilityRetryAndIsNotImported() {
+        val calls = mutableListOf<String>()
+        val rows = SubscriptionImport.load("https://example.org/sub/token#name", Protocol.SOCKS5) { url, agent ->
+            assertEquals("https://example.org/sub/token", url)
+            calls += agent
+            if (calls.size == 1) response(placeholder) else response("$good\n$good")
+        }
+        assertEquals(2, calls.size)
+        assertEquals(listOf("valid.example.org"), rows.map { it.host })
+        assertEquals(1, SubscriptionImport.parseProfiles("$placeholder\n$good", Protocol.SOCKS5).rejected)
+    }
+
+    @Test fun repeatedErrorPlaceholderReturnsSourceFailureWithoutToken() {
+        val e = assertThrows(IllegalArgumentException::class.java) {
+            SubscriptionImport.load("https://example.org/sub/private-token", null) { _, _ -> response(placeholder) }
+        }
+        assertTrue(e.message!!.contains("Ошибка импорта ключа"))
+        assertFalse(e.message!!.contains("private-token"))
+    }
+
     @Test fun failureTextHasNoAddress() {
         assertFalse(SubscriptionImport.failure("HTTP 403").contains("://"))
     }

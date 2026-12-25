@@ -119,19 +119,24 @@ internal fun ServerPicker(engine: UceEngine, pkg: String, forSites: Boolean, onC
         override fun addOwn(text: String, fallback: Protocol) {
             io {
                 val sub = SubscriptionImport.isSubscription(text)
-                val ids = engine.addOwn(text, fallback)
+                val report = engine.addOwn(text, fallback)
+                val ids = report.ids
                 val fit = ids.filter { id -> engine.server(id)?.let { AppRoutes.usable(it) } == true }
                 if (sub) {
                     if (ids.isEmpty()) "В подписке нет распознанных профилей" else {
-                        engine.recheck(ids.take(25).toLongArray())
-                        "Из подписки добавлено профилей: ${ids.size}. Отметьте нужные в списке, идёт проверка"
+                        category = Category.ALL; search = ""; touched = false; opened = null; shown = COUNTRY_PAGE
+                        val started = engine.recheck(ids.take(25).toLongArray())
+                        "Подписка: распознано ${report.recognized}, новых ${report.added}, уже в базе ${report.recognized - report.added}. " +
+                            if (started) "Проверяются первые ${minOf(ids.size, 25)}; отметьте нужные." else "Дождитесь окончания сканирования, затем проверьте список."
                     }
                 } else if (fit.isEmpty()) { if (ids.isEmpty()) "Адрес не распознан. Пример: 203.0.113.5:1080" else "Сервер сохранён, но приложениям не подходит" }
                 else {
+                    val previous = chosen.toSet()
                     val next = if (limit == 1) fit.take(1) else (chosen.toList() + fit).distinct().take(limit)
                     chosen = next.toLongArray()
-                    engine.recheck(fit.take(limit).toLongArray())
-                    "Отмечено новых: ${fit.count { it in next }}. Идёт проверка"
+                    val started = engine.recheck(fit.take(limit).toLongArray())
+                    "Новых в базе: ${report.added}, отмечено новых: ${next.count { it !in previous }}." +
+                        if (started) " Идёт проверка." else " Проверка занята."
                 }
             }
         }

@@ -368,34 +368,33 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     // ---------- импорт ----------
-    /** Текст импорта: если это ссылка на подписку, содержимое сначала загружается безопасным клиентом. */
-    private fun resolve(text: String): String {
-        val url = SubscriptionImport.urlOf(text)?.substringBefore('#') ?: return text
-        var result = fetcher.fetch(url, true)
-        // Панели подписок отдают список только знакомым клиентам: при пустом разборе повторяем запрос как обычный клиент.
-        if (result.error.isEmpty() && LinkParser.extract(result.body, Protocol.HTTP, 1).firstOrNull() == null)
-            result = fetcher.fetch(url, true, "v2rayNG/1.8.29")
-        require(result.error.isEmpty() && result.body.isNotBlank()) { SubscriptionImport.failure(result.error) }
-        require(LinkParser.extract(result.body, Protocol.HTTP, 1).firstOrNull() != null) { "Подписка загружена, но профилей в ней не найдено (формат не распознан)" }
-        return result.body
+    /** Resolve subscriptions using parsed, non-placeholder profiles, not just URI-looking text. */
+    private fun importProfiles(text: String, fallback: Protocol?, limit: Int): List<ServerRecord> {
+        val url = SubscriptionImport.urlOf(text)
+        if (url != null) return SubscriptionImport.load(url, fallback) { address, agent -> fetcher.fetch(address, true, agent) }.take(limit)
+        val decoded = SubscriptionImport.parseProfiles(text, fallback, limit)
+        require(decoded.profiles.isNotEmpty() || decoded.rejected == 0) {
+            "Вместо рабочего профиля получено сообщение «Ошибка импорта ключа». Проверьте источник."
+        }
+        return decoded.profiles
     }
 
     fun importText(text: String, fallback: Protocol?): Pair<Int, Int> {
-        var total = 0; var added = 0
-        for (chunk in LinkParser.extract(resolve(text), fallback).mapNotNull { LinkParser.parse(it, "import", true) }.take(SubscriptionImport.MAX_PROFILES).chunked(200)) {
-            total += chunk.size; added += db.insert(chunk)
-        }
+        val profiles = importProfiles(text, fallback, SubscriptionImport.MAX_PROFILES)
+        var added = 0
+        for (chunk in profiles.chunked(200)) added += db.insert(chunk)
         changed()
-        return total to added
+        return profiles.size to added
     }
 
-    /** Свои адреса из строки ввода: возвращает идентификаторы всех распознанных, включая уже бывшие в базе. */
-    fun addOwn(text: String, fallback: Protocol): List<Long> {
-        val parsed = LinkParser.extract(resolve(text), fallback).mapNotNull { LinkParser.parse(it, "import", true) }
-            .take(if (SubscriptionImport.isSubscription(text)) SubscriptionImport.MAX_PROFILES else 200).toList()
-        db.insert(parsed)
+    data class OwnImport(val ids: List<Long>, val added: Int, val recognized: Int)
+
+    /** Return both stored identifiers (including duplicates) and the true number of new records. */
+    fun addOwn(text: String, fallback: Protocol): OwnImport {
+        val parsed = importProfiles(text, fallback, if (SubscriptionImport.isSubscription(text)) SubscriptionImport.MAX_PROFILES else 200)
+        val added = db.insert(parsed)
         changed()
-        return parsed.mapNotNull { db.idOf(it.fingerprint) }.distinct()
+        return OwnImport(parsed.mapNotNull { db.idOf(it.fingerprint) }.distinct(), added, parsed.size)
     }
 
     fun updateRegistry(): String {
