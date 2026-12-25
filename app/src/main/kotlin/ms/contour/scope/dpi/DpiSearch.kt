@@ -52,6 +52,14 @@ object DpiScoring {
         return if (blocked.isEmpty()) all else blocked
     }
 
+    /** Полное сравнение включает доступные сайты; явные HTTP-отказы не доказывают блокировку. */
+    fun comparisonTargets(sites: List<String>, fixedResults: List<DpiProbe.Result>, compareAllSites: Boolean): List<String> {
+        val byHost = fixedResults.associateBy { it.host }
+        return sites.filter { host ->
+            byHost[host]?.let { it.transportFailed || (compareAllSites && it.ok) } == true
+        }
+    }
+
     /** Быстрая выборка равномерно по списку, чтобы в неё попали разные сервисы. */
     fun sample(sites: List<String>, n: Int): List<String> {
         if (sites.size <= n) return sites
@@ -81,6 +89,7 @@ class DpiSearch(private val context: Context) {
         val timeoutSec: Int = 5,
         val finalists: Int = 8,
         val sni: String = "google.com",
+        val compareAllSites: Boolean = false,
     )
 
     private val _progress = MutableStateFlow(SearchProgress())
@@ -92,8 +101,17 @@ class DpiSearch(private val context: Context) {
 
     @Synchronized private fun publish(scores: Collection<StrategyScore>) { _results.value = DpiScoring.rank(scores.toList()) }
 
-    suspend fun run(config: Config) = coroutineScope {
+    fun prepare() {
         _results.value = emptyList()
+        _progress.value = SearchProgress(running = true, phase = "Подготовка", message = "Проверяю сеть и доступность движка.")
+    }
+
+    fun finish(message: String) {
+        post { it.copy(running = false, finished = true, verified = false, message = message) }
+    }
+
+    suspend fun run(config: Config) = coroutineScope {
+        prepare()
         // Preserve the archive, but never auto-apply earlier results after a new failed attempt.
         context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().remove("resultsNetwork").apply()
         val network = networkKey(context)
@@ -114,22 +132,24 @@ class DpiSearch(private val context: Context) {
             // Ordinary DNS baseline first, then a second baseline on fixed addresses.
             // Every candidate uses the SAME address plan as the second baseline.
             val all = (config.sites + DpiSites.control).distinct()
-            val base = withContext(Dispatchers.IO) { withEngine(engines, emptyList()) { port -> checkAll(all, port, timeoutMs, 8, emptyMap()) } }
-            if (base == null) { post { SearchProgress(message = "Не удалось запустить byedpi.", finished = true) }; return@coroutineScope }
+            var engineError = ""
+            val base = withContext(Dispatchers.IO) { withEngine(engines, emptyList(), onError = { engineError = it }) { port -> checkAll(all, port, timeoutMs, 8, emptyMap()) } }
+            if (base == null) { finish("Не удалось запустить проверочный byedpi: $engineError"); return@coroutineScope }
             checkNetwork()
             val transportFailed = base.filter { it.transportFailed && it.host in config.sites }.map { it.host }
             val httpDenied = base.filter { !it.ok && it.httpReachable && it.host in config.sites }
-            if (transportFailed.isEmpty()) {
+            if (transportFailed.isEmpty() && !config.compareAllSites) {
                 val denied = if (httpDenied.isEmpty()) "" else "\nСервер ответил, но доступ не подтверждён:\n" + httpDenied.take(4).joinToString("\n") { it.host + " — " + it.reason }
                 post { it.copy(running = false, finished = true, baselineBlocked = 0, baselineTotal = config.sites.size,
                     message = "Транспортных сбоев не найдено. Подбор DPI не требуется.$denied") }
                 return@coroutineScope
             }
-            val candidates = (transportFailed + DpiSites.control).distinct()
+            val candidates = ((if (config.compareAllSites) config.sites else transportFailed) + DpiSites.control).distinct()
+            post { it.copy(phase = "Проверка DNS", message = "Получаю одинаковые адреса для сравнения стратегий.") }
             // Resolve once, with a bounded shared pool; retain one fixed address across comparisons.
             DpiDns.clear()
             val addresses = withContext(Dispatchers.IO) { resolvePlan(candidates, timeoutMs) }
-            val unresolved = transportFailed.filterNot(addresses::containsKey)
+            val unresolved = candidates.filter { it in config.sites && !addresses.containsKey(it) }
             val resolvedSites = candidates.filter(addresses::containsKey)
             if (resolvedSites.none { it in DpiSites.control }) {
                 post { it.copy(running = false, finished = true, message = "DNS: не удалось получить адреса контрольных узлов.") }
@@ -148,15 +168,16 @@ class DpiSearch(private val context: Context) {
             }
             val fixedByHost = fixedBase.associateBy { it.host }
             val dnsRecovered = transportFailed.filter { fixedByHost[it]?.ok == true }
-            val targets = transportFailed.filter { fixedByHost[it]?.transportFailed == true }
-            val why = fixedBase.filter { it.host in targets }.take(4).joinToString("\n") { it.host + " — " + it.reason }
+            val targets = DpiScoring.comparisonTargets(if (config.compareAllSites) config.sites else transportFailed, fixedBase, config.compareAllSites)
+            val blockedTargets = targets.filter { fixedByHost[it]?.transportFailed == true }
+            val why = fixedBase.filter { it.host in blockedTargets }.take(4).joinToString("\n") { it.host + " — " + it.reason }
             val dnsNote = (if (dnsRecovered.isEmpty()) "" else "\nПосле смены DNS/адреса доступны без DPI: " + dnsRecovered.joinToString(", ")) +
                 (if (unresolved.isEmpty()) "" else "\nDNS-адрес не получен: " + unresolved.joinToString(", "))
             val httpNote = if (httpDenied.isEmpty()) "" else "\nHTTP-отказы сервера (не доказательство DPI): " + httpDenied.take(4).joinToString(", ") { it.host + " " + it.status }
-            baseMsg = "Транспортно недоступно: ${targets.size}.\n$why$dnsNote$httpNote"
-            post { it.copy(baselineBlocked = targets.size, baselineTotal = config.sites.size, message = baseMsg) }
+            baseMsg = "Транспортно недоступно: ${blockedTargets.size}. Узлов для сравнения: ${targets.size}.\n$why$dnsNote$httpNote"
+            post { it.copy(baselineBlocked = blockedTargets.size, baselineTotal = config.sites.size, message = baseMsg) }
             if (targets.isEmpty()) {
-                post { it.copy(running = false, finished = true, message = "DPI не подтверждён: $baseMsg") }
+                post { it.copy(running = false, finished = true, message = "Нет подходящих узлов для сравнения: $baseMsg") }
                 return@coroutineScope
             }
             // Only a completed search makes this set eligible for the watchdog.
@@ -243,13 +264,13 @@ class DpiSearch(private val context: Context) {
         return StrategyScore(line, ok, tested.size, if (okMs.isEmpty()) 0 else okMs.average().toLong(), controlOk, full, tested.filter { !it.ok }.map { it.host + " — " + it.reason })
     }
 
-    private fun <T> withEngine(engines: ConcurrentLinkedQueue<DpiEngine>, extra: List<String>, block: (Int) -> T): T? {
+    private fun <T> withEngine(engines: ConcurrentLinkedQueue<DpiEngine>, extra: List<String>, onError: (String) -> Unit = {}, block: (Int) -> T): T? {
         val engine = DpiEngine(context)
         engines += engine
         try {
             val port = DpiEngine.freePort()
             val err = engine.start(listOf("-i127.0.0.1", "-p$port") + extra, 2500)
-            if (err != null) return null
+            if (err != null) { onError(err); return null }
             return block(port)
         } finally {
             engine.stop()

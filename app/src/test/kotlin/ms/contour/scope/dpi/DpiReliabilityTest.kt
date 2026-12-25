@@ -26,6 +26,19 @@ class DpiReliabilityTest {
         assertTrue(bodyError.transportFailed)
     }
 
+    @Test fun fullComparisonIncludesHealthySitesButNotHttpDenials() {
+        val sites = listOf("ok.test", "blocked.test", "denied.test", "dns.test")
+        val fixed = listOf(
+            DpiProbe.Result("ok.test", true, 100, 500, "HTTP 200", ProbeStage.OK, 200),
+            DpiProbe.Result("blocked.test", false, 200, 0, "timeout", ProbeStage.CONNECT),
+            DpiProbe.Result("denied.test", false, 50, 0, "HTTP 403", ProbeStage.HTTP_STATUS, 403),
+        )
+        assertEquals(listOf("blocked.test"), DpiScoring.comparisonTargets(sites, fixed, false))
+        assertEquals(listOf("ok.test", "blocked.test"), DpiScoring.comparisonTargets(sites, fixed, true))
+        assertEquals(listOf("ok.test"), DpiScoring.comparisonTargets(sites, fixed.take(1), true))
+        assertTrue(DpiScoring.comparisonTargets(sites, fixed.take(1), false).isEmpty())
+    }
+
     @Test fun onlyCurrentCompletedFullResultMayAutoApply() {
         val good = StrategyScore("good", 2, 3, 100, true, true)
         val quick = StrategyScore("quick", 3, 3, 10, true, false)

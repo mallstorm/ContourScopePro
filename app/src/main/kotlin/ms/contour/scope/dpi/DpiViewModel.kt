@@ -114,17 +114,25 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         if (searching) return
         val sites = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
         val strategies = if (fullList) DpiStrategies.all else DpiStrategies.quick()
+        note = ""
         searching = true
+        search.prepare()
         job = viewModelScope.launch {
             try {
-                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni))
+                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
                 cfg = DpiStore.load(app)
                 if (autoApply) {
                     val p = search.progress.value
                     val best = DpiScoring.bestForAuto(p, DpiSearch.networkKey(app), DpiSearch.vpnActive(app), search.results.value)
-                    if (best != null) { applyLine(best.line); requestStart = true } else note = "Рабочая стратегия не найдена — запуск не выполнен"
+                    if (best != null) { applyLine(best.line); requestStart = true }
+                    else if (p.verified) note = "Сеть изменилась — автоматический запуск отменён"
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                search.finish("Подбор остановлен")
+                throw e
+            } catch (e: Exception) {
+                search.finish("Не удалось выполнить подбор: " + (e.message ?: e.javaClass.simpleName))
             } finally { searching = false }
         }
     }

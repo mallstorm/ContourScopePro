@@ -256,7 +256,7 @@ private fun SearchTab(vm: DpiViewModel) {
         item {
             SoftCard {
                 Text("Подбор стратегии", style = MaterialTheme.typography.titleMedium)
-                Text("Сначала идёт сравнение доступности и DNS без обхода, затем проверка стратегий на тех же адресах. VPN на время подбора должен быть выключен.",
+                Text("Сравнение доступности и DNS без обхода, затем проверка стратегий. Полный режим сравнивает стратегии даже при доступных сайтах. VPN на время подбора должен быть выключен.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DpiSites.groups.forEach { g -> FilterChip(g.id in vm.groups, { vm.toggleGroup(g.id) }, label = { Text(g.title) }, enabled = !vm.searching) }
@@ -272,6 +272,17 @@ private fun SearchTab(vm: DpiViewModel) {
                 Text("Время ожидания: ${vm.timeout.toInt()} с", style = MaterialTheme.typography.labelMedium)
                 AppSlider(vm.timeout, { vm.timeout = it }, valueRange = 3f..10f, steps = 6, enabled = !vm.searching)
                 SwitchLine("Автоматически применить и включить", "Только лучшая полностью проверенная стратегия текущей сети", vm.autoApply) { if (!vm.searching) vm.changeAutoApply(it) }
+                if (progress.running || progress.finished) {
+                    Text(if (progress.finished) { if (progress.verified) "Подбор завершён" else "Результат проверки" } else progress.phase,
+                        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                    if (progress.running) {
+                        if (progress.total > 0) LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total }, Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                        else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+                    }
+                    if (progress.running && progress.total > 0) Text("${progress.done} / ${progress.total}", style = MaterialTheme.typography.bodySmall)
+                    if (progress.message.isNotBlank()) Text(progress.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 Button(onClick = { if (vm.searching) vm.stopSearch() else vm.startSearch(vm.autoApply) },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Text(if (vm.searching) "Остановить подбор" else "Подобрать стратегию")
@@ -282,16 +293,6 @@ private fun SearchTab(vm: DpiViewModel) {
                 }
             }
         }
-        if (progress.running || progress.finished) item {
-            SoftCard {
-                Text(progress.phase.ifBlank { if (progress.finished) "Готово" else "" }, style = MaterialTheme.typography.titleSmall)
-                if (progress.running && progress.total > 0) LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total }, Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                if (progress.baselineBlocked >= 0) Text("Транспортные сбои: ${progress.baselineBlocked} из ${progress.baselineTotal} сайтов", style = MaterialTheme.typography.bodyMedium)
-                if (progress.message.isNotBlank()) Text(progress.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (progress.running && progress.total > 0) Text("${progress.done} / ${progress.total}", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        if (vm.note.isNotBlank()) item { Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
         if (vm.health.isNotEmpty()) item {
             SoftCard {
                 Text("Проверка активной стратегии", style = MaterialTheme.typography.titleSmall)
