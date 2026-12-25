@@ -1,6 +1,7 @@
 package ms.contour.scope.smartdns
 
 import android.net.Network
+import android.content.Context
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -33,8 +34,9 @@ internal data class DnsMatrixRow(val attempt: DnsMatrixAttempt, val preflight: S
 
 internal object SmartDnsMatrix {
     fun attempts(profiles: List<DnsProfile>): List<DnsMatrixAttempt> = profiles.flatMap { p ->
-        listOfNotNull(p.doh?.let { DnsMatrixAttempt(p, p.copy(dot = null), "DoH") },
-            p.dot?.let { DnsMatrixAttempt(p, p.copy(doh = null), "DoT") })
+        listOfNotNull(p.doh?.let { DnsMatrixAttempt(p, p.copy(dot = null, doq = null), "DoH") },
+            p.dot?.let { DnsMatrixAttempt(p, p.copy(doh = null, doq = null), "DoT") },
+            p.doq?.let { DnsMatrixAttempt(p, p.copy(doh = null, dot = null), "DoQ") })
     }
 
     fun rank(rows: List<DnsMatrixRow>): List<DnsMatrixRow> = rows.sortedWith(
@@ -42,7 +44,7 @@ internal object SmartDnsMatrix {
             .thenByDescending { it.responded }.thenByDescending { it.dnsCount }.thenBy { it.dnsMedian }
             .thenBy { it.preflightMs }.thenBy { it.attempt.key })
 
-    suspend fun run(network: Network, attempts: List<DnsMatrixAttempt>, services: List<Service>,
+    suspend fun run(context: Context, network: Network, attempts: List<DnsMatrixAttempt>, services: List<Service>,
         unchanged: () -> Boolean, onRow: (DnsMatrixRow) -> Unit) = coroutineScope {
         val gate = Semaphore(3)
         val count = services.sumOf { it.targets.size }
@@ -54,7 +56,20 @@ internal object SmartDnsMatrix {
                         fun guard() { job.ensureActive(); if (!unchanged()) throw CancellationException("Сеть сменилась") }
                         guard()
                         val started = android.os.SystemClock.elapsedRealtime()
-                        val check = SmartDnsClient.preflight(network, attempt.resolver)
+                        val session = try {
+                            attempt.resolver.doq?.let { DoqDiagnostic.open(context, network, it) }
+                        } catch (e: Exception) {
+                            if (e is CancellationException || e is InterruptedException) throw e
+                            guard()
+                            return@withPermit DnsMatrixRow(attempt, e.message ?: "DoQ недоступен",
+                                android.os.SystemClock.elapsedRealtime() - started, emptyList(), false, count)
+                        }
+                        session.use {
+                        fun resolve(host: String): DnsAddresses = if (session != null)
+                            SmartDnsClient.resolveWith { type -> session.lookup(host, type) }
+                        else SmartDnsClient.resolve(network, attempt.resolver, host)
+                        val check = if (session != null) SmartDnsPreflight.check { session.lookup(SmartDnsPreflight.HOST, 1) }
+                            else SmartDnsClient.preflight(network, attempt.resolver)
                         val duration = android.os.SystemClock.elapsedRealtime() - started
                         guard()
                         if (!check.ok) DnsMatrixRow(attempt, check.detail, duration, emptyList(), false, count)
@@ -64,13 +79,14 @@ internal object SmartDnsMatrix {
                                     guard()
                                     var detail = ""
                                     val probe = BlockingProbe.probe(target, { h ->
-                                        SmartDnsClient.resolve(network, attempt.resolver, h).let { detail = it.details; it.ips }
+                                        resolve(h).let { detail = it.details; it.ips }
                                     }, { network.socketFactory.createSocket() }, ::guard)
                                     DnsMatrixHost(service.title, probe, detail)
                                 }
                             }
                             guard()
                             DnsMatrixRow(attempt, check.detail, duration, hosts, true, count)
+                        }
                         }
                     }
                 }

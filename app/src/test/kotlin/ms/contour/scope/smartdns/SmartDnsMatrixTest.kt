@@ -6,6 +6,19 @@ import org.junit.Test
 
 class SmartDnsMatrixTest {
     private val p = DnsProfile("p", "Provider", "https://example.com/dns-query", "example.com")
+    @Test fun doqIsSeparateAndOnlyDocumented() {
+        val dns = p.copy(doq = "dns.dns-ai.ru")
+        val attempts = SmartDnsMatrix.attempts(listOf(dns))
+        assertEquals(listOf("DoH", "DoT", "DoQ"), attempts.map { it.transport })
+        assertEquals("dns.dns-ai.ru", attempts.last().resolver.doq)
+        assertNull(attempts.first().resolver.doq)
+        assertNull(attempts.last().resolver.doh)
+        assertNull(attempts.last().resolver.dot)
+        assertNull(SmartDnsClient.documentedDoq("unknown", "https://example.com/dns-query"))
+        assertEquals("dns.dns-ai.ru", SmartDnsClient.documentedDoq("dns-ai", "https://dns.dns-ai.ru/dns-query"))
+        assertNull(SmartDnsClient.documentedDoq("dns-ai", "https://evil.example/dns-query"))
+    }
+
     private fun host(code: Int?, ms: Long): DnsMatrixHost {
         val target = requireNotNull(ProbeTarget.parse("example.com"))
         val dns = ProbeStep(Stage.DNS, Reading.OK, ms)

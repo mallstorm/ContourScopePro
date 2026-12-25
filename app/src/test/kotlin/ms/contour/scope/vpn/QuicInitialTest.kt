@@ -79,6 +79,27 @@ class QuicInitialTest {
         return bytes
     }
 
+    private fun ipv6Udp(quic: ByteArray): ByteArray {
+        val bytes = ByteArray(40 + 8 + quic.size)
+        bytes[0] = 0x60
+        val size = 8 + quic.size
+        bytes[4] = (size ushr 8).toByte(); bytes[5] = size.toByte()
+        bytes[6] = 17; bytes[7] = 64
+        bytes[8] = 0xfc.toByte(); bytes[23] = 1
+        bytes[24] = 0x20; bytes[25] = 1; bytes[26] = 0x48; bytes[27] = 0x60; bytes[39] = 1
+        bytes[40] = 0xc3.toByte(); bytes[41] = 0x50; bytes[42] = 1; bytes[43] = 0xbb.toByte()
+        bytes[44] = (size ushr 8).toByte(); bytes[45] = size.toByte()
+        quic.copyInto(bytes, 48)
+        return bytes
+    }
+
+    @Test fun detectsIpv6Quic() {
+        TlsInspectorHub.setEnabled(true)
+        val p = ipv6Udp(quic(QuicInitialParser.V1))
+        TlsInspectorHub.observe(p, p.size)
+        assertEquals("example.com", TlsInspectorHub.snapshot().single().fingerprint.serverName)
+    }
+
     @After fun reset() { TlsInspectorHub.setEnabled(false); TlsInspectorHub.clear() }
 
     @Test fun derivesRfc9001V1Keys() {

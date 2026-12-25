@@ -9,7 +9,10 @@ data class TlsFingerprint(
     val legacyVersion: Int, val cipherSuites: List<Int>, val extensions: List<Int>,
     val groups: List<Int>, val pointFormats: List<Int>, val ja3: String,
     val ja3Raw: String, val echOffered: Boolean
-)
+) {
+    /** ECH (including GREASE) exposes only an outer name; never attribute it to a destination app. */
+    val verifiedClearName: String get() = if (echOffered) "" else serverName
+}
 data class TlsHandshake(
     val timestamp: Long, val source: String, val sourcePort: Int,
     val remote: String, val remotePort: Int, val fingerprint: TlsFingerprint,
@@ -159,7 +162,7 @@ object TlsInspectorHub {
                 if ((PacketInfo.u16(p, 6) and 0x3fff) != 0) return
                 (p[0].toInt() and 15) * 4
             }
-            6 -> { if ((p[6].toInt() and 255) != 6) return; 40 }
+            6 -> { if ((p[6].toInt() and 255) !in listOf(6, 17)) return; 40 }
             else -> return
         }
         if (info.protocol == 17) {

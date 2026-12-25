@@ -536,9 +536,10 @@ abstract class LocalBrowserActivity(modeId: String, private val suffix: String) 
     private fun showMenu() {
         val entries = mutableListOf("Новая вкладка", "Вкладки", "Переключить сеть", "Переподключить маршрут", "Закрыть окно")
         if (mode == LocalBrowserMode.WEB) entries += "Открыть в Chrome / внешнем браузере"
+        if (mode == LocalBrowserMode.TOR) entries += "Открыть в Tor Browser"
         AlertDialog.Builder(this).setTitle("Браузер · $network")
             .setItems(entries.toTypedArray()) { _, choice ->
-                when (choice) { 0 -> addTab(true); 1 -> showTabs(); 2 -> showModes(); 3 -> retryRoute(); 4 -> finish(); 5 -> openExternalWeb() }
+                when (choice) { 0 -> addTab(true); 1 -> showTabs(); 2 -> showModes(); 3 -> retryRoute(); 4 -> finish(); 5 -> if (mode == LocalBrowserMode.TOR) openExternalTor() else openExternalWeb() }
             }.show()
     }
 
@@ -557,6 +558,22 @@ abstract class LocalBrowserActivity(modeId: String, private val suffix: String) 
                 val opened = runCatching { startActivity(Intent(Intent.ACTION_VIEW, target).setPackage("com.android.chrome")) }.isSuccess
                 if (!opened) runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, target), "Внешний браузер")) }
                     .onFailure { Toast.makeText(this, "Внешний браузер не найден", Toast.LENGTH_SHORT).show() }
+            }.show()
+    }
+
+    private fun openExternalTor() {
+        if (mode != LocalBrowserMode.TOR) return
+        val address = BrowserAddress.parse(current()?.address.orEmpty())
+        if (address == null || address.modeHint == "i2p") return
+        AlertDialog.Builder(this).setTitle("Официальный Tor Browser")
+            .setMessage("Адрес будет передан только официальному Tor Browser. Он устанавливает собственное Tor-соединение; вкладки, cookies и маршрут Контура не передаются.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Открыть") { _, _ ->
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address.url)).setPackage("org.torproject.torbrowser"))
+                }.onFailure {
+                    Toast.makeText(this, "Tor Browser не установлен или недоступен. Страница осталась в Контуре.", Toast.LENGTH_LONG).show()
+                }
             }.show()
     }
 

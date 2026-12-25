@@ -102,7 +102,7 @@ fun TlsInspectorScreen() {
         list.forEach {
             items.put(JSONObject().put("timestamp", it.timestamp).put("source", it.source)
                 .put("sourcePort", it.sourcePort).put("remote", it.remote).put("port", it.remotePort)
-                .put("sni", it.fingerprint.serverName).put("tls", it.fingerprint.version)
+                .put("sni", it.fingerprint.verifiedClearName).put("outerSni", if (it.fingerprint.echOffered) it.fingerprint.serverName else "").put("tls", it.fingerprint.version)
                 .put("alpn", JSONArray(it.fingerprint.alpn)).put("ja3", it.fingerprint.ja3)
                 .put("ja3Raw", it.fingerprint.ja3Raw).put("echOffered", it.fingerprint.echOffered)
                 .put("transport", it.transport).put("quicVersion", it.quicVersion))
@@ -171,7 +171,7 @@ fun TlsInspectorScreen() {
                                         Spacer(Modifier.width(4.dp))
                                         Text(fp.serverName.ifEmpty { item.remote }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    Text("SNI: " + fp.serverName.ifEmpty { "—" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text((if (fp.echOffered) "Внешний SNI: " else "SNI: ") + fp.serverName.ifEmpty { "—" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(item.remote + ":" + item.remotePort, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
@@ -214,7 +214,7 @@ private fun connIcon(host: String): androidx.compose.ui.graphics.vector.ImageVec
 private fun HandshakeCard(item: TlsHandshake, probes: MutableMap<String, SiteExtras.TlsInfo?>, scope: kotlinx.coroutines.CoroutineScope, context: Context) {
     val fp = item.fingerprint
     var more by remember(item.timestamp) { mutableStateOf(false) }
-    val host = fp.serverName
+    val host = fp.verifiedClearName
     val probe = probes[host]
     val verOf = when { fp.version.contains("1.3") -> "TLS 1.3 (0x0304)"; fp.version.contains("1.2") -> "TLS 1.2 (0x0303)"; else -> fp.version }
     SoftCard(padding = 10.dp) {
@@ -231,7 +231,7 @@ private fun HandshakeCard(item: TlsHandshake, probes: MutableMap<String, SiteExt
         Row {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Detail(Icons.Rounded.Description, "ClientHello", verOf)
-                Detail(Icons.Rounded.Language, "SNI (Server Name)", host.ifEmpty { "не указан" })
+                Detail(Icons.Rounded.Language, if (fp.echOffered) "Внешний SNI (ECH)" else "SNI (Server Name)", fp.serverName.ifEmpty { "не указан" })
                 Row(verticalAlignment = Alignment.Top) {
                     Icon(Icons.Rounded.Layers, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(6.dp))
                     Column {
@@ -250,7 +250,7 @@ private fun HandshakeCard(item: TlsHandshake, probes: MutableMap<String, SiteExt
                     Icon(Icons.Rounded.VerifiedUser, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(6.dp))
                     Column {
                         Text("ECH (Encrypted CH)", style = MaterialTheme.typography.titleSmall)
-                        if (fp.echOffered) Pill("Поддерживается", tones.good, tones.goodSoft, icon = Icons.Rounded.Check) else Pill("Не предложен", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
+                        if (fp.echOffered) Pill("Предложен · не доказан", tones.warn, tones.warnSoft) else Pill("Не предложен", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
                     }
                 }
                 val sha = probe?.sha256.orEmpty()
@@ -355,7 +355,7 @@ private fun QuicCard(q: TlsHandshake?, blocked: Boolean) {
                 if (q == null) Text(if (blocked) "QUIC заблокирован для перехода на HTTPS/TCP — Initial-пакетов не будет." else "Initial-пакетов пока не было. Откройте сайт с HTTP/3.", style = MaterialTheme.typography.bodySmall)
                 else {
                     Text("Initial: " + q.quicVersion.ifEmpty { "—" } + " · DCID: " + q.dcid.take(8).ifEmpty { "—" } + (if (q.dcid.length > 8) "…" else ""), style = MaterialTheme.typography.bodySmall)
-                    Text("ALPN: " + (q.fingerprint.alpn.firstOrNull() ?: "—") + " · SNI: " + q.fingerprint.serverName.ifEmpty { "—" } + " · JA3: " + shortHash(q.fingerprint.ja3), style = MaterialTheme.typography.bodySmall)
+                    Text("ALPN: " + (q.fingerprint.alpn.firstOrNull() ?: "—") + (if (q.fingerprint.echOffered) " · Внешний SNI: " else " · SNI: ") + q.fingerprint.serverName.ifEmpty { "—" } + " · JA3: " + shortHash(q.fingerprint.ja3), style = MaterialTheme.typography.bodySmall)
                     Text("Версия: " + (if (q.quicVersion.contains("2")) "2 (RFC 9369)" else "1 (RFC 9000)") + " · ECH: " + (if (q.fingerprint.echOffered) "да" else "нет"), style = MaterialTheme.typography.bodySmall)
                 }
             }

@@ -9,12 +9,12 @@ import java.security.MessageDigest
 class TlsInspectorTest {
     private fun two(value: Int) = byteArrayOf((value ushr 8).toByte(), value.toByte())
     private fun ext(kind: Int, body: ByteArray) = two(kind) + two(body.size) + body
-    private fun hello(): ByteArray {
+    private fun hello(ech: Boolean = false): ByteArray {
         val name = "example.com".toByteArray(Charsets.US_ASCII)
         val serverName = byteArrayOf(0) + two(name.size) + name
         val sni = ext(0, two(serverName.size) + serverName)
         val alpn = byteArrayOf(2) + "h2".toByteArray() + byteArrayOf(8) + "http/1.1".toByteArray()
-        val extensions = sni + ext(16, two(alpn.size) + alpn) + ext(43, byteArrayOf(2, 3, 4))
+        val extensions = sni + ext(16, two(alpn.size) + alpn) + ext(43, byteArrayOf(2, 3, 4)) + if (ech) ext(0xfe0d, byteArrayOf(1, 2, 3)) else ByteArray(0)
         val body = byteArrayOf(3, 3) + ByteArray(32) + byteArrayOf(0) +
             two(4) + byteArrayOf(0x13, 0x01, 0x13, 0x02) + byteArrayOf(1, 0) +
             two(extensions.size) + extensions
@@ -53,6 +53,14 @@ class TlsInspectorTest {
         val expected = MessageDigest.getInstance("MD5").digest(fp.ja3Raw.toByteArray())
             .joinToString("") { "%02x".format(it.toInt() and 255) }
         assertEquals(expected, fp.ja3)
+    }
+
+    @Test fun echOuterNameIsNotAttributedToDestination() {
+        val fp = requireNotNull(TlsClientHelloParser.parse(hello(true)))
+        assertTrue(fp.echOffered)
+        assertEquals("example.com", fp.serverName)
+        assertEquals("", fp.verifiedClearName)
+        assertEquals("example.com", requireNotNull(TlsClientHelloParser.parse(hello())).verifiedClearName)
     }
 
     @Test fun rejectsTruncatedClientHello() {

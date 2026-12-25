@@ -26,7 +26,7 @@ private const val SNAPSHOT = "smart-dns-registry.json"
 private const val TIMEOUT = 3000
 private const val MAX_REGISTRY = 512 * 1024
 internal data class DnsProfile(val id: String, val name: String, val doh: String?, val dot: String?, val notice: String? = null,
-    val diagnosticOnly: Boolean = false, val localCandidate: Boolean = false)
+    val diagnosticOnly: Boolean = false, val localCandidate: Boolean = false, val doq: String? = null)
 internal data class DnsCatalog(val providers: List<DnsProfile>, val renewed: String, val source: String,
     val diagnostics: List<DnsProfile> = providers)
 internal data class DnsAddresses(val ips: List<InetAddress>, val details: String)
@@ -46,6 +46,14 @@ internal object SmartDnsClient {
         val t = requireNotNull(ProbeTarget.parse(host))
         t.host
     }.getOrNull()
+
+    // Only provider-documented endpoints. A DoH hostname alone does not prove QUIC.
+    internal fun documentedDoq(id: String, https: String?): String? = when {
+        id == "dns-ai" && https == "https://dns.dns-ai.ru/dns-query" -> "dns.dns-ai.ru"
+        id == "magicdns" && https == "https://dns.magicdns.ru/dns-query" -> "dns.magicdns.ru"
+        id == "magicdns-alt" && https == "https://api.magicinfo.art/dns-query" -> "api.magicinfo.art"
+        else -> null
+    }
 
     private fun decode(bytes: ByteArray, source: String): DnsCatalog {
         val json = JSONObject(bytes.toString(Charsets.UTF_8))
@@ -74,7 +82,7 @@ internal object SmartDnsClient {
             if (https == null && tls == null) null
             else p.optInt("priority", 100) to DnsProfile(id, name, https, tls,
                 listOfNotNull(documented?.second, p.optString("notes").take(240).takeIf { it.isNotBlank() }).joinToString(" ").takeIf { it.isNotBlank() },
-                diagnosticOnly = !p.optBoolean("enabled"), localCandidate = p.optBoolean("candidate"))
+                diagnosticOnly = !p.optBoolean("enabled"), localCandidate = p.optBoolean("candidate"), doq = documentedDoq(id, https))
         }.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
         val selectable = providers.filterNot { it.diagnosticOnly }
         require(selectable.isNotEmpty()) { "В реестре нет доступных профилей" }
@@ -109,12 +117,15 @@ internal object SmartDnsClient {
         return mergeCandidates(parsed, bundled(context))
     }
 
-    fun resolve(net: Network, profile: DnsProfile, name: String): DnsAddresses {
+    fun resolve(net: Network, profile: DnsProfile, name: String): DnsAddresses =
+        resolveWith { type -> lookup(net, profile, name, type) }
+
+    internal fun resolveWith(query: (Int) -> List<InetAddress>): DnsAddresses {
         val details = mutableListOf<String>()
         val results = listOf(1, 28).flatMap { type ->
             val family = if (type == 1) "A" else "AAAA"
             try {
-                val data = lookup(net, profile, name, type)
+                val data = query(type)
                 details += "$family: ${if (data.isEmpty()) "нет записей" else data.size.toString()}"
                 data.filter(BlockingProbe::isPublic)
             } catch (e: Exception) {

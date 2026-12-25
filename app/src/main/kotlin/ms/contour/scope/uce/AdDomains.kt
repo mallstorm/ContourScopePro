@@ -114,7 +114,7 @@ object AppDomains {
         if (now - savedAt > SAVE_EVERY_MS) flush(now)
     }
 
-    fun onHello(h: TlsHandshake, cards: List<String>?) = record(cards, h.fingerprint.serverName)
+    fun onHello(h: TlsHandshake, cards: List<String>?) = record(cards, h.fingerprint.verifiedClearName)
 
     /** Чаще всего встречающиеся узлы карточки. */
     fun snapshot(card: String): List<Seen> {

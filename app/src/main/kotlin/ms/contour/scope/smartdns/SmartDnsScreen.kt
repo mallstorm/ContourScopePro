@@ -198,7 +198,7 @@ internal fun SmartDnsScreen() {
         providerStatus = ""; message = "Проверяю DNS, TLS и публичные HTTPS-ответы."
         action = scope.launch {
             try {
-                SmartDnsMatrix.run(net, attempts, chosenTargets, {
+                SmartDnsMatrix.run(ctx, net, attempts, chosenTargets, {
                     manager.activeNetwork == net &&
                         manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
                 }) { row -> comparison = SmartDnsMatrix.rank(comparison + row) }
@@ -270,7 +270,7 @@ internal fun SmartDnsScreen() {
                                     Text("Одиночный тест через DoT")
                                 }
                             }
-                            Text("Подбор проверяет все DoH/DoT, включая диагностические профили. Отключи VPN на время прямого замера.",
+                            Text("Подбор проверяет DoH, DoT и документированные DoQ (только диагностика), включая резервные профили. Отключи VPN на время прямого замера.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -349,7 +349,7 @@ internal fun SmartDnsScreen() {
                                 RadioButton(profileId == row.id, { selectProvider(row.id) }, enabled = !busy && !row.diagnosticOnly)
                                 Column(Modifier.weight(1f)) {
                                     Text(row.name, style = MaterialTheme.typography.titleSmall)
-                                    Text(listOfNotNull(row.doh?.let { "DoH" }, row.dot?.let { "DoT" }).joinToString(" · ") +
+                                    Text(listOfNotNull(row.doh?.let { "DoH" }, row.dot?.let { "DoT" }, row.doq?.let { "DoQ (тест)" }).joinToString(" · ") +
                                         if (row.diagnosticOnly) " · Только диагностика" else if (row.localCandidate) " · Новый кандидат" else "",
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
@@ -412,7 +412,7 @@ private fun DnsComparisonCard(row: DnsMatrixRow, enabled: Boolean, selected: Boo
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(profile.name, style = MaterialTheme.typography.titleMedium)
-                    Text(row.attempt.transport + if (profile.diagnosticOnly) " · Диагностика" else "", style = MaterialTheme.typography.labelMedium)
+                    Text(row.attempt.transport + if (profile.diagnosticOnly || row.attempt.transport == "DoQ") " · Диагностика" else "", style = MaterialTheme.typography.labelMedium)
                 }
                 Text(if (row.controlOk) "${row.reachable}/${row.expected}" else "Нет ответа",
                     color = if (row.controlOk && row.reachable > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
@@ -430,7 +430,7 @@ private fun DnsComparisonCard(row: DnsMatrixRow, enabled: Boolean, selected: Boo
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!profile.diagnosticOnly && row.controlOk) TextButton(onSelect, enabled = enabled) { Text(if (selected) "Выбран" else "Выбрать DNS") }
+                if (!profile.diagnosticOnly && row.controlOk && row.attempt.transport != "DoQ") TextButton(onSelect, enabled = enabled) { Text(if (selected) "Выбран" else "Выбрать DNS") }
                 if (row.hosts.isNotEmpty()) TextButton({ details = !details }) { Text(if (details) "Свернуть" else "Подробнее") }
             }
             if (details) row.hosts.forEach { host ->
