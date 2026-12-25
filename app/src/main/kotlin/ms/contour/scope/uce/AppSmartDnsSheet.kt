@@ -32,7 +32,7 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, packages: List<String>, di
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        catalog = withContext(Dispatchers.IO) { runCatching { SmartDnsClient.loadOrRefresh(context) }.getOrNull() }
+        catalog = withContext(Dispatchers.IO) { runCatching { SmartDnsClient.loadOrRefresh(context, initial?.providerId) }.getOrNull() }
         if (provider.isBlank()) provider = catalog?.providers?.firstOrNull { it.doh != null && it.id != "comss-one" }?.id.orEmpty()
     }
     val rows = catalog?.providers.orEmpty().filter { it.doh != null && it.id != "comss-one" }

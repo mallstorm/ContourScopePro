@@ -87,12 +87,13 @@ internal fun SmartDnsScreen() {
         checkActive()
         val active = manager.activeNetwork
         if (active != null && manager.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false &&
-            System.currentTimeMillis() - prefs.getLong("last_refresh", 0L) >= 86_400_000L) {
+            (!prefs.getBoolean("remote_only_initialized", false) ||
+                System.currentTimeMillis() - prefs.getLong("last_refresh", 0L) >= 86_400_000L)) {
             busy = true
             try {
                 val fresh = withContext(Dispatchers.IO) { SmartDnsClient.refresh(ctx, active) }
                 catalog = fresh
-                prefs.edit().putLong("last_refresh", System.currentTimeMillis()).apply()
+                prefs.edit().putBoolean("remote_only_initialized", true).putLong("last_refresh", System.currentTimeMillis()).apply()
                 message = ""
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { if (catalog?.diagnostics.isNullOrEmpty()) message = "Каталог GitHub недоступен. Попробуйте обновить на вкладке DNS." }
@@ -358,7 +359,7 @@ internal fun SmartDnsScreen() {
                         action = scope.launch {
                             try {
                                 catalog = withContext(Dispatchers.IO) { SmartDnsClient.refresh(ctx, net) }
-                                prefs.edit().putLong("last_refresh", System.currentTimeMillis()).apply()
+                                prefs.edit().putBoolean("remote_only_initialized", true).putLong("last_refresh", System.currentTimeMillis()).apply()
                                 message = "Каталог обновлён."
                             } catch (e: CancellationException) { throw e }
                             catch (_: Exception) { message = "Каталог недоступен. Оставлена последняя проверенная копия." }

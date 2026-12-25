@@ -101,9 +101,9 @@ internal object SmartDnsClient {
     }
 
     /** First use after a fresh install: fetch only on an available direct network. */
-    fun loadOrRefresh(context: Context): DnsCatalog {
+    fun loadOrRefresh(context: Context, requiredId: String? = null): DnsCatalog {
         val cached = offline(context)
-        if (cached.diagnostics.isNotEmpty()) return cached
+        if (cached.diagnostics.isNotEmpty() && (requiredId == null || cached.diagnostics.any { it.id == requiredId })) return cached
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val net = manager.activeNetwork ?: return cached
         if (manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != false) return cached
