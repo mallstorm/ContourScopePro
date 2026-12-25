@@ -215,8 +215,12 @@ data class AppExit(
     val sites: List<String> = emptyList(), val sitesVia: String = "",
     /** Узлы, которые приложениям выхода закрыты. */
     val blocked: List<String> = emptyList(),
-    val smartDns: Boolean = false
+    val smartDns: Boolean = false,
+    val serverId: Long = 0
 ) {
+    /** Only unfiltered direct traffic has an intrinsically UDP-capable path.
+     * For protected, local DPI or unverified proxy routes, stay on TCP until real UDP/443 evidence is available. */
+    val quicAllowed: Boolean get() = direct && !smartDns && !decrypt && sites.isEmpty() && blocked.isEmpty()
     /** Выход без пригодного сервера: приложения остаются в туннеле и не получают сеть. */
     val dead: Boolean get() = outbound.optString("protocol") == "blackhole"
     /** Выход без внешнего сервера. */
@@ -430,8 +434,10 @@ object AppRouteConfig {
         }
         // DNS приложений запрашивает система, поэтому он обрабатывается встроенным DNS Xray через DoH.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "53").put("outboundTag", DNS_OUT))
-        // QUIC (UDP 443) блокируется: многие прокси не передают UDP, а браузеры и так умеют работать по TCP.
-        rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("network", "udp").put("port", "443").put("outboundTag", BLOCK))
+        // Preserve the global QUIC guard for proxy-only configurations. In mixed mode
+        // use a per-UID guard so explicitly unrestricted direct routes can use HTTP/3.
+        val mixedQuic = exits.any { it.uids.isNotEmpty() && it.quicAllowed }
+        if (!mixedQuic) rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("network", "udp").put("port", "443").put("outboundTag", BLOCK))
         // Android не говорит, чей это DNS-запрос. Пока есть карточки с сервером, напрямую DNS не идёт никогда:
         // даже если все их серверы отказали, запросы упираются в закрытый выход.
         val proxied = exits.filter { !it.direct }
@@ -485,6 +491,7 @@ object AppRouteConfig {
         exits.filter { it.uids.isNotEmpty() }.forEach { exit ->
             val uidList = JSONArray(exit.uids.map { it.toString() })
             fun appRule() = rule().put("inboundTag", tags(TUN_TAG)).put("process", uidList)
+            if (mixedQuic && !exit.quicAllowed) rules.put(appRule().put("network", "udp").put("port", "443").put("outboundTag", BLOCK))
             val blockedAddresses = exit.blocked.filter(ProxyClient::isIpLiteral)
             val blockedDomains = exit.blocked - blockedAddresses.toSet()
             if (blockedDomains.isNotEmpty()) rules.put(appRule().put("domain", domains(blockedDomains)).put("outboundTag", BLOCK))

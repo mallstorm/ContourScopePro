@@ -19,19 +19,28 @@ internal object AppRouteProbe {
     }
 
     /** Выход проверяется через работающее ядро: тем же сервером, которым идёт приложение. */
-    fun checkExit(index: Int, probe: AppProbe): ExitCheck {
+    fun checkExit(index: Int, probe: AppProbe, targets: List<ServiceTarget> = emptyList(),
+                  serverId: Long = 0, network: String = "", direct: Boolean = false): ExitCheck {
         val via = Upstream(Protocol.SOCKS5, "127.0.0.1", probe.port, probe.user, probe.password)
+        fun serviceText(): String = ServiceQuality.next(network, serverId, targets).map { target ->
+            AppServiceChecks.sample(via, target).also { ServiceQuality.record(network, serverId, it) }.text
+        }.joinToString(" · ")
+        if (direct) return ExitCheck(true, serviceText())
         val started = System.nanoTime()
         val (found, reason) = exitIp(via)
         val took = (System.nanoTime() - started) / 1_000_000
         // Достаточно любого HTTP-ответа: проверяется, пропускает ли сервер соединение с DNS.
-        val dns = try { ProxyClient.fetch(via, AppRouteConfig.dnsUrl(index), 8000); "" }
+        val dns = try {
+            val response = ProxyClient.fetch(via, AppRouteConfig.dnsUrl(index), 8000)
+            if (response.code in 200..299) "" else "DNS через сервер: HTTP ${response.code}"
+        }
             catch (e: Exception) { "DNS через сервер недоступен: ${e.message ?: e.javaClass.simpleName}" }
         // Сервис «мой IP» может быть недоступен через рабочий прокси: ответ DNS тоже подтверждает связь.
         val ok = found != null || dns.isEmpty()
         val text = (if (found != null) "Отвечает за $took мс · выход ${found.first} ${found.second}".trim()
             else if (ok) "Отвечает, выходной IP не определён: $reason" else "Не отвечает: $reason") +
             (if (dns.isEmpty()) "" else " · $dns")
-        return ExitCheck(ok, text)
+        val services = if (ok) serviceText() else ""
+        return ExitCheck(ok, if (services.isNotEmpty()) "$text · $services" else text)
     }
 }

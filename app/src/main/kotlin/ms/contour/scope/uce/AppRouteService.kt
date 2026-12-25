@@ -339,7 +339,7 @@ class AppRouteService : VpnService() {
             if (serverId == AppRoutes.DIRECT) {
                 val outbound = AppExit.directOutbound()
                 if (smart) outbound.getJSONObject("settings").put("domainStrategy", "ForceIPv4")
-                return AppExit(tag, outbound, uids, 0, smartDns = smart)
+                return AppExit(tag, outbound, uids, 0, smartDns = smart, serverId = serverId)
             }
             return try {
                 val server = engine.server(serverId) ?: error("Сервер удалён из базы")
@@ -351,7 +351,7 @@ class AppRouteService : VpnService() {
                     "SOCKS4 не подходит для расшифровки: имена сайтов узнал бы обычный DNS телефона. Выключите расшифровку или выберите другой сервер"
                 }
                 val relay = relays.forServer(server, address)?.also { relayedNow += serverId }
-                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong())
+                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong(), serverId = serverId)
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName
                 AppExit.blocked(tag, uids)
@@ -552,12 +552,13 @@ class AppRouteService : VpnService() {
             else ExitCheck(false, "DoH не вернул адрес для $host · ${resolved.details}")
     }
 
-    private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>): Map<Int, ExitCheck> {
-        val wanted = checked.indices.filter { !checked[it].dead && !checked[it].direct && it < probes.size }
+    private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>, hints: List<List<ServiceTarget>>): Map<Int, ExitCheck> {
+        val key = AppServiceChecks.networkKey(this); ServiceQuality.begin(key)
+        val wanted = checked.indices.filter { !checked[it].dead && it < probes.size && (!checked[it].direct || hints.getOrNull(it).orEmpty().isNotEmpty()) }
         if (wanted.isEmpty()) return emptyMap()
         val pool = Executors.newFixedThreadPool(minOf(PARALLEL_CHECKS, wanted.size))
         return try {
-            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i]) } })
+            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i], hints.getOrNull(i).orEmpty(), checked[i].serverId, key, checked[i].direct) } })
             done.associate { it.get() }
         } finally { pool.shutdownNow() }
     }
@@ -576,7 +577,7 @@ class AppRouteService : VpnService() {
                 while (number == generation) {
                     val down = mutableListOf<Long>()
                     // Серверов может быть много: проверяются по нескольку сразу, иначе круг затянулся бы.
-                    val results = checkMany(exits + siteExits, probes)
+                    val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards))
                     val dnsHealth = smartDns?.let(::checkSmartDns)
                     if (number != generation) return@Thread
                     exits.forEachIndexed { i, exit ->
@@ -585,7 +586,7 @@ class AppRouteService : VpnService() {
                         if (exit.dead) { down += id; return@forEachIndexed }
                         if (exit.direct) {
                             sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith {
-                                CardHealth(id, if (exit.smartDns) dnsHealth?.ok else true, if (exit.smartDns) dnsHealth?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера", System.currentTimeMillis()) }) }
+                                CardHealth(id, if (exit.smartDns) dnsHealth?.ok else true, (if (exit.smartDns) dnsHealth?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера") + results[i]?.text.orEmpty().let { if (it.isEmpty()) "" else " · $it" }, System.currentTimeMillis()) }) }
                             return@forEachIndexed
                         }
                         val result = results[i] ?: return@forEachIndexed
@@ -621,12 +622,13 @@ class AppRouteService : VpnService() {
         val choice = HashMap<String, Long>()
         val checked = HashMap<Long, Boolean>()
         val pool = engine.db.candidates(forApps = true)
+        val qualityNetwork = AppServiceChecks.networkKey(this)
         for (card in snapshot) {
             val active = sessionState.value.health[card.id]?.serverId ?: continue
             if (active !in down || active == AppRoutes.DIRECT) continue
             failed[active] = now + AppReserve.RETRY_MS
             val excluded = failed.filterValues { it > now }.keys
-            val next = AppReserve.candidates(card, engine.server(card.serverId), pool, excluded).firstOrNull { id ->
+            val next = AppReserve.candidates(card, engine.server(card.serverId), pool, excluded) { id -> ServiceQuality.preference(qualityNetwork, id, AppServiceChecks.targets(card)) }.firstOrNull { id ->
                 if (number != generation) return false
                 checked.getOrPut(id) { usable(engine, id) }
             }

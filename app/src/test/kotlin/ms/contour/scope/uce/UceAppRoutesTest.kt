@@ -56,6 +56,20 @@ class UceAppRoutesTest {
         assertTrue(quic < rules.indexOfFirst { it.has("process") })
     }
 
+    @Test fun mixedQuicKeepsProxyAndFilteredDirectClosedButAllowsPlainDirect() {
+        val proxy = twoExits().first()
+        val direct = AppExit("direct", AppExit.directOutbound(), listOf(10404))
+        val filtered = AppExit("filtered", AppExit.directOutbound(), listOf(10505), blocked = listOf("example.org"))
+        val rows = rules(AppRouteConfig.build(listOf(proxy, direct, filtered)))
+        val guards = rows.filter { it.optString("network") == "udp" && it.optString("port") == "443" }
+        assertTrue(guards.isNotEmpty())
+        assertTrue(guards.all { it.has("process") && it.optString("outboundTag") == AppRouteConfig.BLOCK })
+        fun hasGuard(uid: String) = guards.any { it.optJSONArray("process")?.toString()?.contains("\"$uid\"") == true }
+        assertTrue(hasGuard("10101")); assertTrue(hasGuard("10505")); assertFalse(hasGuard("10404"))
+        assertTrue(rows.any { it.optString("outboundTag") == "direct" && it.optJSONArray("process")?.toString()?.contains("10404") == true })
+        assertEquals(AppRouteConfig.BLOCK, rows.last().getString("outboundTag"))
+    }
+
     @Test fun dnsStartsWithTheFastestExitAndKeepsStaleAnswers() {
         val exits = twoExits().mapIndexed { i, e -> e.copy(latencyMs = if (i == 0) 1300L else 300L) }
         val json = AppRouteConfig.build(exits)

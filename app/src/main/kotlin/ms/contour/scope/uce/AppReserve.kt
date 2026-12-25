@@ -11,7 +11,8 @@ object AppReserve {
      * Замены по порядку. Из общего резерва берутся только рабочие серверы той же страны, что и основной,
      * пока пользователь сам не разрешил любую: карточка «через US» не должна молча уйти в другую страну.
      */
-    fun candidates(route: AppRoute, primary: ServerRecord?, pool: List<ServerRecord>, failed: Set<Long>): List<Long> {
+    fun candidates(route: AppRoute, primary: ServerRecord?, pool: List<ServerRecord>, failed: Set<Long>,
+                   servicePreference: (Long) -> Int = { 0 }): List<Long> {
         val own = route.chain().filter { it !in failed }
         if (!route.autoReserve) return own
         val country = primary?.country.orEmpty()
@@ -21,7 +22,7 @@ object AppReserve {
             .filter { it.id !in known && it.id !in failed && !it.blocked && it.status.working && AppRoutes.usable(it) }
             .filter { !route.decrypt || AppRoutes.worksWithDecrypt(it.protocol) }
             .filter { route.anyCountry || it.country.equals(country, true) }
-            .sortedWith(compareByDescending<ServerRecord> { it.reserve }.thenByDescending { it.favorite }.thenByDescending { it.score }
+            .sortedWith(compareByDescending<ServerRecord> { it.reserve }.thenByDescending { it.favorite }.thenByDescending { servicePreference(it.id) }.thenByDescending { it.score }
                 .thenBy { if (it.latencyMs < 0) Long.MAX_VALUE else it.latencyMs }.thenBy { it.id })
             .take(FROM_POOL).map { it.id }.toList()
         return own + extra
