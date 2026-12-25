@@ -62,6 +62,8 @@ import ms.contour.scope.tv.TvScreen
 
 class ShellActivity : ComponentActivity() {
     private val state: AppState by viewModels()
+    private var showIntro by mutableStateOf(false)
+    companion object { private var launcherIntroShown = false }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Если системный процесс VPN был перезапущен — возвращаем пользователя в Hosts Manager, как в 0.39.
@@ -69,12 +71,28 @@ class ShellActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) handle(intent)
-        setContent { AppTheme { Shell(state) } }
+        val launcher = intent?.action == Intent.ACTION_MAIN && intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true
+        showIntro = savedInstanceState == null && launcher && !launcherIntroShown && !recovered &&
+            android.animation.ValueAnimator.areAnimatorsEnabled()
+        if (launcher) launcherIntroShown = true
+        setContent {
+            if (showIntro) {
+                LaunchedEffect(Unit) {
+                    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = false
+                        isAppearanceLightNavigationBars = false
+                    }
+                }
+                BackHandler { showIntro = false }
+                PhaseSplash(Modifier.fillMaxSize()) { showIntro = false }
+            } else AppTheme { Shell(state) }
+        }
         if (recovered) window.decorView.post { state.openRoute("vpn") }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        showIntro = false
         handle(intent)
     }
 

@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.ContourScope.Launch" parent="Theme.ContourScope">
+        <item name="android:windowBackground">#051323</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:windowSplashScreenBackground">#051323</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_field_foreground</item>
+    </style>
+</resources>

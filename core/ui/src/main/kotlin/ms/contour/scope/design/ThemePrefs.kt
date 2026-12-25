@@ -5,7 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
 
-/** Оформление задают два ползунка: оттенок (0…360°) и фон (0 — тёмный, 1 — светлый). Фиксированных тем нет. */
+/** Цветовое поле и пресеты сохраняются в прежних ключах оттенка и фона. */
 object ThemePrefs {
     const val HUE_DEFAULT = 48f
     /** Старые «Светлое», «Тёмное» и «Как в системе» были бирюзовыми. */
@@ -14,10 +14,10 @@ object ThemePrefs {
     const val PREFS = "contour_settings_v1"
     var hue by mutableFloatStateOf(HUE_DEFAULT)
         private set
-    /** Фон 0…1: левее середины палитра тёмная, правее — светлая. */
+    /** 0…0,499 — тёмная семья, 0,5…1 — светлая. */
     var shade by mutableFloatStateOf(1f)
         private set
-    val dark: Boolean get() = shade < 0.5f
+    val dark: Boolean get() = ThemePalette.isDark(shade)
 
     fun load(context: Context) {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -35,6 +35,12 @@ object ThemePrefs {
 
     private fun save(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat("theme_hue", hue).putFloat("theme_shade", shade).apply()
+    }
+
+    fun setAppearance(context: Context, newHue: Float, newShade: Float, save: Boolean = true) {
+        hue = newHue.coerceIn(0f, 360f)
+        shade = newShade.coerceIn(0f, 1f)
+        if (save) save(context)
     }
 
     /** [save] = false — во время перетаскивания: цвет меняется сразу, в память пишется при отпускании. */

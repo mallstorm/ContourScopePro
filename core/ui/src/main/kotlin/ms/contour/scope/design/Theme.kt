@@ -135,7 +135,7 @@ fun AppTheme(dark: Boolean, content: @Composable () -> Unit) = AppTheme(if (dark
 
 @Composable
 fun AppTheme(shade: Float = ThemePrefs.shade, content: @Composable () -> Unit) {
-    val dark = shade < 0.5f
+    val dark = ThemePalette.isDark(shade)
     val generated = remember(ThemePrefs.hue, shade) { ThemePalette.build(ThemePrefs.hue, shade) }
     val palette = generated.tones
     val scheme = generated.scheme

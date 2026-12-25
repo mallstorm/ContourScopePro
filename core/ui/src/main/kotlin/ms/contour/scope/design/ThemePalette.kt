@@ -6,8 +6,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.ui.graphics.Color
 
 /**
- * Оформление «свой оттенок»: вся палитра строится из одного числа — оттенка 0…360° (красный → жёлтый → зелёный → бирюзовый → синий → фиолетовый → пурпурный).
- * Светлота и насыщенность подобраны так, чтобы контраст текста не зависел от оттенка: акценты поднимаются по яркости, пока на них читается тёмный текст.
+ * Цветовое поле: оттенок, яркость и две явно выбираемые контрастные семьи.
+ * Тёмные темы используют тёплый бежевый текст, светлые — мягкий графит.
  */
 object ThemePalette {
     class Result(val tones: Tones, val scheme: ColorScheme)
@@ -35,151 +35,137 @@ object ThemePalette {
         return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
     }
 
-    /** Повышает светлоту, пока цвет не станет достаточно ярким для тёмного текста поверх. */
-    private fun lift(h: Float, s: Float, l: Float, minLuminance: Float): Color {
-        var light = l
-        var c = hsl(h, s, light)
-        while (luminance(c) < minLuminance && light < 0.92f) { light += 0.02f; c = hsl(h, s, light) }
-        return c
+    val warmText = Color(0xFFD8CBB4)
+    val warmDim = Color(0xFFB0A48E)
+    private val ink = Color(0xFF282721)
+    private val dimInk = Color(0xFF595247)
+    private val paper = Color(0xFFF5EEDF)
+
+    /** Two contrast families, selected explicitly. Moving within either never flips text polarity. */
+    fun isDark(shade: Float) = shade < 0.5f
+    fun familyBrightness(shade: Float): Float = if (isDark(shade)) (shade / 0.499f).coerceIn(0f, 1f) else ((shade - 0.5f) * 2f).coerceIn(0f, 1f)
+    fun shadeFor(dark: Boolean, brightness: Float): Float =
+        if (dark) brightness.coerceIn(0f, 1f) * 0.499f else 0.5f + brightness.coerceIn(0f, 1f) * 0.5f
+
+    private fun maxBackground(fg: Color, ratio: Float) = ((luminance(fg) + 0.05f) / ratio - 0.05f).coerceIn(0f, 1f)
+    private fun minBackground(fg: Color, ratio: Float) = (ratio * (luminance(fg) + 0.05f) - 0.05f).coerceIn(0f, 1f)
+
+    // Bound luminance without changing hue or saturation. Binary search is continuous in hue.
+    private fun bound(h: Float, s: Float, l: Float, min: Float = 0f, max: Float = 1f): Color {
+        val original = hsl(h, s, l.coerceIn(0f, 1f))
+        val lum = luminance(original)
+        if (lum in min..max) return original
+        val target = if (lum < min) min else max
+        var low = 0f; var high = 1f
+        repeat(19) {
+            val mid = (low + high) / 2f
+            if (luminance(hsl(h, s, mid)) < target) low = mid else high = mid
+        }
+        return hsl(h, s, if (lum < min) high else low)
     }
 
-    /** Яркий образец оттенка для ползунка и превью. */
     fun swatch(h: Float): Color = hsl(h, 0.85f, 0.52f)
 
-    fun build(hue: Float, dark: Boolean): Result = if (dark) dark(hue) else light(hue)
+    /** The field uses the actual surface color, not a different decorative rainbow. */
+    fun fieldColor(h: Float, dark: Boolean, brightness: Float): Color {
+        val v = brightness.coerceIn(0f, 1f)
+        val ceiling = minOf(maxBackground(warmText, 7.20f), maxBackground(warmDim, 4.70f))
+        val floor = maxOf(minBackground(ink, 7.20f), minBackground(dimInk, 4.70f))
+        val target = if (dark) .012f + (ceiling - .020f) * v else floor + (.89f - floor) * v
+        val saturation = if (dark) .18f + .64f * v else .62f - .26f * v
+        return bound(h, saturation, .5f, target, target)
+    }
 
-    /**
-     * Плавный переход от тёмной палитры ([shade] = 0) к светлой (1): фоны, карточки и шапка смешиваются по цвету,
-     * а текст и акценты на каждом шаге берутся из тех вариантов, что читаются лучше всего на получившемся фоне.
-     */
+    fun build(hue: Float, dark: Boolean): Result = build(hue, if (dark) 0f else 1f)
+
     fun build(hue: Float, shade: Float): Result {
-        val t = shade.coerceIn(0f, 1f)
-        if (t <= 0f) return dark(hue)
-        if (t >= 1f) return light(hue)
-        val l = light(hue); val d = dark(hue)
-        val ls = l.scheme; val ds = d.scheme; val lt = l.tones; val dt = d.tones
-        fun mx(a: Color, b: Color) = androidx.compose.ui.graphics.lerp(b, a, t)
-        val ink = hsl(hue, 0.30f, 0.04f); val paper = hsl(hue, 0.20f, 0.98f)
-        fun pick(a: Color, b: Color, c: Color = a, d: Color = b, on: List<Color>): Color = listOf(a, b, c, d).maxByOrNull { x -> on.minOf { contrast(x, it) } }!!
-        val background = mx(ls.background, ds.background)
-        val lowest = mx(ls.surfaceContainerLowest, ds.surfaceContainerLowest)
-        val variant = mx(ls.surfaceVariant, ds.surfaceVariant)
-        val highest = mx(ls.surfaceContainerHighest, ds.surfaceContainerHighest)
-        val cards = listOf(background, lowest)
-        val primaryContainer = mx(ls.primaryContainer, ds.primaryContainer)
-        val secondaryContainer = mx(ls.secondaryContainer, ds.secondaryContainer)
-        val tertiaryContainer = mx(ls.tertiaryContainer, ds.tertiaryContainer)
-        val errorContainer = mx(ls.errorContainer, ds.errorContainer)
-        val primary = pick(ls.primary, ds.primary, ink, paper, on = cards)
-        val secondary = pick(ls.secondary, ds.secondary, ink, paper, on = cards)
-        val tertiary = pick(ls.tertiary, ds.tertiary, ink, paper, on = cards)
-        val scheme = ls.copy(
-            primary = primary, onPrimary = pick(ls.onPrimary, ds.onPrimary, ink, paper, on = listOf(primary)),
-            primaryContainer = primaryContainer, onPrimaryContainer = pick(ls.onPrimaryContainer, ds.onPrimaryContainer, ink, paper, on = listOf(primaryContainer)),
-            secondary = secondary, onSecondary = pick(ls.onSecondary, ds.onSecondary, ink, paper, on = listOf(secondary)),
-            secondaryContainer = secondaryContainer, onSecondaryContainer = pick(ls.onSecondaryContainer, ds.onSecondaryContainer, ink, paper, on = listOf(secondaryContainer)),
-            tertiary = tertiary, onTertiary = pick(ls.onTertiary, ds.onTertiary, ink, paper, on = listOf(tertiary)),
-            tertiaryContainer = tertiaryContainer, onTertiaryContainer = pick(ls.onTertiaryContainer, ds.onTertiaryContainer, ink, paper, on = listOf(tertiaryContainer)),
-            background = background, surface = background,
-            onBackground = pick(ls.onBackground, ds.onBackground, ink, paper, on = listOf(background, lowest, highest)),
-            onSurface = pick(ls.onSurface, ds.onSurface, ink, paper, on = listOf(background, lowest, highest)),
-            surfaceVariant = variant, onSurfaceVariant = pick(ls.onSurfaceVariant, ds.onSurfaceVariant, ink, paper, on = listOf(background, lowest, variant)),
-            outline = mx(ls.outline, ds.outline), outlineVariant = mx(ls.outlineVariant, ds.outlineVariant),
-            surfaceContainerLowest = lowest, surfaceContainerLow = mx(ls.surfaceContainerLow, ds.surfaceContainerLow), surfaceContainer = mx(ls.surfaceContainer, ds.surfaceContainer),
-            surfaceContainerHigh = mx(ls.surfaceContainerHigh, ds.surfaceContainerHigh), surfaceContainerHighest = highest,
-            error = pick(ls.error, ds.error, Color(0xFF7A140B), Color(0xFFFFB4AA), on = cards), errorContainer = errorContainer,
-            onErrorContainer = pick(ls.onErrorContainer, ds.onErrorContainer, ink, paper, on = listOf(errorContainer))
-        )
-        fun accent(a: Color, b: Color, soft: Color) = pick(a, b, on = listOf(soft, lowest))
-        val goodSoft = mx(lt.goodSoft, dt.goodSoft); val warnSoft = mx(lt.warnSoft, dt.warnSoft); val badSoft = mx(lt.badSoft, dt.badSoft)
-        val infoSoft = mx(lt.infoSoft, dt.infoSoft); val siteSoft = mx(lt.siteSoft, dt.siteSoft); val ipSoft = mx(lt.ipSoft, dt.ipSoft)
-        val tvSoft = mx(lt.tvSoft, dt.tvSoft); val netSoft = mx(lt.netSoft, dt.netSoft)
-        var headerStart = mx(lt.headerStart, dt.headerStart); var headerEnd = mx(lt.headerEnd, dt.headerEnd)
-        var navStart = mx(lt.navStart, dt.navStart); var navEnd = mx(lt.navEnd, dt.navEnd)
-        var onHeaderBg = listOf(headerStart, headerEnd, navStart, navEnd)
-        fun headerInk(on: List<Color>) = listOf(lt.onHeader, dt.onHeader, ink, paper, Color.Black, Color.White)
-            .maxByOrNull { candidate -> on.minOf { contrast(candidate, it) } }!!
-        var headerText = headerInk(onHeaderBg)
-        // Header and dock share one foreground. Around the transition their
-        // surfaces can straddle the light/dark threshold; flatten only then.
-        if (onHeaderBg.minOf { contrast(headerText, it) } < 4.5f) {
-            val sharedSurface = androidx.compose.ui.graphics.lerp(headerStart, headerEnd, 0.5f)
-            headerStart = sharedSurface; headerEnd = sharedSurface
-            navStart = sharedSurface; navEnd = sharedSurface
-            onHeaderBg = listOf(sharedSurface)
-            headerText = headerInk(onHeaderBg)
+        val dark = isDark(shade)
+        val v = familyBrightness(shade)
+        val fg = if (dark) warmText else ink
+        val dim = if (dark) warmDim else dimInk
+        val bg = fieldColor(hue, dark, v)
+        val surfaceSaturation = if (dark) .18f + .64f * v else .62f - .26f * v
+        val surfaceLum = luminance(bg)
+        val mainLimit = if (dark) minOf(maxBackground(fg, 7.20f), maxBackground(dim, 4.70f))
+                        else maxOf(minBackground(fg, 7.20f), minBackground(dim, 4.70f))
+        val dimLimit = if (dark) minOf(maxBackground(fg, 4.70f), maxBackground(dim, 4.70f))
+                       else maxOf(minBackground(fg, 4.70f), minBackground(dim, 4.70f))
+        fun surface(offset: Float, strict: Boolean = false): Color {
+            val limit = if (strict) mainLimit else dimLimit
+            val target = if (dark) (surfaceLum + offset * .23f).coerceIn(.005f, limit)
+                         else (surfaceLum + offset).coerceIn(limit, .97f)
+            return bound(hue, surfaceSaturation, .5f, target, target)
         }
-        val aqua = mx(lt.aqua, dt.aqua)
-        val lightHeader = luminance(headerStart) > 0.35f
+        // Keep cards distinct even when the background reaches the contrast ceiling.
+        val lowest = surface(if (dark) 0.028f else 0.045f, true)
+        val low = surface(if (dark) 0.050f else 0.022f)
+        val mid = surface(if (dark) 0.066f else -0.020f)
+        val high = surface(if (dark) 0.085f else -0.040f)
+        val highest = surface(if (dark) 0.105f else -0.065f)
+        val variant = high
+        val cardBound = if (dark) maxOf(luminance(bg), luminance(lowest)) else minOf(luminance(bg), luminance(lowest))
+        val accentMin = if (dark) maxOf(4.70f * (cardBound + .05f) - .05f, minBackground(ink, 4.70f)) else 0f
+        val accentMax = if (dark) 1f else minOf((cardBound + .05f)/4.70f - .05f, maxBackground(paper, 4.70f))
+        fun accent(h: Float, s: Float, l: Float = if (dark) .66f else .27f) =
+            bound(h, s, l, min = accentMin.coerceAtMost(1f), max = accentMax.coerceAtLeast(0f))
+        fun container(h: Float, s: Float): Color = if (dark) bound(h, s, .18f + .08f*v, max = maxBackground(fg, 6.20f))
+            else bound(h, s, .86f + .08f*v, min = minBackground(fg, 6.20f))
+        val primary = accent(hue, .82f)
+        val secondary = accent(hue, .46f)
+        val tertiary = accent(hue + 35f, .69f)
+        val onAccent = if (dark) ink else paper
+        val error = accent(8f, .77f, if (dark) .72f else .34f)
+        val initial = if (dark) darkColorScheme() else lightColorScheme()
+        val scheme = initial.copy(
+            primary = primary, onPrimary = onAccent, primaryContainer = container(hue, .62f), onPrimaryContainer = fg,
+            secondary = secondary, onSecondary = onAccent, secondaryContainer = container(hue, .42f), onSecondaryContainer = fg,
+            tertiary = tertiary, onTertiary = onAccent, tertiaryContainer = container(hue + 35f, .56f), onTertiaryContainer = fg,
+            background = bg, surface = bg, onBackground = fg, onSurface = fg,
+            surfaceVariant = variant, onSurfaceVariant = dim,
+            outline = accent(hue, .17f, if (dark) .52f else .42f), outlineVariant = surface(if (dark) .12f else -.08f),
+            surfaceContainerLowest = lowest, surfaceContainerLow = low, surfaceContainer = mid, surfaceContainerHigh = high, surfaceContainerHighest = highest,
+            surfaceDim = bg, surfaceBright = highest, surfaceTint = primary,
+            inverseSurface = if (dark) paper else ink, inverseOnSurface = if (dark) ink else warmText,
+            inversePrimary = if (dark) bound(hue, .75f, .27f, max = maxBackground(paper, 4.70f))
+                else bound(hue, .75f, .67f, min = minBackground(ink, 4.70f)),
+            error = error, onError = onAccent, errorContainer = container(8f, .62f), onErrorContainer = fg
+        )
+        val headerStart = surface(if (dark) -.025f else .025f, true)
+        val headerEnd = surface(if (dark) .005f else -.005f, true)
+        fun nav(offset: Float): Color = if (dark) bound(hue, .63f, .25f + offset + .04f*v, max = maxBackground(fg, 4.70f))
+            else bound(hue, .63f, .75f + offset + .04f*v, min = minBackground(fg, 4.70f))
+        // Semantic sections keep their own hues, with sufficient contrast on their soft chips.
+        fun soft(h: Float) = if (dark) bound(h, .48f, .16f, max = maxBackground(fg, 4.70f))
+            else bound(h, .37f, .92f, min = minBackground(fg, 4.70f))
+        fun semantic(h: Float, softer: Color): Color {
+            val limit = if (dark) minBackground(softer, 4.70f) else maxBackground(softer, 4.70f)
+            return if (dark) bound(h, .65f, .72f, min = maxOf(limit, accentMin).coerceAtMost(1f))
+                   else bound(h, .72f, .30f, max = minOf(limit, accentMax).coerceAtLeast(0f))
+        }
+        val goodSoft = soft(152f); val warnSoft = soft(40f); val badSoft = soft(8f); val infoSoft = soft(213f)
+        val siteSoft = soft(184f); val ipSoft = soft(213f); val tvSoft = soft(252f); val netSoft = soft(164f)
+        val aqua = bound(hue, .78f, .58f, min = minBackground(ink, 4.70f))
         val tones = Tones(
-            good = accent(lt.good, dt.good, goodSoft), goodSoft = goodSoft, warn = accent(lt.warn, dt.warn, warnSoft), warnSoft = warnSoft,
-            bad = accent(lt.bad, dt.bad, badSoft), badSoft = badSoft, info = accent(lt.info, dt.info, infoSoft), infoSoft = infoSoft,
-            site = accent(lt.site, dt.site, siteSoft), siteSoft = siteSoft, ip = accent(lt.ip, dt.ip, ipSoft), ipSoft = ipSoft,
-            tv = accent(lt.tv, dt.tv, tvSoft), tvSoft = tvSoft, net = accent(lt.net, dt.net, netSoft), netSoft = netSoft,
-            heroStart = mx(lt.heroStart, dt.heroStart), heroEnd = mx(lt.heroEnd, dt.heroEnd),
-            headerStart = headerStart, headerEnd = headerEnd, aqua = aqua, onAqua = pick(lt.onAqua, dt.onAqua, ink, paper, on = listOf(aqua)),
-            tileStart = mx(lt.tileStart, dt.tileStart), tileEnd = mx(lt.tileEnd, dt.tileEnd),
-            onHeader = headerText,
-            onHeaderDim = pick(lt.onHeaderDim, dt.onHeaderDim, ink, paper, on = listOf(headerEnd)),
-            headerAccent = pick(lt.headerAccent, dt.headerAccent, ink, paper, on = listOf(headerEnd)),
-            headerLine = (if (lightHeader) ink else Color.White).copy(alpha = 0.32f),
-            headerFill = Color.White.copy(alpha = if (lightHeader) 0.35f else 0.06f),
-            navStart = navStart, navEnd = navEnd, lightHeader = lightHeader
+            good = semantic(152f, goodSoft), goodSoft = goodSoft, warn = semantic(40f, warnSoft), warnSoft = warnSoft,
+            bad = semantic(8f, badSoft), badSoft = badSoft, info = semantic(213f, infoSoft), infoSoft = infoSoft,
+            site = semantic(184f, siteSoft), siteSoft = siteSoft, ip = semantic(213f, ipSoft), ipSoft = ipSoft,
+            tv = semantic(252f, tvSoft), tvSoft = tvSoft, net = semantic(164f, netSoft), netSoft = netSoft,
+            heroStart = hsl(hue, .65f, .14f), heroEnd = hsl(hue, .55f, .24f),
+            headerStart = headerStart, headerEnd = headerEnd, aqua = aqua, onAqua = ink,
+            tileStart = hsl(hue, .64f, .13f), tileEnd = hsl(hue, .58f, .23f),
+            onHeader = fg, onHeaderDim = dim, headerAccent = primary,
+            headerLine = fg.copy(alpha = .32f), headerFill = fg.copy(alpha = .06f),
+            navStart = nav(.02f), navEnd = nav(-.02f), lightHeader = !dark
         )
         return Result(tones, scheme)
     }
+}
 
-    private fun light(h: Float): Result {
-        val base = YellowTones
-        val onHeader = hsl(h, 0.55f, 0.11f)
-        val tones = Tones(
-            good = base.good, goodSoft = base.goodSoft, warn = base.warn, warnSoft = base.warnSoft, bad = base.bad, badSoft = base.badSoft,
-            info = base.info, infoSoft = hsl(h, 0.28f, 0.90f), site = base.site, siteSoft = hsl(h, 0.30f, 0.89f), ip = base.ip, ipSoft = hsl(h, 0.25f, 0.90f),
-            tv = base.tv, tvSoft = hsl(h, 0.22f, 0.91f), net = base.net, netSoft = hsl(h, 0.28f, 0.89f),
-            heroStart = hsl(h, 0.70f, 0.20f), heroEnd = hsl(h, 0.60f, 0.30f),
-            headerStart = hsl(h, 0.18f, 0.95f), headerEnd = hsl(h, 0.18f, 0.89f), aqua = lift(h, 0.62f, 0.52f, 0.34f), onAqua = hsl(h, 0.80f, 0.10f),
-            tileStart = hsl(h, 0.72f, 0.21f), tileEnd = hsl(h, 0.58f, 0.32f),
-            onHeader = onHeader, onHeaderDim = hsl(h, 0.35f, 0.26f),
-            headerAccent = hsl(h, 0.85f, 0.22f), headerLine = onHeader.copy(alpha = 0.35f), headerFill = Color.White.copy(alpha = 0.35f),
-            navStart = lift(h, 0.60f, 0.60f, 0.36f), navEnd = lift(h, 0.60f, 0.54f, 0.30f), lightHeader = true
-        )
-        val scheme = lightColorScheme(
-            primary = hsl(h, 0.72f, 0.26f), onPrimary = Color.White, primaryContainer = hsl(h, 0.62f, 0.86f), onPrimaryContainer = hsl(h, 0.85f, 0.11f),
-            secondary = hsl(h, 0.28f, 0.34f), onSecondary = Color.White, secondaryContainer = hsl(h, 0.40f, 0.88f), onSecondaryContainer = hsl(h, 0.55f, 0.12f),
-            tertiary = hsl(h + 35f, 0.55f, 0.30f), onTertiary = Color.White, tertiaryContainer = hsl(h + 35f, 0.55f, 0.88f), onTertiaryContainer = hsl(h + 35f, 0.75f, 0.12f),
-            background = hsl(h, 0.14f, 0.94f), onBackground = hsl(h, 0.40f, 0.13f), surface = hsl(h, 0.14f, 0.94f), onSurface = hsl(h, 0.40f, 0.13f),
-            surfaceVariant = hsl(h, 0.13f, 0.89f), onSurfaceVariant = hsl(h, 0.22f, 0.32f), outline = hsl(h, 0.16f, 0.50f), outlineVariant = hsl(h, 0.12f, 0.82f),
-            surfaceContainerLowest = hsl(h, 0.18f, 0.985f), surfaceContainerLow = hsl(h, 0.15f, 0.965f), surfaceContainer = hsl(h, 0.14f, 0.92f),
-            surfaceContainerHigh = hsl(h, 0.13f, 0.89f), surfaceContainerHighest = hsl(h, 0.12f, 0.85f),
-            error = base.bad, errorContainer = base.badSoft, onErrorContainer = Color(0xFF410002)
-        )
-        return Result(tones, scheme)
-    }
+enum class ThemePreset(val title: String, val hue: Float, val shade: Float) {
+    GRAPHITE("Графит", 190f, 0.03f),
+    PETROL("Бирюзовый", 185f, 0.38f),
+    SLATE("Серо-синий", 220f, 0.55f),
+    LIGHT("Светлый", 45f, 0.96f);
 
-    private fun dark(h: Float): Result {
-        val base = DarkTonesPublic
-        val onHeader = hsl(h, 0.30f, 0.92f)
-        val tones = Tones(
-            good = base.good, goodSoft = base.goodSoft, warn = base.warn, warnSoft = base.warnSoft, bad = base.bad, badSoft = base.badSoft,
-            info = base.info, infoSoft = hsl(h, 0.30f, 0.17f), site = base.site, siteSoft = hsl(h, 0.32f, 0.16f), ip = base.ip, ipSoft = hsl(h, 0.28f, 0.17f),
-            tv = base.tv, tvSoft = hsl(h, 0.26f, 0.18f), net = base.net, netSoft = hsl(h, 0.30f, 0.16f),
-            heroStart = hsl(h, 0.65f, 0.14f), heroEnd = hsl(h, 0.55f, 0.24f),
-            headerStart = hsl(h, 0.18f, 0.07f), headerEnd = hsl(h, 0.18f, 0.15f), aqua = lift(h, 0.80f, 0.58f, 0.34f), onAqua = hsl(h, 0.80f, 0.10f),
-            tileStart = hsl(h, 0.60f, 0.12f), tileEnd = hsl(h, 0.55f, 0.22f),
-            onHeader = onHeader, onHeaderDim = hsl(h, 0.18f, 0.74f),
-            headerAccent = lift(h, 0.85f, 0.60f, 0.34f), headerLine = Color.White.copy(alpha = 0.30f), headerFill = Color.White.copy(alpha = 0.06f),
-            navStart = hsl(h, 0.55f, 0.26f), navEnd = hsl(h, 0.55f, 0.21f), lightHeader = false
-        )
-        val scheme = darkColorScheme(
-            primary = lift(h, 0.70f, 0.66f, 0.30f), onPrimary = hsl(h, 0.85f, 0.10f), primaryContainer = hsl(h, 0.55f, 0.20f), onPrimaryContainer = hsl(h, 0.40f, 0.94f),
-            secondary = hsl(h, 0.28f, 0.76f), onSecondary = hsl(h, 0.50f, 0.12f), secondaryContainer = hsl(h, 0.30f, 0.26f), onSecondaryContainer = hsl(h, 0.40f, 0.90f),
-            tertiary = hsl(h + 35f, 0.55f, 0.74f), onTertiary = hsl(h + 35f, 0.60f, 0.12f), tertiaryContainer = hsl(h + 35f, 0.45f, 0.28f), onTertiaryContainer = hsl(h + 35f, 0.40f, 0.90f),
-            background = hsl(h, 0.13f, 0.075f), onBackground = hsl(h, 0.18f, 0.90f), surface = hsl(h, 0.13f, 0.075f), onSurface = hsl(h, 0.18f, 0.90f),
-            surfaceVariant = hsl(h, 0.13f, 0.20f), onSurfaceVariant = hsl(h, 0.14f, 0.74f), outline = hsl(h, 0.10f, 0.52f), outlineVariant = hsl(h, 0.13f, 0.22f),
-            surfaceContainerLowest = hsl(h, 0.15f, 0.115f), surfaceContainerLow = hsl(h, 0.15f, 0.14f), surfaceContainer = hsl(h, 0.14f, 0.165f),
-            surfaceContainerHigh = hsl(h, 0.13f, 0.20f), surfaceContainerHighest = hsl(h, 0.12f, 0.25f),
-            error = base.bad, errorContainer = base.badSoft, onErrorContainer = Color(0xFFFFDAD5)
-        )
-        return Result(tones, scheme)
-    }
+    fun matches(h: Float, s: Float) = kotlin.math.abs(hue - h) < 0.6f && kotlin.math.abs(shade - s) < 0.003f
 }
