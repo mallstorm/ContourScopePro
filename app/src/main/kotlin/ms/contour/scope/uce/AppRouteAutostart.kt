@@ -15,13 +15,14 @@ object AppRouteAutostart {
 
     fun wanted(context: Context): Boolean = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
 
-    fun set(context: Context, value: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).apply() }
+    fun set(context: Context, value: Boolean) { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, value).commit() }
 
     /** Нужно ли запускать службу сейчас: маршруты были включены и системное разрешение VPN уже выдано. */
     fun shouldResume(wanted: Boolean, consentGranted: Boolean) = wanted && consentGranted
 
     fun resume(context: Context) {
-        if (!shouldResume(wanted(context), VpnSessionManager.consentIntent(context) == null)) return
+        if (!shouldResume(wanted(context), VpnSessionManager.consentIntent(context) == null) ||
+            VpnSessionManager.slot.phase.occupies) return
         try { VpnSessionManager.startAppRoutes(context, ms.contour.scope.vpn.session.VpnOrigin.AUTOMATIC) } catch (_: Exception) { }
     }
 }
@@ -29,6 +30,7 @@ object AppRouteAutostart {
 /** Включает маршруты после перезагрузки телефона и после обновления приложения. */
 class AppRouteBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) AppRouteAutostart.resume(context)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED)
+            ms.contour.scope.dpi.DpiAutostart.resume(context)
     }
 }

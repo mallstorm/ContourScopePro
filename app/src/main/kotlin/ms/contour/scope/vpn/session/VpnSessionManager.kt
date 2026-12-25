@@ -88,8 +88,10 @@ object VpnSessionManager {
 
     @JvmStatic @JvmOverloads @Synchronized fun stopHosts(context: Context, ticket: Long = slot.request): Boolean =
         stop(context, VpnFamily.HOSTS, VpnContract.HOSTS_SERVICE, VpnContract.HOSTS_STOP, ticket)
-    @JvmStatic @Synchronized fun stopAppRoutes(context: Context): Boolean =
-        stop(context, VpnFamily.APP_ROUTES, VpnContract.APP_ROUTES_SERVICE, VpnContract.APP_ROUTES_STOP, slot.request)
+    @JvmStatic @Synchronized fun stopAppRoutes(context: Context): Boolean {
+        ms.contour.scope.uce.AppRouteAutostart.set(context, false)
+        return stop(context, VpnFamily.APP_ROUTES, VpnContract.APP_ROUTES_SERVICE, VpnContract.APP_ROUTES_STOP, slot.request)
+    }
     @Synchronized private fun stop(context: Context, family: VpnFamily, service: String, action: String, ticket: Long): Boolean {
         val owner = slot.owner ?: return false
         if (owner.family != family || !owns(owner, ticket)) return false
@@ -136,9 +138,15 @@ object VpnSessionManager {
         return true
     }
     @Synchronized fun startDpi(context: Context, isVpn: Boolean, origin: VpnOrigin = VpnOrigin.USER): Boolean {
-        if (!isVpn) { context.startForegroundService(VpnContract.intent(context, VpnContract.DPI_PROXY_SERVICE, VpnContract.DPI_START)); return true }
+        if (!isVpn) {
+            context.startForegroundService(VpnContract.intent(context, VpnContract.DPI_PROXY_SERVICE, VpnContract.DPI_START))
+            if (origin == VpnOrigin.USER) ms.contour.scope.dpi.DpiStore.setAutostart(context, true)
+            return true
+        }
         return try {
-            start(context, VpnOwner.DPI_VPN, VpnContract.intent(context, VpnContract.DPI_VPN_SERVICE, VpnContract.DPI_START), origin, "dpi"); true
+            start(context, VpnOwner.DPI_VPN, VpnContract.intent(context, VpnContract.DPI_VPN_SERVICE, VpnContract.DPI_START), origin, "dpi")
+            if (origin == VpnOrigin.USER) ms.contour.scope.dpi.DpiStore.setAutostart(context, true)
+            true
         } catch (_: IllegalStateException) { false }
     }
     /** Notification actions address the owning service and carry its session ticket. */
@@ -150,6 +158,7 @@ object VpnSessionManager {
             android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
     }
     @Synchronized fun stopDpi(context: Context) {
+        ms.contour.scope.dpi.DpiStore.setAutostart(context, false)
         context.startService(VpnContract.intent(context, VpnContract.DPI_PROXY_SERVICE, VpnContract.DPI_STOP))
         stop(context, VpnFamily.DPI, VpnContract.DPI_VPN_SERVICE, VpnContract.DPI_STOP, slot.request)
     }

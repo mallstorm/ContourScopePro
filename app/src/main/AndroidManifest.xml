@@ -159,11 +159,6 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <receiver android:name=".dpi.DpiBootReceiver" android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-            </intent-filter>
-        </receiver>
         <activity android:name=".PlayerActivity" android:exported="false" android:theme="@android:style/Theme.NoDisplay" />
         <activity android:name=".HostsActivity" android:exported="false" android:launchMode="singleTop" android:screenOrientation="unspecified" />
         <activity android:name=".WebClientActivity" android:exported="false" android:screenOrientation="unspecified" android:launchMode="singleTask" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|uiMode|density|fontScale" />

@@ -47,7 +47,22 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     val search = DpiSearch(app)
     private var job: Job? = null
 
-    fun update(n: DpiConfig) { cfg = n; DpiStore.save(app, n) }
+    private val autostartListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == DpiStore.AUTOSTART || key == null) cfg = cfg.copy(autostart = DpiStore.autostart(app))
+    }
+    init { DpiStore.prefs(app).registerOnSharedPreferenceChangeListener(autostartListener) }
+    override fun onCleared() {
+        DpiStore.prefs(app).unregisterOnSharedPreferenceChangeListener(autostartListener)
+        super.onCleared()
+    }
+    fun update(n: DpiConfig) {
+        cfg = n.copy(autostart = DpiStore.autostart(app))
+        DpiStore.save(app, cfg)
+    }
+    fun changeAutostart(enabled: Boolean) {
+        DpiStore.setAutostart(app, enabled)
+        cfg = cfg.copy(autostart = enabled)
+    }
 
     /** Делает строку активной; если обход уже работает — сразу перезапускает движок с ней. */
     fun applyLine(line: String) {

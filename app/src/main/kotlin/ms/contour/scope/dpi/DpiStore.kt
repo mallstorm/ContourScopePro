@@ -46,6 +46,25 @@ data class DpiConfig(
 
 object DpiStore {
     private const val PREFS = "dpi_bypass"
+    internal const val AUTOSTART = "autostart"
+    internal fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun autostart(context: Context) = prefs(context).getBoolean(AUTOSTART, false)
+    /** Last explicit start/stop is lifecycle state, not a draft configuration field. */
+    fun setAutostart(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(AUTOSTART, enabled).commit()
+    }
+
+    /** Reuse the actual proxy port after reboot when the requested port has not changed. */
+    fun preferredProxyPort(context: Context, configured: Int): Int {
+        val p = prefs(context)
+        return if (p.getInt("bound_proxy_requested", -1) == configured)
+            p.getInt("bound_proxy_port", configured).coerceIn(1024, 65535) else configured
+    }
+
+    fun rememberProxyPort(context: Context, configured: Int, bound: Int) {
+        prefs(context).edit().putInt("bound_proxy_requested", configured).putInt("bound_proxy_port", bound).apply()
+    }
 
     fun load(context: Context): DpiConfig {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -88,7 +107,7 @@ object DpiStore {
             .putString("mode", c.mode).putStringSet("apps", c.apps).putInt("port", c.port).putString("line", c.line)
             .putBoolean("useSimple", c.useSimple).putString("simple", simple.toString()).putString("sni", c.sni)
             .putBoolean("hostsOnly", c.hostsOnly).putString("hosts", c.hosts).putString("dns", c.dns).putBoolean("ipv6", c.ipv6)
-            .putBoolean("autostart", c.autostart).putBoolean("chainXray", c.chainXray).putBoolean("browserViaDpi", c.browserViaDpi)
+            .putBoolean("chainXray", c.chainXray).putBoolean("browserViaDpi", c.browserViaDpi)
             .putBoolean("watchdog", c.watchdog).putString("searchSites", c.searchSites)
             .putString("history", JSONArray(c.history.take(15)).toString()).apply()
     }

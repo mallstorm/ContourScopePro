@@ -71,6 +71,31 @@ class VpnDispatchTest {
         assertTrue(m.stopHosts(c, id)); assertTrue(c.sent.isEmpty())
         assertEquals(VpnPhase.IDLE, m.slot.phase)
     }
+    @Test fun explicitDpiProxyStartAndStopPersistWithoutOwningVpnSlot() {
+        val c = context()
+        val m = VpnSessionManager
+        m.startAppRoutes(c)
+        val ticket = m.slot.request
+        ms.contour.scope.uce.AppRouteAutostart.set(c, true)
+        assertTrue(m.startDpi(c, false))
+        assertTrue(ms.contour.scope.dpi.DpiStore.autostart(c))
+        assertEquals(VpnOwner.APP_ROUTES, m.slot.owner)
+        m.stopDpi(c)
+        assertFalse(ms.contour.scope.dpi.DpiStore.autostart(c))
+        assertTrue(ms.contour.scope.uce.AppRouteAutostart.wanted(c))
+        assertEquals(ticket, m.slot.request)
+        assertEquals(VpnOwner.APP_ROUTES, m.slot.owner)
+    }
+    @Test fun stoppingRoutesDoesNotDisableDpiRestore() {
+        val c = context()
+        val m = VpnSessionManager
+        m.startAppRoutes(c)
+        ms.contour.scope.uce.AppRouteAutostart.set(c, true)
+        assertTrue(m.startDpi(c, false))
+        assertTrue(m.stopAppRoutes(c))
+        assertFalse(ms.contour.scope.uce.AppRouteAutostart.wanted(c))
+        assertTrue(ms.contour.scope.dpi.DpiStore.autostart(c))
+    }
     @Test fun noUntaggedServiceReportCanResurrectStoppedSession() {
         assertFalse(VpnSessionManager.report(VpnOwner.DPI_VPN, VpnPhase.ACTIVE))
     }

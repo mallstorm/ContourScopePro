@@ -88,6 +88,10 @@ class ShellActivity : ComponentActivity() {
             } else AppTheme { Shell(state) }
         }
         if (recovered) window.decorView.post { state.openRoute("vpn") }
+        else if (savedInstanceState == null) window.decorView.post {
+            // Fallback for devices which suppress boot broadcasts. Never opens a consent screen.
+            runCatching { ms.contour.scope.dpi.DpiAutostart.resume(this) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -19,7 +19,10 @@ class DpiVpnService : VpnService() {
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         val ticket = ms.contour.scope.vpn.session.VpnSessionManager.ticket(intent)
         if (intent.action == DpiService.ACTION_STOP) {
-            if (ticket == sessionTicket && ticket > 0) { cancelled = true; shutdown() }
+            if (ticket == sessionTicket && ticket > 0) {
+                DpiStore.setAutostart(this, false)
+                cancelled = true; shutdown()
+            }
             return START_NOT_STICKY
         }
         if (!ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ticket)) { if (tun == null && !starting) stopSelf(startId); return START_NOT_STICKY }
@@ -114,7 +117,11 @@ class DpiVpnService : VpnService() {
         stopSelf()
     }
 
-    override fun onRevoke() { cancelled = true; shutdown() }
+    override fun onRevoke() {
+        if (ms.contour.scope.vpn.session.VpnSessionManager.owns(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, sessionTicket))
+            DpiStore.setAutostart(this, false)
+        cancelled = true; shutdown()
+    }
     override fun onDestroy() { cancelled = true; shutdown(); super.onDestroy() }
 }
 

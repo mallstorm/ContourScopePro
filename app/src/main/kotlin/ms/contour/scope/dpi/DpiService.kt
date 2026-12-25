@@ -27,12 +27,14 @@ class DpiService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            DpiStore.setAutostart(this, false)
             requested = false
             DpiRuntime.stopIfOwner("service")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent == null && !DpiStore.autostart(this)) { stopSelf(startId); return START_NOT_STICKY }
         if (requested) return START_STICKY
         requested = true
         startForeground(NOTIFICATION_ID, dpiNotification(this, "Запуск…"))

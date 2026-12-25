@@ -207,7 +207,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
         SoftCard {
             Text("Дополнительно", style = MaterialTheme.typography.titleMedium)
             SwitchLine("Следить и менять стратегию сам", "Раз в ~75 с открываю заблокированные сайты через обход; если перестали — перехожу на следующую лучшую стратегию из подбора", cfg.watchdog) { vm.update(cfg.copy(watchdog = it)) }
-            SwitchLine("Запускать при включении телефона", "VPN-режимы — только если разрешение VPN уже выдано", cfg.autostart) { vm.update(cfg.copy(autostart = it)) }
+            SwitchLine("Восстанавливать после перезагрузки", "Включение обхода запоминается автоматически. «Выключить» отменяет восстановление. VPN требует ранее выданного разрешения.", cfg.autostart) { vm.changeAutostart(it) }
             SwitchLine("Обход внутри VPN «Контур» (Xray)", "Xray выходит в сеть через byedpi: сервер VPN подключается в обход блокировки. Экспериментально", cfg.chainXray) { vm.update(cfg.copy(chainXray = it)) }
             Text("Движок: byedpi (hufrea, MIT), отдельный процесс. Строка: ${activeLine.take(90)}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))

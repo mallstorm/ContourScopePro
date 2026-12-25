@@ -64,7 +64,8 @@ object DpiRuntime {
         planned = false
         owner = who
         val app = context.applicationContext
-        val wanted = try { if (config.isVpn || !DpiEngine.portFree(config.port)) DpiEngine.freePort() else config.port } catch (x: Exception) {
+        val preferred = if (who == "service" && config.mode == "proxy") DpiStore.preferredProxyPort(app, config.port) else config.port
+        val wanted = try { if (config.isVpn || !DpiEngine.portFree(preferred)) DpiEngine.freePort() else preferred } catch (x: Exception) {
             _state.value = DpiState(DpiPhase.ERROR, config.mode, "Не удалось выделить локальный порт: " + (x.message ?: x.javaClass.simpleName))
             owner = ""; return false
         }
@@ -87,6 +88,7 @@ object DpiRuntime {
         }
         engine = e
         activeConfig = cfg
+        if (who == "service" && config.mode == "proxy") DpiStore.rememberProxyPort(app, config.port, wanted)
         val portNote = if (cfg.isVpn) "Локальный прокси готов" else if (wanted != cfg.port) "Порт ${cfg.port} занят, использован $wanted" else "Локальный прокси готов"
         _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote + note, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine())
         supervise(app, wanted, generation)
