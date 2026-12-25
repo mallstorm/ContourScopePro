@@ -23,6 +23,36 @@ class AppSmartDnsTest {
         assertEquals(17L, loaded.copy(smartDns = null).effectiveServerId)
     }
 
+    @Test fun knownAppsUseExactPackagePresetsAndKeepOtherRoutes() {
+        val apps = listOf("com.openai.chatgpt", "com.anthropic.claude", "com.openai.chatgpt")
+        assertEquals((AppSmartDns.chatGpt + AppSmartDns.claude).distinct().sorted(), AppSmartDns.suggestedDomains(apps))
+        assertTrue(AppSmartDns.suggestedDomains(listOf("fake.com.openai.chatgpt", "com.android.chrome")).isEmpty())
+        assertTrue(AppSmartDns.initialAutomatic(null, apps))
+        assertTrue(AppSmartDns.initialAutomatic(AppSmartDns("geodema"), apps))
+        assertFalse(AppSmartDns.initialAutomatic(policy, apps))
+        assertFalse(AppSmartDns.initialAutomatic(AppSmartDns("geodema", automaticDomains = false), apps))
+        assertFalse(AppSmartDns.initialAutomatic(null, listOf("unknown")))
+        val autodns = AppSmartDns("geodema", automaticDomains = true).forPackages(listOf(card.pkg))
+        val configured = card.copy(smartDns = autodns)
+        assertNull(AppSmartDns.conflict(listOf(configured, AppRoute("other", "Other", 1))))
+        assertEquals(configured, AppRoutes.decode(AppRoutes.encode(listOf(configured))).single())
+        assertEquals(AppSmartDns.chatGpt.sorted(), autodns.domains)
+        assertNotNull(AppSmartDns.conflict(listOf(configured.copy(smartDns = autodns.forPackages(listOf("unknown"))))))
+    }
+
+    @Test fun automaticScopeFollowsAppChangesButManualScopeIsPreserved() {
+        val auto = card.copy(smartDns = policy.copy(automaticDomains = true).forPackages(card.packages))
+        val group = AppRoutes.addApps(listOf(auto), auto.id, listOf(AppRef("com.anthropic.claude", "Claude"))).single()
+        assertEquals((AppSmartDns.chatGpt + AppSmartDns.claude).distinct().sorted(), group.smartDns!!.domains)
+        val split = AppRoutes.splitApp(listOf(group), group.id, "com.anthropic.claude")
+        assertEquals(AppSmartDns.chatGpt.sorted(), split[0].smartDns!!.domains)
+        assertEquals(AppSmartDns.claude.sorted(), split[1].smartDns!!.domains)
+        val manual = card.copy(smartDns = policy.copy(automaticDomains = false))
+        val edited = AppRoutes.addApps(listOf(manual), manual.id, listOf(AppRef("com.anthropic.claude", "Claude"))).single()
+        assertEquals(manual.smartDns, edited.smartDns)
+        assertEquals(edited, AppRoutes.decode(AppRoutes.encode(listOf(edited))).single())
+    }
+
     @Test fun refusesConflictingSharedDnsPolicies() {
         assertNull(AppSmartDns.conflict(listOf(card)))
         assertNull(AppSmartDns.conflict(listOf(card, AppRoute("other", "Other", 1))))

@@ -231,7 +231,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     }
 
     routes.firstOrNull { it.id == smartDnsOf }?.let { card ->
-        AppSmartDnsDialog(card.smartDns, { smartDnsOf = null }) { policy ->
+        AppSmartDnsDialog(card.smartDns, card.packages, { smartDnsOf = null }) { policy ->
             save(routes.map { if (it.id == card.id) it.copy(smartDns = policy, decrypt = false) else it })
             smartDnsOf = null
         }

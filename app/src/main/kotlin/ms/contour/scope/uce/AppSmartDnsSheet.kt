@@ -20,12 +20,15 @@ import ms.contour.scope.smartdns.DnsCatalog
 import ms.contour.scope.smartdns.SmartDnsClient
 
 @Composable
-internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save: (AppSmartDns) -> Unit) {
+internal fun AppSmartDnsDialog(initial: AppSmartDns?, packages: List<String>, dismiss: () -> Unit, save: (AppSmartDns) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<DnsCatalog?>(null) }
     var provider by remember { mutableStateOf(initial?.providerId.orEmpty()) }
-    var domains by remember { mutableStateOf(initial?.domains.orEmpty().joinToString("\n")) }
+    val suggested = remember(packages) { AppSmartDns.suggestedDomains(packages) }
+    var automatic by remember { mutableStateOf(AppSmartDns.initialAutomatic(initial, packages)) }
+    var advanced by remember { mutableStateOf(!automatic) }
+    var domains by remember { mutableStateOf((initial?.domains ?: suggested).joinToString("\n")) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
@@ -34,15 +37,49 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save:
     }
     val rows = catalog?.providers.orEmpty().filter { it.doh != null && it.id != "comss-one" }
     val selected = rows.firstOrNull { it.id == provider }
-    val parsed = AppSmartDns.parse(provider, domains)
-    val valid = parsed != null && selected != null && (domains.isBlank() || parsed.domains.isNotEmpty())
+    val scopeText = if (automatic) suggested.joinToString("\n") else domains
+    val parsed = AppSmartDns.parse(provider, scopeText, automatic)
+    val valid = parsed != null && selected != null &&
+        (if (automatic) suggested.isNotEmpty() else domains.isBlank() || parsed.domains.isNotEmpty())
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("Smart DNS") },
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Приложения этой карточки выходят через сеть телефона без прокси. DNS для выбранных доменов направляется провайдеру.")
-                Text("Для совмещения с другими карточками укажите домены. В Android правила DNS по доменам общие для всех приложений внутри VPN.", style = MaterialTheme.typography.bodySmall)
+                Text("Домены известных приложений подбираются автоматически. В Android правила DNS по доменам общие для всех приложений внутри VPN.", style = MaterialTheme.typography.bodySmall)
+                Text("Домены", style = MaterialTheme.typography.titleSmall)
+                if (automatic) {
+                    Text("Автоматически · ${suggested.size} доменов", style = MaterialTheme.typography.bodyMedium)
+                    if (suggested.isNotEmpty()) Text(suggested.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+                    else Text("Для этого приложения нужен свой список доменов.", color = MaterialTheme.colorScheme.error)
+                } else {
+                    Text("Вручную · ${parsed?.domains?.size ?: 0} доменов", style = MaterialTheme.typography.bodyMedium)
+                }
+                TextButton(onClick = { advanced = !advanced }) {
+                    Text(if (advanced) "Скрыть расширенные настройки" else "Расширенные настройки")
+                }
+                if (advanced) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(selected = automatic, enabled = suggested.isNotEmpty(), onClick = { automatic = true },
+                            label = { Text("Автоматически") })
+                        FilterChip(selected = !automatic, onClick = {
+                            if (automatic) domains = suggested.joinToString("\n")
+                            automatic = false
+                        }, label = { Text("Вручную") })
+                    }
+                    if (!automatic) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            listOf("ChatGPT" to AppSmartDns.chatGpt, "Gemini" to AppSmartDns.gemini, "Claude" to AppSmartDns.claude,
+                                "Grok" to AppSmartDns.grok, "Copilot" to AppSmartDns.copilot).forEach { (label, names) ->
+                                TextButton(onClick = { domains = (AppRoutes.parseSites(domains) + names).distinct().joinToString("\n") },
+                                    contentPadding = PaddingValues(horizontal = 5.dp)) { Text(label) }
+                            }
+                        }
+                        OutlinedTextField(domains, { domains = it }, Modifier.fillMaxWidth(),
+                            placeholder = { Text("Пусто = все домены в режиме только Smart DNS") }, minLines = 2, maxLines = 4)
+                    }
+                }
                 TextButton(onClick = {
                     busy = true
                     scope.launch {
@@ -70,16 +107,7 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save:
                     }
                 }
                 selected?.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                Text("Домены", style = MaterialTheme.typography.titleSmall)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    listOf("ChatGPT" to AppSmartDns.chatGpt, "Gemini" to AppSmartDns.gemini, "Claude" to AppSmartDns.claude,
-                        "Grok" to AppSmartDns.grok, "Copilot" to AppSmartDns.copilot).forEach { (label, names) ->
-                        TextButton(onClick = { domains = (AppRoutes.parseSites(domains) + names).distinct().joinToString("\n") },
-                            contentPadding = PaddingValues(horizontal = 5.dp)) { Text(label) }
-                    }
-                }
-                OutlinedTextField(domains, { domains = it }, Modifier.fillMaxWidth(),
-                    placeholder = { Text("Пусто = все домены в режиме только Smart DNS") }, minLines = 2, maxLines = 4)
+
             }
         },
         confirmButton = { TextButton(enabled = valid, onClick = { parsed?.let(save) }) { Text("Сохранить") } },

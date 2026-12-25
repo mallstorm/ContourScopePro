@@ -43,7 +43,8 @@ data class AppRoute(
     /** Та же карточка с другим составом; имя карточки сохраняется. */
     fun withApps(list: List<AppRef>): AppRoute {
         val first = list.first()
-        return copy(pkg = first.pkg, label = first.label, extra = list.drop(1), key = if (id == first.pkg) "" else id)
+        return copy(pkg = first.pkg, label = first.label, extra = list.drop(1), key = if (id == first.pkg) "" else id,
+            smartDns = smartDns?.forPackages(list.map { it.pkg }))
     }
 
     val direct: Boolean get() = smartDns != null || serverId == AppRoutes.DIRECT
@@ -63,7 +64,8 @@ object AppRoutes {
         return routes.mapNotNull { card ->
             val apps = card.apps.filter { seen.add(it.pkg) }
             if (apps.isEmpty()) return@mapNotNull null
-            val next = if (apps.size == card.apps.size) card else card.withApps(apps)
+            val updated = if (apps.size == card.apps.size) card else card.withApps(apps)
+            val next = updated.copy(smartDns = updated.smartDns?.forPackages(updated.packages))
             if (ids.add(next.id)) next else next.copy(key = freeId(next.pkg, ids).also { ids.add(it) })
         }
     }
@@ -97,7 +99,8 @@ object AppRoutes {
         val app = card.apps.firstOrNull { it.pkg == pkg }
         if (card.id != cardId || app == null || card.apps.size < 2) listOf(card) else {
             val id = freeId(pkg, routes.map { it.id }.toSet())
-            listOf(card.withApps(card.apps - app), card.copy(pkg = app.pkg, label = app.label, extra = emptyList(), key = if (id == pkg) "" else id))
+            listOf(card.withApps(card.apps - app), card.copy(pkg = app.pkg, label = app.label, extra = emptyList(), key = if (id == pkg) "" else id,
+                smartDns = card.smartDns?.forPackages(listOf(app.pkg))))
         }
     }
 
@@ -129,7 +132,8 @@ object AppRoutes {
         routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
             .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)
             .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes).put("id", it.key).put("blocked", JSONArray(it.blocked))
-            .put("smartDns", it.smartDns?.let { dns -> JSONObject().put("provider", dns.providerId).put("domains", JSONArray(dns.domains)) })
+            .put("smartDns", it.smartDns?.let { dns -> JSONObject().put("provider", dns.providerId).put("domains", JSONArray(dns.domains))
+                .also { obj -> dns.automaticDomains?.let { automatic -> obj.put("automatic", automatic) } } })
             .put("apps", JSONArray(it.extra.map { app -> JSONObject().put("pkg", app.pkg).put("label", app.label) }))) }
     }.toString()
 
@@ -153,7 +157,8 @@ object AppRoutes {
                 o.optJSONObject("smartDns")?.let { dns ->
                     val names = dns.optJSONArray("domains")
                     AppSmartDns.parse(dns.optString("provider"), if (names == null) "" else
-                        (0 until names.length()).joinToString(" ") { names.optString(it) })
+                        (0 until names.length()).joinToString(" ") { names.optString(it) },
+                        if (dns.has("automatic") && !dns.isNull("automatic")) dns.optBoolean("automatic") else null)
                 })
         }.let(::normalize)
     }.getOrDefault(emptyList())
