@@ -70,7 +70,7 @@ internal object ServiceQuality {
     @Synchronized fun next(key: String, id: Long, targets: List<ServiceTarget>, limit: Int = 2): List<ServiceTarget> =
         targets.sortedBy { if (key.isEmpty() || key != network) 0L else samples[id to it]?.lastOrNull()?.at ?: 0L }.take(limit)
     @Synchronized fun record(key: String, id: Long, result: ServiceSample) {
-        if (key.isEmpty() || key != network || id == 0) return
+        if (key.isEmpty() || key != network || id == 0L) return
         val row = samples.getOrPut(id to result.target) { ArrayDeque() }
         row.addLast(result); while (row.size > 3) row.removeFirst()
         while (samples.size > 256) samples.remove(samples.keys.first())
