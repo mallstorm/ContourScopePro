@@ -35,3 +35,21 @@ Active, Degraded, Unavailable (3 ошибки подряд), Quarantine (6), Dis
 - `barry-all` (ссылки): https://raw.githubusercontent.com/barry-far/V2ray-Config/main/All_Configs_Sub.txt
 - `nomorewalls` (ссылки): https://raw.githubusercontent.com/peasoft/NoMoreWalls/master/list_raw.txt
 - `mahdibland` (ссылки): https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt
+
+
+## Дополнение 25.12.2026 — 1.10.24
+
+30 встроенных источников: 10 новых списков из пяти репозиториев. Каталог версии 2026122501. При обновлении APK новые встроенные источники добавляются автоматически, прежние отключения, статистика и собственные источники сохраняются. Более новый подписанный реестр имеет приоритет; откат остаётся возможен.
+
+- `dahono-https` (http): https://raw.githubusercontent.com/Dahono-com/free-proxy-list/main/proxies/https.txt
+- `relayglass-elite-https` (http): https://raw.githubusercontent.com/relayglass/free-proxy-list/main/anonymity/elite/https/https.txt
+- `vann-google-http` (http): https://raw.githubusercontent.com/Vann-Dev/proxy-list/main/proxies/http-tested/google.txt
+- `morpheus-verified` (ссылки): https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/verified.txt
+- `mrdev-vless` (ссылки): https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/vless.txt
+- `mrdev-vmess` (ссылки): https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/vmess.txt
+- `mrdev-ss` (ссылки): https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/ss.txt
+- `mrdev-trojan` (ссылки): https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/trojan.txt
+- `mrdev-hy2` (ссылки): https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/hy2.txt
+- `mrdev-tuic` (ссылки): https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/tuic.txt
+
+Списки доступны и содержат данные на дату проверки, но записи из публичных источников не считаются рабочими или Elite до собственной проверки (TLS, отклик, выходной IP и заголовки). Для HTTPS/CONNECT списков без схемы используется HTTP, а не TLS до самого прокси. Источники с явными схемами разбираются индивидуально. Публичные прокси могут быть ненадёжными, не являются доверенным каналом для чувствительных учётных данных. Не загружаются файлы более 4 МБ.

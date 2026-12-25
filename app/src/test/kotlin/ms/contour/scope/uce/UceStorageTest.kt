@@ -147,6 +147,45 @@ class UceStorageTest {
         assertEquals(0, db.count(Category.ALL))
     }
 
+    @Test fun apkCatalogUpgradePreservesExistingSourcesAndAddsNewOnes() {
+        val old = SourceRegistry(db) { bundled }
+        val a = old.all().single()
+        old.save(a.copy(enabled = false, checked = 25, working = 7))
+        val mine = old.addUser("mine", "https://example.com/mine.txt", Protocol.SOCKS5)
+        // Simulate an installation made before the bundled-version marker existed.
+        db.putSetting("registry.bundledVersion", "0")
+        val next = """{"format":1,"version":2,"sources":[{"id":"a","name":"A2","url":"https://example.com/a.txt","protocol":"http","period":60},{"id":"b","name":"B","url":"https://example.com/b.txt","protocol":"","period":180}]}"""
+        val upgraded = SourceRegistry(db) { next }
+        val rows = upgraded.all().associateBy { it.id }
+        assertEquals(setOf("a", "b", mine.id), rows.keys)
+        assertFalse(rows.getValue("a").enabled)
+        assertEquals(25, rows.getValue("a").checked)
+        assertEquals(7, rows.getValue("a").working)
+        assertEquals(mine, rows.getValue(mine.id))
+        assertTrue(rows.getValue("b").enabled)
+        assertEquals(2, upgraded.version)
+        upgraded.save(rows.getValue("b").copy(enabled = false))
+        assertFalse(upgraded.all().single { it.id == "b" }.enabled)
+    }
+
+    @Test fun apkCatalogDoesNotReplaceNewerSignedRegistry() {
+        val old = SourceRegistry(db) { bundled }
+        old.all()
+        val signed = """{"format":1,"version":4,"sources":[{"id":"signed","name":"Signed","url":"https://example.com/signed.txt","protocol":"","period":60}]}""".toByteArray()
+        val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        val signature = Base64.getEncoder().encodeToString(Signature.getInstance("SHA256withECDSA").run {
+            initSign(pair.private); update(signed); sign()
+        })
+        val key = Base64.getEncoder().encodeToString(pair.public.encoded)
+        old.install(signed, signature, key)
+        val newerApk = SourceRegistry(db) { bundled.replace("\"version\":1", "\"version\":2") }
+        assertEquals("signed", newerApk.all().single().id)
+        assertEquals(4, newerApk.version)
+        assertTrue(newerApk.rollback())
+        assertEquals("a", newerApk.all().single().id)
+        assertEquals(1, newerApk.version)
+    }
+
     @Test fun registryUpdateRequiresSignatureAndRollsBack() {
         val registry = SourceRegistry(db) { bundled }
         assertEquals(1, registry.all().size)
@@ -176,7 +215,11 @@ class UceStorageTest {
 
     @Test fun bundledRegistryIsValid() {
         val text = ApplicationProvider.getApplicationContext<Application>().assets.open("uce/registry.json").use { it.readBytes().toString(Charsets.UTF_8) }
-        assertTrue(RegistryFormat.parse(text).sources.size >= 10)
+        val rows = RegistryFormat.parse(text).sources
+        assertTrue(rows.size >= 30)
+        assertTrue(rows.map { it.url }.toSet().size == rows.size)
+        assertTrue(setOf("dahono-https", "relayglass-elite-https", "vann-google-http", "morpheus-verified",
+            "mrdev-vless", "mrdev-vmess", "mrdev-ss", "mrdev-trojan", "mrdev-hy2", "mrdev-tuic").all { id -> rows.any { it.id == id } })
     }
 
     /** Нагрузочный тест: 1 000 → 100 000 записей, постраничное чтение. Времена печатаются в отчёт CI. */

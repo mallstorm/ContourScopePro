@@ -98,15 +98,27 @@ object RegistryFormat {
 }
 
 class SourceRegistry(private val db: UceDatabase, private val bundled: () -> String) {
-    fun all(): List<Source> {
-        val stored = db.sourceRows().mapNotNull { runCatching { Source.fromJson(JSONObject(it)) }.getOrNull() }
-        if (stored.none { it.builtIn }) { apply(activeRegistry()); return all() }
+    private val shippedRegistry by lazy { RegistryFormat.parse(bundled()) }
+    private fun rows(): List<Source> =
+        db.sourceRows().mapNotNull { runCatching { Source.fromJson(JSONObject(it)) }.getOrNull() }
+
+    // A newer APK ships a new built-in catalog. Apply once, without resetting disabled
+    // sources, their statistics or user-added URLs. A newer signed catalog takes precedence.
+    // The separate shipped-version marker also respects an explicit registry rollback.
+    @Synchronized fun all(): List<Source> {
+        val base = shippedRegistry
+        val stored = rows()
+        val lastBundled = db.setting("registry.bundledVersion")?.toIntOrNull() ?: 0
+        if (stored.none { it.builtIn } || (base.version > lastBundled && base.version > version)) {
+            apply(activeRegistry(base), base.version)
+            return rows()
+        }
+        if (base.version > lastBundled) db.putSetting("registry.bundledVersion", base.version.toString())
         return stored
     }
 
-    private fun activeRegistry(): RegistryFormat.Registry {
+    private fun activeRegistry(base: RegistryFormat.Registry = shippedRegistry): RegistryFormat.Registry {
         val saved = db.setting("registry.current")?.let { runCatching { RegistryFormat.parse(it) }.getOrNull() }
-        val base = RegistryFormat.parse(bundled())
         return if (saved != null && saved.version > base.version) saved else base
     }
 
@@ -124,7 +136,7 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
     }
 
     /** Заменяет системные источники, сохраняя статистику и выбор пользователя. Пользовательские не затрагиваются. */
-    private fun apply(registry: RegistryFormat.Registry) = db.transaction {
+    private fun apply(registry: RegistryFormat.Registry, shippedVersion: Int? = null) = db.transaction {
         val old = db.sourceRows().mapNotNull { runCatching { Source.fromJson(JSONObject(it)) }.getOrNull() }.associateBy { it.id }
         val ids = registry.sources.map { it.id }.toSet()
         old.values.filter { it.builtIn && it.id !in ids }.forEach { db.deleteSource(it.id) }
@@ -135,6 +147,7 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
                 else previous.copy(name = source.name, defaultProtocol = source.defaultProtocol))
         }
         db.putSetting("registry.version", registry.version.toString())
+        if (shippedVersion != null) db.putSetting("registry.bundledVersion", shippedVersion.toString())
     }
 
     fun restoreDefaults() {

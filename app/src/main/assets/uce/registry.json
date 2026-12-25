@@ -1,6 +1,6 @@
 {
  "format": 1,
- "version": 2026113001,
+ "version": 2026122501,
  "sources": [
   {
    "id": "speedx-http",
@@ -141,6 +141,76 @@
    "url": "https://raw.githubusercontent.com/mahdibland/V2RayAggregator/master/sub/sub_merge.txt",
    "protocol": "",
    "period": 180
+  },
+  {
+   "id": "dahono-https",
+   "name": "Dahono HTTPS (CONNECT)",
+   "url": "https://raw.githubusercontent.com/Dahono-com/free-proxy-list/main/proxies/https.txt",
+   "protocol": "http",
+   "period": 180
+  },
+  {
+   "id": "relayglass-elite-https",
+   "name": "Relayglass Elite HTTPS",
+   "url": "https://raw.githubusercontent.com/relayglass/free-proxy-list/main/anonymity/elite/https/https.txt",
+   "protocol": "http",
+   "period": 60
+  },
+  {
+   "id": "vann-google-http",
+   "name": "Vann-Dev HTTP (Google checked)",
+   "url": "https://raw.githubusercontent.com/Vann-Dev/proxy-list/main/proxies/http-tested/google.txt",
+   "protocol": "http",
+   "period": 180
+  },
+  {
+   "id": "morpheus-verified",
+   "name": "morpheusadam Verified",
+   "url": "https://raw.githubusercontent.com/morpheusadam/v2ray-config/main/subs/bundles/verified.txt",
+   "protocol": "",
+   "period": 180
+  },
+  {
+   "id": "mrdev-vless",
+   "name": "mrdevmohamed VLESS",
+   "url": "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/vless.txt",
+   "protocol": "",
+   "period": 60
+  },
+  {
+   "id": "mrdev-vmess",
+   "name": "mrdevmohamed VMESS",
+   "url": "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/vmess.txt",
+   "protocol": "",
+   "period": 60
+  },
+  {
+   "id": "mrdev-ss",
+   "name": "mrdevmohamed SS",
+   "url": "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/ss.txt",
+   "protocol": "",
+   "period": 60
+  },
+  {
+   "id": "mrdev-trojan",
+   "name": "mrdevmohamed TROJAN",
+   "url": "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/trojan.txt",
+   "protocol": "",
+   "period": 60
+  },
+  {
+   "id": "mrdev-hy2",
+   "name": "mrdevmohamed HY2",
+   "url": "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/hy2.txt",
+   "protocol": "",
+   "period": 60
+  },
+  {
+   "id": "mrdev-tuic",
+   "name": "mrdevmohamed TUIC",
+   "url": "https://raw.githubusercontent.com/mrdevmohamed/v2ray-configs/main/Splitted-By-Protocol/tuic.txt",
+   "protocol": "",
+   "period": 60
   }
  ]
 }
