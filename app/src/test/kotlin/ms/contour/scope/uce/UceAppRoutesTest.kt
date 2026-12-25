@@ -70,6 +70,20 @@ class UceAppRoutesTest {
         assertEquals(AppRouteConfig.BLOCK, rows.last().getString("outboundTag"))
     }
 
+    @Test fun remoteQuicProofIsPerExitAndCannotBypassFilters() {
+        val one = twoExits()[0].copy(quicVerified = true)
+        val two = twoExits()[1]
+        val filtered = one.copy(tag = "filtered", uids = listOf(10505), blocked = listOf("example.org"))
+        val rows = rules(AppRouteConfig.build(listOf(one, two, filtered)))
+        val guards = rows.filter { it.optString("network") == "udp" && it.optString("port") == "443" }
+        fun guarded(uid: String) = guards.any { it.optJSONArray("process")?.toString()?.contains("\"$uid\"") == true }
+        assertFalse(guarded("10101")); assertTrue(guarded("10202")); assertTrue(guarded("10505"))
+        assertTrue(rows.any { it.optString("outboundTag") == one.tag && it.optJSONArray("process")?.toString()?.contains("10101") == true })
+        assertEquals(AppRouteConfig.BLOCK, rows.last().getString("outboundTag"))
+        assertFalse(one.copy(quicVerified = false).quicAllowed)
+        assertFalse(filtered.quicAllowed)
+    }
+
     @Test fun dnsStartsWithTheFastestExitAndKeepsStaleAnswers() {
         val exits = twoExits().mapIndexed { i, e -> e.copy(latencyMs = if (i == 0) 1300L else 300L) }
         val json = AppRouteConfig.build(exits)

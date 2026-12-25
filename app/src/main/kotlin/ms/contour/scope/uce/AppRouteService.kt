@@ -65,7 +65,7 @@ class AppRouteService : VpnService() {
     /** Адреса серверов живут вместе с туннелем: новый ответ DNS не должен пересоздавать неизменный выход. */
     private val addresses = HashMap<Long, InetAddress?>()
     private val probeOf = HashMap<String, AppProbe>()
-    private val relays = AppRelays(this)
+    private val relays = AppRelays(this); private val quicProof = RemoteQuicEvidence()
     private val mitmPorts = HashMap<String, Pair<Int, Int>>()
     private var recordSet: Pair<Set<Int>, Set<Int>>? = null
     private var poller: Thread? = null
@@ -368,7 +368,7 @@ class AppRouteService : VpnService() {
             AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt, sites.smartDns).copy(
                 decrypt = decrypt, sites = sites.first, blocked = sites.blocked,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
-        }
+        }.let { quicProof.apply(this, core.takeIf { coreSettings == AppRouteEnv.runtimeSignature(appliedOptions) }, it) }
         val number = ++generation
         fun withFollowers(ids: List<String>) = ids + follows.filter { it.value in ids }.keys
         val exitCards = groups.map { group -> withFollowers(group.value.map { it.id }) }
@@ -591,7 +591,7 @@ class AppRouteService : VpnService() {
                         }
                         val result = results[i] ?: return@forEachIndexed
                         val before = sessionState.value.health[exitCards[i].first()]?.ok
-                        sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith { CardHealth(id, result.ok, result.text, System.currentTimeMillis()) }) }
+                        sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith { CardHealth(id, result.ok, result.text + if (exit.quicVerified) " · QUIC подтверждён" else "", System.currentTimeMillis()) }) }
                         if (before != result.ok) note("${exitCards[i].joinToString("+")}: ${result.text}")
                         if (watch.report(id, result.ok)) down += id
                     }
@@ -604,6 +604,7 @@ class AppRouteService : VpnService() {
                     }
                     if (down.isNotEmpty() && number == generation && failover(number, down, snapshot)) return@Thread
                     if (number == generation && rotate(number, snapshot, down.toSet())) return@Thread
+                    if (number == generation && quicProof.check(this, synchronized(coreLock) { core }, exits, results)) { worker.execute { if (number == generation) guarded { pauseWatch(); sync() } }; return@Thread }
                     wake.tryAcquire(if (watch.suspicious()) 10L else 45L, TimeUnit.SECONDS)
                     wake.drainPermits()
                 }

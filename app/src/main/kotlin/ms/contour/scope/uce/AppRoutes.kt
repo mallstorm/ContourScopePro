@@ -216,11 +216,12 @@ data class AppExit(
     /** Узлы, которые приложениям выхода закрыты. */
     val blocked: List<String> = emptyList(),
     val smartDns: Boolean = false,
-    val serverId: Long = 0
+    val serverId: Long = 0,
+    val quicVerified: Boolean = false
 ) {
     /** Only unfiltered direct traffic has an intrinsically UDP-capable path.
      * For protected, local DPI or unverified proxy routes, stay on TCP until real UDP/443 evidence is available. */
-    val quicAllowed: Boolean get() = direct && !smartDns && !decrypt && sites.isEmpty() && blocked.isEmpty()
+    val quicAllowed: Boolean get() = (direct || quicVerified) && !dead && !smartDns && !decrypt && sites.isEmpty() && blocked.isEmpty()
     /** Выход без пригодного сервера: приложения остаются в туннеле и не получают сеть. */
     val dead: Boolean get() = outbound.optString("protocol") == "blackhole"
     /** Выход без внешнего сервера. */

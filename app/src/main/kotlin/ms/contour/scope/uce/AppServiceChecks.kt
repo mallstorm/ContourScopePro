@@ -2,7 +2,6 @@ package ms.contour.scope.uce
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 
 /** Only known public service endpoints: never send user secrets or private custom domains on a background check. */
 internal data class ServiceTarget(val name: String, val url: String) {
@@ -46,9 +45,7 @@ internal object AppServiceChecks {
 
     fun networkKey(context: Context): String = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val n = cm.allNetworks.firstOrNull { n ->
-            cm.getNetworkCapabilities(n)?.let { !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) } == true
-        } ?: return@runCatching ""
+        val n = ScanNetworkBinding.select(cm)?.network ?: return@runCatching ""
         val link = cm.getLinkProperties(n)
         "${n.networkHandle}:${link?.interfaceName}:${link?.dnsServers?.joinToString { it.hostAddress.orEmpty() }}"
     }.getOrDefault("")

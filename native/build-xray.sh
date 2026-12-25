@@ -31,7 +31,7 @@ go version -m "$WORK/libgojni.so" | tee "$ROOT/xray-module-info.txt"
 grep -Fq "$CORE" "$ROOT/xray-module-info.txt"
 # Check the Contour extension ABI explicitly, not just the Xray version.
 javap -classpath "$WORK/libv2ray.jar" libv2ray.CoreController > "$WORK/abi.txt"
-for m in addExit removeExit addEntry removeEntry replaceRules closeUidConnections registerProcessFinder startLoop; do
+for m in addExit removeExit addEntry removeEntry replaceRules closeUidConnections registerProcessFinder probeQuicOutbound startLoop; do
   grep -Fq "$m(" "$WORK/abi.txt" || { echo "Missing ABI method: $m" >&2; exit 1; }
 done
 install -m 644 "$WORK/libv2ray.jar" "$ROOT/app/libs/libv2ray.jar"
