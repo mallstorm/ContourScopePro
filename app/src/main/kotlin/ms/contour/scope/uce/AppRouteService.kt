@@ -176,11 +176,9 @@ class AppRouteService : VpnService() {
         val applied = AppRoutes.load(engine.db)
         val nextCards = applied.filter { it.enabled && it.assigned }
         val conflict = AppSmartDns.conflict(nextCards)
-        val smart = if (conflict == null) AppSmartDns.activePolicy(nextCards) else null
-        val link = if (smart == null) null else runCatching {
-            ms.contour.scope.smartdns.SmartDnsClient.loadOrRefresh(this, smart.providerId).providers.firstOrNull { it.id == smart.providerId }?.doh
-        }.getOrNull()
-        val failure = conflict ?: if (smart != null && link == null) "Провайдер Smart DNS недоступен в реестре. Обновите профиль или выберите другой." else null
+        val smart = if (conflict == null) AppSmartDns.activePolicies(nextCards) else emptyList()
+        val resolved = runCatching { AppSmartDnsRuntime.resolve(this, smart) }
+        val failure = conflict ?: resolved.exceptionOrNull()?.let { it.message ?: "Не удалось подготовить Smart DNS" }
         if (failure != null) {
             note(failure)
             if (tun == null) error(failure)
@@ -226,8 +224,7 @@ class AppRouteService : VpnService() {
         if (tun == null || tunApps != wanted) establish(wanted)
         if (cards.none { it.record }) stopRecording()
         if (fresh) AppDpiStartup.awaitIfNeeded(this, engine, cards)?.let(::note)
-        appliedOptions = AppRouteEnv.load(this, engine.db).copy(smartDns =
-            if (smart == null || link == null) null else AppSmartDnsRuntime(link, smart))
+        appliedOptions = AppRouteEnv.load(this, engine.db).copy(smartDns = resolved.getOrThrow())
         sync()
     }
 
@@ -329,7 +326,7 @@ class AppRouteService : VpnService() {
 
         val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
             val server = current.getValue(card.id)
-            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked, card.smartDns != null)
+            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked, card.smartDns != null, card.smartDns?.copy(automaticDomains = null))
             Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
@@ -365,7 +362,10 @@ class AppRouteService : VpnService() {
         }
         val exits = groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
-            AppRouteConfig.named(exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt, sites.smartDns).copy(
+            val rawExit = exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt, sites.smartDns)
+            val scoped = sites.smartDnsPolicy?.let { rawExit.copy(tag = "${rawExit.tag}-${AppRouteConfig.digest(it.providerId + "|" + it.domains.joinToString(","))}") }
+                ?: rawExit
+            AppRouteConfig.named(scoped.copy(
                 decrypt = decrypt, sites = sites.first, blocked = sites.blocked,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
         }.let { quicProof.apply(this, core.takeIf { coreSettings == AppRouteEnv.runtimeSignature(appliedOptions) }, it) }
@@ -429,7 +429,8 @@ class AppRouteService : VpnService() {
         val controller = core ?: error("Ядро остановлено")
         running = true
         val remote = (exits + siteExits).count { e -> !e.dead && !e.direct }
-        val mode = options.smartDns?.let { "Smart DNS: ${it.policy.providerId} · серверов: $remote" } ?: "серверов: $remote"
+        val mode = if (options.smartDns.isEmpty()) "серверов: $remote"
+            else "Smart DNS: ${options.smartDns.joinToString(", ") { it.policy.providerId }} · серверов: $remote"
         if (dead) {
             val reason = problems.values.firstOrNull() ?: "Нет пригодного сервера"
             sessionState.update { it.copy(phase = AppRoutesPhase.BLOCKED, tapped = true, settings = AppRouteEnv.signature(options),
@@ -539,19 +540,6 @@ class AppRouteService : VpnService() {
         }, "ContourScopeAppRouteStats").also { it.start() }
     }
 
-    /** Provider check is not proof that the signed-in destination app is working. */
-    private fun checkSmartDns(smart: AppSmartDnsRuntime): ExitCheck {
-        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivity.activeNetwork?.takeIf {
-            connectivity.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == false
-        } ?: return ExitCheck(false, "Smart DNS: основная сеть недоступна")
-        val host = smart.policy.domains.firstOrNull() ?: "chatgpt.com"
-        val profile = ms.contour.scope.smartdns.DnsProfile(smart.policy.providerId, smart.policy.providerId, smart.doh, null)
-        val resolved = ms.contour.scope.smartdns.SmartDnsClient.resolve(network, profile, host)
-        return if (resolved.ips.isNotEmpty()) ExitCheck(true, "DoH отвечает для $host · проверьте вход в приложении")
-            else ExitCheck(false, "DoH не вернул адрес для $host · ${resolved.details}")
-    }
-
     private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>, hints: List<List<ServiceTarget>>): Map<Int, ExitCheck> {
         val key = AppServiceChecks.networkKey(this); ServiceQuality.begin(key)
         val wanted = checked.indices.filter { !checked[it].dead && it < probes.size && (!checked[it].direct || hints.getOrNull(it).orEmpty().isNotEmpty()) }
@@ -565,7 +553,7 @@ class AppRouteService : VpnService() {
 
     /** Периодический контроль каждого выхода и замена отказавшего сервера. */
     private fun startMonitor(number: Int, probes: List<AppProbe>, exits: List<AppExit>, exitCards: List<List<String>>,
-                             siteExits: List<AppExit>, siteCards: List<List<String>>, smartDns: AppSmartDnsRuntime?) {
+                             siteExits: List<AppExit>, siteCards: List<List<String>>, smartDns: List<AppSmartDnsRuntime>) {
         wake.drainPermits()
         val snapshot = cards.toList()
         monitor = Thread({
@@ -578,7 +566,7 @@ class AppRouteService : VpnService() {
                     val down = mutableListOf<Long>()
                     // Серверов может быть много: проверяются по нескольку сразу, иначе круг затянулся бы.
                     val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards))
-                    val dnsHealth = smartDns?.let(::checkSmartDns)
+                    val dnsHealth = AppSmartDnsHealth.checkSmartCards(this, snapshot, smartDns, PARALLEL_CHECKS)
                     if (number != generation) return@Thread
                     exits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread
@@ -586,7 +574,11 @@ class AppRouteService : VpnService() {
                         if (exit.dead) { down += id; return@forEachIndexed }
                         if (exit.direct) {
                             sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith {
-                                CardHealth(id, if (exit.smartDns) dnsHealth?.ok else true, (if (exit.smartDns) dnsHealth?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера") + results[i]?.text.orEmpty().let { if (it.isEmpty()) "" else " · $it" }, System.currentTimeMillis()) }) }
+                                val dns = dnsHealth[it]
+                                val policy = snapshot.firstOrNull { card -> card.id == it }?.smartDns
+                                CardHealth(id, if (policy != null) dns?.ok else true,
+                                    (if (policy != null) dns?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера") +
+                                    results[i]?.text.orEmpty().let { if (it.isEmpty()) "" else " · $it" }, System.currentTimeMillis()) }) }
                             return@forEachIndexed
                         }
                         val result = results[i] ?: return@forEachIndexed

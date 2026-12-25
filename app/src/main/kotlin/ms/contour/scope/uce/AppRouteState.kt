@@ -34,4 +34,5 @@ data class AppRoutesState(
 )
 
 /** Ключ группы выхода: сайты по другому пути и запрещённые узлы. */
-internal data class SiteKey(val first: List<String>, val second: Long, val blocked: List<String>, val smartDns: Boolean = false)
+internal data class SiteKey(val first: List<String>, val second: Long, val blocked: List<String>, val smartDns: Boolean = false,
+    val smartDnsPolicy: AppSmartDns? = null)

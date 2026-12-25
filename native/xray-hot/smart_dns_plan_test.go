@@ -1,0 +1,91 @@
+package libv2ray
+
+import (
+    "encoding/json"
+    "net"
+    "sync/atomic"
+    "testing"
+
+    mdns "github.com/miekg/dns"
+    xd "github.com/xtls/xray-core/features/dns"
+)
+
+// Real local TCP DNS servers keep the exercise deterministic; the application's JVM
+// test separately verifies the exact DoH URLs, tagged rules and same selection flags.
+func fixtureDNS(t *testing.T, answer string, counter *atomic.Int32) string {
+    t.Helper()
+    listener, err := net.Listen("tcp", "127.0.0.1:0")
+    must(t, err)
+    server := &mdns.Server{Listener: listener, Handler: mdns.HandlerFunc(func(w mdns.ResponseWriter, q *mdns.Msg) {
+        counter.Add(1)
+        reply := new(mdns.Msg)
+        reply.SetReply(q)
+        if len(q.Question) != 0 {
+            question := q.Question[0]
+            if question.Name == "bad.a.example.test." && answer == "203.0.113.11" {
+                reply.Rcode = mdns.RcodeNameError
+            } else if question.Qtype == mdns.TypeA {
+                reply.Answer = []mdns.RR{&mdns.A{Hdr: mdns.RR_Header{Name: question.Name, Rrtype: mdns.TypeA, Class: mdns.ClassINET, Ttl: 60}, A: net.ParseIP(answer).To4()}}
+            }
+        }
+        _ = w.WriteMsg(reply)
+    })}
+    go func() { _ = server.ActivateAndServe() }()
+    t.Cleanup(func() { _ = server.Shutdown(); _ = listener.Close() })
+    return "tcp://" + listener.Addr().String()
+}
+
+func TestSmartDnsPlanUsesDisjointResolversWithoutFallback(t *testing.T) {
+    var aCount, bCount, defaultCount atomic.Int32
+    a := fixtureDNS(t, "203.0.113.11", &aCount)
+    b := fixtureDNS(t, "203.0.113.22", &bCount)
+    ordinary := fixtureDNS(t, "203.0.113.33", &defaultCount)
+    server := func(address, tag, zone string) map[string]any {
+        row := map[string]any{"address": address, "tag": tag}
+        if zone != "" { row["domains"] = []string{"domain:" + zone}; row["skipFallback"] = true }
+        return row
+    }
+    config := map[string]any{
+        "log": map[string]any{"loglevel": "warning"},
+        "dns": map[string]any{"servers": []any{
+            server(a, "app-smart-dns", "a.example.test"),
+            server(b, "app-smart-dns-1", "b.example.test"),
+            server(ordinary, "app-dns-0", ""),
+        }, "queryStrategy": "UseIPv4", "disableFallbackIfMatch": true, "serveStale": false},
+        "inbounds": []any{},
+        "outbounds": []any{
+            map[string]any{"tag": "block", "protocol": "blackhole"},
+            map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow"}}}},
+        },
+        "routing": map[string]any{"domainStrategy": "AsIs", "rules": []any{
+            map[string]any{"type": "field", "inboundTag": []string{"app-smart-dns", "app-smart-dns-1", "app-dns-0"}, "outboundTag": "direct"},
+            map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "block"},
+        }},
+    }
+    raw, err := json.Marshal(config)
+    must(t, err)
+    controller := NewCoreController(quiet{})
+    must(t, controller.StartLoop(string(raw), 0))
+    defer controller.StopLoop()
+    client := controller.coreInstance.GetFeature(xd.ClientType()).(xd.Client)
+    lookup := func(host, wanted string) {
+        t.Helper()
+        ips, _, err := client.LookupIP(host, xd.IPOption{IPv4Enable: true})
+        must(t, err)
+        if len(ips) != 1 || ips[0].String() != wanted {
+            t.Fatalf("%s: got %v, want %s", host, ips, wanted)
+        }
+    }
+    lookup("sub.a.example.test", "203.0.113.11")
+    lookup("b.example.test", "203.0.113.22")
+    lookup("unmatched.example.test", "203.0.113.33")
+    if aCount.Load() == 0 || bCount.Load() == 0 || defaultCount.Load() == 0 {
+        t.Fatal("not all resolver types were reached")
+    }
+    bBefore, fallbackBefore := bCount.Load(), defaultCount.Load()
+    ips, _, err := client.LookupIP("bad.a.example.test", xd.IPOption{IPv4Enable: true})
+    if len(ips) != 0 || err == nil { t.Fatalf("failed matched resolver unexpectedly returned %v, %v", ips, err) }
+    if bCount.Load() != bBefore || defaultCount.Load() != fallbackBefore {
+        t.Fatal("failed matched zone leaked to a different DNS resolver")
+    }
+}

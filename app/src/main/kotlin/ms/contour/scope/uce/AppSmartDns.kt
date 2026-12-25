@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import android.content.Context
 import ms.contour.scope.smartdns.SmartDnsClient
 
 /** A DNS policy for the per-app tunnel; it is not a SOCKS or Xray server. */
@@ -45,8 +46,7 @@ data class AppSmartDns(
             if (smart.isEmpty()) return null
             if (smart.any { it.automaticDomains == true && it.domains.isEmpty() })
                 return "Smart DNS: для неизвестного приложения укажите домены в расширенных настройках."
-            if (smart.map { it.providerId }.distinct().size > 1)
-                return "Для включённых карточек Smart DNS выберите один и тот же провайдер."
+            policyConflict(smart)?.let { return it }
             if (smart.any { it.domains.isEmpty() } &&
                 (active.any { it.smartDns == null } || smart.any { it.domains.isNotEmpty() }))
                 return "Для совмещения с другими маршрутами укажите домены в каждой карточке Smart DNS."
@@ -55,12 +55,28 @@ data class AppSmartDns(
             return null
         }
 
-        /** The Android system DNS resolver does not label individual queries with a card id. */
-        fun activePolicy(routes: List<AppRoute>): AppSmartDns? {
+        /** The Android DNS resolver has no source-app UID. A domain suffix has exactly one provider.
+         * Same-provider zones can overlap; different providers may not claim the same suffix or a child.
+         */
+        fun policyConflict(policies: List<AppSmartDns>): String? {
+            for (i in policies.indices) for (j in i + 1 until policies.size) {
+                val a = policies[i]; val b = policies[j]
+                if (a.providerId == b.providerId) continue
+                if (a.domains.isEmpty() || b.domains.isEmpty())
+                    return "Для разных Smart DNS задайте отдельные домены; режим всех доменов допускает только одного провайдера."
+                for (x in a.domains) for (y in b.domains) {
+                    if (x.equals(y, true) || x.endsWith(".$y", true) || y.endsWith(".$x", true))
+                        return "Smart DNS: домены $x и $y пересекаются у ${a.providerId} и ${b.providerId}. Укажите один DNS для этой зоны."
+                }
+            }
+            return null
+        }
+
+        fun activePolicies(routes: List<AppRoute>): List<AppSmartDns> {
             require(conflict(routes) == null)
-            val policies = enabled(routes).mapNotNull { it.smartDns }
-            val first = policies.firstOrNull() ?: return null
-            return first.copy(domains = policies.flatMap { it.domains }.distinct().sorted())
+            return enabled(routes).mapNotNull { it.smartDns }.groupBy { it.providerId }.toSortedMap().map { (id, group) ->
+                AppSmartDns(id, group.flatMap { it.domains }.distinct().sorted())
+            }
         }
     }
 
@@ -73,4 +89,18 @@ data class AppSmartDns(
 /** The endpoint comes from the enabled registry profiles, not from the card JSON. */
 data class AppSmartDnsRuntime(val doh: String, val policy: AppSmartDns) {
     init { require(SmartDnsClient.doh(doh) == doh) { "Некорректный DoH Smart DNS" } }
+
+    companion object {
+        fun resolve(context: Context, policies: List<AppSmartDns>): List<AppSmartDnsRuntime> {
+            if (policies.isEmpty()) return emptyList()
+            val cached = SmartDnsClient.offline(context)
+            val missing = policies.firstOrNull { policy -> cached.diagnostics.none { it.id == policy.providerId } }
+            val catalog = if (missing != null) SmartDnsClient.loadOrRefresh(context, missing.providerId) else cached
+            return policies.map { policy ->
+                val link = catalog.providers.firstOrNull { it.id == policy.providerId }?.doh
+                    ?: error("Smart DNS ${policy.providerId}: провайдер отключён или отсутствует. Обновите реестр или включите его.")
+                AppSmartDnsRuntime(link, policy)
+            }
+        }
+    }
 }

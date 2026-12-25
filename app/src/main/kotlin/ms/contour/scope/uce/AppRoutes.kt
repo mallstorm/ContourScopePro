@@ -247,7 +247,7 @@ data class AppRouteOptions(
     val hosts: Map<String, List<String>> = emptyMap(),
     val dns: List<String> = emptyList(),
     val mitm: MitmSetup? = null,
-    val smartDns: AppSmartDnsRuntime? = null
+    val smartDns: List<AppSmartDnsRuntime> = emptyList()
 )
 
 /** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
@@ -260,6 +260,12 @@ object AppRouteConfig {
     const val BLOCK = "app-block"
     private const val SMART_DNS = "app-smart-dns"
     private const val SMART_DNS_DIRECT = "app-smart-dns-direct"
+    private fun smartTag(index: Int) = if (index == 0) SMART_DNS else "$SMART_DNS-$index"
+
+    private fun validateSmartDns(smart: List<AppSmartDnsRuntime>) {
+        require(smart.map { it.policy.providerId }.distinct().size == smart.size) { "Повторяющийся провайдер Smart DNS" }
+        require(AppSmartDns.policyConflict(smart.map { it.policy }) == null) { "Конфликт доменных зон Smart DNS" }
+    }
     const val VPN_DNS = "10.10.16.2"
     const val MTU = 1500
 
@@ -375,22 +381,23 @@ object AppRouteConfig {
         val servers = JSONArray()
         // Обычный DNS пользователя всегда идёт по TCP: он работает и напрямую, и через прокси.
         val smart = options.smartDns
-        if (smart != null) {
-            val entry = JSONObject().put("address", smart.doh).put("tag", SMART_DNS)
-            if (smart.policy.domains.isNotEmpty()) entry.put("domains", domains(smart.policy.domains)).put("skipFallback", true)
+        validateSmartDns(smart)
+        smart.forEachIndexed { index, resolver ->
+            val entry = JSONObject().put("address", resolver.doh).put("tag", smartTag(index))
+            if (resolver.policy.domains.isNotEmpty()) entry.put("domains", domains(resolver.policy.domains)).put("skipFallback", true)
             servers.put(entry)
         }
-        if (smart == null || smart.policy.domains.isNotEmpty()) {
+        if (smart.none { it.policy.domains.isEmpty() }) {
             repeat(DNS_SLOTS) { i -> servers.put(JSONObject().put("address", dnsAddress(custom, i, false)).put("tag", "app-dns-$i")) }
         }
         val dns = JSONObject().put("servers", servers).put("queryStrategy", "UseIPv4")
             // Устаревший не более часа ответ DNS отдаётся сразу и обновляется в фоне.
             .put("serveStale", true).put("serveExpiredTTL", 3600)
-        if (smart != null) {
+        if (smart.isNotEmpty()) {
             dns.put("disableFallbackIfMatch", true).put("serveStale", false)
         }
         if (options.hosts.isNotEmpty()) dns.put("hosts", JSONObject().also { h ->
-            options.hosts.filterKeys { smart == null || !smart.policy.covers(it) }.forEach { (name, list) -> h.put(name, if (list.size == 1) list.first() else JSONArray(list)) }
+            options.hosts.filterKeys { host -> smart.none { it.policy.covers(host) } }.forEach { (name, list) -> h.put(name, if (list.size == 1) list.first() else JSONArray(list)) }
         })
         // Имя сайта читается только для выбора пути (routeOnly): адрес назначения остаётся прежним,
         // иначе Android не смог бы назвать приложение соединения.
@@ -428,14 +435,16 @@ object AppRouteConfig {
         require(decrypting.isEmpty() || options.mitm != null) { "Нет сертификата расшифровки" }
 
         val rules = JSONArray()
-        if (options.smartDns != null) {
+        validateSmartDns(options.smartDns)
+        if (options.smartDns.isNotEmpty()) {
             require(exits.any { it.smartDns } && exits.filter { it.smartDns }.all { it.direct && !it.decrypt })
                 { "Smart DNS требует прямой выход без расшифровки" }
-            require(options.smartDns.policy.domains.isNotEmpty() || (exits.all { it.smartDns } && siteExits.isEmpty()))
+            require(options.smartDns.none { it.policy.domains.isEmpty() } || (exits.all { it.smartDns } && siteExits.isEmpty()))
                 { "Для смешанных маршрутов Smart DNS нужны явные домены" }
-            // Resolve the provider hostname on the underlying network, not through itself.
+            // Every named DNS client dispatches via the direct physical connection. Domain matching is in DNS,
+            // not in packet UID rules, because Android shares its DNS cache across routed applications.
             exitOut(SMART_DNS_DIRECT, JSONObject().put("protocol", "freedom"))
-            rules.put(rule().put("inboundTag", tags(SMART_DNS)).put("outboundTag", SMART_DNS_DIRECT))
+            rules.put(rule().put("inboundTag", JSONArray(options.smartDns.indices.map(::smartTag))).put("outboundTag", SMART_DNS_DIRECT))
             rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", BLOCK))
         }
         // DNS приложений запрашивает система, поэтому он обрабатывается встроенным DNS Xray через DoH.
@@ -512,7 +521,7 @@ object AppRouteConfig {
         }
         // «Частный DNS»: проверка встроенного адреса отклоняется (Android перейдёт на порт 53), заданный сервер идёт через выход DNS.
         rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("ip", tags(VPN_DNS)).put("outboundTag", BLOCK))
-        if (options.smartDns == null) rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", dnsTags.first()))
+        if (options.smartDns.isEmpty()) rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", dnsTags.first()))
         // Всё, что не удалось отнести к приложению, не выходит наружу.
         rules.put(rule().put("network", "tcp,udp").put("outboundTag", BLOCK))
         return AppPlan(outbounds, inbounds, JSONObject().put("domainStrategy", "AsIs").put("rules", rules))

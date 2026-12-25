@@ -58,7 +58,7 @@ class AppSmartDnsTest {
         assertNull(AppSmartDns.conflict(listOf(card, AppRoute("other", "Other", 1))))
         assertNotNull(AppSmartDns.conflict(listOf(card.copy(smartDns = policy.copy(domains = emptyList())), AppRoute("other", "Other", 1))))
         val second = card.copy(pkg = "other", smartDns = policy.copy(domains = listOf("claude.ai")))
-        assertEquals(listOf("chatgpt.com", "claude.ai", "openai.com"), AppSmartDns.activePolicy(listOf(card, second))?.domains)
+        assertEquals(listOf("chatgpt.com", "claude.ai", "openai.com"), AppSmartDns.activePolicies(listOf(card, second)).single().domains)
         assertNull(AppSmartDns.conflict(listOf(card, AppRoute("other", "Other", 1, enabled = false))))
         assertNotNull(AppSmartDns.conflict(listOf(card, card.copy(pkg = "other", smartDns = policy.copy(providerId = "malw-link")))))
         assertNotNull(AppSmartDns.conflict(listOf(card.copy(decrypt = true))))
@@ -69,7 +69,7 @@ class AppSmartDnsTest {
         val smart = AppSmartDnsRuntime(endpoint, policy)
         val options = AppRouteOptions(
             hosts = mapOf("api.openai.com" to listOf("1.2.3.4"), "openai.com.example" to listOf("2.3.4.5")),
-            smartDns = smart)
+            smartDns = listOf(smart))
         val exit = AppExit("direct", AppExit.directOutbound(), listOf(10000), smartDns = true)
         val root = JSONObject(AppRouteConfig.build(listOf(exit), options = options))
         val dns = root.getJSONObject("dns")
@@ -94,7 +94,7 @@ class AppSmartDnsTest {
         val link = "vless://11111111-2222-3333-4444-555555555555@vpn.example.com:443?security=tls&sni=vpn.example.com&type=tcp"
         val provider = LinkParser.parse(link, "test", true)!!
         val proxy = AppExit("proxy", AppRouteConfig.outbound(provider, null), listOf(10001))
-        val opts = AppRouteOptions(smartDns = AppSmartDnsRuntime(endpoint, policy))
+        val opts = AppRouteOptions(smartDns = listOf(AppSmartDnsRuntime(endpoint, policy)))
         val plan = AppRouteConfig.plan(listOf(proxy, smart), options = opts)
         val arr = plan.routing.getJSONArray("rules")
         val rules = (0 until arr.length()).map(arr::getJSONObject)
@@ -107,9 +107,49 @@ class AppSmartDnsTest {
         assertTrue(rules.any { it.optJSONArray("process")?.optString(0) == "10001" && it.optString("outboundTag") == "proxy" })
     }
 
+    @Test fun separateProvidersUseDisjointDomainsAndDoNotLeakFallback() {
+        val claude = AppSmartDns("geodema", listOf("claude.ai", "anthropic.com"))
+        val c = AppRoute("com.anthropic.claude", "Claude", smartDns = claude)
+        val proxy = AppRoute("other", "Other", 19)
+        assertNull(AppSmartDns.conflict(listOf(card, c, proxy)))
+        val policies = AppSmartDns.activePolicies(listOf(card, c, proxy))
+        assertEquals(listOf("dns-ai", "geodema"), policies.map { it.providerId })
+        assertEquals(listOf("chatgpt.com", "openai.com"), policies[0].domains)
+        assertEquals(listOf("anthropic.com", "claude.ai"), policies[1].domains)
+        val overlap = c.copy(smartDns = claude.copy(domains = listOf("api.openai.com")))
+        assertTrue(AppSmartDns.conflict(listOf(card, overlap))!!.contains("пересекаются"))
+        assertNotNull(AppSmartDns.conflict(listOf(card, c.copy(smartDns = claude.copy(domains = emptyList())))))
+        assertNull(AppSmartDns.conflict(listOf(card, overlap.copy(enabled = false))))
+        val runtimes = listOf(AppSmartDnsRuntime(endpoint, policies[0]),
+            AppSmartDnsRuntime("https://dns.geodema.love/dns-query", policies[1]))
+        val opts = AppRouteOptions(smartDns = runtimes, hosts = mapOf(
+            "api.openai.com" to listOf("1.2.3.4"), "api.anthropic.com" to listOf("1.2.3.5"), "other.example" to listOf("1.2.3.6")))
+        val direct = listOf(AppExit("chatgpt", AppExit.directOutbound(), listOf(10000), smartDns = true),
+            AppExit("claude", AppExit.directOutbound(), listOf(10001), smartDns = true))
+        val json = JSONObject(AppRouteConfig.build(direct, options = opts))
+        val dns = json.getJSONObject("dns")
+        assertTrue(dns.getBoolean("disableFallbackIfMatch"))
+        assertFalse(dns.getBoolean("serveStale"))
+        val servers = dns.getJSONArray("servers")
+        assertEquals(6, servers.length())
+        assertEquals(endpoint, servers.getJSONObject(0).getString("address"))
+        assertEquals("domain:chatgpt.com", servers.getJSONObject(0).getJSONArray("domains").getString(0))
+        assertEquals("https://dns.geodema.love/dns-query", servers.getJSONObject(1).getString("address"))
+        assertEquals("domain:anthropic.com", servers.getJSONObject(1).getJSONArray("domains").getString(0))
+        assertTrue(servers.getJSONObject(0).getBoolean("skipFallback"))
+        assertTrue(servers.getJSONObject(1).getBoolean("skipFallback"))
+        assertFalse(dns.getJSONObject("hosts").has("api.openai.com"))
+        assertFalse(dns.getJSONObject("hosts").has("api.anthropic.com"))
+        assertTrue(dns.getJSONObject("hosts").has("other.example"))
+        val rule = json.getJSONObject("routing").getJSONArray("rules").getJSONObject(0)
+        assertEquals("app-smart-dns-direct", rule.getString("outboundTag"))
+        assertEquals("app-smart-dns", rule.getJSONArray("inboundTag").getString(0))
+        assertEquals("app-smart-dns-1", rule.getJSONArray("inboundTag").getString(1))
+    }
+
     @Test fun fullDnsScopeHasJustOneResolver() {
         val smart = AppSmartDnsRuntime(endpoint, policy.copy(domains = emptyList()))
-        val dns = JSONObject(AppRouteConfig.base(AppRouteOptions(smartDns = smart))).getJSONObject("dns")
+        val dns = JSONObject(AppRouteConfig.base(AppRouteOptions(smartDns = listOf(smart)))).getJSONObject("dns")
         assertEquals(1, dns.getJSONArray("servers").length())
         assertEquals(endpoint, dns.getJSONArray("servers").getJSONObject(0).getString("address"))
     }

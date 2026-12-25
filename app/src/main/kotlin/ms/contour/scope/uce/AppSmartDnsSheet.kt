@@ -47,7 +47,7 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, packages: List<String>, di
         text = {
             Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Приложения этой карточки выходят через сеть телефона без прокси. DNS для выбранных доменов направляется провайдеру.")
-                Text("Домены известных приложений подбираются автоматически. В Android правила DNS по доменам общие для всех приложений внутри VPN.", style = MaterialTheme.typography.bodySmall)
+                Text("Домены известных приложений подбираются автоматически. Разные провайдеры могут использовать разные домены; пересекающиеся зоны должны иметь одного провайдера.", style = MaterialTheme.typography.bodySmall)
                 Text("Домены", style = MaterialTheme.typography.titleSmall)
                 if (automatic) {
                     Text("Автоматически · ${suggested.size} доменов", style = MaterialTheme.typography.bodyMedium)
