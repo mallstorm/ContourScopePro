@@ -1,6 +1,7 @@
 package ms.contour.scope.dpi
 
 import android.content.Context
+import ms.contour.scope.vpn.session.VpnRestoreStore
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -45,14 +46,14 @@ data class DpiConfig(
 }
 
 object DpiStore {
-    private const val PREFS = "dpi_bypass"
-    internal const val AUTOSTART = "autostart"
-    internal fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private const val PREFS = VpnRestoreStore.DPI_PREFS
+    internal const val AUTOSTART = VpnRestoreStore.DPI_AUTOSTART
+    internal fun prefs(context: Context) = VpnRestoreStore.dpiPrefs(context)
 
-    fun autostart(context: Context) = prefs(context).getBoolean(AUTOSTART, false)
+    fun autostart(context: Context) = VpnRestoreStore.dpiWanted(context)
     /** Last explicit start/stop is lifecycle state, not a draft configuration field. */
     fun setAutostart(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(AUTOSTART, enabled).commit()
+        VpnRestoreStore.setDpiWanted(context, enabled)
     }
 
     /** Reuse the actual proxy port after reboot when the requested port has not changed. */

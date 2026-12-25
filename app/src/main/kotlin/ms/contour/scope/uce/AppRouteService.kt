@@ -225,20 +225,7 @@ class AppRouteService : VpnService() {
         check(wanted.isNotEmpty()) { "Приложения из карточек не установлены" }
         if (tun == null || tunApps != wanted) establish(wanted)
         if (cards.none { it.record }) stopRecording()
-        // BOOT_COMPLETED dispatches both foreground services immediately. Before probing a
-        // selected embedded DPI proxy, wait for its SOCKS negotiation to finish.
-        if (fresh) {
-            val dpi = ms.contour.scope.dpi.DpiStore.load(this)
-            val port = ms.contour.scope.dpi.DpiStore.preferredProxyPort(this, dpi.port)
-            val usesDpi = !dpi.isVpn && dpi.autostart && cards.any { card ->
-                engine.server(card.effectiveServerId)?.let { server ->
-                    server.userProvided && server.protocol == Protocol.SOCKS5 &&
-                        server.host == "127.0.0.1" && server.port == port
-                } == true
-            }
-            if (usesDpi && !ms.contour.scope.dpi.DpiAutostart.awaitProxy(this, port))
-                note("Локальный DPI не готов на порту $port; остальные карточки продолжают запуск")
-        }
+        if (fresh) AppDpiStartup.awaitIfNeeded(this, engine, cards)?.let(::note)
         appliedOptions = AppRouteEnv.load(this, engine.db).copy(smartDns =
             if (smart == null || link == null) null else AppSmartDnsRuntime(link, smart))
         sync()

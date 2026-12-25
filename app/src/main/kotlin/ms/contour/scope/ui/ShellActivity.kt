@@ -90,7 +90,7 @@ class ShellActivity : ComponentActivity() {
         if (recovered) window.decorView.post { state.openRoute("vpn") }
         else if (savedInstanceState == null) window.decorView.post {
             // Fallback for devices which suppress boot broadcasts. Never opens a consent screen.
-            runCatching { ms.contour.scope.dpi.DpiAutostart.resume(this) }
+            runCatching { ms.contour.scope.startup.ConnectionAutostart.resume(this) }
         }
     }
 

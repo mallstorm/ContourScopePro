@@ -153,7 +153,7 @@
             </intent-filter>
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started VPN that routes each selected app through its own user-chosen server" />
         </service>
-        <receiver android:name=".uce.AppRouteBootReceiver" android:exported="false">
+        <receiver android:name=".startup.ConnectionBootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
