@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package ms.contour.scope.uce
 
 import android.content.Context
@@ -69,8 +71,9 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, dismiss: () -> Unit, save:
                 }
                 selected?.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Text("Домены", style = MaterialTheme.typography.titleSmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    listOf("ChatGPT" to AppSmartDns.chatGpt, "Gemini" to AppSmartDns.gemini, "Claude" to AppSmartDns.claude).forEach { (label, names) ->
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    listOf("ChatGPT" to AppSmartDns.chatGpt, "Gemini" to AppSmartDns.gemini, "Claude" to AppSmartDns.claude,
+                        "Grok" to AppSmartDns.grok, "Copilot" to AppSmartDns.copilot).forEach { (label, names) ->
                         TextButton(onClick = { domains = (AppRoutes.parseSites(domains) + names).distinct().joinToString("\n") },
                             contentPadding = PaddingValues(horizontal = 5.dp)) { Text(label) }
                     }

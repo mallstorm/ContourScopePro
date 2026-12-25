@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-09T18:04:14Z",
+  "updated": "2026-12-25T20:20:00Z",
   "providers": [
     {
       "id": "dns-ai",
@@ -73,6 +73,90 @@
       "protocols": {
         "doh": "https://dns.bezmezhau.com/dns-query"
       }
+    },
+    {
+      "id": "geodema",
+      "name": "Geodema DNS",
+      "enabled": true,
+      "priority": 80,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://dns.geodema.love/dns-query",
+        "dot": "dns.geodema.love"
+      },
+      "notes": "ChatGPT и Claude; бесплатный профиль не поддерживает Gemini по документации провайдера."
+    },
+    {
+      "id": "webshift",
+      "name": "WebShift DNS",
+      "enabled": true,
+      "priority": 81,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://dns.webshiftvpn.ru/dns-query",
+        "dot": "d.webshiftvpn.ru"
+      },
+      "notes": "ChatGPT / Claude. DNS ответил в облачном тесте; доступ к сервисам проверяется на телефоне."
+    },
+    {
+      "id": "magicdns-ru",
+      "name": "MagicDNS · резерв RU",
+      "enabled": true,
+      "priority": 82,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://ru.magicdns.ru/dns-query",
+        "dot": "ru.magicdns.ru"
+      },
+      "notes": "Резервный вход; DNS ответил в облаке. Провайдер предупреждает о временных ограничениях ИИ."
+    },
+    {
+      "id": "magicdns",
+      "name": "MagicDNS",
+      "enabled": false,
+      "priority": 83,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://dns.magicdns.ru/dns-query",
+        "dot": "dns.magicdns.ru"
+      },
+      "notes": "Кандидат для диагностики: в облачном тесте HTTP 503."
+    },
+    {
+      "id": "magicdns-alt",
+      "name": "MagicDNS · альтернативный",
+      "enabled": false,
+      "priority": 84,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://api.magicinfo.art/dns-query",
+        "dot": "api.magicinfo.art"
+      },
+      "notes": "Кандидат для диагностики: в облачном тесте HTTP 503."
+    },
+    {
+      "id": "dagami",
+      "name": "Dagami DNS",
+      "enabled": false,
+      "priority": 85,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://dns.dagami.ru/dns-query",
+        "dot": "dns.dagami.ru"
+      },
+      "notes": "Кандидат для диагностики: из облака HTTP 403, возможны ограничения по сети."
+    },
+    {
+      "id": "dagami-test",
+      "name": "Dagami · резервный",
+      "enabled": false,
+      "priority": 86,
+      "candidate": true,
+      "protocols": {
+        "doh": "https://test-dns.dagami.ru/dns-query",
+        "dot": "doh.dagami.ru"
+      },
+      "notes": "Кандидат для диагностики: из облака HTTP 403; DoT указан в документации отдельно."
     }
   ]
 }

@@ -534,9 +534,29 @@ abstract class LocalBrowserActivity(modeId: String, private val suffix: String) 
     }
 
     private fun showMenu() {
+        val entries = mutableListOf("Новая вкладка", "Вкладки", "Переключить сеть", "Переподключить маршрут", "Закрыть окно")
+        if (mode == LocalBrowserMode.WEB) entries += "Открыть в Chrome / внешнем браузере"
         AlertDialog.Builder(this).setTitle("Браузер · $network")
-            .setItems(arrayOf("Новая вкладка", "Вкладки", "Переключить сеть", "Переподключить маршрут", "Закрыть окно")) { _, choice ->
-                when (choice) { 0 -> addTab(true); 1 -> showTabs(); 2 -> showModes(); 3 -> retryRoute(); 4 -> finish() }
+            .setItems(entries.toTypedArray()) { _, choice ->
+                when (choice) { 0 -> addTab(true); 1 -> showTabs(); 2 -> showModes(); 3 -> retryRoute(); 4 -> finish(); 5 -> openExternalWeb() }
+            }.show()
+    }
+
+    private fun openExternalWeb() {
+        if (mode != LocalBrowserMode.WEB) return
+        val address = BrowserAddress.parse(current()?.address.orEmpty())
+        if (address == null || address.modeHint != null) {
+            Toast.makeText(this, "Введи адрес обычного сайта", Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this).setTitle("Внешний браузер")
+            .setMessage("Chrome использует собственную карточку маршрутизации Контура (если она включена). Маршрут встроенного браузера и анонимные сети не переносятся автоматически.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Открыть") { _, _ ->
+                val target = Uri.parse(address.url)
+                val opened = runCatching { startActivity(Intent(Intent.ACTION_VIEW, target).setPackage("com.android.chrome")) }.isSuccess
+                if (!opened) runCatching { startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, target), "Внешний браузер")) }
+                    .onFailure { Toast.makeText(this, "Внешний браузер не найден", Toast.LENGTH_SHORT).show() }
             }.show()
     }
 

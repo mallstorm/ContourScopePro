@@ -7,7 +7,9 @@ data class AppSmartDns(val providerId: String, val domains: List<String> = empty
     companion object {
         val chatGpt = listOf("chatgpt.com", "openai.com", "oaistatic.com", "oaiusercontent.com")
         val gemini = listOf("gemini.google.com", "aistudio.google.com", "generativelanguage.googleapis.com")
-        val claude = listOf("claude.ai", "anthropic.com")
+        val claude = listOf("claude.ai", "claude.com", "anthropic.com")
+        val grok = listOf("grok.com", "x.ai")
+        val copilot = listOf("copilot.microsoft.com", "githubcopilot.com")
 
         fun parse(provider: String, domains: String): AppSmartDns? =
             provider.takeIf { it.matches(Regex("[a-zA-Z0-9._-]{1,72}")) && it != "comss-one" }

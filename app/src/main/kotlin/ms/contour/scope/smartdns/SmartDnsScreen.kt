@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package ms.contour.scope.smartdns
 
 import android.content.Context
@@ -6,13 +8,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.provider.Settings
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -66,6 +63,9 @@ internal fun SmartDnsScreen() {
     var message by remember { mutableStateOf("") }
     var providerStatus by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<DnsMeasurement>()) }
+    var section by rememberSaveable { mutableIntStateOf(0) }
+    var comparison by remember { mutableStateOf(emptyList<DnsMatrixRow>()) }
+    var comparisonTotal by remember { mutableIntStateOf(0) }
 
     fun checkActive() {
         val link = manager.activeNetwork?.let { manager.getLinkProperties(it) }
@@ -85,6 +85,7 @@ internal fun SmartDnsScreen() {
     }
     LaunchedEffect(Unit) {
         catalog = withContext(Dispatchers.IO) { runCatching { SmartDnsClient.offline(ctx) }.getOrNull() }
+        if (profileId.isBlank()) profileId = catalog?.providers?.firstOrNull()?.id.orEmpty()
         if (catalog == null) message = "Не удалось прочитать локальный реестр."
         checkActive()
         val active = manager.activeNetwork
@@ -129,6 +130,8 @@ internal fun SmartDnsScreen() {
         checkActive()
         providerStatus = ""
         results = emptyList()
+        comparison = emptyList()
+        comparisonTotal = 0
         busy = true
         message = ""
         val source = if (system) privateDns else "${resolver?.name} · ${if (resolver?.doh != null) "DoH" else "DoT"} · тест Контура"
@@ -184,151 +187,255 @@ internal fun SmartDnsScreen() {
         }
     }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Text("Smart DNS", style = MaterialTheme.typography.titleLarge)
-            Text("Без VPN. Выбор сервиса определяет, какие адреса проверяет Контур, а не какие приложения перенастраивает Android.")
+    fun compareAll() {
+        val net = directNetwork() ?: return
+        val chosenTargets = services.filter { it.title in selected } +
+            listOfNotNull(entry?.let { Service("Свой домен", "ИИ", listOf(it)) })
+        val profiles = (catalog?.diagnostics.orEmpty() + listOfNotNull(profile?.takeIf { it.id == "manual:input" })).distinctBy { it.id }
+        val attempts = SmartDnsMatrix.attempts(profiles)
+        if (attempts.isEmpty() || chosenTargets.isEmpty() || (customTarget.isNotBlank() && entry == null)) return
+        busy = true; comparison = emptyList(); comparisonTotal = attempts.size; results = emptyList()
+        providerStatus = ""; message = "Проверяю DNS, TLS и публичные HTTPS-ответы."
+        action = scope.launch {
+            try {
+                SmartDnsMatrix.run(net, attempts, chosenTargets, {
+                    manager.activeNetwork == net &&
+                        manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
+                }) { row -> comparison = SmartDnsMatrix.rank(comparison + row) }
+                message = "Проверено ${comparison.size} из $comparisonTotal подключений. Вход в аккаунт не проверялся."
+            } catch (e: CancellationException) {
+                message = "Подбор остановлен или сеть изменилась. Показаны завершённые замеры."
+                throw e
+            } catch (e: Exception) {
+                message = "Подбор прерван: " + (e.message ?: e.javaClass.simpleName)
+            } finally { busy = false }
         }
-        item {
-            Text("Провайдеры", style = MaterialTheme.typography.titleMedium)
-            if (busy && results.isEmpty()) Text("Загрузка или проверка…", style = MaterialTheme.typography.labelSmall)
-            catalog?.let { Text("${it.source} · ${it.renewed} · ${it.providers.size} проф.") }
-            OutlinedButton(onClick = {
-                val net = directNetwork() ?: return@OutlinedButton
-                busy = true; message = ""
-                action = scope.launch {
-                    try {
-                        catalog = withContext(Dispatchers.IO) { SmartDnsClient.refresh(ctx, net) }
-                        prefs.edit().putLong("last_refresh", System.currentTimeMillis()).apply()
-                        message = "Каталог обновлён."
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { message = "GitHub не ответил или реестр не прошёл проверку. Оставлена последняя копия." }
-                    finally { busy = false }
-                }
-            }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Обновить список с GitHub") }
-        }
-        items(catalog?.providers.orEmpty(), key = { it.id }) { row ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(profileId == row.id, {
-                    profileId = row.id
-                    prefs.edit().putString("id", row.id).apply()
-                }, enabled = !busy)
-                Column {
-                    Text(row.name, style = MaterialTheme.typography.titleSmall)
-                    Text(listOfNotNull(row.doh?.let { "DoH" }, row.dot?.let { "Private DNS / DoT" }).joinToString(" · "),
-                        style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(profileId == "manual:input", { profileId = "manual:input" }, enabled = !busy)
-                Text("Свой провайдер")
-            }
-            if (profileId == "manual:input") {
-                OutlinedTextField(customDoh, { customDoh = it.take(300) }, Modifier.fillMaxWidth(), label = { Text("DoH URL (необязательно)") },
-                    enabled = !busy, singleLine = true, isError = customDoh.isNotBlank() && manualDoh == null)
-                OutlinedTextField(customDot, { customDot = it.take(265) }, Modifier.fillMaxWidth(), label = { Text("Имя хоста DoT (необязательно)") },
-                    enabled = !busy, singleLine = true, isError = customDot.isNotBlank() && manualDot == null)
-            }
-        }
-        item {
-            HorizontalDivider()
-            Text("Что проверить", style = MaterialTheme.typography.titleMedium)
-            services.forEach { s ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(s.title in selected, { check ->
-                        selected = ArrayList(if (check) selected + s.title else selected - s.title)
-                    }, enabled = !busy)
-                    Text(s.title)
-                }
-            }
-            OutlinedTextField(customTarget, { customTarget = it.take(300) }, Modifier.fillMaxWidth(),
-                label = { Text("Свой домен (необязательно)") }, singleLine = true, enabled = !busy,
-                isError = customTarget.isNotBlank() && entry == null)
-            profile?.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            if (profile?.doh != null && profile.dot != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(preferDot, { preferDot = it }, enabled = !busy)
-                    Text("Проверить DoT для Private DNS (иначе DoH)")
-                }
-            }
-            Button(onClick = { test(false) }, enabled = !busy && profile != null && (selected.isNotEmpty() || entry != null) &&
-                (customTarget.isBlank() || entry != null), modifier = Modifier.fillMaxWidth()) { Text("Проверить выбранный DNS") }
-            Text("Тест отправит выбранные домены DNS-провайдеру и проверит HTTPS у полученных IP. Не проверяет аккаунт, чат или API с ключом.",
-                style = MaterialTheme.typography.bodySmall)
-        }
-        item {
-            HorizontalDivider()
-            Text("Подключение без VPN", style = MaterialTheme.typography.titleMedium)
-            Text(privateDns)
-            if (profile?.dot != null) {
-                Text("Имя хоста: ${profile.dot}. Android применяет Private DNS глобально, а не к выбранным приложениям.")
-                OutlinedButton(onClick = {
-                    clipboard.setText(AnnotatedString(profile.dot))
-                    message = "Имя DoT скопировано."
-                }, modifier = Modifier.fillMaxWidth()) { Text("Скопировать имя для Android") }
-            } else {
-                Text("Ссылка DoH подходит для проверки и браузеров с собственным DNS. Для системного Private DNS нужно подтверждённое имя DoT, не URL.")
-                profile?.doh?.let { url ->
-                    OutlinedButton(onClick = {
-                        clipboard.setText(AnnotatedString(url))
-                        message = "DoH-ссылка скопирована для настройки браузера."
-                    }, modifier = Modifier.fillMaxWidth()) { Text("Скопировать DoH для браузера") }
-                }
-            }
-            OutlinedButton(onClick = {
-                runCatching { ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
-                    .onFailure { message = "Откройте вручную: Настройки Android → Сеть → Частный DNS." }
-            }, modifier = Modifier.fillMaxWidth()) { Text("Открыть настройки сети Android") }
-            OutlinedButton(onClick = { test(true) }, enabled = !busy && (selected.isNotEmpty() || entry != null) &&
-                (customTarget.isBlank() || entry != null), modifier = Modifier.fillMaxWidth()) { Text("Проверить DNS, активный в Android") }
-        }
-        if (busy) item {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(onClick = { action?.cancel() }) { Text("Остановить") }
-        }
-        if (providerStatus.isNotBlank()) item {
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("DNS-провайдер", style = MaterialTheme.typography.titleMedium)
-                    Text(providerStatus)
+    }
+
+    fun selectProvider(id: String, dot: Boolean = false) {
+        profileId = id; preferDot = dot
+        prefs.edit().putString("id", id).apply()
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Surface(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("Smart DNS", style = MaterialTheme.typography.headlineSmall)
+                Text(profile?.name ?: "Выбери провайдера", style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary)
+                Text("DNS для выбранных сервисов · HTTPS без расшифровки", style = MaterialTheme.typography.bodySmall)
+                Text(privateDns, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (busy) {
+                    if (comparisonTotal > 0) {
+                        LinearProgressIndicator(progress = { comparison.size.toFloat() / comparisonTotal }, modifier = Modifier.fillMaxWidth())
+                        Text("Проверено ${comparison.size} / $comparisonTotal", style = MaterialTheme.typography.labelMedium)
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton(onClick = { action?.cancel() }) { Text("Остановить") }
                 }
             }
         }
-        if (message.isNotBlank()) item { Text(message) }
-        val groups = results.groupBy { it.service }
-        if (groups.isNotEmpty()) item {
-            Text("Результаты · ${results.first().source}", style = MaterialTheme.typography.titleMedium)
-            Text("403 — ответ получен, доступ не подтверждён. 3xx — переадресация не проверялась.", style = MaterialTheme.typography.bodySmall)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Подбор", "DNS", "Подключение").forEachIndexed { i, title ->
+                FilterChip(section == i, { section = i }, label = { Text(title, maxLines = 1) }, modifier = Modifier.weight(1f))
+            }
         }
-        items(groups.keys.toList(), key = { "result:$it" }) { title ->
-            OutlinedCard(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleMedium)
-                    groups.getValue(title).forEach { result ->
-                        val probe = result.host
-                        Text(probe.target.host, style = MaterialTheme.typography.titleSmall)
-                        Text("DNS: ${if (probe.dns.reading == Reading.OK) probe.dns.detail else "нет доступного IP"} · ${probe.dns.ms} мс")
-                        if (result.dnsDetail.isNotBlank()) Text(result.dnsDetail, style = MaterialTheme.typography.labelSmall)
-                        probe.addresses.forEach { addr ->
-                            val end = addr.steps.lastOrNull()
-                            val status = when {
-                                end?.http != null -> "HTTP ${end.http}"
-                                end != null -> "${end.stage}: ${when (end.reading) {
-                                    Reading.TIMEOUT -> "тайм-аут"
-                                    Reading.NO_ROUTE -> "нет маршрута"
-                                    Reading.REFUSED -> "отклонено"
-                                    Reading.RESET -> "сброс"
-                                    Reading.TLS_CERTIFICATE -> "ошибка сертификата"
-                                    else -> "не прошёл"
-                                }}"
-                                else -> "не проверен"
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (section == 0) {
+                item {
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text("Сервисы", style = MaterialTheme.typography.titleMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                services.forEach { svc ->
+                                    FilterChip(svc.title in selected, {
+                                        selected = ArrayList(if (svc.title in selected) selected - svc.title else selected + svc.title)
+                                    }, label = { Text(svc.title) }, enabled = !busy)
+                                }
                             }
-                            Text("${addr.ip} · $status${if (end?.stage == Stage.HTTP) " · ${end.ms} мс" else ""}")
+                            OutlinedTextField(customTarget, { customTarget = it.take(300) }, Modifier.fillMaxWidth(),
+                                label = { Text("Дополнительный домен") }, singleLine = true, enabled = !busy,
+                                isError = customTarget.isNotBlank() && entry == null)
+                            Button(onClick = { compareAll() }, modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy && catalog != null && (selected.isNotEmpty() || entry != null) && (customTarget.isBlank() || entry != null)) {
+                                Text("Подобрать лучший DNS")
+                            }
+                            OutlinedButton(onClick = { test(false) }, modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy && profile != null && (selected.isNotEmpty() || entry != null) && (customTarget.isBlank() || entry != null)) {
+                                Text("Проверить выбранный DNS")
+                            }
+                            if (profile?.doh != null && profile.dot != null) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(preferDot, { preferDot = it }, enabled = !busy)
+                                    Text("Одиночный тест через DoT")
+                                }
+                            }
+                            Text("Подбор проверяет все DoH/DoT, включая диагностические профили. Отключи VPN на время прямого замера.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
+                if (message.isNotBlank()) item { Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                if (providerStatus.isNotBlank()) item {
+                    OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp)) { Text("Диагностика DNS", style = MaterialTheme.typography.titleMedium); Text(providerStatus) } }
+                }
+                if (comparison.isNotEmpty()) item {
+                    Text("Рейтинг DNS · ${comparison.size} / $comparisonTotal", style = MaterialTheme.typography.titleMedium)
+                    Text("Сначала успешные HTTPS-ответы, затем доступность и задержка DNS. HTTP 401/403 и редиректы не доказывают доступ к аккаунту.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                items(comparison, key = { it.attempt.key }) { row ->
+                    DnsComparisonCard(row, enabled = !busy, selected = profileId == row.attempt.original.id,
+                        onSelect = { selectProvider(row.attempt.original.id, row.attempt.transport == "DoT") })
+                }
+                val groups = results.groupBy { it.service }
+                if (groups.isNotEmpty()) item {
+                    Text("Результаты · ${results.first().source}", style = MaterialTheme.typography.titleMedium)
+                    Text("403 — ответ получен, доступ не подтверждён. 3xx — переадресация не проверялась.", style = MaterialTheme.typography.bodySmall)
+                }
+                items(groups.keys.toList(), key = { "result:$it" }) { title ->
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium)
+                            groups.getValue(title).forEach { result ->
+                                val probe = result.host
+                                Text(probe.target.host, style = MaterialTheme.typography.titleSmall)
+                                Text("DNS: ${if (probe.dns.reading == Reading.OK) probe.dns.detail else "нет доступного IP"} · ${probe.dns.ms} мс")
+                                if (result.dnsDetail.isNotBlank()) Text(result.dnsDetail, style = MaterialTheme.typography.labelSmall)
+                                probe.addresses.forEach { addr ->
+                                    val end = addr.steps.lastOrNull()
+                                    val status = when {
+                                        end?.http != null -> "HTTP ${end.http}"
+                                        end != null -> "${end.stage}: ${when (end.reading) {
+                                            Reading.TIMEOUT -> "тайм-аут"
+                                            Reading.NO_ROUTE -> "нет маршрута"
+                                            Reading.REFUSED -> "отклонено"
+                                            Reading.RESET -> "сброс"
+                                            Reading.TLS_CERTIFICATE -> "ошибка сертификата"
+                                            else -> "не прошёл"
+                                        }}"
+                                        else -> "не проверен"
+                                    }
+                                    Text("${addr.ip} · $status${if (end?.stage == Stage.HTTP) " · ${end.ms} мс" else ""}")
+                                }
+                            }
+                        }
+                    }
+                }
+        
+            } else if (section == 1) {
+                item {
+                    Text("Каталог DNS", style = MaterialTheme.typography.titleMedium)
+                    catalog?.let { Text("${it.source} · ${it.renewed} · ${it.providers.size} для выбора / ${it.diagnostics.size} для теста", style = MaterialTheme.typography.bodySmall) }
+                    OutlinedButton(onClick = {
+                        val net = directNetwork() ?: return@OutlinedButton
+                        busy = true; message = ""; comparisonTotal = 0
+                        action = scope.launch {
+                            try {
+                                catalog = withContext(Dispatchers.IO) { SmartDnsClient.refresh(ctx, net) }
+                                prefs.edit().putLong("last_refresh", System.currentTimeMillis()).apply()
+                                message = "Каталог обновлён."
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { message = "Каталог недоступен. Оставлена последняя проверенная копия." }
+                            finally { busy = false }
+                        }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Обновить каталог") }
+                    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+                }
+                items(catalog?.diagnostics.orEmpty(), key = { it.id }) { row ->
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(profileId == row.id, { selectProvider(row.id) }, enabled = !busy && !row.diagnosticOnly)
+                                Column(Modifier.weight(1f)) {
+                                    Text(row.name, style = MaterialTheme.typography.titleSmall)
+                                    Text(listOfNotNull(row.doh?.let { "DoH" }, row.dot?.let { "DoT" }).joinToString(" · ") +
+                                        if (row.diagnosticOnly) " · Только диагностика" else if (row.localCandidate) " · Новый кандидат" else "",
+                                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                            row.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+                item {
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(profileId == "manual:input", { selectProvider("manual:input") }, enabled = !busy)
+                                Text("Свой DNS", style = MaterialTheme.typography.titleMedium)
+                            }
+                            if (profileId == "manual:input") {
+                                OutlinedTextField(customDoh, { customDoh = it.take(300) }, Modifier.fillMaxWidth(), label = { Text("DoH URL") },
+                                    enabled = !busy, singleLine = true, isError = customDoh.isNotBlank() && manualDoh == null)
+                                OutlinedTextField(customDot, { customDot = it.take(265) }, Modifier.fillMaxWidth(), label = { Text("Хост DoT") },
+                                    enabled = !busy, singleLine = true, isError = customDot.isNotBlank() && manualDot == null)
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    OutlinedCard(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Text("Без удалённого VPN", style = MaterialTheme.typography.titleMedium)
+                            Text("Android Private DNS работает для всего устройства. Для отдельного приложения используй карточку маршрутизации → Smart DNS: локальный VPN направляет трафик напрямую, DNS — через выбранный сервис.")
+                            Text(privateDns, color = MaterialTheme.colorScheme.primary)
+                            profile?.dot?.let { host ->
+                                Text(host, style = MaterialTheme.typography.bodyMedium)
+                                OutlinedButton({ clipboard.setText(AnnotatedString(host)); message = "Имя DoT скопировано." }, modifier = Modifier.fillMaxWidth()) { Text("Скопировать имя для Android") }
+                            }
+                            profile?.doh?.let { url ->
+                                OutlinedButton({ clipboard.setText(AnnotatedString(url)); message = "DoH скопирован." }, modifier = Modifier.fillMaxWidth()) { Text("Скопировать DoH для браузера") }
+                            }
+                            Button(onClick = {
+                                runCatching { ctx.startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS)) }
+                                    .onFailure { message = "Откройте Настройки → Сеть → Частный DNS." }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("Открыть настройки Android") }
+                            OutlinedButton(onClick = { section = 0; test(true) }, enabled = !busy && (selected.isNotEmpty() || entry != null) && (customTarget.isBlank() || entry != null),
+                                modifier = Modifier.fillMaxWidth()) { Text("Проверить активный Private DNS") }
+                            if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DnsComparisonCard(row: DnsMatrixRow, enabled: Boolean, selected: Boolean, onSelect: () -> Unit) {
+    val profile = row.attempt.original
+    var details by remember(row.attempt.key) { mutableStateOf(false) }
+    OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(profile.name, style = MaterialTheme.typography.titleMedium)
+                    Text(row.attempt.transport + if (profile.diagnosticOnly) " · Диагностика" else "", style = MaterialTheme.typography.labelMedium)
+                }
+                Text(if (row.controlOk) "${row.reachable}/${row.expected}" else "Нет ответа",
+                    color = if (row.controlOk && row.reachable > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.titleMedium)
+            }
+            Text(if (row.controlOk) "DNS ${row.dnsCount}/${row.expected} · HTTP ${row.responded}/${row.expected} · " +
+                (if (row.dnsMedian == Long.MAX_VALUE) "—" else "${row.dnsMedian} мс DNS") else row.preflight,
+                style = MaterialTheme.typography.bodySmall)
+            if (row.controlOk) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                row.hosts.groupBy { it.service }.forEach { (service, hosts) ->
+                    val ok = hosts.count { it.ok }
+                    Surface(shape = RoundedCornerShape(8.dp), color = if (ok > 0) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh) {
+                        Text("$service $ok/${hosts.size}", Modifier.padding(horizontal = 8.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (!profile.diagnosticOnly && row.controlOk) TextButton(onSelect, enabled = enabled) { Text(if (selected) "Выбран" else "Выбрать DNS") }
+                if (row.hosts.isNotEmpty()) TextButton({ details = !details }) { Text(if (details) "Свернуть" else "Подробнее") }
+            }
+            if (details) row.hosts.forEach { host ->
+                Text("${host.probe.target.host} · ${if (host.codes.isEmpty()) "нет HTTP" else host.codes.joinToString("/")}", style = MaterialTheme.typography.bodySmall)
+                Text(host.dnsDetail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }

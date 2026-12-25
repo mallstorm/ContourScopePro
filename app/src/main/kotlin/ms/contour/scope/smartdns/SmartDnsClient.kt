@@ -25,8 +25,10 @@ internal const val REGISTRY_URL = "https://raw.githubusercontent.com/mallstorm/O
 private const val SNAPSHOT = "smart-dns-registry.json"
 private const val TIMEOUT = 3000
 private const val MAX_REGISTRY = 512 * 1024
-internal data class DnsProfile(val id: String, val name: String, val doh: String?, val dot: String?, val notice: String? = null)
-internal data class DnsCatalog(val providers: List<DnsProfile>, val renewed: String, val source: String)
+internal data class DnsProfile(val id: String, val name: String, val doh: String?, val dot: String?, val notice: String? = null,
+    val diagnosticOnly: Boolean = false, val localCandidate: Boolean = false)
+internal data class DnsCatalog(val providers: List<DnsProfile>, val renewed: String, val source: String,
+    val diagnostics: List<DnsProfile> = providers)
 internal data class DnsAddresses(val ips: List<InetAddress>, val details: String)
 
 internal object SmartDnsClient {
@@ -62,20 +64,39 @@ internal object SmartDnsClient {
                     "dns.comss.one" to "Comss сообщает, что доступ к ChatGPT, Claude и Gemini через его DNS больше не работает."
                 id == "xbox-dns" && https == "https://xbox-dns.ru/dns-query" ->
                     "xbox-dns.ru" to "На сайте Xbox DNS опубликовано предупреждение о недоступности сервиса. Проверяйте отклик перед применением."
+                id == "dns-ai" && https == "https://dns.dns-ai.ru/dns-query" -> "dns.dns-ai.ru" to "Доступ к ИИ зависит от сети; проверяйте перед применением."
+                id == "malw-link" && https == "https://dns.malw.link/dns-query" -> "dns.malw.link" to "Провайдер документирует DoH и DoT."
+                id == "malw-link-cloudflare" && https == "https://5u35p8m9i7.cloudflare-gateway.com/dns-query" ->
+                    "5u35p8m9i7.cloudflare-gateway.com" to "Альтернативный вход того же провайдера."
                 else -> null
             }
             val tls = dot(protocols.optString("dot")) ?: documented?.first
-            if (!p.optBoolean("enabled") || (https == null && tls == null)) null
-            else p.optInt("priority", 100) to DnsProfile(id, name, https, tls, documented?.second)
+            if (https == null && tls == null) null
+            else p.optInt("priority", 100) to DnsProfile(id, name, https, tls,
+                listOfNotNull(documented?.second, p.optString("notes").take(240).takeIf { it.isNotBlank() }).joinToString(" ").takeIf { it.isNotBlank() },
+                diagnosticOnly = !p.optBoolean("enabled"), localCandidate = p.optBoolean("candidate"))
         }.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
-        require(providers.isNotEmpty()) { "В реестре нет доступных профилей" }
-        return DnsCatalog(providers, json.optString("updated").take(50), source)
+        val selectable = providers.filterNot { it.diagnosticOnly }
+        require(selectable.isNotEmpty()) { "В реестре нет доступных профилей" }
+        return DnsCatalog(selectable, json.optString("updated").take(50), source, providers)
+    }
+
+    private fun bundled(context: Context): DnsCatalog =
+        context.assets.open(SNAPSHOT).use { decode(bounded(it, MAX_REGISTRY), "Встроенная копия") }
+
+    // The remote registry remains authoritative by id, including explicit disabled rows.
+    // Newly documented local candidates remain visible until the shared catalog catches up.
+    internal fun mergeCandidates(remote: DnsCatalog, local: DnsCatalog): DnsCatalog {
+        val known = remote.diagnostics.map { it.id }.toSet()
+        val all = remote.diagnostics + local.diagnostics.filter { it.localCandidate && it.id !in known }
+        return remote.copy(providers = all.filterNot { it.diagnosticOnly }, diagnostics = all)
     }
 
     fun offline(context: Context): DnsCatalog {
         val cache = AtomicFile(File(context.filesDir, SNAPSHOT))
-        return runCatching { cache.openRead().use { decode(bounded(it, MAX_REGISTRY), "Последний загруженный") } }
-            .getOrElse { context.assets.open(SNAPSHOT).use { decode(bounded(it, MAX_REGISTRY), "Встроенная копия") } }
+        val local = bundled(context)
+        return runCatching { cache.openRead().use { mergeCandidates(decode(bounded(it, MAX_REGISTRY), "Последний загруженный"), local) } }
+            .getOrElse { local }
     }
 
     fun refresh(context: Context, net: Network): DnsCatalog {
@@ -85,7 +106,7 @@ internal object SmartDnsClient {
         val stream = cache.startWrite()
         try { stream.write(data); cache.finishWrite(stream) }
         catch (e: Exception) { cache.failWrite(stream); throw e }
-        return parsed
+        return mergeCandidates(parsed, bundled(context))
     }
 
     fun resolve(net: Network, profile: DnsProfile, name: String): DnsAddresses {
