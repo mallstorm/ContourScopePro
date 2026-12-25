@@ -34,12 +34,16 @@ class SafeHttp(
         val readTimeoutMs: Int = 12_000,
         val deadlineMs: Long = 45_000,
         val headers: Map<String, String> = emptyMap(),
+        // Conditional validators belong to the initial URL only, never a redirect.
+        val ifNoneMatch: String = "",
+        val ifModifiedSince: String = "",
         val acceptType: (String) -> Boolean = { true }
     )
 
     enum class Failure { NONE, BAD_URL, BLOCKED, TOO_MANY_REDIRECTS, INSECURE_REDIRECT, NO_LOCATION, HTTP, TYPE, TOO_LARGE, TIMEOUT, IO }
 
-    class Response(val status: Int, val body: ByteArray, val failure: Failure = Failure.NONE, val detail: String = "") {
+    class Response(val status: Int, val body: ByteArray, val failure: Failure = Failure.NONE, val detail: String = "",
+        val etag: String = "", val lastModified: String = "") {
         val ok get() = failure == Failure.NONE
     }
 
@@ -59,7 +63,14 @@ class SafeHttp(
                 c.connectTimeout = request.connectTimeoutMs; c.readTimeout = request.readTimeoutMs
                 c.instanceFollowRedirects = false; c.useCaches = false
                 request.headers.forEach { (k, v) -> c.setRequestProperty(k, v) }
+                fun safeValidator(value: String?) = value.orEmpty().takeIf { it.length <= 512 && it.none(Char::isISOControl) }.orEmpty()
+                val tag = if (hop == 0) safeValidator(request.ifNoneMatch) else ""
+                val modified = if (hop == 0) safeValidator(request.ifModifiedSince) else ""
+                if (tag.isNotEmpty()) c.setRequestProperty("If-None-Match", tag)
+                if (modified.isNotEmpty()) c.setRequestProperty("If-Modified-Since", modified)
                 val code = c.responseCode
+                if (code == 304 && (tag.isNotEmpty() || modified.isNotEmpty()))
+                    return Response(code, ByteArray(0), etag = safeValidator(c.getHeaderField("ETag")), lastModified = safeValidator(c.getHeaderField("Last-Modified")))
                 if (code in 300..399) {
                     val location = c.getHeaderField("Location") ?: return fail(Failure.NO_LOCATION, code)
                     val next = runCatching { URL(target, location.trim()) }.getOrNull() ?: return fail(Failure.BAD_URL, code)
@@ -88,7 +99,9 @@ class SafeHttp(
                         out.write(buffer, 0, n)
                     }
                 }
-                return Response(code, out.toByteArray())
+                return Response(code, out.toByteArray(),
+                    etag = if (hop == 0 && !request.truncate) safeValidator(c.getHeaderField("ETag")) else "",
+                    lastModified = if (hop == 0 && !request.truncate) safeValidator(c.getHeaderField("Last-Modified")) else "")
             }
             return fail(Failure.TOO_MANY_REDIRECTS)
         } catch (e: InterruptedException) { throw e

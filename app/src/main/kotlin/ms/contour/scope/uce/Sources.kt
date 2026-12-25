@@ -30,7 +30,10 @@ data class Source(
     val working: Int = 0,
     val averageLoadMs: Long = 0,
     val errors: Int = 0,
-    val lastError: String = ""
+    val lastError: String = "",
+    val etag: String = "",
+    val lastModified: String = "",
+    val importKey: String = ""
 ) {
     val state: SourceState get() = when {
         !enabled -> SourceState.DISABLED
@@ -53,13 +56,15 @@ data class Source(
         .put("builtIn", builtIn).put("enabled", enabled).put("period", periodMinutes).put("addedAt", addedAt).put("fetchedAt", fetchedAt)
         .put("http", httpStatus).put("received", received).put("unique", unique).put("checked", checked).put("working", working)
         .put("avg", averageLoadMs).put("errors", errors).put("lastError", lastError)
+        .put("etag", etag).put("lastModified", lastModified).put("importKey", importKey)
 
     companion object {
         fun fromJson(o: JSONObject) = Source(
             o.getString("id"), o.optString("name"), o.getString("url"), Protocol.of(o.optString("protocol")), o.optBoolean("builtIn"),
             o.optBoolean("enabled", true), o.optInt("period", 60).coerceIn(10, 1440), o.optLong("addedAt"), o.optLong("fetchedAt"),
             o.optInt("http"), o.optInt("received"), o.optInt("unique"), o.optInt("checked"), o.optInt("working"),
-            o.optLong("avg"), o.optInt("errors"), o.optString("lastError"))
+            o.optLong("avg"), o.optInt("errors"), o.optString("lastError"),
+            o.optString("etag"), o.optString("lastModified"), o.optString("importKey"))
     }
 }
 
@@ -181,17 +186,20 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
 
 /** Загрузка с ограничением объёма, редиректов и времени; каждый адрес перенаправления проверяется заново. */
 class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private val maxRedirects: Int = 4) {
-    data class Result(val status: Int, val body: String, val bytes: ByteArray, val elapsedMs: Long, val error: String = "")
+    data class Result(val status: Int, val body: String, val bytes: ByteArray, val elapsedMs: Long, val error: String = "",
+        val etag: String = "", val lastModified: String = "")
 
     private val http = SafeHttp()
 
-    fun fetch(url: String, userProvided: Boolean, userAgent: String = "ContourScope-UCE/1"): Result {
+    fun fetch(url: String, userProvided: Boolean, userAgent: String = "ContourScope-UCE/1",
+        etag: String = "", lastModified: String = ""): Result {
         val started = System.currentTimeMillis()
         fun done(status: Int, bytes: ByteArray, error: String = "") =
             Result(status, bytes.toString(Charsets.UTF_8), bytes, System.currentTimeMillis() - started, error)
         if (!validUrl(url, requireHttps = !userProvided)) return done(0, ByteArray(0), "Недопустимый адрес")
         val r = http.get(SafeHttp.Request(url.trim(), userProvided, privateRedirects = userProvided, requireHttps = !userProvided,
-            maxBytes = maxBytes, maxRedirects = maxRedirects, headers = mapOf("User-Agent" to userAgent)))
+            maxBytes = maxBytes, maxRedirects = maxRedirects, headers = mapOf("User-Agent" to userAgent),
+            ifNoneMatch = etag, ifModifiedSince = lastModified))
         return done(r.status, r.body, when (r.failure) {
             SafeHttp.Failure.NONE -> ""
             SafeHttp.Failure.BAD_URL -> "Недопустимый адрес"
@@ -203,7 +211,7 @@ class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private va
             SafeHttp.Failure.TOO_LARGE -> "Ответ больше ${maxBytes / 1024 / 1024} МБ"
             SafeHttp.Failure.TIMEOUT -> "Превышено время загрузки"
             SafeHttp.Failure.TYPE, SafeHttp.Failure.IO -> r.detail
-        })
+        }).copy(etag = r.etag, lastModified = r.lastModified)
     }
 
     companion object {

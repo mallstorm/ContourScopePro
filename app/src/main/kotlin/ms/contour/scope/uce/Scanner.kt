@@ -104,7 +104,8 @@ class RoundRobinIds {
     }
 }
 
-data class SourceLoad(val source: Source, val status: Int, val items: Sequence<ServerRecord>, val elapsedMs: Long, val error: String)
+data class SourceLoad(val source: Source, val status: Int, val items: Sequence<ServerRecord>, val elapsedMs: Long, val error: String,
+    val etag: String = "", val lastModified: String = "", val importKey: String = "")
 
 /**
  * Конвейер «источники → разбор → дедупликация → база» и независимая от него проверка.
@@ -183,7 +184,7 @@ class Scanner(
      * [sources] скачиваются целиком, не дожидаясь проверки; [existing] — идентификаторы из базы
      * (в том числе оставшиеся непроверенными после прошлой остановки). [verify] = false только собирает базу.
      */
-    suspend fun run(sources: List<Source>, existing: LongArray = LongArray(0), protocols: Set<Protocol> = emptySet(), verify: Boolean = true, maxPerSource: Int = 20_000) {
+    suspend fun run(sources: List<Source>, existing: LongArray = LongArray(0), protocols: Set<Protocol> = emptySet(), verify: Boolean = true, maxPerSource: Int = DEFAULT_SOURCE_LIMIT) {
         total = sources.size
         stage = if (sources.isEmpty()) "Проверка" else if (verify) "Загрузка и проверка" else "Загрузка источников"
         publish(true)
@@ -240,8 +241,17 @@ class Scanner(
                         if (paused.value) paused.first { !it }
                         val result = try { load(source) } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { SourceLoad(source, 0, emptySequence(), 0, e.javaClass.simpleName) }
+                        val expectedKey = SourceImportCache.key(source, protocols, maxPerSource)
+                        if (result.status == 304 && result.error.isEmpty() && result.importKey == expectedKey && SourceImportCache.usable(source, expectedKey)) {
+                            sourceDone(source.copy(fetchedAt = System.currentTimeMillis(), httpStatus = 304,
+                                averageLoadMs = if (source.averageLoadMs == 0L) result.elapsedMs else (source.averageLoadMs * 3 + result.elapsedMs) / 4,
+                                errors = 0, lastError = "", etag = result.etag.ifEmpty { source.etag },
+                                lastModified = result.lastModified.ifEmpty { source.lastModified }))
+                            sourcesDone.incrementAndGet(); publish(true)
+                            return@withPermit
+                        }
                         var got = 0; var fresh = 0
-                        for (chunk in result.items.take(maxPerSource).filter { protocols.isEmpty() || it.protocol in protocols }.chunked(limits.batch)) {
+                        for (chunk in result.items.filter { protocols.isEmpty() || it.protocol in protocols }.take(maxPerSource).chunked(limits.batch)) {
                             got += chunk.size; received.addAndGet(chunk.size)
                             val ids = store(chunk)
                             fresh += ids.size; added.addAndGet(ids.size)
@@ -254,7 +264,10 @@ class Scanner(
                             fetchedAt = System.currentTimeMillis(), httpStatus = result.status, received = got, unique = fresh,
                             averageLoadMs = if (source.averageLoadMs == 0L) result.elapsedMs else (source.averageLoadMs * 3 + result.elapsedMs) / 4,
                             errors = if (ok) 0 else source.errors + 1,
-                            lastError = if (ok) "" else result.error.ifEmpty { "Не получено ни одной записи" }))
+                            lastError = if (ok) "" else result.error.ifEmpty { "Не получено ни одной записи" },
+                            etag = if (ok && result.importKey == expectedKey) result.etag else "",
+                            lastModified = if (ok && result.importKey == expectedKey) result.lastModified else "",
+                            importKey = if (ok && result.importKey == expectedKey) result.importKey else ""))
                         sourcesDone.incrementAndGet(); publish(true)
                     }
                 }
@@ -340,4 +353,6 @@ class Scanner(
         if (stored?.status?.working == true && effective.outcome == Outcome.SUCCESS) working.incrementAndGet()
         if (effective.outcome == Outcome.INCONCLUSIVE) inconclusive.incrementAndGet()
     }
+    companion object { const val DEFAULT_SOURCE_LIMIT = 20_000 }
+
 }

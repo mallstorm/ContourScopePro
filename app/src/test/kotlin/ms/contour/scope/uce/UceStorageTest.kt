@@ -142,6 +142,28 @@ class UceStorageTest {
         assertEquals(3, data.keys.size)
     }
 
+    @Test fun exclusiveWorkingCountsOneSourceOnly() {
+        db.insert(listOf(record(1).copy(sourceId = "a"), record(2).copy(sourceId = "a")))
+        db.insert(listOf(record(2).copy(sourceId = "b"), record(3).copy(sourceId = "b")))
+        db.page(Category.ALL).forEach { db.record(it.id, CheckResult(Outcome.SUCCESS, 100, https = true)) }
+        assertEquals(mapOf("a" to 1, "b" to 1), db.exclusiveWorkingBySource())
+    }
+
+    @Test fun notModifiedKeepsSourceStats() = runBlocking {
+        val source = Source("s", "Source", "https://example.com/list", received = 20, unique = 5, checked = 8,
+            working = 3, etag = "old")
+        val cached = source.copy(importKey = SourceImportCache.key(source, emptySet()))
+        var saved: Source? = null
+        val scanner = Scanner(ScanLimits(1, 1, 1, 1), { SourceLoad(it, 304, emptySequence(), 10, "", importKey = it.importKey) },
+            { error("304 must not import") }, { null }, { ServerValidator { error("304 must not check") } }, { _, _ -> null }, { saved = it })
+        scanner.run(listOf(cached))
+        assertEquals(304, saved?.httpStatus)
+        assertEquals(20, saved?.received)
+        assertEquals(5, saved?.unique)
+        assertEquals(0, saved?.errors)
+        assertEquals("old", saved?.etag)
+    }
+
     @Test fun failedTransactionLeavesNothing() {
         runCatching { db.transaction { db.insert(listOf(record(1))); error("сбой") } }
         assertEquals(0, db.count(Category.ALL))

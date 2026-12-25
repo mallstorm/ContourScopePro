@@ -81,4 +81,33 @@ class SafeHttpTest {
 
     @Test fun relativeRedirectWorks() =
         assertEquals("ok", String(client { if (it.path == "/a") 302 to "/b" else 200 to "ok" }.get(request("https://public.test/a")).body))
+
+    @Test fun conditional304DoesNotRequireLocation() {
+        val http = SafeHttp(resolver = { arrayOf(InetAddress.getByName("93.184.216.34")) }, open = { url ->
+            object : HttpURLConnection(url) {
+                override fun connect() {}
+                override fun disconnect() {}
+                override fun usingProxy() = false
+                override fun getResponseCode(): Int { assertEquals("\"old\"", getRequestProperty("If-None-Match")); return 304 }
+                override fun getHeaderField(name: String?) = if (name == "ETag") "\"old\"" else null
+            }
+        })
+        val r = http.get(request("https://public.test/").copy(ifNoneMatch = "\"old\""))
+        assertEquals(true, r.ok)
+        assertEquals(304, r.status)
+        assertEquals("\"old\"", r.etag)
+        assertEquals(0, r.body.size)
+        assertEquals(SafeHttp.Failure.NO_LOCATION, client { 304 to "" }.get(request("https://public.test/")).failure)
+    }
+
+    @Test fun conditionalHeadersAreNotForwardedAcrossRedirect() {
+        val opened = mutableListOf<Fake>()
+        val http = SafeHttp(resolver = { arrayOf(InetAddress.getByName("93.184.216.34")) }, open = { url ->
+            Fake(url, if (url.path == "/a") 302 else 200, "ok", if (url.path == "/a") "/b" else null).also(opened::add)
+        })
+        assertEquals(true, http.get(request("https://public.test/a").copy(ifNoneMatch = "tag")).ok)
+        assertEquals("tag", opened[0].getRequestProperty("If-None-Match"))
+        assertEquals(null, opened[1].getRequestProperty("If-None-Match"))
+    }
+
 }

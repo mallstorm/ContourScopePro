@@ -178,7 +178,7 @@ class UceEngine private constructor(internal val context: Context) {
         require(!scanning) { "Сначала остановите сканер" }
         require(!connectionActive) { "Сначала отключите подключение" }
         val removed = db.clearServers(keepOwn)
-        registry.all().forEach { registry.save(it.copy(fetchedAt = 0, httpStatus = 0, received = 0, unique = 0, checked = 0, working = 0, errors = 0, lastError = "")) }
+        registry.all().forEach { registry.save(it.copy(fetchedAt = 0, httpStatus = 0, received = 0, unique = 0, checked = 0, working = 0, errors = 0, lastError = "", etag = "", lastModified = "", importKey = "")) }
         log("База очищена: удалено $removed"); changed()
         return removed
     }
@@ -195,11 +195,15 @@ class UceEngine private constructor(internal val context: Context) {
         return RouteAddresses(address(physicalNetwork()), address(vpn), referenceIp, vpnPresent())
     }
 
-    private fun load(source: Source): SourceLoad {
-        val result = fetcher.fetch(source.url, !source.builtIn)
+    private fun load(source: Source, protocols: Set<Protocol>): SourceLoad {
+        val key = SourceImportCache.key(source, protocols)
+        val conditional = SourceImportCache.usable(source, key)
+        val result = fetcher.fetch(source.url, !source.builtIn,
+            etag = if (conditional) source.etag else "", lastModified = if (conditional) source.lastModified else "")
         val items = LinkParser.extract(result.body, source.defaultProtocol)
             .mapNotNull { LinkParser.parse(it, source.id, false) }
-        return SourceLoad(source, result.status, items, result.elapsedMs, result.error)
+        return SourceLoad(source, result.status, items, result.elapsedMs, result.error,
+            result.etag, result.lastModified, key)
     }
 
     @Synchronized private fun storeBatch(batch: List<ServerRecord>): List<Long> {
@@ -255,8 +259,9 @@ class UceEngine private constructor(internal val context: Context) {
             scanStamp = value
             value
         }
+        val protocols = config.scanProtocols
         val current = Scanner(
-            config.limits, { runInterruptible(Dispatchers.IO) { load(it) } }, ::storeBatch, db::byId, validators(),
+            config.limits, { runInterruptible(Dispatchers.IO) { load(it, protocols) } }, ::storeBatch, db::byId, validators(),
             record = { server, result -> db.record(server.id, result) },
             sourceDone = { source -> val (checked, working) = db.sourceResults(source.id); registry.save(source.copy(checked = checked, working = working)) },
             governor = { synchronized(resourceLock) {
@@ -279,7 +284,7 @@ class UceEngine private constructor(internal val context: Context) {
             }
             currentCoroutineContext().ensureActive()
             log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")
-            current.run(sources, existing, config.scanProtocols, verify)
+            current.run(sources, existing, protocols, verify)
             log("Сканирование завершено: проверено ${_scan.value.checked}, рабочих ${_scan.value.working}")
         } catch (e: CancellationException) { log("Сканирование остановлено"); throw e
         } catch (e: Exception) { log("Ошибка сканера: ${e.javaClass.simpleName}")
@@ -298,7 +303,9 @@ class UceEngine private constructor(internal val context: Context) {
         val now = System.currentTimeMillis()
         val (enabled, existing) = completePreparation {
             runInterruptible(Dispatchers.IO) {
-                registry.all().filter { it.enabled } to db.untested(config.scanProtocols)
+                val protocols = config.scanProtocols
+                SourcePriority.order(registry.all().filter { it.enabled }, db.exclusiveWorkingBySource()) to
+                    (db.untested(protocols) + db.dueWorking(protocols, now)).distinct().toLongArray()
             }
         }
         val ready = enabled.filter { it.dueForFetch(now) }

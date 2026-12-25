@@ -351,6 +351,21 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
         it.moveToFirst(); it.getInt(0) to it.getInt(1)
     }
 
+    // Exclusive contribution: a verified endpoint found by exactly one source.
+    fun exclusiveWorkingBySource(): Map<String, Int> = readableDatabase.rawQuery(
+        "SELECT l.source_id, COUNT(*) FROM connection_source_links l JOIN connection_servers s ON s.id=l.server_id " +
+            "WHERE s.blocked=0 AND s.status IN ('VERIFIED','SLOW','DEGRADED') " +
+            "AND NOT EXISTS (SELECT 1 FROM connection_source_links other WHERE other.server_id=l.server_id AND other.source_id<>l.source_id) " +
+            "GROUP BY l.source_id", null).use { c -> buildMap { while (c.moveToNext()) put(c.getString(0), c.getInt(1)) } }
+
+    fun dueWorking(protocols: Set<Protocol>, now: Long, limit: Int = 150): LongArray {
+        var where = "blocked=0 AND status IN ('VERIFIED','SLOW','DEGRADED') AND next_check_at <= $now"
+        if (protocols.isNotEmpty()) where += " AND protocol IN (" + protocols.joinToString(",") { "'${it.name}'" } + ")"
+        return readableDatabase.rawQuery("SELECT id FROM connection_servers WHERE $where ORDER BY reserve DESC, favorite DESC, score DESC, checked_at LIMIT ${limit.coerceIn(0, 1000)}", null).use { c ->
+            LongArray(c.count) { c.moveToNext(); c.getLong(0) }
+        }
+    }
+
     fun transaction(block: () -> Unit) = tx { block() }
 
     /** Серверы, до проверки которых очередь не дошла: например, после остановки сканера. */
