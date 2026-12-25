@@ -145,6 +145,7 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
     val journal by engine.journal.collectAsStateWithLifecycle()
     var performance by remember { mutableStateOf(engine.config.performance) }
     var protocols by remember { mutableStateOf(engine.config.scanProtocols) }
+    var scanDirect by remember { mutableStateOf(engine.config.scanDirect) }
     val t = tones
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SoftCard(color = if (progress.running) t.infoSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
@@ -183,6 +184,11 @@ internal fun ScannerTab(engine: UceEngine, onLegacySearch: () -> Unit) {
             if (progress.inconclusive > 0) Line("Без вердикта: ${progress.inconclusive} · ошибок движков: ${progress.engineErrors}")
         }
         ChipRow { Performance.entries.forEach { p -> Chip(p.title, performance == p, !progress.running) { performance = p; engine.config.performance = p } } }
+        ChipRow {
+            Chip("Прямая сеть", scanDirect, !progress.running) { scanDirect = true; engine.config.scanDirect = true }
+            Chip("Системный маршрут", !scanDirect, !progress.running) { scanDirect = false; engine.config.scanDirect = false }
+        }
+        Line(if (scanDirect) "DNS и классические прокси проверяются на физической сети. Ядра при непроверенном VPN-маршруте отложены." else "Проверка использует системное подключение Android.")
         ChipRow {
             Chip("Все протоколы", protocols.isEmpty(), !progress.running) { protocols = emptySet(); engine.config.scanProtocols = protocols }
             Protocol.entries.forEach { p -> Chip(p.wire, p in protocols, !progress.running) { protocols = if (p in protocols) protocols - p else protocols + p; engine.config.scanProtocols = protocols } }

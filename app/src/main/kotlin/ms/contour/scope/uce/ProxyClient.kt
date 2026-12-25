@@ -39,18 +39,26 @@ class ProxyProtocolException(message: String) : IOException(message)
  * Рукопожатия HTTP CONNECT, HTTPS-прокси, SOCKS4/4a/5. TLS-сертификаты проверяются всегда:
  * и самого HTTPS-прокси, и конечного ресурса.
  */
+class ProxyDialer(val resolve: (String) -> Array<InetAddress>, val socket: () -> Socket) {
+    fun connect(host: String, port: Int, timeoutMs: Int): Socket = socket().also { raw ->
+        try { raw.connect(InetSocketAddress(resolve(host).first(), port), timeoutMs); raw.soTimeout = timeoutMs }
+        catch (e: Exception) { raw.close(); throw e }
+    }
+}
+
 object ProxyClient {
     fun tunnel(
         proxy: Upstream, targetHost: String, targetPort: Int, timeoutMs: Int,
         tlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+        dialer: ProxyDialer? = null,
         onSocket: (Socket) -> Unit = {}
     ): Socket {
         require(targetPort in 1..65535)
         require(targetHost.isNotEmpty() && targetHost.none { it <= ' ' }) { "Некорректный адрес назначения" }
-        var socket = Socket()
+        var socket = dialer?.socket?.invoke() ?: Socket()
         onSocket(socket)
         try {
-            val address = proxy.address ?: InetAddress.getByName(proxy.host)
+            val address = proxy.address ?: (dialer?.resolve?.invoke(proxy.host)?.first() ?: InetAddress.getByName(proxy.host))
             socket.connect(InetSocketAddress(address, proxy.port), timeoutMs)
             socket.soTimeout = timeoutMs
             when (proxy.protocol) {
@@ -60,8 +68,8 @@ object ProxyClient {
                     connectHttp(socket, proxy, targetHost, targetPort)
                 }
                 Protocol.SOCKS5 -> socks5(socket, proxy, targetHost, targetPort)
-                Protocol.SOCKS4 -> socks4(socket, proxy, targetHost, targetPort, remoteDns = false)
-                Protocol.SOCKS4A -> socks4(socket, proxy, targetHost, targetPort, remoteDns = true)
+                Protocol.SOCKS4 -> socks4(socket, proxy, targetHost, targetPort, remoteDns = false, resolver = dialer?.resolve ?: InetAddress::getAllByName)
+                Protocol.SOCKS4A -> socks4(socket, proxy, targetHost, targetPort, remoteDns = true, resolver = dialer?.resolve ?: InetAddress::getAllByName)
                 else -> throw ProxyProtocolException("Протокол ${proxy.protocol.title} обслуживается транспортным движком")
             }
             return socket
@@ -159,14 +167,15 @@ object ProxyClient {
         input.readFully(ByteArray(skip + 2))
     }
 
-    private fun socks4(socket: Socket, proxy: Upstream, host: String, port: Int, remoteDns: Boolean) {
+    private fun socks4(socket: Socket, proxy: Upstream, host: String, port: Int, remoteDns: Boolean,
+        resolver: (String) -> Array<InetAddress>) {
         val out = socket.getOutputStream()
         val name: ByteArray?
         val ip: ByteArray
         if (remoteDns && !isIpLiteral(host)) {
             ip = byteArrayOf(0, 0, 0, 1); name = host.toByteArray(Charsets.US_ASCII)
         } else {
-            ip = InetAddress.getAllByName(host).firstOrNull { it.address.size == 4 }?.address
+            ip = resolver(host).firstOrNull { it.address.size == 4 }?.address
                 ?: throw ProxyProtocolException("SOCKS4 поддерживает только IPv4")
             name = null
         }
@@ -226,6 +235,7 @@ object ProxyClient {
     /** GET по URL через прокси. Для https проверяется сертификат целевого ресурса. */
     fun fetch(proxy: Upstream?, url: String, timeoutMs: Int, maxBytes: Int = 64 * 1024,
               tlsFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+              dialer: ProxyDialer? = null,
               direct: (String, Int) -> Socket = { h, p -> Socket().apply { connect(InetSocketAddress(h, p), timeoutMs); soTimeout = timeoutMs } }): Response {
         val uri = URI(url)
         val secure = uri.scheme.equals("https", true)
@@ -235,9 +245,9 @@ object ProxyClient {
         val header = if (uri.port > 0) hostHeader(host, port) else if (host.contains(':')) "[$host]" else host
         // Обычный HTTP через HTTP(S)-прокси идёт запросом с абсолютным URL, без CONNECT.
         if (!secure && proxy != null && (proxy.protocol == Protocol.HTTP || proxy.protocol == Protocol.HTTPS)) {
-            var socket = Socket()
+            var socket = dialer?.socket?.invoke() ?: Socket()
             try {
-                socket.connect(InetSocketAddress(proxy.address ?: InetAddress.getByName(proxy.host), proxy.port), timeoutMs)
+                socket.connect(InetSocketAddress(proxy.address ?: (dialer?.resolve?.invoke(proxy.host)?.first() ?: InetAddress.getByName(proxy.host)), proxy.port), timeoutMs)
                 socket.soTimeout = timeoutMs
                 if (proxy.protocol == Protocol.HTTPS) socket = tls(socket, proxy.host, proxy.port, tlsFactory)
                 val auth = if (proxy.user.isEmpty()) "" else "Proxy-Authorization: Basic ${basic(proxy.user, proxy.password)}\r\n"
@@ -246,7 +256,7 @@ object ProxyClient {
                 return response
             } finally { runCatching { socket.close() } }
         }
-        var socket = if (proxy == null) direct(host, port) else tunnel(proxy, host, port, timeoutMs, tlsFactory)
+        var socket = if (proxy == null) dialer?.connect(host, port, timeoutMs) ?: direct(host, port) else tunnel(proxy, host, port, timeoutMs, tlsFactory, dialer)
         try {
             if (secure) socket = tls(socket, host, port, tlsFactory)
             return request(socket, header, path, maxBytes, timeoutMs * 2L)

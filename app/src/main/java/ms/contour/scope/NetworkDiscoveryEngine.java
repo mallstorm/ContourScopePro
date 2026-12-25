@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities;
 import android.net.LinkProperties;
 import android.net.LinkAddress;
 import java.net.Inet4Address;
+import java.net.Inet6Address;
 
 import java.io.ByteArrayOutputStream;
 import java.net.DatagramPacket;
@@ -48,6 +49,7 @@ public final class NetworkDiscoveryEngine {
         private boolean wifi;
         private NetworkInterface networkInterface;
         private InetAddress address;
+        private boolean hasIpv4, hasIpv6;
         public void cancel() { cancelled.set(true); if (thread != null) thread.interrupt(); }
         public boolean isCancelled() { return cancelled.get(); }
     }
@@ -73,11 +75,12 @@ public final class NetworkDiscoveryEngine {
                         multicastLock.acquire();
                     }
                     List<String> failures = new ArrayList<String>();
-                    for (int probe = 0; probe < 3 && !task.cancelled.get(); probe++) {
+                    for (int probe = 0; probe < 4 && !task.cancelled.get(); probe++) {
                         try {
-                            if (probe == 0) discoverSsdp(task, found, listener);
-                            else if (probe == 1) discoverOnvif(task, found, listener);
-                            else discoverMdns(task, found, listener);
+                            if (probe == 0 && task.hasIpv4) discoverSsdp(task, found, listener);
+                            else if (probe == 1 && task.hasIpv4) discoverOnvif(task, found, listener);
+                            else if (probe == 2 && task.hasIpv4) discoverMdns(task, found, listener, false);
+                            else if (probe == 3 && task.hasIpv6) discoverMdns(task, found, listener, true);
                         } catch (Exception failure) {
                             String message = discoveryFailure(failure);
                             if (!failures.contains(message)) failures.add(message);
@@ -102,6 +105,9 @@ public final class NetworkDiscoveryEngine {
     }
 
     private static void selectLan(Context context, Task task, Network requestedLan) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT >= 37 && context.getApplicationInfo().targetSdkVersion >= 37 &&
+            context.checkSelfPermission("android.permission.ACCESS_LOCAL_NETWORK") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            throw new SecurityException("Нет разрешения локальной сети");
         ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
         if (cm != null) for (Network network : cm.getAllNetworks()) {
             if (requestedLan != null && !requestedLan.equals(network)) continue;
@@ -111,10 +117,17 @@ public final class NetworkDiscoveryEngine {
             if (props == null || props.getInterfaceName() == null) continue;
             NetworkInterface iface = NetworkInterface.getByName(props.getInterfaceName());
             if (iface == null || !iface.isUp() || iface.isLoopback()) continue;
+            InetAddress v4 = null, v6 = null;
             for (LinkAddress link : props.getLinkAddresses()) {
-                if (!(link.getAddress() instanceof Inet4Address) || link.getAddress().isLoopbackAddress()) continue;
+                InetAddress ip = link.getAddress();
+                if (ip.isLoopbackAddress() || ip.isAnyLocalAddress() || ip.isMulticastAddress()) continue;
+                if (ip instanceof Inet4Address && !ip.isLinkLocalAddress() && v4 == null) v4 = ip;
+                if (ip instanceof Inet6Address && (v6 == null || v6.isLinkLocalAddress() && !ip.isLinkLocalAddress())) v6 = ip;
+            }
+            if (v4 != null || v6 != null) {
                 task.wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI);
-                task.lan = network; task.networkInterface = iface; task.address = link.getAddress(); return;
+                task.lan = network; task.networkInterface = iface; task.address = v4 != null ? v4 : v6;
+                task.hasIpv4 = v4 != null; task.hasIpv6 = v6 != null; return;
             }
         }
         throw new java.io.IOException("Подключитесь к Wi-Fi или Ethernet: поиск устройств работает в локальной сети, через мобильный интернет он недоступен.");
@@ -212,15 +225,16 @@ public final class NetworkDiscoveryEngine {
         } finally { socket.close(); }
     }
 
-    private static void discoverMdns(Task task, Map<String, Models.DiscoveredDevice> found, Listener listener) throws Exception {
-        if (listener != null) listener.onStatus("mDNS/DNS-SD: поиск локальных сервисов…");
+    private static void discoverMdns(Task task, Map<String, Models.DiscoveredDevice> found, Listener listener, boolean ipv6) throws Exception {
+        if (listener != null) listener.onStatus("mDNS/DNS-SD " + (ipv6 ? "IPv6" : "IPv4") + ": поиск локальных сервисов…");
         MulticastSocket socket = lanSocket(task, 5353);
         try {
             socket.setReuseAddress(true);
             socket.setSoTimeout(300);
+            socket.setTimeToLive(255); // RFC 6762, link-local multicast scoped to the selected interface
             NetworkInterface network = task.networkInterface;
             if (network != null) socket.setNetworkInterface(network);
-            InetAddress group = InetAddress.getByName("224.0.0.251");
+            InetAddress group = ipv6 ? Inet6Address.getByAddress(null, InetAddress.getByName("ff02::fb").getAddress(), network) : InetAddress.getByName("224.0.0.251");
             if (network != null) socket.joinGroup(new InetSocketAddress(group, 5353), network);
             else socket.joinGroup(group);
 
@@ -236,7 +250,7 @@ public final class NetworkDiscoveryEngine {
                 try {
                     MdnsPacketParser.Result parsed = MdnsPacketParser.parse(packet.getData(), packet.getOffset(), packet.getLength());
                     serviceTypes.addAll(parsed.serviceTypes);
-                    addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope);
+                    addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope, ipv6, network.getName());
                 } catch (Exception ignored) { }
             }
 
@@ -253,7 +267,7 @@ public final class NetworkDiscoveryEngine {
                 catch (SocketTimeoutException timeout) { continue; }
                 try {
                     MdnsPacketParser.Result parsed = MdnsPacketParser.parse(packet.getData(), packet.getOffset(), packet.getLength());
-                    addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope);
+                    addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope, ipv6, network.getName());
                 } catch (Exception ignored) { }
             }
             try {
@@ -263,14 +277,27 @@ public final class NetworkDiscoveryEngine {
         } finally { socket.close(); }
     }
 
-    private static void addMdnsRecords(MdnsPacketParser.Result parsed, String sourceIp, Map<String, Models.DiscoveredDevice> found, Listener listener, NetworkScope scope) {
+    static String mdnsAddress(MdnsPacketParser.Result parsed, String target, String source, boolean ipv6, String iface) {
+        String name = target.toLowerCase(Locale.US);
+        while (name.endsWith(".")) name = name.substring(0, name.length() - 1);
+        List<String> entries = parsed.addressesByHost.get(name);
+        String chosen = source;
+        if (entries != null) for (String value : entries) {
+            if ((value.indexOf(':') >= 0) == ipv6) { chosen = value; break; }
+        }
+        if (ipv6 && chosen.indexOf('%') < 0) try {
+            if (InetAddress.getByName(chosen).isLinkLocalAddress()) chosen += "%" + iface;
+        } catch (Exception ignored) { }
+        return chosen;
+    }
+
+    private static void addMdnsRecords(MdnsPacketParser.Result parsed, String sourceIp, Map<String, Models.DiscoveredDevice> found, Listener listener, NetworkScope scope, boolean ipv6, String iface) {
         boolean hasSrv = false;
         for (MdnsPacketParser.Record record : parsed.records) {
             if (record.type != MdnsPacketParser.TYPE_SRV || record.port <= 0) continue;
             hasSrv = true;
             Models.DiscoveredDevice device = new Models.DiscoveredDevice();
-            String resolved = parsed.addressFor(record.target);
-            device.ip = resolved.length() > 0 ? resolved : sourceIp;
+            device.ip = mdnsAddress(parsed, record.target, sourceIp, ipv6, iface);
             device.port = record.port;
             device.protocol = "mDNS/DNS-SD";
             device.name = MdnsPacketParser.instanceLabel(record.name);

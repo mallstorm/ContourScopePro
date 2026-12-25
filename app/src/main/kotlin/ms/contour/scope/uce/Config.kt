@@ -12,6 +12,7 @@ class UceConfig(private val db: UceDatabase, private val cipher: SecretCipher) {
         set(v) = put("scan.performance", v.name)
     var customProxy: Int get() = int("scan.custom.proxy", 24).coerceIn(1, 96); set(v) = put("scan.custom.proxy", v)
     var customXray: Int get() = int("scan.custom.xray", 4).coerceIn(1, 12); set(v) = put("scan.custom.xray", v)
+    var scanDirect: Boolean get() = bool("scan.physical", true); set(v) = put("scan.physical", v)
     var timeoutMs: Int get() = int("scan.timeout", 6000).coerceIn(2000, 20000); set(v) = put("scan.timeout", v)
     var scanProtocols: Set<Protocol>
         get() = text("scan.protocols").split(',').mapNotNull { n -> Protocol.entries.firstOrNull { it.name == n } }.toSet()

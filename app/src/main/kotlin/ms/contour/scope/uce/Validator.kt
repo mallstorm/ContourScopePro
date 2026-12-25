@@ -38,8 +38,11 @@ class ProxyValidator(
     private val timeoutMs: () -> Int,
     private val referenceIp: () -> String,
     private val resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName,
-    private val deepAnonymity: Boolean = true
+    private val deepAnonymity: Boolean = true,
+    private val dialer: ProxyDialer? = null,
+    private val networkAvailable: () -> Boolean = { true }
 ) : ServerValidator {
+    private fun unavailable() = CheckResult(Outcome.INCONCLUSIVE, reason = "Выбранная физическая сеть недоступна")
 
     private suspend fun resolveGuarded(server: ServerRecord): Pair<InetAddress?, CheckResult?> = try {
         runInterruptible(Dispatchers.IO) { AddressGuard.resolve(server.host, server.userProvided, resolver) } to null
@@ -50,15 +53,16 @@ class ProxyValidator(
     }
 
     private suspend fun connectTcp(address: InetAddress, port: Int, timeout: Int): CheckResult? = try {
-        runInterruptible(Dispatchers.IO) { Socket().use { it.connect(InetSocketAddress(address, port), timeout) } }
+        runInterruptible(Dispatchers.IO) { (dialer?.socket?.invoke() ?: Socket()).use { it.connect(InetSocketAddress(address, port), timeout) } }
         null
     } catch (e: IOException) {
         CheckResult(Outcome.FAILURE, reason = "TCP-порт недоступен")
     }
 
-    override suspend fun resolve(server: ServerRecord): CheckResult? = resolveGuarded(server).second
+    override suspend fun resolve(server: ServerRecord): CheckResult? = if (networkAvailable()) resolveGuarded(server).second else unavailable()
 
     override suspend fun precheck(server: ServerRecord): CheckResult? {
+        if (!networkAvailable()) return unavailable()
         val (address, refused) = resolveGuarded(server)
         return refused ?: connectTcp(address!!, server.port, timeoutMs())
     }
@@ -68,6 +72,7 @@ class ProxyValidator(
     override suspend fun checkPrechecked(server: ServerRecord) = verify(server, tcpDone = true)
 
     private suspend fun verify(server: ServerRecord, tcpDone: Boolean): CheckResult {
+        if (!networkAvailable()) return unavailable()
         val timeout = timeoutMs()
         // Адрес разрешается и проверяется заново: между очередями он мог измениться.
         val (resolved, refused) = resolveGuarded(server)
@@ -85,7 +90,7 @@ class ProxyValidator(
             delay(targets.reserve(target))
             val started = System.nanoTime()
             try {
-                val response = runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout) }
+                val response = runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout, dialer = dialer) }
                 if (response.code == target.expectCode) { https = true; latency = (System.nanoTime() - started) / 1_000_000; break }
                 reason = "HTTPS-тест вернул ${response.code}"
             } catch (e: ProxyAuthException) {
@@ -101,7 +106,7 @@ class ProxyValidator(
                 delay(targets.reserve(target))
                 val started = System.nanoTime()
                 try {
-                    val response = runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout) }
+                    val response = runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout, dialer = dialer) }
                     // Только ожидаемый код: страница-заглушка с 200 не считается работой прокси.
                     if (response.code == target.expectCode) { latency = (System.nanoTime() - started) / 1_000_000; break }
                     reason = "HTTP-тест вернул ${response.code} вместо ${target.expectCode}"
@@ -116,7 +121,7 @@ class ProxyValidator(
         for (target in targets.pick(TargetCategory.EXIT_IP, 2)) {
             if (!https) break
             delay(targets.reserve(target))
-            val parsed = runCatching { runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout) } }
+            val parsed = runCatching { runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout, dialer = dialer) } }
                 .getOrNull()?.takeIf { it.code == 200 }?.let { TargetManager.parseExit(it.body) }
             if (parsed != null) { exitIp = parsed.first; country = parsed.second; break }
         }
@@ -126,7 +131,7 @@ class ProxyValidator(
             var headers: Map<String, String>? = null
             for (target in targets.pick(TargetCategory.HEADERS, 2)) {
                 delay(targets.reserve(target))
-                headers = runCatching { runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout) } }
+                headers = runCatching { runInterruptible(Dispatchers.IO) { ProxyClient.fetch(upstream, target.url, timeout, dialer = dialer) } }
                     .getOrNull()?.takeIf { it.code == 200 }?.let { TargetManager.parseHeaders(it.body) }
                 if (headers != null) break
             }

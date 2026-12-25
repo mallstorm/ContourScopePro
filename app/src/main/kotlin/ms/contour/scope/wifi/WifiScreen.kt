@@ -76,9 +76,9 @@ fun WifiScreen() {
                     }
                     mine?.let {n->
                         Text("${n.band} · канал ${n.channel} · ${n.frequency} МГц · ${n.width} МГц",style=MaterialTheme.typography.bodySmall)
-                        Text("${n.bssid} · ${n.security}",style=MaterialTheme.typography.labelSmall)
+                        Text("${n.bssid} · ${n.security}" + n.standard.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(),style=MaterialTheme.typography.labelSmall)
                         if(n.open || n.security.contains("WEP"))Text("${if(n.open)"Открытая сеть без пароля" else "Устаревшее шифрование WEP"}",color=tones.warn,style=MaterialTheme.typography.bodySmall)
-                        if(vm.crowding(n)>=3 && n.band=="2.4 ГГц")Text("На этом и соседних каналах: ${vm.crowding(n)} других сетей",color=tones.warn,style=MaterialTheme.typography.bodySmall)
+                        Text("Пересечение полосы: ${vm.crowding(n)} других сетей", color=if(vm.crowding(n)>=3) tones.warn else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
                     }
                     if(vm.meterOn) {
                         Text(vm.liveRssi?.let{"$it dBm · ${WifiViewModel.quality(it)}"} ?: "Ожидание измерения…",style=MaterialTheme.typography.titleMedium)
@@ -97,7 +97,7 @@ fun WifiScreen() {
                             SignalBadge(n.level)
                         }
                         Text("${n.bssid}${if(n.isMine)" · подключено" else ""}",style=MaterialTheme.typography.labelSmall)
-                        Text("${n.frequency} МГц · CH ${n.channel} · ${n.width} МГц · ${n.security}",style=MaterialTheme.typography.bodySmall)
+                        Text("${n.frequency} МГц · CH ${n.channel} · ${n.width} МГц · ${n.security}" + n.standard.takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty(),style=MaterialTheme.typography.bodySmall)
                         if(n.measured>0)Text("Замер ${clock(n.measured)}",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }

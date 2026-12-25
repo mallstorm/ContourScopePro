@@ -4,11 +4,15 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 
-internal data class LocalLan(val network: Network, val address: Inet4Address, val prefix: Int, val ethernet: Boolean) {
+internal data class LocalLan(val network: Network, val address: InetAddress, val prefix: Int, val ethernet: Boolean,
+    val ipv6Available: Boolean = address is Inet6Address) {
     val description get() = if (ethernet) "Ethernet" else "Wi-Fi"
-    val subnet get() = ipv4Subnet(address.address, prefix)
-    val scanSubnet get() = ipv4Subnet(address.address, prefix.coerceAtLeast(24))
+    val subnet get() = if (address is Inet4Address) ipv4Subnet(address.address, prefix) else "IPv6 · ${address.hostAddress}/$prefix"
+    // Discovery via multicast is supported for IPv6; never brute-force an IPv6 subnet.
+    val scanSubnet get() = if (address is Inet4Address) ipv4Subnet(address.address, prefix.coerceAtLeast(24)) else ""
 }
 
 internal fun ipv4Subnet(address: ByteArray, prefix: Int): String {
@@ -27,10 +31,13 @@ internal fun findLocalLan(cm: ConnectivityManager): LocalLan? {
         val ethernet = info.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
         if (info.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
             !(ethernet || info.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))) return null
-        val address = cm.getLinkProperties(network)?.linkAddresses?.firstOrNull {
-            it.address is Inet4Address && !it.address.isLoopbackAddress && !it.address.isLinkLocalAddress
-        } ?: return null
-        return LocalLan(network, address.address as Inet4Address, address.prefixLength, ethernet)
+        val addresses = cm.getLinkProperties(network)?.linkAddresses.orEmpty().filter {
+            !it.address.isLoopbackAddress && !it.address.isAnyLocalAddress && !it.address.isMulticastAddress
+        }
+        val address = addresses.firstOrNull { it.address is Inet4Address && !it.address.isLinkLocalAddress }
+            ?: addresses.firstOrNull { it.address is Inet6Address && !it.address.isLinkLocalAddress }
+            ?: addresses.firstOrNull { it.address is Inet6Address } ?: return null
+        return LocalLan(network, address.address, address.prefixLength, ethernet, addresses.any { it.address is Inet6Address })
     }
     if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return lan(active)
     val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)

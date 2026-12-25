@@ -19,7 +19,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class WifiNetwork(val ssid: String, val bssid: String, val level: Int, val frequency: Int, val channel: Int,
-                   val band: String, val security: String, val open: Boolean, val isMine: Boolean, val width: String = "", val measured: Long = 0)
+                   val band: String, val security: String, val open: Boolean, val isMine: Boolean, val width: String = "", val measured: Long = 0, val center0: Int = 0, val center1: Int = 0, val standard: String = "")
 
 /** Сканирование и диагностика Wi-Fi: сети рядом, занятость каналов, своя сеть, сигнал по комнатам. */
 class WifiViewModel(app: Application) : AndroidViewModel(app) {
@@ -103,7 +103,13 @@ class WifiViewModel(app: Application) : AndroidViewModel(app) {
             val (channel, band) = channelOf(freq)
             WifiNetwork(ssid.ifBlank { "(скрыта)" }, r.BSSID ?: "", r.level, freq, channel, band, security, open, r.BSSID == connectedBssid,
                 when(r.channelWidth) {0->"20";1->"40";2->"80";3->"160";4->"80+80";5->"320";else->"—"},
-                if(r.timestamp>0) System.currentTimeMillis()-(android.os.SystemClock.elapsedRealtime()-r.timestamp/1000) else 0L)
+                if(r.timestamp>0) System.currentTimeMillis()-(android.os.SystemClock.elapsedRealtime()-r.timestamp/1000) else 0L,
+                r.centerFreq0, r.centerFreq1,
+                if (Build.VERSION.SDK_INT >= 30) when (r.wifiStandard) {
+                    ScanResult.WIFI_STANDARD_11N -> "Wi-Fi 4"; ScanResult.WIFI_STANDARD_11AC -> "Wi-Fi 5"
+                    ScanResult.WIFI_STANDARD_11AX -> "Wi-Fi 6/6E"; ScanResult.WIFI_STANDARD_11BE -> "Wi-Fi 7"
+                    ScanResult.WIFI_STANDARD_LEGACY -> "Legacy"; else -> ""
+                } else "")
         }.sortedByDescending { it.level }
     }
 
@@ -116,8 +122,8 @@ class WifiViewModel(app: Application) : AndroidViewModel(app) {
         else -> 0 to "?"
     }
 
-    /** Чужие сети на тех же или соседних каналах 2.4 ГГц, что мешают вашей. */
-    fun crowding(own: WifiNetwork): Int = networks.count { it.band == "2.4 ГГц" && it != own && kotlin.math.abs(it.channel - own.channel) <= 2 }
+    /** Overlap of actual channel bandwidth in the same band, not channel-number proximity. */
+    fun crowding(own: WifiNetwork): Int = networks.count { WifiSpectrum.overlaps(own, it) }
 
     fun myNetwork(): WifiNetwork? = networks.firstOrNull { it.isMine }
 

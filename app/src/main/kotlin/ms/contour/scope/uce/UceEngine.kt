@@ -117,23 +117,25 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     /** Выходной IP маршрута, по которому сейчас идут проверки (при стороннем VPN это его адрес, а не адрес провайдера). */
-    private fun directExitIp(): String {
+    private fun directExitIp(dialer: ProxyDialer? = null): String {
         for (target in targets.pick(TargetCategory.EXIT_IP, 3)) {
-            val response = runCatching { ProxyClient.fetch(null, target.url, 5000) }.getOrNull()
+            val response = runCatching { ProxyClient.fetch(null, target.url, 5000, dialer = dialer) }.getOrNull()
             targets.reportDirect(target, response?.code == 200)
             response?.takeIf { it.code == 200 }?.let { TargetManager.parseExit(it.body) }?.let { return it.first }
         }
         return ""
     }
 
-    fun diagnoseMassFailure(quiet: Boolean = false): MassFailureCause {
-        val dns = runCatching { InetAddress.getByName("www.gstatic.com") }.isSuccess
+    fun diagnoseMassFailure(quiet: Boolean = false): MassFailureCause = diagnoseRoute(quiet, null)
+    private fun diagnoseRoute(quiet: Boolean, bound: ScanNetworkBinding?): MassFailureCause {
+        val dialer = bound?.dialer
+        val dns = runCatching { if (dialer == null) InetAddress.getAllByName("www.gstatic.com") else dialer.resolve("www.gstatic.com") }.isSuccess
         val codes = targets.pick(TargetCategory.CONNECTIVITY, 2).map { target ->
-            val code = runCatching { ProxyClient.fetch(null, target.url, 5000).code }.getOrDefault(0)
+            val code = runCatching { ProxyClient.fetch(null, target.url, 5000, dialer = dialer).code }.getOrDefault(0)
             targets.reportDirect(target, code == target.expectCode)
             code to target.expectCode
         }
-        return MassFailureAnalyzer.analyze(NetworkProbe(online(), dns, vpnPresent(), codes)).also { if (!quiet) log("Диагностика массовых отказов: ${it.title}") }
+        return MassFailureAnalyzer.analyze(NetworkProbe(bound?.available() ?: online(), dns, if (bound != null) false else vpnPresent(), codes)).also { if (!quiet) log("Диагностика массовых отказов: ${it.title}") }
     }
 
     /** Самопроверка тестовых ресурсов напрямую. */
@@ -143,11 +145,14 @@ class UceEngine private constructor(internal val context: Context) {
         target to code
     }
 
-    private fun validators(): (Engine) -> ServerValidator {
-        // Через сторонний VPN исходный адрес провайдера неизвестен, поэтому анонимность не определяется.
-        val proxy = ProxyValidator(targets, { config.timeoutMs }, { if (vpnPresent()) "" else referenceIp })
+    private fun validators(bound: ScanNetworkBinding? = null, reference: () -> String = { if (vpnPresent()) "" else referenceIp }): (Engine) -> ServerValidator {
+        val dialer = bound?.dialer
+        val proxy = ProxyValidator(targets, { config.timeoutMs }, reference, resolver = dialer?.resolve ?: InetAddress::getAllByName,
+            dialer = dialer, networkAvailable = { bound?.available() ?: true })
         val engine = EngineValidator(engineProbe) { config.timeoutMs }
-        return { if (it == Engine.NATIVE) proxy else engine }
+        // The native engine probe cannot yet prove an explicit physical binding under a foreign VPN.
+        val deferred = ServerValidator { CheckResult(Outcome.INCONCLUSIVE, reason = "Прямая проверка ядра при VPN не подтверждена") }
+        return { if (it == Engine.NATIVE) proxy else if (bound != null && (vpnPresent() || connectivity.activeNetwork != bound.network)) deferred else engine }
     }
 
     /** Прямая проверка классического прокси («Контур» в туннель приложений не входит). null — нужен движок. */
@@ -195,11 +200,14 @@ class UceEngine private constructor(internal val context: Context) {
         return RouteAddresses(address(physicalNetwork()), address(vpn), referenceIp, vpnPresent())
     }
 
-    private fun load(source: Source, protocols: Set<Protocol>): SourceLoad {
+    private fun load(source: Source, protocols: Set<Protocol>, bound: ScanNetworkBinding?): SourceLoad {
         val key = SourceImportCache.key(source, protocols)
         val conditional = SourceImportCache.usable(source, key)
-        val result = fetcher.fetch(source.url, !source.builtIn,
+        val selectedFetcher = bound?.let { SourceFetcher(http = ms.contour.scope.network.SafeHttp.onNetwork(it.network)) } ?: fetcher
+        if (bound != null && !bound.available()) return SourceLoad(source, 0, emptySequence(), 0, "Выбранная сеть недоступна", inconclusive = true)
+        val result = selectedFetcher.fetch(source.url, !source.builtIn,
             etag = if (conditional) source.etag else "", lastModified = if (conditional) source.lastModified else "")
+        if (bound != null && !bound.available()) return SourceLoad(source, 0, emptySequence(), result.elapsedMs, "Сеть изменилась", inconclusive = true)
         val items = LinkParser.extract(result.body, source.defaultProtocol)
             .mapNotNull { LinkParser.parse(it, source.id, false) }
         return SourceLoad(source, result.status, items, result.elapsedMs, result.error,
@@ -235,10 +243,18 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     private suspend fun runScan(sources: List<Source>, existing: LongArray, verify: Boolean) {
+        val bound = if (config.scanDirect) ScanNetworkBinding.select(connectivity) else null
+        if (config.scanDirect && bound == null) {
+            log("Нет однозначной доступной физической сети для прямой проверки. Выбери системный маршрут или подключи сеть.")
+            _scan.update { it.copy(stage = "Нет доступной прямой сети") }
+            return
+        }
+        var scanReference = ""
+        log("Маршрут сканера: " + (bound?.label ?: "Системный"))
         var reported: MassFailureCause? = null
         var preflight = true
         // В журнал попадает первоначальная проверка и смена причины, а не каждый отказ.
-        val guard = FailureGuard { diagnoseMassFailure(quiet = true).also { cause ->
+        val guard = FailureGuard { diagnoseRoute(quiet = true, bound = bound).also { cause ->
             if (cause != reported) {
                 reported = cause
                 log((if (preflight) "Предварительная проверка сети: " else "Проверка сети сканера: ") +
@@ -251,9 +267,9 @@ class UceEngine private constructor(internal val context: Context) {
         var scanStamp: String? = null
         val routeLock = Any()
         fun currentStamp(): String = synchronized(routeLock) {
-            val value = scanNetworkStamp()
+            val value = scanNetworkStamp() + (bound?.let { ";bound:${it.network.networkHandle}:${it.available()}" } ?: "")
             if (scanStamp != null && scanStamp != value) {
-                referenceIp = ""
+                referenceIp = ""; scanReference = ""
                 log("Сеть сканера изменилась, проверяем маршрут заново")
             }
             scanStamp = value
@@ -261,7 +277,8 @@ class UceEngine private constructor(internal val context: Context) {
         }
         val protocols = config.scanProtocols
         val current = Scanner(
-            config.limits, { runInterruptible(Dispatchers.IO) { load(it, protocols) } }, ::storeBatch, db::byId, validators(),
+            config.limits, { runInterruptible(Dispatchers.IO) { load(it, protocols, bound) } }, ::storeBatch, db::byId,
+            validators(bound) { if (bound != null || !vpnPresent()) scanReference else "" },
             record = { server, result -> db.record(server.id, result) },
             sourceDone = { source -> val (checked, working) = db.sourceResults(source.id); registry.save(source.copy(checked = checked, working = working)) },
             governor = { synchronized(resourceLock) {
@@ -277,10 +294,17 @@ class UceEngine private constructor(internal val context: Context) {
         _scan.value = ScanProgress(running = true, stage = "Запуск", sourcesTotal = sources.size)
         currentCoroutineContext().ensureActive()
         try {
-            runInterruptible(Dispatchers.IO) {
-                guard.prepare(currentStamp())
-                referenceIp = directExitIp()
+            val cause = runInterruptible(Dispatchers.IO) {
+                val checked = guard.prepare(currentStamp())
+                scanReference = directExitIp(bound?.dialer)
+                if (bound == null) referenceIp = scanReference
                 preflight = false
+                checked
+            }
+            if (bound != null && cause in setOf(MassFailureCause.NO_INTERNET, MassFailureCause.DNS, MassFailureCause.ROUTING)) {
+                log("Прямая сеть не подтверждена: ${cause.title}. Серверы и источники не штрафуются.")
+                _scan.update { it.copy(stage = "Прямой маршрут недоступен") }
+                return
             }
             currentCoroutineContext().ensureActive()
             log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")

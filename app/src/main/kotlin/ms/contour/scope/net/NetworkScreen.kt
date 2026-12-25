@@ -58,7 +58,11 @@ private fun dateText(time: Long): String = if (time <= 0) "" else SimpleDateForm
 fun NetworkScreen(startTab: Int = 0, startTargets: String? = null, vm: NetViewModel = viewModel()) {
     val context = LocalContext.current
     var tab by rememberSaveable(startTab) { mutableIntStateOf(startTab) }
-    LifecycleResumeEffect(vm) { vm.loadProfiles(); onPauseOrDispose { } }
+    var localAllowed by remember { mutableStateOf(LocalNetworkAccess.allowed(context)) }
+    val localPermission = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
+        localAllowed = LocalNetworkAccess.allowed(context)
+    }
+    LifecycleResumeEffect(vm) { vm.loadProfiles(); localAllowed = LocalNetworkAccess.allowed(context); onPauseOrDispose { } }
     LaunchedEffect(startTargets) { if (!startTargets.isNullOrBlank()) vm.targets = startTargets }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Моя сеть", "Кто подключён и что открыто", onBack = if (tab in listOf(2, 4, 5)) ({ tab = 6 }) else null) {
@@ -66,6 +70,12 @@ fun NetworkScreen(startTab: Int = 0, startTargets: String? = null, vm: NetViewMo
                 listOf(Icons.Rounded.Devices, Icons.Rounded.NetworkCheck, Icons.Rounded.Speed, Icons.Rounded.MoreHoriz))
         }
         androidx.activity.compose.BackHandler(enabled = tab in listOf(2, 4, 5)) { tab = 6 }
+        if (!localAllowed && tab in listOf(0, 1, 2, 5)) {
+            SoftCard {
+                Text("Android ограничил доступ к локальной сети.")
+                TextButton({ localPermission.launch(LocalNetworkAccess.PERMISSION) }) { Text("Разрешить доступ") }
+            }
+        }
         when (tab) {
             0 -> DevicesTab(vm, onTab = { tab = it })
             1 -> ScannerTab(vm)

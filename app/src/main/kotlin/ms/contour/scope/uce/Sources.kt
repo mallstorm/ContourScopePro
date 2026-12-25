@@ -185,11 +185,10 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
 }
 
 /** Загрузка с ограничением объёма, редиректов и времени; каждый адрес перенаправления проверяется заново. */
-class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private val maxRedirects: Int = 4) {
+class SourceFetcher(private val maxBytes: Int = LinkParser.MAX_INPUT, private val maxRedirects: Int = 4,
+    private val http: SafeHttp = SafeHttp()) {
     data class Result(val status: Int, val body: String, val bytes: ByteArray, val elapsedMs: Long, val error: String = "",
         val etag: String = "", val lastModified: String = "")
-
-    private val http = SafeHttp()
 
     fun fetch(url: String, userProvided: Boolean, userAgent: String = "ContourScope-UCE/1",
         etag: String = "", lastModified: String = ""): Result {

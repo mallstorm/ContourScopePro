@@ -156,7 +156,8 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         if (cleared) return
         val manager = connectivity
         val next = manager?.let { runCatching { findLocalLan(it) }.getOrNull() }
-        connectionLabel = if (next != null) next.description + " · " + next.subnet else {
+        connectionLabel = if (next != null) next.description + " · " + next.subnet +
+            (if (next.ipv6Available && next.scanSubnet.isNotBlank()) " · IPv6" else "") else {
             val caps = manager?.activeNetwork?.let { manager.getNetworkCapabilities(it) }
             when {
                 caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "Мобильная сеть"
@@ -181,6 +182,10 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     fun startDiscovery() {
         updateLan()
         if (discovering) return
+        if (!LocalNetworkAccess.allowed(context)) {
+            discoveryError = "Разреши доступ к локальной сети в настройках Android."
+            return
+        }
         val target = lan ?: run {
             discoveryError = "Для поиска устройств подключитесь к Wi-Fi или Ethernet."
             return

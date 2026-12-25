@@ -105,7 +105,7 @@ class RoundRobinIds {
 }
 
 data class SourceLoad(val source: Source, val status: Int, val items: Sequence<ServerRecord>, val elapsedMs: Long, val error: String,
-    val etag: String = "", val lastModified: String = "", val importKey: String = "")
+    val etag: String = "", val lastModified: String = "", val importKey: String = "", val inconclusive: Boolean = false)
 
 /**
  * Конвейер «источники → разбор → дедупликация → база» и независимая от него проверка.
@@ -241,6 +241,10 @@ class Scanner(
                         if (paused.value) paused.first { !it }
                         val result = try { load(source) } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { SourceLoad(source, 0, emptySequence(), 0, e.javaClass.simpleName) }
+                        if (result.inconclusive) {
+                            sourcesDone.incrementAndGet(); publish(true)
+                            return@withPermit
+                        }
                         val expectedKey = SourceImportCache.key(source, protocols, maxPerSource)
                         if (result.status == 304 && result.error.isEmpty() && result.importKey == expectedKey && SourceImportCache.usable(source, expectedKey)) {
                             sourceDone(source.copy(fetchedAt = System.currentTimeMillis(), httpStatus = 304,
