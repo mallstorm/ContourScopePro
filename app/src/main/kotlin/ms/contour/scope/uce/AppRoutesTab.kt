@@ -41,6 +41,12 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val context = LocalContext.current
     val state by AppRouteService.state.collectAsStateWithLifecycle()
     val scan by engine.scan.collectAsStateWithLifecycle()
+    val dpiRuntime by ms.contour.scope.dpi.DpiRuntime.state.collectAsStateWithLifecycle()
+    val dpi = DpiCardStatus(
+        rememberedPort = ms.contour.scope.dpi.DpiStore.lastBoundProxyPort(context),
+        runtimePort = dpiRuntime.port.takeIf { dpiRuntime.mode == "proxy" && it > 0 },
+        phase = dpiRuntime.phase
+    )
     var routes by remember { mutableStateOf(AppRoutes.load(engine.db)) }
     var addApp by remember { mutableStateOf(false) }
     /** Карточка, в которую добавляются приложения; null — создаются новые. */
@@ -184,6 +190,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic(), state.suggest[route.id] ?: 0L) else null,
                     pending = on && route.enabled && route.assigned && appliedCard != route,
                     open = openCard == route.id,
+                    dpi = dpi,
                     onToggle = { onOpenCard(if (openCard == route.id) "" else route.id) },
                     onEnabled = { v -> change { it.copy(enabled = v) } },
                     onDelete = { save(routes.filter { it.id != route.id }) },

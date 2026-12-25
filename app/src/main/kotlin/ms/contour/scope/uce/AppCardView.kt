@@ -27,11 +27,48 @@ internal data class LiveCard(val health: CardHealth?, val site: CardHealth?, val
 
 internal enum class CardTone { GOOD, WAIT, BAD, IDLE }
 
+/** Only identify ByeDPI by a port actually observed/remembered by its own runtime. */
+internal data class DpiCardStatus(
+    val rememberedPort: Int? = null,
+    val runtimePort: Int? = null,
+    val phase: ms.contour.scope.dpi.DpiPhase = ms.contour.scope.dpi.DpiPhase.STOPPED
+) {
+    fun identifies(server: ServerRecord): Boolean = server.userProvided &&
+        server.protocol == Protocol.SOCKS5 && server.host == "127.0.0.1" &&
+        (server.port == rememberedPort || server.port == runtimePort)
+    fun phaseFor(server: ServerRecord) = if (runtimePort == server.port) phase else ms.contour.scope.dpi.DpiPhase.STOPPED
+}
+
+private fun localProxy(server: ServerRecord) = server.protocol.classic &&
+    (server.host == "localhost" || server.host == "::1" || server.host == "0:0:0:0:0:0:0:1" || (server.host.startsWith("127.") && server.host.split('.').let { parts ->
+        parts.size == 4 && parts.all { (it.toIntOrNull() ?: -1) in 0..255 }
+    }))
+
+private fun localCardSummary(server: ServerRecord, health: CardHealth?, pending: Boolean, dpi: DpiCardStatus): Pair<String, CardTone> {
+    val byDpi = dpi.identifies(server)
+    val name = if (byDpi) "Локальный DPI" else "Локальный " + server.protocol.wire.uppercase()
+    return when {
+        pending -> "$name · применить" to CardTone.WAIT
+        byDpi && dpi.phaseFor(server) == ms.contour.scope.dpi.DpiPhase.STOPPED -> "$name · выключен" to CardTone.IDLE
+        byDpi && dpi.phaseFor(server) == ms.contour.scope.dpi.DpiPhase.STARTING -> "$name · запуск" to CardTone.WAIT
+        byDpi && dpi.phaseFor(server) == ms.contour.scope.dpi.DpiPhase.ERROR -> "$name · ошибка" to CardTone.BAD
+        health?.ok == false -> "$name · не отвечает" to CardTone.BAD
+        !AppRoutes.usable(server) -> "$name · не проверен" to CardTone.BAD
+        else -> (if (byDpi) "$name · SOCKS5" else "$name · ${server.port}") to when {
+            health?.ok == true -> CardTone.GOOD
+            health != null -> CardTone.WAIT
+            else -> CardTone.IDLE
+        }
+    }
+}
+
 /** Строка свёрнутой карточки: главное о маршруте и его состоянии. */
-internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHealth?, pending: Boolean): Pair<String, CardTone> = when {
+internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHealth?, pending: Boolean,
+                         dpi: DpiCardStatus = DpiCardStatus()): Pair<String, CardTone> = when {
     !route.enabled -> "Выключена" to CardTone.IDLE
     !route.assigned -> "Выберите сервер" to CardTone.BAD
     !route.direct && server == null -> "Сервер удалён из базы" to CardTone.BAD
+    !route.direct && server != null && localProxy(server) -> localCardSummary(server, health, pending, dpi)
     !route.direct && server != null && !AppRoutes.usable(server) -> "Сервер не годится, выберите другой" to CardTone.BAD
     pending -> "Ждёт кнопки «Применить»" to CardTone.WAIT
     health?.ok == false -> "Не отвечает" to CardTone.BAD
@@ -56,13 +93,13 @@ internal fun AppCardView(
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit, onSmartDns: () -> Unit,
     onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
     checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
-    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}
+    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}, dpi: DpiCardStatus = DpiCardStatus()
 ) {
     val health = live?.health
     val activeId = health?.serverId ?: route.serverId
     val server = servers[activeId]
     val spare = health != null && health.serverId != route.effectiveServerId
-    val (summary, tone) = cardSummary(route, server, health, pending)
+    val (summary, tone) = cardSummary(route, server, health, pending, dpi)
     val t = tones
     val dot = when (tone) { CardTone.GOOD -> t.good; CardTone.WAIT -> t.warn; CardTone.BAD -> t.bad; CardTone.IDLE -> MaterialTheme.colorScheme.outline }
 
@@ -100,6 +137,7 @@ internal fun AppCardView(
             }
             else {
                 if (route.assigned) RouteRail(route, servers, activeId, health, onServers)
+                if (server != null && dpi.identifies(server)) Note("Локальный ByeDPI · SOCKS5 · ${server.endpoint}. Не внешний VPN-сервер.")
                 else OutlinedButton(onClick = onServers, modifier = Modifier.fillMaxWidth()) { Text("Выбрать серверы") }
                 if (server != null && !AppRoutes.usable(server)) Note(
                     if (!AppRoutes.supported(server.protocol)) "Этот протокол в карточках не работает. Выберите другой сервер"

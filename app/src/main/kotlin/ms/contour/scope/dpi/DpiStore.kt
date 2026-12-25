@@ -62,6 +62,9 @@ object DpiStore {
             p.getInt("bound_proxy_port", configured).coerceIn(1024, 65535) else configured
     }
 
+    fun lastBoundProxyPort(context: Context): Int? =
+        prefs(context).getInt("bound_proxy_port", 0).takeIf { it in 1024..65535 }
+
     fun rememberProxyPort(context: Context, configured: Int, bound: Int) {
         prefs(context).edit().putInt("bound_proxy_requested", configured).putInt("bound_proxy_port", bound).apply()
     }
