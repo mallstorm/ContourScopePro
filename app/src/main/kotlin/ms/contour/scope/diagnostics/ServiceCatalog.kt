@@ -26,6 +26,9 @@ internal object ServiceCatalog {
         service("ChatGPT / Codex", "ИИ", "chatgpt.com" to "Веб / хост Codex", "auth.openai.com" to "Хост входа", "files.oaiusercontent.com" to "Хост файлов", "api.openai.com" to "API-хост"),
         service("Gemini", "ИИ", "gemini.google.com" to "Сайт", "generativelanguage.googleapis.com" to "API-хост"),
         service("Claude", "ИИ", "claude.ai" to "Сайт", "api.anthropic.com" to "API-хост"),
+        service("Grok", "ИИ", "grok.com" to "Сайт", "api.x.ai" to "API-хост"),
+        service("Copilot", "ИИ", "copilot.microsoft.com" to "Сайт", "api.githubcopilot.com" to "API-хост"),
+        service("Google AI Studio", "ИИ", "aistudio.google.com" to "Сайт", "accounts.google.com" to "Вход"),
         service("GitHub", "Разработка", "github.com" to "Сайт", "api.github.com" to "API-хост", "raw.githubusercontent.com" to "Хост файлов"),
         service("Tor / I2P", "Сети", "www.torproject.org" to "Сайт проекта Tor", "geti2p.net" to "Сайт проекта I2P (не проверка подключения к сети)")
     )

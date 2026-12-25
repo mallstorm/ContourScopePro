@@ -45,11 +45,17 @@ class SmartDnsMatrixTest {
         assertEquals(listOf(fast, success), SmartDnsMatrix.rank(listOf(failed, success, denied, redirect, fast)).take(2))
         assertEquals(failed, SmartDnsMatrix.rank(listOf(failed, denied)).last())
     }
-    @Test fun remoteDisabledProfileWinsAndLocalCandidatesSurviveRefresh() {
-        val remote = DnsCatalog(listOf(p.copy(id = "remote")), "now", "remote", listOf(p.copy(id = "remote"), p.copy(diagnosticOnly = true)))
-        val local = DnsCatalog(listOf(p, p.copy(id = "new", localCandidate = true)), "old", "local")
-        val merged = SmartDnsClient.mergeCandidates(remote, local)
-        assertEquals(setOf("remote", "new"), merged.providers.map { it.id }.toSet())
-        assertTrue(merged.diagnostics.single { it.id == "p" }.diagnosticOnly)
+    @Test fun userSelectionPersistsAcrossRegistryDefaultChanges() {
+        val remote = DnsCatalog(listOf(p), "now", "remote", listOf(p, p.copy(id = "off", diagnosticOnly = true)))
+        val selected = DnsAvailability.overlay(remote, setOf("off"), setOf("p"))
+        assertEquals(listOf("off"), selected.providers.map { it.id })
+        assertEquals(setOf("p", "off"), selected.diagnostics.map { it.id }.toSet())
+    }
+    @Test fun failedDnsIsDisabledOnlyAfterFullScanWithHealthyControl() {
+        val bad = DnsHealth("bad", listOf("DoH" to SmartDnsPreflight.Result(false, "timeout")))
+        val partial = DnsHealth("partial", bad.checks + ("DoT" to SmartDnsPreflight.Result(true, "ok")))
+        assertTrue(DnsAvailability.toDisable(listOf(bad, partial), false, true).isEmpty())
+        assertTrue(DnsAvailability.toDisable(listOf(bad, partial), true, false).isEmpty())
+        assertEquals(setOf("bad"), DnsAvailability.toDisable(listOf(bad, partial), true, true))
     }
 }

@@ -178,7 +178,7 @@ class AppRouteService : VpnService() {
         val conflict = AppSmartDns.conflict(nextCards)
         val smart = if (conflict == null) AppSmartDns.activePolicy(nextCards) else null
         val link = if (smart == null) null else runCatching {
-            ms.contour.scope.smartdns.SmartDnsClient.offline(this).providers.firstOrNull { it.id == smart.providerId }?.doh
+            ms.contour.scope.smartdns.SmartDnsClient.loadOrRefresh(this).providers.firstOrNull { it.id == smart.providerId }?.doh
         }.getOrNull()
         val failure = conflict ?: if (smart != null && link == null) "Провайдер Smart DNS недоступен в реестре. Обновите профиль или выберите другой." else null
         if (failure != null) {

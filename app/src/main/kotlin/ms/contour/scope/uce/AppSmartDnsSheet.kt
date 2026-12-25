@@ -32,7 +32,7 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, packages: List<String>, di
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        catalog = withContext(Dispatchers.IO) { runCatching { SmartDnsClient.offline(context) }.getOrNull() }
+        catalog = withContext(Dispatchers.IO) { runCatching { SmartDnsClient.loadOrRefresh(context) }.getOrNull() }
         if (provider.isBlank()) provider = catalog?.providers?.firstOrNull { it.doh != null && it.id != "comss-one" }?.id.orEmpty()
     }
     val rows = catalog?.providers.orEmpty().filter { it.doh != null && it.id != "comss-one" }
@@ -99,6 +99,7 @@ internal fun AppSmartDnsDialog(initial: AppSmartDns?, packages: List<String>, di
                         finally { busy = false }
                     }
                 }, enabled = !busy) { Text(if (busy) "Обновляю…" else "Обновить из GitHub") }
+                if (rows.isEmpty()) Text("Нет включённых DNS. Обновите каталог или включите провайдера в разделе Smart DNS → DNS.", color = MaterialTheme.colorScheme.error)
                 if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                 rows.forEach { item ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {

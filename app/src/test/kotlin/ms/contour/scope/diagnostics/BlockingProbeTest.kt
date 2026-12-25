@@ -93,6 +93,28 @@ class BlockingProbeTest {
         assertNull(BlockingProbe.compare(first, first))
     }
 
+    @Test fun plainRussianDiagnosisDistinguishesHttp451FromTlsAndDns() {
+        fixture("HTTP/1.1 451 Unavailable\r\nConnection: close\r\n\r\n") { result, _ ->
+            assertTrue(BlockingExplanation.explain(result).title.contains("451"))
+            assertTrue(BlockingExplanation.explain(result).reason.contains("нельзя определить"))
+        }
+        val dns = ProbeStep(Stage.DNS, Reading.NO_ADDRESS, 1)
+        assertTrue(BlockingExplanation.dnsDifference(dns, listOf("8.8.8.8")).contains("различие"))
+        assertTrue(BlockingExplanation.dnsDifference(dns.copy(reading = Reading.OK, detail = "1.1.1.1"),
+            listOf("8.8.8.8")).contains("не является блокировкой"))
+        val ssl = HostProbe(target, dns.copy(reading = Reading.OK), listOf(AddressProbe("1.1.1.1", false,
+            listOf(ProbeStep(Stage.TCP, Reading.OK, 1), ProbeStep(Stage.TLS, Reading.RESET, 1)))), 0)
+        assertEquals("Обрыв на TLS", BlockingExplanation.explain(ssl).title)
+    }
+
+    @Test fun liveStagesUseActualMeasuredFailure() {
+        val observed = mutableListOf<ProbeStep>()
+        val result = BlockingProbe.probe(target, { throw UnknownHostException() }, { error("must not connect") }, {},
+            onStep = { _, step -> observed += step })
+        assertEquals(listOf(result.dns), observed)
+        assertEquals(Reading.NO_ADDRESS, observed.single().reading)
+    }
+
     @Test fun requestedServicesAreInTheCatalog() {
         val titles = ServiceCatalog.all.map { it.title }
         assertEquals(titles.distinct(), titles)

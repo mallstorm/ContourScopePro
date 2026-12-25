@@ -106,7 +106,8 @@ internal object BlockingProbe {
         appendLine("Сеть: $networkLabel")
         appendLine("Без авторизации; HTTP/1.1; переходы по редиректам не выполнялись.")
         probes.forEach { p ->
-            appendLine("${p.target.endpoint} — ${assess(p)}")
+            appendLine("${p.target.endpoint} — ${BlockingExplanation.explain(p).title}")
+            appendLine("  ${BlockingExplanation.explain(p).reason}")
             appendLine("  DNS · ${p.dns.reading} · ${p.dns.ms} мс · ${p.dns.detail}")
             p.addresses.forEach { a ->
                 appendLine("  ${a.ip} · ${if (a.ipv6) "IPv6" else "IPv4"}")
@@ -125,22 +126,31 @@ internal object BlockingProbe {
         cancel: () -> Unit,
         timeoutMs: Int = 2500,
         allowLocalForFixture: Boolean = false,
+        onStep: (String?, ProbeStep) -> Unit = { _, _ -> },
     ): HostProbe {
         cancel()
         val dnsStart = System.nanoTime()
         val all = try { resolve(target.host).distinct() } catch (e: Exception) {
-            return HostProbe(target, failure(Stage.DNS, dnsStart, e), emptyList(), 0)
+            val failed = failure(Stage.DNS, dnsStart, e)
+            onStep(null, failed)
+            return HostProbe(target, failed, emptyList(), 0)
         }
         cancel()
-        if (all.isEmpty()) return HostProbe(target, ProbeStep(Stage.DNS, Reading.NO_ADDRESS, ms(dnsStart)), emptyList(), 0)
+        if (all.isEmpty()) {
+            val failed = ProbeStep(Stage.DNS, Reading.NO_ADDRESS, ms(dnsStart))
+            onStep(null, failed)
+            return HostProbe(target, failed, emptyList(), 0)
+        }
         val public = all.filter { allowLocalForFixture || isPublic(it) }
         val candidates = public.filterIsInstance<Inet4Address>().take(2) + public.filterNot { it is Inet4Address }.take(2)
         val detail = all.joinToString { it.hostAddress.orEmpty().substringBefore('%') }
         val dns = ProbeStep(Stage.DNS, if (public.isEmpty()) Reading.NON_PUBLIC else Reading.OK, ms(dnsStart), detail)
+        onStep(null, dns)
         val paths = candidates.map {
             cancel()
-            AddressProbe(it.hostAddress.orEmpty().substringBefore('%'), it !is Inet4Address,
-                checkAddress(target, it, socket, cancel, timeoutMs))
+            val numeric = it.hostAddress.orEmpty().substringBefore('%')
+            AddressProbe(numeric, it !is Inet4Address,
+                checkAddress(target, it, socket, cancel, timeoutMs) { step -> onStep(numeric, step) })
         }
         return HostProbe(target, dns, paths, all.size - paths.size)
     }
@@ -153,15 +163,17 @@ internal object BlockingProbe {
         else bytes[0] in 0x20..0x3f || bytes.take(4) == listOf(0, 0x64, 0xff, 0x9b) // incl. well-known NAT64 prefix
     }
 
-    private fun checkAddress(target: ProbeTarget, ip: InetAddress, create: () -> Socket, cancel: () -> Unit, timeout: Int): List<ProbeStep> {
+    private fun checkAddress(target: ProbeTarget, ip: InetAddress, create: () -> Socket, cancel: () -> Unit, timeout: Int,
+        onStep: (ProbeStep) -> Unit): List<ProbeStep> {
         val results = mutableListOf<ProbeStep>()
+        fun record(step: ProbeStep) { results += step; onStep(step) }
         var stage = Stage.TCP
         var start = System.nanoTime()
         try {
             create().use { plain ->
                 plain.connect(InetSocketAddress(ip, target.port), timeout)
                 plain.soTimeout = timeout
-                results += ProbeStep(Stage.TCP, Reading.OK, ms(start))
+                record(ProbeStep(Stage.TCP, Reading.OK, ms(start)))
                 cancel()
                 if (target.secure) {
                     stage = Stage.TLS
@@ -174,20 +186,20 @@ internal object BlockingProbe {
                             serverNames = listOf(SNIHostName(target.host))
                         }
                         tls.startHandshake()
-                        results += ProbeStep(Stage.TLS, Reading.OK, ms(start), tls.session.protocol)
+                        record(ProbeStep(Stage.TLS, Reading.OK, ms(start), tls.session.protocol))
                         cancel()
                         stage = Stage.HTTP
                         start = System.nanoTime()
-                        results += http(tls, target, start, timeout)
+                        record(http(tls, target, start, timeout))
                     }
                 } else {
                     stage = Stage.HTTP
                     start = System.nanoTime()
-                    results += http(plain, target, start, timeout)
+                    record(http(plain, target, start, timeout))
                 }
             }
         } catch (e: Exception) {
-            if (results.lastOrNull()?.stage != stage || e is CancellationException || e is InterruptedException) results += failure(stage, start, e)
+            if (results.lastOrNull()?.stage != stage || e is CancellationException || e is InterruptedException) record(failure(stage, start, e))
         }
         return results
     }

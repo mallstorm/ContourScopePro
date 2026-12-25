@@ -2,6 +2,8 @@ package ms.contour.scope.smartdns
 
 import android.content.Context
 import android.net.Network
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.AtomicFile
 import ms.contour.scope.diagnostics.BlockingProbe
 import ms.contour.scope.diagnostics.ProbeTarget
@@ -55,7 +57,7 @@ internal object SmartDnsClient {
         else -> null
     }
 
-    private fun decode(bytes: ByteArray, source: String): DnsCatalog {
+    internal fun decode(bytes: ByteArray, source: String): DnsCatalog {
         val json = JSONObject(bytes.toString(Charsets.UTF_8))
         require(json.getInt("version") == 1) { "Неизвестная версия реестра" }
         val rows = json.getJSONArray("providers")
@@ -78,33 +80,34 @@ internal object SmartDnsClient {
                     "5u35p8m9i7.cloudflare-gateway.com" to "Альтернативный вход того же провайдера."
                 else -> null
             }
-            val tls = dot(protocols.optString("dot")) ?: documented?.first
+            val tls = dot(protocols.optString("dot"))
             if (https == null && tls == null) null
             else p.optInt("priority", 100) to DnsProfile(id, name, https, tls,
                 listOfNotNull(documented?.second, p.optString("notes").take(240).takeIf { it.isNotBlank() }).joinToString(" ").takeIf { it.isNotBlank() },
-                diagnosticOnly = !p.optBoolean("enabled"), localCandidate = p.optBoolean("candidate"), doq = documentedDoq(id, https))
+                diagnosticOnly = !p.optBoolean("enabled"), localCandidate = p.optBoolean("candidate"), doq = dot(protocols.optString("doq"))?.takeIf { it == documentedDoq(id, https) })
         }.sortedBy { it.first }.map { it.second }.distinctBy { it.id }
         val selectable = providers.filterNot { it.diagnosticOnly }
-        require(selectable.isNotEmpty()) { "В реестре нет доступных профилей" }
+        require(providers.isNotEmpty()) { "Реестр не содержит корректных профилей" }
         return DnsCatalog(selectable, json.optString("updated").take(50), source, providers)
     }
 
-    private fun bundled(context: Context): DnsCatalog =
-        context.assets.open(SNAPSHOT).use { decode(bounded(it, MAX_REGISTRY), "Встроенная копия") }
-
-    // The remote registry remains authoritative by id, including explicit disabled rows.
-    // Newly documented local candidates remain visible until the shared catalog catches up.
-    internal fun mergeCandidates(remote: DnsCatalog, local: DnsCatalog): DnsCatalog {
-        val known = remote.diagnostics.map { it.id }.toSet()
-        val all = remote.diagnostics + local.diagnostics.filter { it.localCandidate && it.id !in known }
-        return remote.copy(providers = all.filterNot { it.diagnosticOnly }, diagnostics = all)
-    }
-
+    // Only the GitHub registry and last successfully downloaded copy contain providers.
+    // Device decisions are a separate overlay and never modify the repository.
     fun offline(context: Context): DnsCatalog {
         val cache = AtomicFile(File(context.filesDir, SNAPSHOT))
-        val local = bundled(context)
-        return runCatching { cache.openRead().use { mergeCandidates(decode(bounded(it, MAX_REGISTRY), "Последний загруженный"), local) } }
-            .getOrElse { local }
+        val raw = runCatching { cache.openRead().use { decode(bounded(it, MAX_REGISTRY), "Последний загруженный") } }
+            .getOrElse { DnsCatalog(emptyList(), "", "Каталог ещё не загружен", emptyList()) }
+        return DnsAvailability.apply(context, raw)
+    }
+
+    /** First use after a fresh install: fetch only on an available direct network. */
+    fun loadOrRefresh(context: Context): DnsCatalog {
+        val cached = offline(context)
+        if (cached.diagnostics.isNotEmpty()) return cached
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = manager.activeNetwork ?: return cached
+        if (manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != false) return cached
+        return runCatching { refresh(context, net) }.getOrElse { cached }
     }
 
     fun refresh(context: Context, net: Network): DnsCatalog {
@@ -114,7 +117,7 @@ internal object SmartDnsClient {
         val stream = cache.startWrite()
         try { stream.write(data); cache.finishWrite(stream) }
         catch (e: Exception) { cache.failWrite(stream); throw e }
-        return mergeCandidates(parsed, bundled(context))
+        return DnsAvailability.apply(context, parsed)
     }
 
     fun resolve(net: Network, profile: DnsProfile, name: String): DnsAddresses =

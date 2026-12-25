@@ -35,13 +35,8 @@ import ms.contour.scope.diagnostics.Reading
 private data class DnsMeasurement(val service: String, val host: HostProbe, val source: String, val dnsDetail: String)
 
 private val services by lazy {
-    ServiceCatalog.all.filter { it.group == "ИИ" } + listOf(
-        service("Grok", "grok.com", "api.x.ai"),
-        service("Copilot", "copilot.microsoft.com", "api.githubcopilot.com"),
-        service("Google AI Studio", "aistudio.google.com", "accounts.google.com"),
-    )
+    ServiceCatalog.all.filter { it.group == "ИИ" }
 }
-private fun service(title: String, vararg names: String) = Service(title, "ИИ", names.map { requireNotNull(ProbeTarget.parse(it)) })
 
 @Composable
 internal fun SmartDnsScreen() {
@@ -66,6 +61,8 @@ internal fun SmartDnsScreen() {
     var section by rememberSaveable { mutableIntStateOf(0) }
     var comparison by remember { mutableStateOf(emptyList<DnsMatrixRow>()) }
     var comparisonTotal by remember { mutableIntStateOf(0) }
+    var healthTotal by remember { mutableIntStateOf(0) }
+    var healthDone by remember { mutableIntStateOf(0) }
 
     fun checkActive() {
         val link = manager.activeNetwork?.let { manager.getLinkProperties(it) }
@@ -98,7 +95,7 @@ internal fun SmartDnsScreen() {
                 prefs.edit().putLong("last_refresh", System.currentTimeMillis()).apply()
                 message = ""
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { if (catalog == null) message = "Не удалось загрузить реестр." }
+            catch (_: Exception) { if (catalog?.diagnostics.isNullOrEmpty()) message = "Каталог GitHub недоступен. Попробуйте обновить на вкладке DNS." }
             finally { busy = false }
         }
     }
@@ -191,7 +188,7 @@ internal fun SmartDnsScreen() {
         val net = directNetwork() ?: return
         val chosenTargets = services.filter { it.title in selected } +
             listOfNotNull(entry?.let { Service("Свой домен", "ИИ", listOf(it)) })
-        val profiles = (catalog?.diagnostics.orEmpty() + listOfNotNull(profile?.takeIf { it.id == "manual:input" })).distinctBy { it.id }
+        val profiles = (catalog?.providers.orEmpty() + listOfNotNull(profile?.takeIf { it.id == "manual:input" })).distinctBy { it.id }
         val attempts = SmartDnsMatrix.attempts(profiles)
         if (attempts.isEmpty() || chosenTargets.isEmpty() || (customTarget.isNotBlank() && entry == null)) return
         busy = true; comparison = emptyList(); comparisonTotal = attempts.size; results = emptyList()
@@ -212,6 +209,31 @@ internal fun SmartDnsScreen() {
         }
     }
 
+    fun checkCatalog() {
+        val net = directNetwork() ?: return
+        val active = catalog?.providers.orEmpty()
+        if (active.isEmpty()) { message = "Отметьте хотя бы один DNS для проверки."; return }
+        busy = true; message = "Проверяю доступность DNS-провайдеров."; healthTotal = active.size; healthDone = 0; comparisonTotal = 0
+        action = scope.launch {
+            try {
+                val unchanged = {
+                    manager.activeNetwork == net && manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
+                }
+                val (rows, controlOk) = DnsAvailability.scan(net, active, unchanged) { healthDone++ }
+                if (!unchanged()) throw CancellationException("Сеть сменилась")
+                val disabled = DnsAvailability.record(ctx, rows, controlOk)
+                catalog = SmartDnsClient.offline(ctx)
+                message = if (controlOk) "Проверено ${rows.size}; отключено ${disabled.size}. Снятые отметки сохраняются до ручного включения."
+                    else "Контроль сети не прошёл. Ни один провайдер не отключён."
+                if (profileId in disabled) { profileId = ""; prefs.edit().remove("id").apply() }
+            } catch (e: CancellationException) {
+                message = "Проверка отменена или сеть сменилась. Отметки не изменены."
+                throw e
+            } catch (_: Exception) { message = "Проверка прервана. Отметки не изменены." }
+            finally { busy = false; healthTotal = 0 }
+        }
+    }
+
     fun selectProvider(id: String, dot: Boolean = false) {
         profileId = id; preferDot = dot
         prefs.edit().putString("id", id).apply()
@@ -227,7 +249,10 @@ internal fun SmartDnsScreen() {
                 Text("DNS для выбранных сервисов · HTTPS без расшифровки", style = MaterialTheme.typography.bodySmall)
                 Text(privateDns, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (busy) {
-                    if (comparisonTotal > 0) {
+                    if (healthTotal > 0) {
+                        LinearProgressIndicator(progress = { healthDone.toFloat() / healthTotal }, modifier = Modifier.fillMaxWidth())
+                        Text("DNS: $healthDone / $healthTotal", style = MaterialTheme.typography.labelMedium)
+                    } else if (comparisonTotal > 0) {
                         LinearProgressIndicator(progress = { comparison.size.toFloat() / comparisonTotal }, modifier = Modifier.fillMaxWidth())
                         Text("Проверено ${comparison.size} / $comparisonTotal", style = MaterialTheme.typography.labelMedium)
                     } else LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -270,7 +295,7 @@ internal fun SmartDnsScreen() {
                                     Text("Одиночный тест через DoT")
                                 }
                             }
-                            Text("Подбор проверяет DoH, DoT и документированные DoQ (только диагностика), включая резервные профили. Отключи VPN на время прямого замера.",
+                            Text("Подбор проверяет отмеченные DNS: DoH, DoT и документированные DoQ (только диагностика). Отключите VPN на время прямого замера.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -339,22 +364,35 @@ internal fun SmartDnsScreen() {
                             catch (_: Exception) { message = "Каталог недоступен. Оставлена последняя проверенная копия." }
                             finally { busy = false }
                         }
-                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Обновить каталог") }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Обновить из GitHub") }
+                    Button(onClick = { checkCatalog() }, enabled = !busy && catalog?.providers?.isNotEmpty() == true,
+                        modifier = Modifier.fillMaxWidth()) { Text("Проверить отмеченные") }
+                    Text("Галка — участвует в подборе и доступен для выбора. Дважды не ответивший DNS отключается только при успешном контроле сети. Вернуть его можно вручную. Действующий маршрут автоматически не заменяется.", style = MaterialTheme.typography.bodySmall)
                     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall)
                 }
                 items(catalog?.diagnostics.orEmpty(), key = { it.id }) { row ->
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(profileId == row.id, { selectProvider(row.id) }, enabled = !busy && !row.diagnosticOnly)
+                                Checkbox(!row.diagnosticOnly, { checked ->
+                                    DnsAvailability.setEnabled(ctx, row.id, checked)
+                                    catalog = SmartDnsClient.offline(ctx)
+                                    if (!checked && profileId == row.id) { profileId = ""; prefs.edit().remove("id").apply() }
+                                }, enabled = !busy)
                                 Column(Modifier.weight(1f)) {
                                     Text(row.name, style = MaterialTheme.typography.titleSmall)
                                     Text(listOfNotNull(row.doh?.let { "DoH" }, row.dot?.let { "DoT" }, row.doq?.let { "DoQ (тест)" }).joinToString(" · ") +
-                                        if (row.diagnosticOnly) " · Только диагностика" else if (row.localCandidate) " · Новый кандидат" else "",
+                                        if (row.diagnosticOnly) " · Выключен" else " · Включён",
                                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                             row.notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                            DnsAvailability.note(ctx, row.id).takeIf { it.isNotBlank() }?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (!row.diagnosticOnly) TextButton(onClick = { selectProvider(row.id) }, enabled = !busy) {
+                                Text(if (profileId == row.id) "Выбран" else "Выбрать для проверки")
+                            }
                         }
                     }
                 }
