@@ -5,8 +5,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33])
 class DoqDiagnosticTest {
     @Test fun onlyQuicUpstreamAndDnsLoopback() {
         val c = DoqDiagnostic.config("dns.dns-ai.ru", InetAddress.getByName("1.1.1.1"), 18001)
