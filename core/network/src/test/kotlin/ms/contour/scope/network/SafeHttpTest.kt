@@ -97,7 +97,7 @@ class SafeHttpTest {
         assertEquals(304, r.status)
         assertEquals("\"old\"", r.etag)
         assertEquals(0, r.body.size)
-        assertEquals(SafeHttp.Failure.NO_LOCATION, client { 304 to "" }.get(request("https://public.test/")).failure)
+        assertEquals(SafeHttp.Failure.HTTP, client { 304 to "" }.get(request("https://public.test/")).failure)
     }
 
     @Test fun conditionalHeadersAreNotForwardedAcrossRedirect() {

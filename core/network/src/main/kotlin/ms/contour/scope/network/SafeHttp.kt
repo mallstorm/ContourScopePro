@@ -69,8 +69,10 @@ class SafeHttp(
                 if (tag.isNotEmpty()) c.setRequestProperty("If-None-Match", tag)
                 if (modified.isNotEmpty()) c.setRequestProperty("If-Modified-Since", modified)
                 val code = c.responseCode
-                if (code == 304 && (tag.isNotEmpty() || modified.isNotEmpty()))
+                if (code == 304) {
+                    if (tag.isEmpty() && modified.isEmpty()) return fail(Failure.HTTP, code, "Unsolicited 304")
                     return Response(code, ByteArray(0), etag = safeValidator(c.getHeaderField("ETag")), lastModified = safeValidator(c.getHeaderField("Last-Modified")))
+                }
                 if (code in 300..399) {
                     val location = c.getHeaderField("Location") ?: return fail(Failure.NO_LOCATION, code)
                     val next = runCatching { URL(target, location.trim()) }.getOrNull() ?: return fail(Failure.BAD_URL, code)
