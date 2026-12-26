@@ -22,7 +22,9 @@ int main(){HWND hwnd=nullptr;std::filesystem::path fixture;
    media.volume(0);
    if(!media.open(fixture)&&media.state().phase==MediaPhase::unavailable){std::cout<<"SKIP: "<<media.state().error<<"\n";result=77;}
    else{
-    require(until([&]{return media.state().phase==MediaPhase::ready||media.state().phase==MediaPhase::failed;}),"CANPLAY timeout");if(media.state().phase==MediaPhase::failed)throw std::runtime_error(media.state().error);
+    require(until([&]{return media.state().phase==MediaPhase::ready||media.state().phase==MediaPhase::failed||media.state().phase==MediaPhase::unavailable;}),"CANPLAY timeout");if(media.state().phase==MediaPhase::failed)throw std::runtime_error(media.state().error);
+    if(media.state().phase==MediaPhase::unavailable){require(media.state().error.find("Core Audio: 0")!=std::string::npos,"Unexpected asynchronous unavailable");std::cout<<"SKIP: independently confirmed zero active render endpoints; real playback NOT verified.\n";result=77;}
+    else{
     require(media.state().phase==MediaPhase::ready,"No native ready event");require(media.state().duration>=7.9&&media.state().duration<=8.1,"WAV duration");require(!media.state().first_frame,"Audio must not claim video first frame");
     require(media.play(),"Play request");require(until([&]{return media.state().phase==MediaPhase::playing&&media.state().position>0.05;}),"Native clock did not advance");
     require(media.pause(),"Pause request");require(until([&]{return media.state().phase==MediaPhase::paused;}),"Native pause event");
@@ -30,6 +32,7 @@ int main(){HWND hwnd=nullptr;std::filesystem::path fixture;
     auto old=media.state().generation;media.close();media.native_event(old,13);require(media.state().phase==MediaPhase::closed,"Late callback after close");
     require(media.open(fixture),"Reopen fixture");require(until([&]{return media.state().phase==MediaPhase::ready;}),"Reopen CANPLAY");media.close();
     std::cout<<"PASS actual IMFMediaEngine WAV open/clock/play/pause/seek/reopen; no video/first-frame claim\n";
+    }
    }player=nullptr;
   }
   DestroyWindow(hwnd);hwnd=nullptr;std::filesystem::remove(fixture);CoUninitialize();return result;

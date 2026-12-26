@@ -88,7 +88,14 @@ int wmain(int argc,wchar_t** argv) {
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
         if(media_only) {
-            auto text=[](HWND control){if(!control)return std::wstring{};auto n=GetWindowTextLengthW(control);std::wstring value(static_cast<std::size_t>(n)+1,0);GetWindowTextW(control,value.data(),n+1);value.resize(n);return value;};
+            auto text=[](HWND control){
+                if(!control)return std::wstring{};
+                DWORD_PTR n=0,result=0;
+                if(!SendMessageTimeoutW(control,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG,1000,&n)||n>65536)return std::wstring{};
+                std::wstring value(static_cast<std::size_t>(n)+1,0);
+                if(!SendMessageTimeoutW(control,WM_GETTEXT,value.size(),reinterpret_cast<LPARAM>(value.data()),SMTO_ABORTIFHUNG,1000,&result))return std::wstring{};
+                value.resize(static_cast<std::size_t>(result));return value;
+            };
             auto wav=evidence/L"owned-silence.wav";media_wav_fixture(wav);
             invoke_hwnd(child(hwnd,103));
             if(!until([&]{return child(hwnd,209)!=nullptr;}))throw std::runtime_error("Media entry absent from Data");
@@ -97,8 +104,25 @@ int wmain(int argc,wchar_t** argv) {
             invoke_hwnd(child(hwnd,210));HWND dialog=nullptr;
             if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t name[64]{};GetClassNameW(w,name,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(name)==L"#32770"){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;}))throw std::runtime_error("Native file dialog missing");
             // Operate the ordinary Windows open dialog; no test-only app command line.
-            SendMessageW(dialog,CDM_SETCONTROLTEXT,edt1,reinterpret_cast<LPARAM>(wav.c_str()));
-            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),0);
+            // CDM_SETCONTROLTEXT is a WM_USER message: cross-process pointer arguments
+            // are not marshalled. Locate the actual filename edit and use WM_SETTEXT.
+            HWND filename=nullptr;
+            if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){
+                auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);
+                if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
+                if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}
+                for(auto parent=GetParent(w);parent;parent=GetParent(parent)){
+                    if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}
+                    if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;
+                }
+                return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("Filename edit absent");
+            DWORD_PTR result_text=0;
+            if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(wav.c_str()),SMTO_ABORTIFHUNG,3000,&result_text)||!result_text)throw std::runtime_error("Filename edit write failed");
+            std::wstring actual(32768,0);
+            if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&result_text))throw std::runtime_error("Filename edit read failed");
+            actual.resize(static_cast<std::size_t>(result_text));if(actual!=wav.wstring())throw std::runtime_error("Filename was not set");
+            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+            if(!until([&]{return !IsWindow(dialog)||!IsWindowVisible(dialog);}))throw std::runtime_error("Open-file dialog did not accept selection");
             if(!until([&]{auto status=text(child(hwnd,220));return status.find(L"Готов к запуску")!=std::wstring::npos||status.find(L"недоступна")!=std::wstring::npos||status.find(L"Ошибка")!=std::wstring::npos;},20))throw std::runtime_error("Media opening timed out");
             auto status=text(child(hwnd,220));snapshot(hwnd,evidence/L"08-media-ready.png");int result=0;
             if(status.find(L"недоступна")!=std::wstring::npos){std::ofstream receipt(evidence/L"media-entry-point.txt");receipt<<"SKIP: optional Media Foundation unavailable; normal Contour entry and local-file UI observed. Playback NOT verified.\n";result=77;}

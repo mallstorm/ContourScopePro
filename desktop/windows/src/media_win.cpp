@@ -4,6 +4,7 @@
 #include <mfidl.h>
 #include <mferror.h>
 #include <mfmediaengine.h>
+#include <mmdeviceapi.h>
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -29,12 +30,21 @@ public:
         if(event!=MF_MEDIA_ENGINE_EVENT_TIMEUPDATE&&event!=MF_MEDIA_ENGINE_EVENT_PROGRESS){std::lock_guard lock(endpoint_->mutex);if(endpoint_->owner)PostMessageW(endpoint_->owner,endpoint_->message,static_cast<WPARAM>(generation_),static_cast<LPARAM>(event));}return S_OK;
     }
 };
+// A failed sink alone does not mean that the OS is missing an audio device.
+// Prove the independent prerequisite using the Core Audio endpoint enumerator.
+bool no_active_render_endpoint(){
+    IMMDeviceEnumerator* devices=nullptr;IMMDeviceCollection* collection=nullptr;
+    auto hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&devices));
+    if(SUCCEEDED(hr))hr=devices->EnumAudioEndpoints(eRender,DEVICE_STATE_ACTIVE,&collection);
+    UINT count=0;if(SUCCEEDED(hr))hr=collection->GetCount(&count);
+    drop(collection);drop(devices);return SUCCEEDED(hr)&&count==0;
+}
 std::string hr_text(const char* operation,HRESULT hr){char code[24]{};std::snprintf(code,sizeof(code),"0x%08lX",static_cast<unsigned long>(hr));return std::string(operation)+": "+code;}
 }
 struct NativeMedia::Impl {
     std::shared_ptr<Endpoint> endpoint=std::make_shared<Endpoint>();
     std::chrono::steady_clock::time_point deadline{};bool pause_pending=false;
-    HWND video{};MediaState state;HMODULE platform{},media_dll{};bool started=false;
+    HWND video{};MediaState state;bool audio_only=false;HMODULE platform{},media_dll{};bool started=false;
     decltype(&MFStartup) startup{};decltype(&MFShutdown) shutdown{};decltype(&MFCreateAttributes) attributes{};decltype(&MFCreateFile) create_file{};
     IMFMediaEngineEx* engine{};IMFByteStream* stream{};Notify* notify{};
     explicit Impl(HWND owner,UINT message,HWND surface):video(surface){endpoint->owner=owner;endpoint->message=message;}
@@ -68,7 +78,7 @@ struct NativeMedia::Impl {
         LARGE_INTEGER size{};if(!GetFileSizeEx(file.value,&size)||size.QuadPart<0)return error("Media size",E_INVALIDARG);
         std::vector<unsigned char> prefix(65536);DWORD read=0;if(!ReadFile(file.value,prefix.data(),static_cast<DWORD>(prefix.size()),&read,nullptr))return error("Read media header",HRESULT_FROM_WIN32(GetLastError()));prefix.resize(read);
         auto extension=std::filesystem::path(local).extension().wstring();for(auto& c:extension)if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';
-        std::string ext(extension.begin(),extension.end());
+        std::string ext(extension.begin(),extension.end());audio_only=ext==".wav"||ext==".mp3";
         try{(void)media_container(ext,prefix,static_cast<std::uint64_t>(size.QuadPart));}catch(const std::exception& e){state.phase=MediaPhase::failed;state.error=e.what();return false;}
         if(!runtime())return false;
         if(!media_dll)media_dll=LoadLibraryExW(L"mfmediaengine.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -80,8 +90,8 @@ struct NativeMedia::Impl {
         IMFMediaEngineClassFactory* factory=nullptr;hr=com_factory->CreateInstance(nullptr,IID_PPV_ARGS(&factory));drop(com_factory);if(FAILED(hr))return error("Media engine factory",hr,true);
         IMFAttributes* config=nullptr;hr=attributes(&config,2);
         if(SUCCEEDED(hr)){notify=new Notify(endpoint,state.generation);hr=config->SetUnknown(MF_MEDIA_ENGINE_CALLBACK,notify);}
-        if(SUCCEEDED(hr))hr=config->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,reinterpret_cast<UINT64>(video));
-        IMFMediaEngine* base=nullptr;if(SUCCEEDED(hr))hr=factory->CreateInstance(MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS,config,&base);
+        if(SUCCEEDED(hr)&&!audio_only)hr=config->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,reinterpret_cast<UINT64>(video));
+        IMFMediaEngine* base=nullptr;if(SUCCEEDED(hr))hr=factory->CreateInstance(MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS|(audio_only?MF_MEDIA_ENGINE_AUDIOONLY:0),config,&base);
         drop(config);drop(factory);if(SUCCEEDED(hr))hr=base->QueryInterface(IID_PPV_ARGS(&engine));drop(base);
         if(FAILED(hr)){reset();return error("Create media engine",hr);}
         hr=engine->SetAutoPlay(FALSE);if(SUCCEEDED(hr))hr=engine->SetVolume(state.volume);
@@ -115,7 +125,11 @@ void NativeMedia::native_event(std::uint64_t source,DWORD event){
     case MF_MEDIA_ENGINE_EVENT_SEEKED:if(p.state.phase==MediaPhase::opening)break;p.pause_pending=false;p.deadline={};if(p.state.event(source,MediaEvent::seeked))p.state.phase=p.engine->IsPaused()?MediaPhase::paused:MediaPhase::playing;break;
     case MF_MEDIA_ENGINE_EVENT_ENDED:p.pause_pending=false;p.deadline={};p.state.event(source,MediaEvent::ended);break;
     case MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY:p.state.event(source,MediaEvent::first_frame);break;
-    case MF_MEDIA_ENGINE_EVENT_ERROR:case MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR:{IMFMediaError* error=nullptr;auto hr=p.engine->GetError(&error);if(SUCCEEDED(hr)&&error)hr=error->GetExtendedErrorCode();drop(error);p.state.event(source,MediaEvent::failed);p.state.error=hr_text("Media decoder",FAILED(hr)?hr:E_FAIL);break;}
+    case MF_MEDIA_ENGINE_EVENT_ERROR:case MF_MEDIA_ENGINE_EVENT_STREAMRENDERINGERROR:{IMFMediaError* error=nullptr;auto hr=p.engine->GetError(&error);if(SUCCEEDED(hr)&&error)hr=error->GetExtendedErrorCode();drop(error);if(hr==MF_E_CANNOT_CREATE_SINK&&p.audio_only&&no_active_render_endpoint()){
+            p.deadline={};p.pause_pending=false;p.state.phase=MediaPhase::unavailable;p.state.error="Нет активного устройства воспроизведения Windows (Core Audio: 0)";
+        }else{
+            p.state.event(source,MediaEvent::failed);p.state.error=hr_text("Media decoder",FAILED(hr)?hr:E_FAIL);
+        }break;}
     default:break;
     }p.poll();
 }
