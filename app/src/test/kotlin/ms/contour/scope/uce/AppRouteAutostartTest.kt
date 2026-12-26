@@ -27,6 +27,24 @@ class AppRouteAutostartTest {
         assertFalse(AppRouteAutostart.shouldResume(wanted = false, consentGranted = true))
     }
 
+    @Test fun temporaryNetworkFailureRetainsWantedAndWaitsForNetwork() {
+        AppRouteAutostart.set(context, true)
+        assertEquals(15L, AppRouteAutostart.retryDelaySeconds(true, true, true, false, 100))
+        assertEquals(2L, AppRouteAutostart.retryDelaySeconds(true, true, true, true, 0))
+        assertEquals(60L, AppRouteAutostart.retryDelaySeconds(true, true, true, true, 5))
+        assertNull(AppRouteAutostart.retryDelaySeconds(true, true, true, true, 6))
+        assertTrue(AppRouteAutostart.wanted(context))
+    }
+
+    @Test fun retryCannotRestartAfterManualStopRevocationOrNewSession() {
+        assertNull(AppRouteAutostart.retryDelaySeconds(false, true, true, false, 0))
+        assertNull(AppRouteAutostart.retryDelaySeconds(true, false, true, true, 0))
+        assertNull(AppRouteAutostart.retryDelaySeconds(true, true, false, true, 0))
+        AppRouteAutostart.set(context, false)
+        assertFalse(ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context,
+            ms.contour.scope.vpn.session.VpnOrigin.AUTOMATIC))
+    }
+
     @Test fun turnedOffRoutesDoNotStartAfterBoot() {
         AppRouteAutostart.set(context, false)
         AppRouteAutostart.resume(context)

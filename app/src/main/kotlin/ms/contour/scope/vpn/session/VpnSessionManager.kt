@@ -134,7 +134,11 @@ object VpnSessionManager {
     }
     @JvmStatic @JvmOverloads @Synchronized
     fun startAppRoutes(context: Context, origin: VpnOrigin = VpnOrigin.USER): Boolean {
-        start(context, VpnOwner.APP_ROUTES, VpnContract.intent(context, VpnContract.APP_ROUTES_SERVICE, VpnContract.APP_ROUTES_START), origin, "appRoutes")
+        if (origin == VpnOrigin.AUTOMATIC && !VpnRestoreStore.routesWanted(context)) return false
+        val intent = VpnContract.intent(context, VpnContract.APP_ROUTES_SERVICE, VpnContract.APP_ROUTES_START)
+            .putExtra(VpnContract.AUTOMATIC_RESTORE, origin == VpnOrigin.AUTOMATIC)
+        start(context, VpnOwner.APP_ROUTES, intent, origin, "appRoutes")
+        if (origin == VpnOrigin.USER) VpnRestoreStore.setRoutesWanted(context, true)
         return true
     }
     @Synchronized fun startDpi(context: Context, isVpn: Boolean, origin: VpnOrigin = VpnOrigin.USER): Boolean {

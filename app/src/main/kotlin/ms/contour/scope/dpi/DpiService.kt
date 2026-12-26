@@ -12,11 +12,10 @@ import ms.contour.scope.R
 
 internal fun dpiNotification(context: Context, text: String, vpnTicket: Long = 0L): Notification {
     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-    if (nm.getNotificationChannel("contour_dpi") == null)
-        nm.createNotificationChannel(NotificationChannel("contour_dpi", "Обход DPI", NotificationManager.IMPORTANCE_LOW))
+    nm.createNotificationChannel(NotificationChannel("contour_dpi", "Локальный шлюз", NotificationManager.IMPORTANCE_LOW))
     val open = PendingIntent.getActivity(context, 0, ms.contour.scope.core.Screens.tool(context).putExtra("screen", "dpi"), PendingIntent.FLAG_IMMUTABLE)
     val stop = ms.contour.scope.vpn.session.VpnSessionManager.dpiStopPendingIntent(context, vpnTicket)
-    return Notification.Builder(context, "contour_dpi").setSmallIcon(R.drawable.ic_launcher).setContentTitle("Обход DPI").setContentText(text)
+    return Notification.Builder(context, "contour_dpi").setSmallIcon(R.drawable.ic_contour_notification).setContentTitle("Локальный шлюз").setContentText(text)
         .setContentIntent(open).setOngoing(true).addAction(@Suppress("DEPRECATION") Notification.Action.Builder(0, "Остановить", stop).build()).build()
 }
 
@@ -37,13 +36,13 @@ class DpiService : Service() {
         if (intent == null && !DpiStore.autostart(this)) { stopSelf(startId); return START_NOT_STICKY }
         if (requested) return START_STICKY
         requested = true
-        startForeground(NOTIFICATION_ID, dpiNotification(this, "Запуск…"))
+        startForeground(NOTIFICATION_ID, dpiNotification(this, "Подготовка маршрута…"))
         val cfg = DpiStore.load(this).let { if (it.isVpn) it.copy(mode = "proxy") else it }
         Thread({
             if (requested && DpiRuntime.start(this, cfg, "service")) {
                 if (!requested) { DpiRuntime.stopIfOwner("service"); return@Thread }
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, dpiNotification(this, "SOCKS5 127.0.0.1:${DpiRuntime.port}"))
+                nm.notify(NOTIFICATION_ID, dpiNotification(this, "Маршрут через локальный шлюз активен"))
                 while (requested && DpiRuntime.ownedBy("service") && DpiRuntime.state.value.phase !in listOf(DpiPhase.ERROR, DpiPhase.STOPPED)) {
                     try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
                 }

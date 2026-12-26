@@ -46,7 +46,12 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 /** VPN, в котором каждое приложение идёт через свой сервер. Один туннель Android, несколько выходов Xray. */
 class AppRouteService : VpnService() {
-    private val worker = Executors.newSingleThreadExecutor()
+    private val worker = java.util.concurrent.ScheduledThreadPoolExecutor(1).apply {
+        setExecuteExistingDelayedTasksAfterShutdownPolicy(false)
+        removeOnCancelPolicy = true
+    }
+    @Volatile private var startSequence = 0L
+    @Volatile private var destroyed = false
     private val coreLock = Any()
     @Volatile private var tun: ParcelFileDescriptor? = null
     /** Приложения, с которыми поднят текущий интерфейс. */
@@ -102,7 +107,17 @@ class AppRouteService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent == null) { stopSelf(); return START_NOT_STICKY }
+        if (intent == null) {
+            // Android may recreate the foreground service after reclaiming its process.
+            // A fresh ticket is acquired through the same single-slot manager.
+            val manager = ms.contour.scope.vpn.session.VpnSessionManager
+            val restored = AppRouteAutostart.shouldResume(AppRouteAutostart.wanted(this), manager.consentIntent(this) == null) &&
+                !manager.slot.phase.occupies && runCatching {
+                    manager.startAppRoutes(this, ms.contour.scope.vpn.session.VpnOrigin.AUTOMATIC)
+                }.getOrDefault(false)
+            if (!restored) stopSelf(startId)
+            return if (restored) START_STICKY else START_NOT_STICKY
+        }
         val ticket = ms.contour.scope.vpn.session.VpnSessionManager.ticket(intent)
         if (intent.action == ACTION_START) {
             if (!ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, ticket)) { if (tun == null) stopSelf(startId); return START_NOT_STICKY }
@@ -112,17 +127,19 @@ class AppRouteService : VpnService() {
         when (intent.action) {
             ACTION_START -> {
                 foreground("Запуск маршрутов по приложениям")
-                running = true; AppRouteAutostart.set(this, true)
+                running = true
+                val sequence = ++startSequence
+                val automatic = intent.getBooleanExtra(ms.contour.scope.vpn.session.VpnContract.AUTOMATIC_RESTORE, false)
                 // Применение на ходу не должно выглядеть как перезапуск.
                 sessionState.update { when { tun == null -> AppRoutesState(AppRoutesPhase.STARTING); it.phase == AppRoutesPhase.ON -> it
                     else -> it.copy(phase = AppRoutesPhase.STARTING) } }
-                worker.execute { guarded { apply() } }
+                worker.execute { if (automatic) restore(sequence, 0) else guarded { apply() } }
             }
             ACTION_RETURN -> {
                 val pkg = intent?.getStringExtra(EXTRA_PKG).orEmpty()
                 if (!active) stopSelf() else worker.execute { returnPrimary(pkg) }
             }
-            ACTION_CHECK -> { if (monitor != null) wake.release() else if (tun == null) stopSelf() }
+            ACTION_CHECK -> { if (monitor != null) wake.release() else if (tun == null && !AppRouteAutostart.wanted(this)) stopSelf() }
             ACTION_RECORD_START, ACTION_RECORD_STOP, ACTION_INSPECTOR_START, ACTION_INSPECTOR_STOP -> {
                 val action = intent?.action
                 if (!active) stopSelf() else worker.execute {
@@ -135,20 +152,66 @@ class AppRouteService : VpnService() {
             }
             else -> {
                 AppRouteAutostart.set(this, false)
+                ++startSequence
                 worker.execute { finish("") }
+                return START_NOT_STICKY
             }
         }
-        return START_NOT_STICKY
+        return if (AppRouteAutostart.wanted(this)) START_STICKY else START_NOT_STICKY
     }
 
-    private fun guarded(action: () -> Unit) {
+    private fun restoreCurrent(sequence: Long): Boolean =
+        !destroyed && sequence == startSequence &&
+            AppRouteAutostart.wanted(this) &&
+            ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)
+
+    private fun restore(sequence: Long, failures: Int) {
+        if (!restoreCurrent(sequence)) return
+        val manager = ms.contour.scope.vpn.session.VpnSessionManager
+        if (manager.consentIntent(this) != null) {
+            AppRouteAutostart.set(this, false)
+            finish("Разрешение VPN отозвано")
+            return
+        }
+        guarded(sequence, failures) {
+            if (tun == null) {
+                val network = VpnNetworkCoordinator.snapshot(this)
+                if (network.underlying == null || network.vpnPresent) {
+                    val reason = if (network.vpnPresent) "Ожидание освобождения VPN" else "Ожидание Wi-Fi или мобильной сети"
+                    waitRestore(sequence, failures, reason, false)
+                    return@guarded
+                }
+                VpnNetworkCoordinator.awaitReady(this, 15000L, {
+                    if (!restoreCurrent(sequence)) throw InterruptedException("Запуск отменён")
+                }, null)
+            }
+            if (restoreCurrent(sequence)) apply()
+        }
+    }
+
+    private fun waitRestore(sequence: Long, failures: Int, reason: String, networkReady: Boolean): Boolean {
+        val delay = AppRouteAutostart.retryDelaySeconds(AppRouteAutostart.wanted(this),
+            ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(this) == null,
+            restoreCurrent(sequence), networkReady, failures) ?: return false
+        if (tun == null) sessionState.update { it.copy(phase = AppRoutesPhase.STARTING, message = reason) }
+        foreground("$reason · повтор через $delay с")
+        worker.schedule({ restore(sequence, if (networkReady) failures + 1 else failures) }, delay, TimeUnit.SECONDS)
+        return true
+    }
+
+    private fun guarded(restoreSequence: Long? = null, failures: Int = 0, action: () -> Unit) {
         try { action() } catch (e: Throwable) {
             val reason = e.message ?: e.javaClass.simpleName
             note("Ошибка: $reason")
+            if (restoreSequence != null && !restoreCurrent(restoreSequence)) return
             stopCore()
-            if (tun != null && AppRoutes.protect(UceEngine.get(this).db)) block(reason)
-            else {
-                closeTunnel(); running = false; AppRouteAutostart.set(this, false)
+            val protected = tun != null && AppRoutes.protect(UceEngine.get(this).db)
+            if (protected) block(reason) else closeTunnel()
+            if (restoreSequence != null && waitRestore(restoreSequence, failures, reason,
+                    VpnNetworkCoordinator.snapshot(this).underlying != null)) return
+            if (!protected) {
+                running = false
+                // Failure is not a user Stop. Leave the persistent request intact.
                 sessionState.value = AppRoutesState(AppRoutesPhase.ERROR, reason)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
             }
@@ -171,6 +234,7 @@ class AppRouteService : VpnService() {
      */
     private fun apply() {
         check(ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)) { "VPN-сеанс отменён" }
+        check(AppRouteAutostart.wanted(this)) { "VPN-сеанс отменён" }
         check(Build.VERSION.SDK_INT >= 29) { "Маршруты по приложениям работают с Android 10" }
         val engine = UceEngine.get(this)
         val applied = AppRoutes.load(engine.db)
@@ -181,7 +245,7 @@ class AppRouteService : VpnService() {
         val failure = conflict ?: resolved.exceptionOrNull()?.let { it.message ?: "Не удалось подготовить Smart DNS" }
         if (failure != null) {
             note(failure)
-            if (tun == null) error(failure)
+            if (tun == null || core == null) error(failure)
             sessionState.update { it.copy(message = failure) }
             return
         }
@@ -221,6 +285,7 @@ class AppRouteService : VpnService() {
         val wanted = cards.flatMap { it.packages }.filter { installed(it) }.toSet()
         // Без списка приложений Android завёл бы в туннель весь телефон.
         check(wanted.isNotEmpty()) { "Приложения из карточек не установлены" }
+        check(AppRouteAutostart.wanted(this)) { "VPN-сеанс отменён" }
         if (tun == null || tunApps != wanted) establish(wanted)
         if (cards.none { it.record }) stopRecording()
         if (fresh) AppDpiStartup.awaitIfNeeded(this, engine, cards)?.let(::note)
@@ -731,7 +796,7 @@ class AppRouteService : VpnService() {
     }
 
     private fun finish(message: String) {
-        stopCore(); closeTunnel(); running = false; AppRouteAutostart.set(this, false); AppDomains.flush()
+        stopCore(); closeTunnel(); running = false; AppDomains.flush()
         sessionState.value = AppRoutesState(AppRoutesPhase.OFF, message)
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
@@ -740,14 +805,22 @@ class AppRouteService : VpnService() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "Маршруты по приложениям", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 1, Intent(this, AppRouteService::class.java).setAction(ACTION_STOP).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, sessionTicket), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        startForeground(NOTIFICATION, Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.ic_lock_lock)
+        startForeground(NOTIFICATION, Notification.Builder(this, CHANNEL).setSmallIcon(ms.contour.scope.R.drawable.ic_contour_notification)
             .setContentTitle("«Контур» · маршруты по приложениям").setContentText(text).setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Выключить", stop).build()).build())
     }
 
-    override fun onRevoke() { worker.execute { finish("VPN отключён системой") } }
+    override fun onRevoke() {
+        if (ms.contour.scope.vpn.session.VpnSessionManager.owns(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)) {
+            AppRouteAutostart.set(this, false)
+        }
+        ++startSequence
+        worker.execute { finish("VPN отключён системой") }
+    }
 
     override fun onDestroy() {
+        destroyed = true
+        ++startSequence
         worker.execute {
             stopCore(); closeTunnel(); running = false
             if (sessionState.value.phase != AppRoutesPhase.ERROR) sessionState.value = AppRoutesState()

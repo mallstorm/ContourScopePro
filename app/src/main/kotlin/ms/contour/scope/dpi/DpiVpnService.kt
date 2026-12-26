@@ -27,7 +27,7 @@ class DpiVpnService : VpnService() {
         }
         if (!ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ticket)) { if (tun == null && !starting) stopSelf(startId); return START_NOT_STICKY }
         sessionTicket = ticket; cancelled = false; shutdownDone = false
-        startForeground(DpiService.NOTIFICATION_ID, dpiNotification(this, "Запуск VPN…", sessionTicket))
+        startForeground(DpiService.NOTIFICATION_ID, dpiNotification(this, "Подготовка маршрута…", sessionTicket))
         if (starting || tun != null) return START_NOT_STICKY
         starting = true
         failed = false
@@ -86,7 +86,7 @@ class DpiVpnService : VpnService() {
                 }
             }
         }, "dpi-vpn-watch").apply { isDaemon = true }.start()
-        getSystemService(Context.NOTIFICATION_SERVICE).let { (it as android.app.NotificationManager).notify(DpiService.NOTIFICATION_ID, dpiNotification(this, "VPN активен · " + modeTitle(cfg), sessionTicket)) }
+        getSystemService(Context.NOTIFICATION_SERVICE).let { (it as android.app.NotificationManager).notify(DpiService.NOTIFICATION_ID, dpiNotification(this, "Маршрут активен · " + modeTitle(cfg), sessionTicket)) }
     }
 
     private fun modeTitle(cfg: DpiConfig) = when (cfg.mode) {

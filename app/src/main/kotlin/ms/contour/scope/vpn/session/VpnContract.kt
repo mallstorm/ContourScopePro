@@ -9,6 +9,7 @@ import android.content.Intent
  */
 object VpnContract {
     const val SESSION = "vpn_session_ticket"
+    const val AUTOMATIC_RESTORE = "vpn_automatic_restore"
     const val HOSTS_SERVICE = "ms.contour.scope.HostsVpnService"
     const val APP_ROUTES_SERVICE = "ms.contour.scope.uce.AppRouteService"
     const val DPI_VPN_SERVICE = "ms.contour.scope.dpi.DpiVpnService"
