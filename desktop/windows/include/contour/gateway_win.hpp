@@ -30,6 +30,20 @@ public:
     unsigned short port() const;
     std::string error() const;
 };
+enum class TorPhase { off, starting, bootstrapping, ready, offline_test, error };
+class NativeTor {
+    struct Impl;std::unique_ptr<Impl> p_;
+public:
+    NativeTor();~NativeTor();
+    NativeTor(const NativeTor&)=delete;NativeTor& operator=(const NativeTor&)=delete;
+    void start(const std::filesystem::path& exe,const std::filesystem::path& data,bool enable_network=true);
+    void stop() noexcept;
+    TorPhase poll();
+    int bootstrap_percent() const;
+    unsigned short port() const; // exposed only after real bootstrap and owned SOCKS listener
+    std::string error() const;
+};
+std::filesystem::path bundled_tor();
 std::filesystem::path bundled_dpi();
 std::filesystem::path bundled_xray();
 }

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$OutputDir,[switch]$IncludeTor,[switch]$DpiOnly)
+param([Parameter(Mandatory=$true)][string]$OutputDir,[switch]$IncludeTor,[switch]$DpiOnly,[switch]$TorOnly)
 $ErrorActionPreference="Stop"
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ("Contour-Modules-"+[Guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null
@@ -16,6 +16,7 @@ function Get-Verified($url,$file,$sha) {
   if((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -ne $sha){throw "Pinned file mismatch: $([IO.Path]::GetFileName($file))"}
 }
 try {
+  if(-not $TorOnly){
   $dpiZip=Join-Path $tmp "byedpi.zip"
   Get-Verified "https://github.com/hufrea/byedpi/releases/download/v0.17.3/byedpi-17.3-x86_64-w64.zip" $dpiZip "70d2c94147193cb915f9c6eb5144b8d404dacbcfa90bda2383b6b211afafa456"
   $dpi=Join-Path $tmp "dpi";Expand-Archive $dpiZip -DestinationPath $dpi
@@ -33,7 +34,8 @@ try {
   Copy-Item (Join-Path $i2p "i2pd.exe"),(Join-Path $i2p "LICENSE"),(Join-Path $i2p "contrib/certificates") $i2pOut.FullName -Recurse -Force
   # Do not distribute vendor service scripts, sample public consoles or tunnels.
   Write-Host "Verified native ByeDPI 0.17.3 and i2pd 3.0.0; no service registered"
-  if($IncludeTor) {
+  }
+  if($IncludeTor -or $TorOnly) {
     $torArchive=Join-Path $tmp "tor.tar.gz";$sig=Join-Path $tmp "tor.tar.gz.asc"
     $url="https://dist.torproject.org/torbrowser/16.0.4/tor-expert-bundle-windows-x86_64-16.0.4.tar.gz"
     Get-Verified $url $torArchive "a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9"

@@ -40,7 +40,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -136,6 +136,7 @@ struct App {
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;
+    NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::string dns_service="ChatGPT",dns_feedback;
     std::string profile_feedback;
@@ -623,6 +624,7 @@ struct App {
         if(id=="keys")return routing_cards_view(w);
         if(id=="dpi")return dpi_view(w);
         if(id=="smartdns")return smart_dns_view(w);
+        if(id=="anon")return anonymity_view(w);
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
@@ -645,6 +647,33 @@ struct App {
         panel(0,132,w,136);label("Недоступно в этой сборке",20,150,w-40,32,20,true,true);
         label("Функция не запускает внешние программы и не меняет сеть. Причина: "+it->reason,20,192,w-40,64,15,false,true);
         return 290;
+    }
+    std::string tor_status() const{
+        switch(tor_phase){
+        case TorPhase::off:return "Выключен";
+        case TorPhase::starting:return "Проверка локального ядра…";
+        case TorPhase::bootstrapping:return "Подключение к сети Tor · "+std::to_string(tor_progress)+"%";
+        case TorPhase::ready:return "Tor подключён · SOCKS5 127.0.0.1:"+std::to_string(tor_core.port());
+        case TorPhase::offline_test:return "Сеть отключена, локальный контроль подтверждён";
+        case TorPhase::error:return "Ошибка: "+tor_core.error();
+        }return {};
+    }
+    void refresh_tor(){
+        auto phase=tor_core.poll();int progress=tor_core.bootstrap_percent();
+        if(phase!=tor_phase||progress!=tor_progress){tor_phase=phase;tor_progress=progress;tray();if(root==1&&state().page=="tool:anon"&&IsWindowVisible(hwnd))build();}
+        if(phase==TorPhase::off||phase==TorPhase::error)KillTimer(hwnd,tor_timer);
+    }
+    float anonymity_view(float w){
+        label("Браузер и приватные сети",0,8,w,34,22,true);
+        panel(0,52,w,166);label("Tor",12,62,w-24,28,20,true,true);
+        auto status=label(tor_status(),12,96,w-24,48,14,true,true,tor_phase==TorPhase::ready?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,275);
+        const bool active=tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready;
+        if(active)button("Остановить Tor",10,164,w-20,40,[&]{tor_core.stop();tor_phase=TorPhase::off;tor_progress=0;KillTimer(hwnd,tor_timer);tray();build();},true);
+        else button("Подключить Tor",10,164,w-20,40,[&]{tor_core.start(bundled_tor(),directory/L"Tor",true);tor_phase=tor_core.poll();tor_progress=tor_core.bootstrap_percent();if(tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready)SetTimer(hwnd,tor_timer,800,nullptr);tray();build();},true);
+        panel(0,230,w,105);label("I2P",12,242,w-24,27,20,true,true);
+        label("Проверен нативный движок; готовится сборка без отдельной панели и трея.",12,274,w-24,52,14,false,true,palette.muted);
+        label("Tor пока работает как отдельный локальный SOCKS5. Встроенный браузер, карточки и проверка реальных сайтов ещё не интегрированы. Не является Tor Browser и не обещает его защиту от отпечатков.",0,350,w,100,14,false,false,palette.muted);
+        return 464;
     }
     std::string dpi_status() const {
         switch(dpi_phase){
@@ -1400,7 +1429,7 @@ struct App {
         }
         button("Настройки",10,h-36,side-20,29,[&]{settings();},false,hwnd,190);
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,side+14,h-25,contentw*.55f,20,12,false,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,227);}
-        make_label((gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
+        make_label((gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
         float offset=0;auto page=state().page;
         if(!page.empty()){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
@@ -1512,7 +1541,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);gateway.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);gateway.stop();dpi_core.stop();tor_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1548,6 +1577,7 @@ struct App {
         case WM_TIMER:
             if(wp==gateway_timer){refresh_gateway();return 0;}
             if(wp==dpi_timer){refresh_dpi();return 0;}
+            if(wp==tor_timer){refresh_tor();return 0;}
             if(wp==media_timer){refresh_media();return 0;}
             if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
             break;

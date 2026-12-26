@@ -24,6 +24,12 @@ if (Test-Path -LiteralPath $dpi) {
   if($dpiHash -ne "eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"){throw "Packaged ByeDPI SHA mismatch"}
   "$dpiHash  Modules/dpi/ciadpi.exe" | Set-Content (Join-Path $out "byedpi-sha256.txt")
 }
+$tor=Join-Path $stage "Modules/tor/tor/tor.exe"
+if (Test-Path -LiteralPath $tor) {
+  $torHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $tor).Hash.ToLowerInvariant()
+  if($torHash -ne "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43"){throw "Packaged Tor SHA mismatch"}
+  "$torHash  Modules/tor/tor/tor.exe" | Set-Content (Join-Path $out "tor-sha256.txt")
+}
 # This pipeline never reads Android signing secrets and never publishes a release.
 if ($signature.Status -ne "NotSigned") { Write-Host "Observed Authenticode status: $($signature.Status)" }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

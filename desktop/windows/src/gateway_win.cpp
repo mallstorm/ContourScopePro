@@ -3,6 +3,8 @@
 #include <windows.h>
 #include <iphlpapi.h>
 #include <bcrypt.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include "contour/gateway_win.hpp"
 #include <chrono>
 #include <stdexcept>
@@ -151,6 +153,155 @@ GatewayPhase NativeDpi::poll(){
 }
 unsigned short NativeDpi::port()const{return p_->port;}
 std::string NativeDpi::error()const{return p_->error;}
+
+namespace {
+struct LocalMemory {HLOCAL value=nullptr;~LocalMemory(){if(value)LocalFree(value);}};
+std::vector<unsigned char> current_user(){
+    Handle token;if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token.h))throw std::runtime_error("Windows user token unavailable");
+    DWORD bytes=0;GetTokenInformation(token.h,TokenUser,nullptr,0,&bytes);if(!bytes||bytes>65536)throw std::runtime_error("Windows SID unavailable");
+    std::vector<unsigned char> value(bytes);if(!GetTokenInformation(token.h,TokenUser,value.data(),bytes,&bytes))throw std::runtime_error("Windows SID unavailable");
+    return value;
+}
+void private_directory(const std::filesystem::path& path){
+    if(!path.is_absolute()||path.filename().empty())throw std::runtime_error("Invalid private data path");
+    auto user=current_user();auto sid=reinterpret_cast<TOKEN_USER*>(user.data())->User.Sid;
+    LPWSTR sid_string=nullptr;if(!ConvertSidToStringSidW(sid,&sid_string))throw std::runtime_error("SID conversion failed");
+    LocalMemory sid_memory{sid_string};
+    std::wstring dacl=L"O:"+std::wstring(sid_string)+L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;"+std::wstring(sid_string)+L")";
+    PSECURITY_DESCRIPTOR raw=nullptr;if(!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(),SDDL_REVISION_1,&raw,nullptr))throw std::runtime_error("Private directory ACL creation failed");
+    LocalMemory sec{raw};SECURITY_ATTRIBUTES sa{sizeof(sa),raw,FALSE};
+    if(!CreateDirectoryW(path.c_str(),&sa)&&GetLastError()!=ERROR_ALREADY_EXISTS)throw std::runtime_error("Private directory creation failed");
+    Handle dir;dir.h=CreateFileW(path.c_str(),READ_CONTROL,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(dir.h==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(dir.h,&info)||(info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)||!(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))throw std::runtime_error("Private directory is not an ordinary directory");
+    PSID owner=nullptr;PACL acl=nullptr;PSECURITY_DESCRIPTOR descriptor=nullptr;
+    if(GetSecurityInfo(dir.h,SE_FILE_OBJECT,OWNER_SECURITY_INFORMATION|DACL_SECURITY_INFORMATION,&owner,nullptr,&acl,nullptr,&descriptor)!=ERROR_SUCCESS)throw std::runtime_error("Private directory ACL verification failed");
+    LocalMemory sd{descriptor};SECURITY_DESCRIPTOR_CONTROL control{};DWORD rev=0;
+    if(!owner||!EqualSid(owner,sid)||!acl||!GetSecurityDescriptorControl(descriptor,&control,&rev)||(control&SE_DACL_PROTECTED)==0)throw std::runtime_error("Private directory must be owned by this user and protected");
+    std::array<unsigned char,SECURITY_MAX_SID_SIZE> sy{};DWORD sy_size=static_cast<DWORD>(sy.size());if(!CreateWellKnownSid(WinLocalSystemSid,nullptr,sy.data(),&sy_size))throw std::runtime_error("System SID unavailable");
+    bool owner_allowed=false;
+    for(DWORD i=0;i<acl->AceCount;++i){
+        void* ace=nullptr;if(!GetAce(acl,i,&ace)||reinterpret_cast<ACE_HEADER*>(ace)->AceType!=ACCESS_ALLOWED_ACE_TYPE)throw std::runtime_error("Unexpected private directory ACL");
+        auto* entry=reinterpret_cast<ACCESS_ALLOWED_ACE*>(ace);auto ace_sid=&entry->SidStart;
+        if(EqualSid(ace_sid,sid))owner_allowed=true;
+        else if(!EqualSid(ace_sid,sy.data()))throw std::runtime_error("Private directory accessible by another account");
+    }
+    if(!owner_allowed)throw std::runtime_error("Private directory owner lacks access");
+    std::size_t entries=0;for(const auto& entry:std::filesystem::recursive_directory_iterator(path)){
+        if(++entries>50000)throw std::runtime_error("Private directory entry limit");
+        auto attributes=GetFileAttributesW(entry.path().c_str());
+        if(attributes==INVALID_FILE_ATTRIBUTES||(attributes&FILE_ATTRIBUTE_REPARSE_POINT))throw std::runtime_error("Private directory contains an unsafe reparse point");
+    }
+}
+std::string control_cookie(const std::filesystem::path& path){
+    Handle file;file.h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if(file.h==INVALID_HANDLE_VALUE)return {};
+    BY_HANDLE_FILE_INFORMATION info{};if(!GetFileInformationByHandle(file.h,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||info.nFileSizeHigh||info.nFileSizeLow!=32)return {};
+    std::array<unsigned char,32> bytes{};DWORD n=0;if(!ReadFile(file.h,bytes.data(),32,&n,nullptr)||n!=32)return {};
+    std::string hex;for(auto x:bytes){hex+="0123456789abcdef"[x>>4];hex+="0123456789abcdef"[x&15];}SecureZeroMemory(bytes.data(),bytes.size());return hex;
+}
+bool control_send(SOCKET s,const std::string& value){
+    std::string wire=value+"\r\n";std::size_t sent=0;
+    while(sent<wire.size()){int n=send(s,wire.data()+sent,static_cast<int>(wire.size()-sent),0);if(n<=0){SecureZeroMemory(wire.data(),wire.size());return false;}sent+=n;}
+    SecureZeroMemory(wire.data(),wire.size());return true;
+}
+std::string control_command(SOCKET s,const std::string& command){
+    if(!control_send(s,command))return {};
+    std::string result,line;auto until=std::chrono::steady_clock::now()+std::chrono::milliseconds(900);
+    while(result.size()<16384&&std::chrono::steady_clock::now()<until){
+        char c;int n=recv(s,&c,1,0);if(n!=1)return {};line.push_back(c);
+        if(line.size()>4096)return {};
+        if(c=='\n'){
+            if(line.size()<5||line.substr(0,3)!="250")return {};
+            bool last=line[3]==' ';result+=line;line.clear();if(last)return result;
+        }
+    }return {};
+}
+std::string tor_control(unsigned short port,DWORD pid,const std::filesystem::path& cookie,const std::string& command){
+    if(!listener_owned(port,pid))return {};
+    auto secret=control_cookie(cookie);if(secret.empty())return {};
+    Winsock w;Socket s;s.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s.s==INVALID_SOCKET)return {};
+    DWORD ms=250;setsockopt(s.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&ms),sizeof(ms));setsockopt(s.s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&ms),sizeof(ms));
+    sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);addr.sin_port=htons(port);
+    if(connect(s.s,reinterpret_cast<const sockaddr*>(&addr),sizeof(addr)))return {};
+    auto auth="AUTHENTICATE "+secret;SecureZeroMemory(secret.data(),secret.size());
+    auto response=control_command(s.s,auth);SecureZeroMemory(auth.data(),auth.size());
+    if(response.empty()||!listener_owned(port,pid))return {};
+    return control_command(s.s,command);
+}
+std::wstring quoted(const std::filesystem::path& path){return L"\""+path.wstring()+L"\"";}
+}
+struct NativeTor::Impl {
+    Handle process,job,config;DWORD pid=0;unsigned short socks=0,control=0;bool requested=false,network_enabled=false;int progress=0;
+    TorPhase phase=TorPhase::off;std::string error;std::filesystem::path cookie;std::chrono::steady_clock::time_point deadline,last_check;
+    void stop() noexcept{
+        if(process.h&&control&&pid){
+            try{tor_control(control,pid,cookie,"SIGNAL SHUTDOWN");}catch(...){}
+            WaitForSingleObject(process.h,1200);
+        }
+        if(job.h)TerminateJobObject(job.h,0);
+        if(process.h)WaitForSingleObject(process.h,1500);
+        process.close();job.close();config.close();pid=0;socks=control=0;progress=0;requested=network_enabled=false;phase=TorPhase::off;error.clear();
+    }
+    void fail(const std::string& message){stop();phase=TorPhase::error;error=message;}
+};
+NativeTor::NativeTor():p_(std::make_unique<Impl>()){}
+NativeTor::~NativeTor(){stop();}
+void NativeTor::stop() noexcept{p_->stop();}
+void NativeTor::start(const std::filesystem::path& exe,const std::filesystem::path& data,bool enable_network){
+    stop();auto& p=*p_;
+    try{
+        if(!exe.is_absolute())throw std::runtime_error("Bundled Tor path invalid");
+        Handle verified;verified.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(verified.h==INVALID_HANDLE_VALUE||!verify(verified.h,"67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43"))throw std::runtime_error("Tor 0.4.9.18 missing or SHA-256 mismatch");
+        private_directory(data);
+        auto conf=data/L"contour-empty.torrc";p.cookie=data/L"control_auth_cookie";
+        p.config.h=CreateFileW(conf.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        BY_HANDLE_FILE_INFORMATION cfg{};
+        if(p.config.h==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(p.config.h,&cfg)||(cfg.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||cfg.nFileSizeLow||cfg.nFileSizeHigh)throw std::runtime_error("Unexpected Tor configuration file");
+        p.control=free_port();if(enable_network){do{p.socks=free_port();}while(p.socks==p.control);}
+        p.requested=enable_network;p.job.h=CreateJobObjectW(nullptr,nullptr);if(!p.job.h)throw std::runtime_error("Tor job creation failed");
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!SetInformationJobObject(p.job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("Tor supervision failed");
+        // DisableNetwork stays on until the exact child control listener and cookie are verified.
+        std::wstring command=quoted(exe)+L" -f "+quoted(conf)+L" --DataDirectory "+quoted(data)+L" --DisableNetwork 1 --ClientOnly 1 --SafeSocks 1 --SocksPort "+(enable_network?L"127.0.0.1:"+std::to_wstring(p.socks):L"0")+L" --ControlPort 127.0.0.1:"+std::to_wstring(p.control)+L" --CookieAuthentication 1 --CookieAuthFile "+quoted(p.cookie)+L" --Log \"notice stdout\"";
+        STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION proc{};
+        if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&startup,&proc))throw std::runtime_error("Tor launch failed");
+        p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
+        if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("Tor supervision failed");}
+        if(ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("Tor resume failed");
+        p.phase=TorPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(15);p.last_check={};
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+TorPhase NativeTor::poll(){
+    auto& p=*p_;if(p.phase==TorPhase::off||p.phase==TorPhase::error)return p.phase;
+    try{
+        if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("Tor process exited");return p.phase;}
+        auto now=std::chrono::steady_clock::now();if(now-p.last_check<std::chrono::milliseconds(750))return p.phase;p.last_check=now;
+        if(p.phase==TorPhase::starting){
+            auto state=tor_control(p.control,p.pid,p.cookie,"GETCONF DisableNetwork");
+            if(state.find("DisableNetwork=1")==std::string::npos){if(now>p.deadline)p.fail("Tor authenticated control not confirmed");return p.phase;}
+            if(!p.requested){p.phase=TorPhase::offline_test;return p.phase;}
+            if(tor_control(p.control,p.pid,p.cookie,"SETCONF DisableNetwork=0").empty()){p.fail("Tor network enable failed");return p.phase;}
+            p.network_enabled=true;p.phase=TorPhase::bootstrapping;p.deadline=now+std::chrono::minutes(3);
+        }
+        auto state=tor_control(p.control,p.pid,p.cookie,"GETINFO status/bootstrap-phase");
+        auto pos=state.find("PROGRESS=");
+        if(pos==std::string::npos){if(p.phase==TorPhase::ready||p.phase==TorPhase::offline_test||now>p.deadline)p.fail("Tor bootstrap status unavailable");return p.phase;}
+        auto begin=pos+9,end=begin;while(end<state.size()&&state[end]>='0'&&state[end]<='9')++end;
+        if(end==begin||end-begin>3)throw std::runtime_error("Invalid Tor bootstrap status");
+        int progress=std::stoi(state.substr(begin,end-begin));if(progress>100)throw std::runtime_error("Invalid Tor bootstrap percentage");
+        p.progress=progress;
+        if(!p.requested){if(progress!=0)p.fail("Tor offline fixture unexpectedly bootstrapped");return p.phase;}
+        if(progress==100&&socks_ready(p.socks,p.pid))p.phase=TorPhase::ready;
+        else if(p.phase==TorPhase::ready||now>p.deadline)p.fail("Tor bootstrap or SOCKS readiness lost");
+    }catch(const std::exception& e){p.fail(e.what());}
+    return p.phase;
+}
+int NativeTor::bootstrap_percent()const{return p_->progress;}
+unsigned short NativeTor::port()const{return p_->phase==TorPhase::ready?p_->socks:0;}
+std::string NativeTor::error()const{return p_->error;}
+std::filesystem::path bundled_tor(){return bundled_xray().parent_path().parent_path()/L"tor"/L"tor"/L"tor.exe";}
 std::filesystem::path bundled_dpi(){return bundled_xray().parent_path().parent_path()/L"dpi"/L"ciadpi.exe";}
 std::filesystem::path bundled_xray(){std::vector<wchar_t> p(32768);auto n=GetModuleFileNameW(nullptr,p.data(),static_cast<DWORD>(p.size()));if(!n||n>=p.size())throw std::runtime_error("Application path unavailable");return std::filesystem::path(std::wstring(p.data(),n)).parent_path()/L"Modules"/L"xray"/L"xray.exe";}
 }

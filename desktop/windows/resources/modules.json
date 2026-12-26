@@ -37,6 +37,15 @@
       "reason": "Explicit local-only SOCKS5, pinned supervised child; public-reachability, card routing and strategy UI acceptance pending"
     },
     {
+      "id": "tor",
+      "state": "bundled_local_proxy_optional_at_build",
+      "source": "https://www.torproject.org/download/tor/",
+      "version": "0.4.9.18 / expert bundle 16.0.4",
+      "sha256": "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43",
+      "license": "Official signed expert bundle notices retained",
+      "reason": "Owned loopback control and SOCKS, authenticated bootstrap status; browser and public network acceptance pending"
+    },
+    {
       "id": "browser",
       "state": "not_bundled",
       "reason": "Fixed-version supported engine, licensing, updater and isolation acceptance pending"
