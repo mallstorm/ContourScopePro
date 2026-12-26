@@ -23,10 +23,17 @@ struct LoopbackFixture {
                 if(select(0,&ready,nullptr,nullptr,&timeout)<=0)continue;
                 SOCKET client=accept(listener,nullptr,nullptr);if(client==INVALID_SOCKET)continue;
                 DWORD bound=500;setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&bound),sizeof(bound));setsockopt(client,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&bound),sizeof(bound));
-                char request[8192]{};int n=recv(client,request,sizeof(request)-1,0);
-                if(n>0) {
+                // TCP is a stream: headers may arrive in many fragments, especially
+                // through a real split strategy. Never answer a partial request.
+                char request[2048]{};std::string text;
+                auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+                while(text.size()<8192&&std::chrono::steady_clock::now()<deadline&&!stop.stop_requested()){
+                    int n=recv(client,request,sizeof(request),0);if(n<=0)break;text.append(request,static_cast<std::size_t>(n));
+                    if(text.find("\r\n\r\n")!=std::string::npos)break;
+                }
+                if(text.size()<=8192&&text.find("\r\n\r\n")!=std::string::npos) {
                     ++requests;
-                    std::string text(request,static_cast<std::size_t>(n));int code=200;std::string body="status: ready.*",extra;
+                    int code=200;std::string body="status: ready.*",extra;
                     auto first=text.find(' '),end=text.find(' ',first+1);auto path=text.substr(first+1,end-first-1);
                     if(path=="/403")code=403;else if(path=="/404")code=404;else if(path=="/429")code=429;else if(path=="/503")code=503;
                     else if(path=="/redirect"){code=302;extra="Location: /200\r\n";}

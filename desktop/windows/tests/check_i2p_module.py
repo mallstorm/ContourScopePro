@@ -5,12 +5,13 @@ exe=module/"i2pd.exe"
 with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
 with tempfile.TemporaryDirectory(prefix="contour-i2pd-fixture-") as d:
     root=pathlib.Path(d)
-    # No peers, IP transports or reseed. Nothing is registered with Windows.
+    # No peers or remote reseed; one unpublished NTCP2 transport required by daemon startup.
+    # Binding is loopback-only; no public ingress or Windows registration.
     conf=root/"i2pd.conf";conf.write_text("",encoding="ascii")
     tunnels=root/"tunnels.conf";tunnels.write_text("",encoding="ascii")
     reseed=root/"empty.zip"
     with zipfile.ZipFile(reseed,"w"):pass
-    args=[str(exe),"--datadir="+d,"--conf="+str(conf),"--tunconf="+str(tunnels),"--certsdir="+str(module/"certificates"),"--notransit","--ntcp2.enabled=false","--ssu2.enabled=false","--reseed.threshold=0","--reseed.zipfile="+str(reseed),"--addressbook.enabled=false","--upnp.enabled=false","--http.enabled=false","--httpproxy.enabled=false","--socksproxy.enabled=true","--socksproxy.address=127.0.0.1","--socksproxy.port="+str(port),"--socksproxy.outproxy.enabled=false","--sam.enabled=false","--bob.enabled=false","--i2cp.enabled=false","--i2pcontrol.enabled=false","--log=file","--logfile="+str(root/"i2pd.log")]
+    args=[str(exe),"--datadir="+d,"--conf="+str(conf),"--tunconf="+str(tunnels),"--certsdir="+str(module/"certificates"),"--notransit","--ntcp2.enabled=true","--ntcp2.published=false","--address4=127.0.0.1","--nettime.enabled=false","--ssu2.enabled=false","--reseed.threshold=0","--reseed.zipfile="+str(reseed),"--addressbook.enabled=false","--upnp.enabled=false","--http.enabled=false","--httpproxy.enabled=false","--socksproxy.enabled=true","--socksproxy.address=127.0.0.1","--socksproxy.port="+str(port),"--socksproxy.outproxy.enabled=false","--sam.enabled=false","--bob.enabled=false","--i2cp.enabled=false","--i2pcontrol.enabled=false","--log=file","--logfile="+str(root/"i2pd.log")]
     p=subprocess.Popen(args,cwd=d)
     try:
         for _ in range(60):

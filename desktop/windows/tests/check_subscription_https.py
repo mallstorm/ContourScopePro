@@ -18,6 +18,33 @@ if not openssl:
 if not openssl:raise RuntimeError("OpenSSL fixture tool unavailable")
 BODY=base64.b64encode(b"socks5://one:two@127.0.0.1:1080\nhttp://127.0.0.1:3128\nhttp://127.0.0.1:3128#duplicate\nunsupported\n")
 class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        import struct
+        n=int(self.headers.get("Content-Length","0"))
+        q=self.rfile.read(n)
+        if n<17 or n>512 or self.headers.get("Content-Type")!="application/dns-message":
+            self.send_error(400);return
+        kind=int.from_bytes(q[-4:-2],"big")
+        if kind not in (1,28):
+            self.send_error(400);return
+        if self.path=="/dns-http-error":
+            self.send_error(503);return
+        if self.path=="/dns-redirect":
+            self.send_response(302);self.send_header("Location","/dns");self.end_headers();return
+        answer=bytearray(q)
+        if self.path=="/dns-nx":
+            answer[2:4]=b"\x81\x83"
+        else:
+            answer[2:4]=b"\x81\x80";answer[6:8]=b"\x00\x01"
+            owner=b"\xc0\x0c" if self.path!="/dns-other" else b"\x05other\x03com\x00"
+            data=b"\xc0\x00\x02\x01" if kind==1 else bytes.fromhex("20010db8000000000000000000000001")
+            answer.extend(owner+struct.pack("!HHIH",kind,1,60,len(data))+data)
+        if self.path=="/dns-bad-id":answer[0]=1
+        self.send_response(200)
+        self.send_header("Content-Type","text/html" if self.path=="/dns-html" else "application/dns-message")
+        self.send_header("Content-Length",str(len(answer)));self.end_headers()
+        self.wfile.write(answer)
+
     def do_GET(self):
         if self.path=="/redirect":
             self.send_response(302);self.send_header("Location","/fixture");self.end_headers();return
@@ -48,9 +75,12 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     base=f"https://127.0.0.1:{server.server_port}"
     def run(url,expect):
         subprocess.run([str(cli),url,expect],check=True,timeout=35)
+    def dns(path,expect):
+        if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=30)
     trusted=False
     try:
         run(base+"/fixture","reject")
+        dns("/dns","reject")
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
         if os.environ.get("GITHUB_ACTIONS")!="true":
             print("Untrusted TLS rejected; positive fixture trust is CI-only")
@@ -61,8 +91,12 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         trusted=True
         run(base+"/fixture","success")
         run(base+"/source","source")
-        if len(sys.argv)==4:
+        if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
+        dns("/dns","answered")
+        dns("/dns-other","no_address")
+        dns("/dns-nx","dns_error")
+        for path in ("/dns-bad-id","/dns-html","/dns-http-error","/dns-redirect"):dns(path,"reject")
         run(base+"/redirect","success")
         run(base+"/cross","reject")
         run(base+"/oversize","reject")

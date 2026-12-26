@@ -27,11 +27,25 @@ int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3,"Xray path and o
     b.stop();require(b.poll()==GatewayPhase::off,"Second stop failed");
     b.start(path.parent_path()/L"missing.exe",GatewayProfile::parse("direct"));require(b.poll()==GatewayPhase::error,"Missing core accepted");
     if(argc==3){
+        std::cout<<"Starting supervised DPI direct and chained fixtures\n"<<std::flush;
         NativeDpi dpi;auto module=std::filesystem::absolute(argv[2]);
         dpi.start(module);
         for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());
         auto port=dpi.port();
+        {
+            Sock direct;connect_local(direct,port);send_all(direct.handle,{5,1,0});
+            require(receive(direct.handle,2)==std::vector<unsigned char>({5,0}),"DPI SOCKS5 negotiation");
+            auto target=fixture.port;
+            send_all(direct.handle,{5,1,0,1,127,0,0,1,static_cast<unsigned char>(target>>8),static_cast<unsigned char>(target&255)});
+            auto response=receive(direct.handle,4);require(response[1]==0,"DPI connect rejected");
+            if(response[3]==1)receive(direct.handle,6);else if(response[3]==4)receive(direct.handle,18);else if(response[3]==3){auto len=receive(direct.handle,1);receive(direct.handle,len[0]+2);}else throw std::runtime_error("DPI address type");
+            std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+            send_all(direct.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];
+            for(int i=0;i<8;++i){auto n=recv(direct.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}
+            require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Direct DPI actual HTTP response absent");
+        }
+        std::cout<<"PASS direct supervisor HTTP, testing Xray chain\n"<<std::flush;
         b.start(path,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)));ready(b);check_gateway(b,fixture.port);
         dpi.stop();require(dpi.poll()==GatewayPhase::off,"DPI stop failed");
         bool stopped=false;try{Sock socket;connect_local(socket,port);}catch(...){stopped=true;}require(stopped,"DPI listener remains after stop");

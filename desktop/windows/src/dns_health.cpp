@@ -1,0 +1,85 @@
+#include "contour/dns_health.hpp"
+#include "contour/tunnel_plan.hpp"
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+namespace contour {
+namespace {
+unsigned byte(const std::string& s,std::size_t at){if(at>=s.size())throw std::invalid_argument("DNS: truncated message");return static_cast<unsigned char>(s[at]);}
+unsigned word(const std::string& s,std::size_t at){return (byte(s,at)<<8)|byte(s,at+1);}
+void emit(std::string& s,unsigned n){s.push_back(static_cast<char>((n>>8)&255));s.push_back(static_cast<char>(n&255));}
+std::string name(const std::string& msg,std::size_t& cursor){
+    std::string out;auto pos=cursor;bool jumped=false;unsigned steps=0;
+    while(++steps<=128){
+        auto n=byte(msg,pos++);
+        if(n==0){if(!jumped)cursor=pos;return out;}
+        if((n&0xc0)==0xc0){
+            auto ptr=((n&63)<<8)|byte(msg,pos++);
+            if(ptr>=pos-2)throw std::invalid_argument("DNS: invalid compression pointer");
+            if(!jumped)cursor=pos;
+            jumped=true;pos=ptr;continue;
+        }
+        if(n>63||pos+n>msg.size()||out.size()+n+1>253)throw std::invalid_argument("DNS: invalid label");
+        if(!out.empty())out.push_back('.');
+        for(unsigned j=0;j<n;++j){
+            auto c=byte(msg,pos++);
+            if(c<33||c>126||c=='.')throw std::invalid_argument("DNS: invalid name");
+            out.push_back(static_cast<char>(c>='A'&&c<='Z'?c+32:c));
+        }
+    }
+    throw std::invalid_argument("DNS: compression limit");
+}
+struct Record{std::string owner,alias;unsigned type=0,klass=0,length=0;};
+}
+std::string dns_wire_query(std::string domain,std::uint16_t type){
+    if(type!=1&&type!=28)throw std::invalid_argument("DNS: unsupported query type");
+    domain=normalize_route_domain(std::move(domain));if(domain.empty()||domain.find('*')!=std::string::npos)throw std::invalid_argument("DNS: concrete domain required");
+    std::string q;emit(q,0);emit(q,0x0100);emit(q,1);emit(q,0);emit(q,0);emit(q,0);
+    std::size_t start=0;
+    while(start<domain.size()){
+        auto end=domain.find('.',start);if(end==std::string::npos)end=domain.size();
+        auto length=end-start;if(!length||length>63)throw std::invalid_argument("DNS: invalid label");
+        q.push_back(static_cast<char>(length));q.append(domain,start,length);start=end+1;
+    }
+    q.push_back(0);emit(q,type);emit(q,1);return q;
+}
+DnsWireAnswer dns_wire_answer(const std::string& q,const std::string& reply){
+    if(reply.size()<12||reply.size()>65535||q.size()<17)throw std::invalid_argument("DNS: invalid packet size");
+    std::size_t qpos=12,rpos=12;auto target=name(q,qpos);auto type=word(q,qpos);
+    if(word(q,qpos+2)!=1||(type!=1&&type!=28)||qpos+4!=q.size()||word(q,4)!=1)throw std::invalid_argument("DNS: invalid query");
+    auto flags=word(reply,2);
+    if(word(q,0)!=word(reply,0)||(flags&0x8000)==0||(flags&0x7800)!=0||word(reply,4)!=1||name(reply,rpos)!=target||word(reply,rpos)!=type||word(reply,rpos+2)!=1)
+        throw std::invalid_argument("DNS: response does not match query");
+    rpos+=4;DnsWireAnswer report;report.rcode=flags&15;report.truncated=(flags&0x0200)!=0;
+    if(report.truncated)return report;
+    unsigned answers=word(reply,6),others=word(reply,8)+word(reply,10);
+    if(answers+others>2048)throw std::invalid_argument("DNS: resource record limit");
+    std::vector<Record> records;
+    for(unsigned i=0;i<answers+others;++i){
+        Record r;r.owner=name(reply,rpos);r.type=word(reply,rpos);r.klass=word(reply,rpos+2);
+        (void)word(reply,rpos+6);r.length=word(reply,rpos+8);
+        if(i>=answers&&r.type==41)report.rcode|=byte(reply,rpos+4)<<4;
+        rpos+=10;
+        if(rpos+r.length>reply.size())throw std::invalid_argument("DNS: invalid resource length");
+        if(i<answers&&r.klass==1&&r.type==5){auto npos=rpos;r.alias=name(reply,npos);if(npos!=rpos+r.length||r.alias.empty())throw std::invalid_argument("DNS: invalid CNAME");}
+        const auto length=r.length;
+        if(i<answers)records.push_back(std::move(r));
+        rpos+=length;
+    }
+    if(rpos!=reply.size())throw std::invalid_argument("DNS: trailing bytes");
+    if(report.rcode!=0)return report;
+    std::set<std::string> reachable{target};
+    for(unsigned iteration=0;iteration<16;++iteration){
+        bool progress=false;
+        for(const auto& r:records)if(r.klass==1&&r.type==5&&reachable.contains(r.owner))
+            progress|=reachable.insert(r.alias).second;
+        if(!progress)break;
+        if(iteration==15)throw std::invalid_argument("DNS: alias chain too long");
+    }
+    for(const auto& r:records)if(r.klass==1&&r.type==type&&reachable.contains(r.owner)){
+        if(r.length!=(type==1?4u:16u))throw std::invalid_argument("DNS: invalid address record");
+        ++report.addresses;
+    }
+    return report;
+}
+}

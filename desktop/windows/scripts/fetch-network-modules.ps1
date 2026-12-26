@@ -49,11 +49,15 @@ try {
     # working directory work with both MSYS and native GnuPG.
     Push-Location $tmp
     try {
-      & $gpg --homedir ./gnupg --batch --import ./tor.key
-      if($LASTEXITCODE){throw "Tor key import failed"}
-      $fingerprints=& $gpg --homedir ./gnupg --batch --with-colons --fingerprint
+      & $gpg --batch --no-autostart --dearmor --output ./tor-keyring.gpg ./tor.key
+      if($LASTEXITCODE){throw "Tor keyring creation failed"}
+      $fingerprints=& $gpg --batch --no-autostart --with-colons --show-keys ./tor.key
       if($LASTEXITCODE -or -not (($fingerprints -join "`n") -match "fpr:::::::::${finger}:")){throw "Tor key fingerprint mismatch"}
-      $result=& $gpg --homedir ./gnupg --batch --status-fd 1 --verify ./tor.tar.gz.asc ./tor.tar.gz 2>&1
+      $gpgv=Get-Command gpgv.exe -ErrorAction SilentlyContinue
+      if($gpgv){$gpgv=$gpgv.Source}else{$gpgv=Join-Path (Split-Path $gpg) "gpgv.exe"}
+      if(-not(Test-Path -LiteralPath $gpgv)){throw "GPGV required for public-only signature verification"}
+      # gpgv uses the supplied pinned public keyring and does not require a gpg-agent.
+      $result=& $gpgv --keyring ./tor-keyring.gpg --status-fd 1 ./tor.tar.gz.asc ./tor.tar.gz 2>&1
       if($LASTEXITCODE -or -not (($result -join "`n") -match "(?m)^\[GNUPG:\] VALIDSIG .* $finger\s*$")){throw "Tor signature validation failed"}
     } finally {Pop-Location}
     $torDir=New-Item -ItemType Directory (Join-Path $tmp "tor")
@@ -65,5 +69,8 @@ try {
     Copy-Item (Join-Path $torDir.FullName "*") $torOut.FullName -Recurse -Force
     Write-Host "Tor verified 16.0.4: $((Get-FileHash $bin[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant())"
     Write-Host "Tor binary path: $($bin[0].FullName.Substring($torDir.FullName.Length+1))"
+    Get-ChildItem $torDir.FullName -Recurse -File | Where-Object {$_.Extension -in @(".exe",".dll")} | Sort-Object FullName | ForEach-Object {
+      Write-Host ("Tor native file: {0} {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(),$_.FullName.Substring($torDir.FullName.Length+1))
+    }
   }
 } finally {Remove-Item -LiteralPath $tmp -Recurse -Force}

@@ -1,4 +1,5 @@
 #include "contour/profile_scan_win.hpp"
+#include "contour/dns_health.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -7,6 +8,8 @@
 #include <thread>
 #include <stdexcept>
 #include <mutex>
+#include <algorithm>
+#include <cctype>
 namespace contour {
 namespace {
 struct CurlRuntime {CURLcode result=curl_global_init(CURL_GLOBAL_DEFAULT);~CurlRuntime(){if(result==CURLE_OK)curl_global_cleanup();}};
@@ -80,4 +83,42 @@ ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfil
     catch(const std::exception& e){result.state=ProfileHealthState::unavailable;result.detail=e.what();}
     return result;
 }
+DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
+    DnsHealth result;
+    try{
+        if(!endpoint.secure())throw std::invalid_argument("DoH требует HTTPS");
+        auto check=[&]{if(stop.stop_requested())throw Cancelled{};};check();
+        auto packet=dns_wire_query(domain,type);
+        if(curl_runtime().result!=CURLE_OK)throw std::runtime_error("HTTP клиент недоступен");
+        Easy request;if(!request.h)throw std::runtime_error("Не удалось создать запрос DNS");
+        struct Headers {curl_slist* h=nullptr;~Headers(){curl_slist_free_all(h);}void add(const char* v){auto* next=curl_slist_append(h,v);if(!next)throw std::runtime_error("DNS headers");h=next;}} headers;
+        headers.add("Content-Type: application/dns-message");headers.add("Accept: application/dns-message");
+        RequestContext ctx{stop,0};auto url=endpoint.string();
+        set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,"");set(request.h,CURLOPT_NOPROXY,"*");
+        set(request.h,CURLOPT_PROTOCOLS_STR,"https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
+        set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
+        set(request.h,CURLOPT_HTTPHEADER,headers.h);set(request.h,CURLOPT_POST,1L);
+        set(request.h,CURLOPT_POSTFIELDS,packet.data());set(request.h,CURLOPT_POSTFIELDSIZE_LARGE,static_cast<curl_off_t>(packet.size()));
+        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,4000L);set(request.h,CURLOPT_TIMEOUT_MS,8000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_WRITEFUNCTION,write_body);set(request.h,CURLOPT_WRITEDATA,&ctx);
+        set(request.h,CURLOPT_XFERINFOFUNCTION,progress);set(request.h,CURLOPT_XFERINFODATA,&ctx);set(request.h,CURLOPT_NOPROGRESS,0L);
+        const auto started=std::chrono::steady_clock::now();
+        auto code=curl_easy_perform(request.h);check();
+        result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        long status=0;curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status);result.http_code=static_cast<int>(status);
+        if(ctx.overflow)throw std::runtime_error("Ответ DoH превышает лимит");
+        if(code!=CURLE_OK)throw std::runtime_error(std::string("DoH: ")+curl_easy_strerror(code));
+        if(status!=200)throw std::runtime_error("DoH HTTP "+std::to_string(status));
+        char* mime=nullptr;if(curl_easy_getinfo(request.h,CURLINFO_CONTENT_TYPE,&mime)!=CURLE_OK||!mime)throw std::runtime_error("DoH Content-Type отсутствует");
+        auto content=trim(std::string(mime));std::transform(content.begin(),content.end(),content.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});auto sep=content.find(';');if(sep!=std::string::npos)content=trim(content.substr(0,sep));
+        if(content!="application/dns-message")throw std::runtime_error("Ответ не является DNS-сообщением");
+        auto response=dns_wire_answer(packet,ctx.body);result.rcode=response.rcode;result.addresses=response.addresses;
+        if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"DNS ответ усечён":"DNS RCODE "+std::to_string(response.rcode);}
+        else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
+        else {result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}
+    }catch(const Cancelled&){result.state=DnsHealthState::cancelled;result.detail="Отменено";}
+    catch(const std::exception& e){result.state=DnsHealthState::transport_error;result.detail=e.what();}
+    return result;
+}
+
 }

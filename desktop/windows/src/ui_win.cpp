@@ -10,6 +10,7 @@
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
 #include "contour/profile_scan_win.hpp"
+#include "contour/dns_health.hpp"
 #include "contour/routing_cards_win.hpp"
 #include "contour/process_routes_win.hpp"
 #include <cmath>
@@ -38,7 +39,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
@@ -134,7 +135,9 @@ struct App {
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
-    NativeDpi dpi;GatewayPhase dpi_phase=GatewayPhase::off;
+    NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;
+    std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false;
+    std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::string dns_service="ChatGPT",dns_feedback;
     std::string profile_feedback;
     RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;
     std::filesystem::path directory;
@@ -619,6 +622,7 @@ struct App {
     float tool_view(float w,const std::string& id) {
         if(id=="keys")return routing_cards_view(w);
         if(id=="dpi")return dpi_view(w);
+        if(id=="smartdns")return smart_dns_view(w);
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
@@ -646,12 +650,12 @@ struct App {
         switch(dpi_phase){
         case GatewayPhase::off:return "Выключен";
         case GatewayPhase::starting:return "Запуск ByeDPI…";
-        case GatewayPhase::listening:return "Слушатель подтверждён · 127.0.0.1:"+std::to_string(dpi.port());
-        case GatewayPhase::error:return "Ошибка: "+dpi.error();
+        case GatewayPhase::listening:return "Слушатель подтверждён · 127.0.0.1:"+std::to_string(dpi_core.port());
+        case GatewayPhase::error:return "Ошибка: "+dpi_core.error();
         }return {};
     }
     void refresh_dpi(){
-        auto phase=dpi.poll();
+        auto phase=dpi_core.poll();
         if(phase!=dpi_phase){dpi_phase=phase;tray();if(root==1&&state().page=="tool:dpi"&&IsWindowVisible(hwnd))build();}
         if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,dpi_timer);
     }
@@ -661,8 +665,8 @@ struct App {
         label("ByeDPI 0.17.3 · SOCKS5 · базовый профиль Split",0,136,w,38,15,true);
         label("Локальный шлюз доступен только на этом ПК, без пароля. Он не перехватывает трафик Windows автоматически. Для доступа к сайтам нужна отдельная проверка стратегии.",0,184,w,90,14,false,false,palette.muted);
         const bool active=dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening;
-        if(active)button("Остановить",0,286,w,42,[&]{dpi.stop();dpi_phase=GatewayPhase::off;KillTimer(hwnd,dpi_timer);tray();build();},true);
-        else button("Запустить локальный шлюз",0,286,w,42,[&]{dpi.start(bundled_dpi());dpi_phase=dpi.poll();if(dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening)SetTimer(hwnd,dpi_timer,350,nullptr);tray();build();},true);
+        if(active)button("Остановить",0,286,w,42,[&]{dpi_core.stop();dpi_phase=GatewayPhase::off;KillTimer(hwnd,dpi_timer);tray();build();},true);
+        else button("Запустить локальный шлюз",0,286,w,42,[&]{dpi_core.start(bundled_dpi());dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening)SetTimer(hwnd,dpi_timer,350,nullptr);tray();build();},true);
         label("Автоподбор и подключение карточек Windows находятся в разработке. Системные маршруты и настройки прокси не меняются этим экраном.",0,342,w,68,13,false,false,palette.muted);
         return 420;
     }
@@ -961,11 +965,101 @@ struct App {
         if(store)for(const auto& p:saved_profiles(*store)){tile(p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{card_draft.profile_id=id;back();},card_draft.profile_id==p.id);y+=70;}
         if(y==58){label("Сначала добавьте или импортируйте серверы.",0,y,w,52,14);y+=60;}return y+10;
     }
+    std::set<std::string> dns_excluded(){
+        std::set<std::string> excluded;
+        if(!store)return excluded;
+        try{auto j=Json::parse(store->get("smart-dns-excluded-v1","[]"));if(j.is_array()&&j.size()<=128)for(const auto& x:j)if(x.is_string())excluded.insert(x.get<std::string>());}catch(...){}
+        return excluded;
+    }
+    void dns_exclude(const std::string& id,bool excluded){
+        if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+        auto value=dns_excluded();if(excluded)value.insert(id);else value.erase(id);
+        store->set("smart-dns-excluded-v1",Json(value).dump());build();
+    }
+    std::string dns_result_text(const DnsHealth& result){
+        switch(result.state){
+        case DnsHealthState::answered:return "Адресов "+std::to_string(result.addresses)+" · "+std::to_string(result.latency_ms)+" мс";
+        case DnsHealthState::no_address:return "Ответ без адресов";
+        case DnsHealthState::dns_error:return result.detail;
+        case DnsHealthState::transport_error:return result.detail;
+        case DnsHealthState::cancelled:return "Отменено";
+        }return {};
+    }
+    void finish_dns_check(){
+        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();dns_running=false;}
+        if(root==1&&state().page=="tool:smartdns"&&IsWindowVisible(hwnd))build();
+    }
+    void check_smart_dns(const std::string& only={}){
+        if(dns_running)return;
+        auto domains=service_domains(dns_service);if(domains.empty())return;auto domain=domains.front();
+        auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();
+        std::vector<std::pair<std::string,std::string>> checks;
+        for(const auto& row:registry.at("providers")){
+            auto id=row.value("id","");if(id.empty()||!row.value("enabled",false))continue;
+            if(only.empty()?excluded.contains(id):id!=only)continue;
+            auto endpoint=row.at("protocols").value("doh","");if(!endpoint.empty())checks.emplace_back(id,endpoint);
+        }
+        if(checks.empty()){dns_feedback="Нет отмеченных провайдеров";build();return;}
+        if(dns_worker.joinable())dns_worker.join();
+        {std::lock_guard lock(dns_mutex);if(only.empty())dns_results.clear();else dns_results.erase(only);dns_feedback="Проверка A и AAAA: "+domain;}
+        dns_done=false;dns_running=true;
+        dns_worker=std::jthread([this,checks=std::move(checks),domain,window=hwnd](std::stop_token stop){
+            for(const auto& [id,endpoint]:checks){
+                if(stop.stop_requested())break;DnsHealth a,aaaa;
+                try{auto url=Url::parse(endpoint);a=probe_doh(url,domain,1,stop);aaaa=probe_doh(url,domain,28,stop);}
+                catch(const std::exception& e){a.detail=aaaa.detail=e.what();}
+                {std::lock_guard lock(dns_mutex);dns_results[id]={std::move(a),std::move(aaaa)};}
+                PostMessageW(window,dns_message,0,0);
+            }
+            {std::lock_guard lock(dns_mutex);dns_feedback=stop.stop_requested()?"Проверка остановлена":"Проверка DNS завершена";}
+            dns_done=true;PostMessageW(window,dns_message,0,0);
+        });build();
+    }
+    float smart_dns_view(float w){
+        label("Smart DNS",0,8,w,34,23,true);
+        label("Выберите сервис для проверки DNS. Успешный DNS-ответ не гарантирует доступ к сайту или учётной записи.",0,48,w,62,14,false,false,palette.muted);
+        float bw=(w-12)/3;int pos=0;
+        for(std::string service:{"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube"}){
+            const float x=(pos%3)*(bw+6),y=118+(pos/3)*41;
+            button(service,x,y,bw,36,[this,service]{if(dns_running)return;dns_service=service;{std::lock_guard lock(dns_mutex);dns_results.clear();dns_feedback.clear();}build();},service==dns_service);++pos;
+        }
+        auto domain=service_domains(dns_service).front();
+        label("Домен: "+domain,0,208,w,28,14,true);
+        std::map<std::string,std::pair<DnsHealth,DnsHealth>> results;std::string feedback;
+        {std::lock_guard lock(dns_mutex);results=dns_results;feedback=dns_feedback;}
+        if(dns_running)button("Остановить проверку",0,242,w,40,[&]{dns_worker.request_stop();},true);
+        else button("Проверить отмеченные",0,242,w,40,[&]{check_smart_dns();},true);
+        label(feedback.empty()?"Проверка ещё не выполнена":feedback,0,290,w,42,14,true,false,palette.accent);
+        float y=339;
+        if(!dns_running&&!results.empty()){
+            button("Снять отметки у неответивших",0,y,w,38,[&]{
+                auto excluded=dns_excluded();std::lock_guard lock(dns_mutex);
+                for(const auto& [id,pair]:dns_results)if(pair.first.state==DnsHealthState::transport_error&&pair.second.state==DnsHealthState::transport_error)excluded.insert(id);
+                if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+                store->set("smart-dns-excluded-v1",Json(excluded).dump());
+                PostMessageW(hwnd,dns_message,0,0);
+            });y+=48;
+        }
+        auto excluded=dns_excluded();
+        try{auto registry=read_registry(L"dns-registry.json");for(const auto& row:registry.at("providers")){
+            auto id=row.value("id",""),name=row.value("name",id);if(id.empty()||!row.value("enabled",false))continue;
+            panel(0,y,w,114);label(name,12,y+8,w-24,24,16,true,true);
+            auto it=results.find(id);
+            auto summary=it==results.end()?"Доступность не проверена":"A: "+dns_result_text(it->second.first)+"\nAAAA: "+dns_result_text(it->second.second);
+            label(summary,12,y+35,w-24,42,12,false,true,palette.muted);
+            float half=(w-30)/2;
+            button(excluded.contains(id)?"Включить в проверку":"Отмечен · отключить",8,y+79,half,29,[this,id,off=excluded.contains(id)]{if(!dns_running)dns_exclude(id,!off);});
+            button("Проверить этот DNS",half+18,y+79,half,29,[this,id]{check_smart_dns(id);});
+            y+=124;
+        }}catch(const std::exception& e){label(e.what(),0,y,w,50,14);y+=60;}
+        label("Проверяется прямой HTTPS к провайдеру; системный DNS и карточки не меняются. Отметки хранятся локально.",0,y,w,60,13,false,false,palette.muted);
+        return y+72;
+    }
     float card_dns_view(float w){
         label("Провайдер Smart DNS",0,8,w,36,21,true);label("Доступность зависит от сети. Здесь показан каталог, не результат проверки.",0,49,w,50,13,false,false,palette.muted);float y=110;
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& p:registry.at("providers")){
             auto id=p.value("id",""),name=p.value("name",id);if(id.empty()||!p.value("enabled",false))continue;
-            tile(name,"DoH · доступность не проверена",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id);y+=70;
+            tile(name,dns_excluded().contains(id)?"DoH · исключён из массовой проверки":"DoH · проверку можно запустить в Smart DNS",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id);y+=70;
         }}catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+12;
     }
     void finish_source_update(){
@@ -1418,7 +1512,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);gateway.stop();dpi.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);gateway.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1442,6 +1536,7 @@ struct App {
         case media_message:if(media){media->native_event(static_cast<std::uint64_t>(wp),static_cast<DWORD>(lp));refresh_media();}return 0;
         case scan_message:finish_scan_update();return 0;
         case source_message:finish_source_update();return 0;
+        case dns_message:finish_dns_check();return 0;
         case subscription_message:finish_subscription();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}

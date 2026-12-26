@@ -2,7 +2,7 @@ name: Windows native network modules verification
 on:
   push:
     branches: ['desktop/windows-port']
-    paths: ['desktop/windows/scripts/fetch-network-modules.ps1','desktop/windows/tests/check_dpi_module.py','desktop/windows/tests/check_i2p_module.py','.github/workflows/windows-network-modules.yml']
+    paths: ['desktop/windows/scripts/fetch-network-modules.ps1','desktop/windows/tests/check_dpi_module.py','desktop/windows/tests/check_i2p_module.py','desktop/windows/tests/check_tor_module.py','.github/workflows/windows-network-modules.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,4 +36,6 @@ jobs:
           $tor=@(Get-ChildItem network-audit/tor -Recurse -File -Filter tor.exe)
           if ($tor.Count -ne 1) { throw "Tor executable missing" }
           & $tor[0].FullName --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python desktop/windows/tests/check_tor_module.py $tor[0].FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
