@@ -1,22 +1,36 @@
 name: Windows headless I2P core
 on:
-  push:
-    branches: ['desktop/windows-port']
-    paths: ['.github/workflows/windows-i2pd-headless.yml']
   workflow_dispatch:
   workflow_call:
+    outputs:
+      exe_sha:
+        description: Verified executable SHA256 from this run
+        value: ${{ jobs.headless.outputs.exe_sha }}
 permissions:
   contents: read
 concurrency:
-  group: windows-headless-i2p-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-headless-i2p-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
 jobs:
   headless:
     runs-on: windows-2022
     timeout-minutes: 35
+    outputs:
+      exe_sha: ${{ steps.verify.outputs.exe_sha }}
+    env:
+      I2P_UPSTREAM_SHA: 137dde2f433b2142eec7a2307608d7d082be086f
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Reuse previously tested same-recipe native core
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: headless-i2p
+          key: i2pd-ucrt64-win2022-${{ env.I2P_UPSTREAM_SHA }}-${{ hashFiles('.github/workflows/windows-i2pd-headless.yml', 'desktop/windows/tests/check_i2p_module.py') }}
       - name: Checkout pinned official i2pd source
+        if: steps.cache.outputs.cache-hit != 'true'
         uses: actions/checkout@v4
         with:
           repository: PurpleI2P/i2pd
@@ -24,6 +38,7 @@ jobs:
           path: i2pd-upstream
           persist-credentials: false
       - name: Prepare headless error reporting
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           if ((git -C i2pd-upstream rev-parse HEAD) -ne '137dde2f433b2142eec7a2307608d7d082be086f') { throw "Unexpected upstream source" }
@@ -55,11 +70,13 @@ jobs:
           $source=[regex]::Replace($source,$pattern,$replacement)
           [IO.File]::WriteAllText((Resolve-Path $file),$source)
       - uses: msys2/setup-msys2@v2
+        if: steps.cache.outputs.cache-hit != 'true'
         with:
           msystem: UCRT64
           update: true
           install: base-devel git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-boost mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-zlib
       - name: Build static native console core without tray, UPnP or service registration
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -e
@@ -75,13 +92,45 @@ jobs:
           objdump -p i2pd.exe > ../headless-i2p/PE-imports.txt
           grep -i 'Subsystem.*Windows CUI' ../headless-i2p/PE-imports.txt
           if grep -Ei 'DLL Name: (libgcc|libstdc|libwinpthread|libboost|libssl|libcrypto|msvcp|vcruntime)' ../headless-i2p/PE-imports.txt; then exit 1; fi
+          pacman -Q > ../headless-i2p/toolchain.txt
           sha256sum ../headless-i2p/i2pd.exe
-      - name: Verify owned offline SOCKS5 listener and cleanup
+      - name: Record exact source, recipe and native artifact content
+        if: steps.cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
+          $root=(Resolve-Path headless-i2p).Path
+          $license=Join-Path $root LICENSE
+          $canonical=[Text.UTF8Encoding]::new($false).GetBytes([IO.File]::ReadAllText($license).Replace("`r`n","`n"))
+          if([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($canonical)).ToLowerInvariant() -ne 'eb5ac2a5ede8cd6bed9e6d93ad943119a73bfaba378f21bafa307f9b026b2034'){throw 'Pinned I2P license mismatch'}
+          [IO.File]::WriteAllBytes($license,$canonical)
+          $items=[ordered]@{}
+          Get-ChildItem -LiteralPath $root -File -Recurse | Sort-Object FullName | ForEach-Object {
+            $rel=[IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/')
+            $items[$rel]=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          }
+          $receipt=[ordered]@{source=$env:I2P_UPSTREAM_SHA;recipe=([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes([IO.File]::ReadAllText((Resolve-Path .github/workflows/windows-i2pd-headless.yml)).Replace("`r`n","`n")))).ToLowerInvariant());files=$items}
+          [IO.File]::WriteAllText((Join-Path $root 'build-receipt.json'),($receipt | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
+      - name: Verify artifact receipt and owned offline SOCKS5 listener and cleanup
+        id: verify
+        shell: pwsh
+        run: |
+          $root=(Resolve-Path headless-i2p).Path
+          $receipt=Get-Content -LiteralPath (Join-Path $root 'build-receipt.json') -Raw | ConvertFrom-Json -AsHashtable
+          if($receipt.source -ne $env:I2P_UPSTREAM_SHA -or $receipt.recipe -ne ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes([IO.File]::ReadAllText((Resolve-Path .github/workflows/windows-i2pd-headless.yml)).Replace("`r`n","`n")))).ToLowerInvariant())){throw 'Cached I2P recipe/source mismatch'}
+          $actual=@(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object Name -ne 'build-receipt.json')
+          if($actual.Count -ne $receipt.files.Count){throw 'Unexpected I2P cache contents'}
+          foreach($file in $actual){
+            $rel=[IO.Path]::GetRelativePath($root,$file.FullName).Replace('\','/')
+            if(!$receipt.files.ContainsKey($rel) -or $receipt.files[$rel] -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()){throw "I2P cache integrity failed: $rel"}
+          }
+          if($receipt.files['LICENSE'] -ne 'eb5ac2a5ede8cd6bed9e6d93ad943119a73bfaba378f21bafa307f9b026b2034'){throw 'I2P license mismatch'}
+          $imports=Get-Content -LiteralPath (Join-Path $root 'PE-imports.txt') -Raw
+          if($imports -notmatch 'Subsystem.*Windows CUI' -or $imports -match 'DLL Name: (libgcc|libstdc|libwinpthread|libboost|libssl|libcrypto|msvcp|vcruntime)'){throw 'Unexpected I2P PE imports'}
           python desktop/windows/tests/check_i2p_module.py headless-i2p --headless-event
           if($LASTEXITCODE){exit $LASTEXITCODE}
-          Get-FileHash headless-i2p/i2pd.exe -Algorithm SHA256
+          $sha=(Get-FileHash headless-i2p/i2pd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if($sha -notmatch '^[a-f0-9]{64}$'){throw 'Missing I2P hash'}
+          "exe_sha=$sha" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@v4
         with:
           name: verified-i2pd-headless-x64

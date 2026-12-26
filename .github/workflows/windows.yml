@@ -2,7 +2,7 @@ name: Windows portable development
 on:
   push:
     branches: ['desktop/windows-port']
-    paths: ['desktop/windows/**', '.github/workflows/windows.yml']
+    paths: ['desktop/windows/**', '.github/workflows/windows.yml', '.github/workflows/windows-i2pd-headless.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,10 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  i2p:
+    uses: ./.github/workflows/windows-i2pd-headless.yml
   build-test:
+    needs: i2p
     strategy:
       fail-fast: false
       matrix:
@@ -19,19 +22,24 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     env:
-      CONTOUR_I2P_EXPECTED_SHA: 1b24c28c85d6155d344af80add998e1862f6f580615a68636cc807d7d1a298a4
+      CONTOUR_I2P_EXPECTED_SHA: ${{ needs.i2p.outputs.exe_sha }}
     steps:
       - uses: actions/checkout@v4
-      - name: Download exact verified headless I2P build
+      - name: Download same-run verified headless I2P build
         uses: actions/download-artifact@v4
         with:
           name: verified-i2pd-headless-x64
-          run-id: 52021149522
-          github-token: ${{ github.token }}
           path: verified-i2p
       - name: Verify headless I2P artifact and canonical license
         shell: pwsh
         run: |
+          $receipt=Get-Content verified-i2p/build-receipt.json -Raw | ConvertFrom-Json -AsHashtable
+          if($receipt.source -ne "137dde2f433b2142eec7a2307608d7d082be086f" -or $receipt.recipe -ne ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.UTF8Encoding]::new($false).GetBytes([IO.File]::ReadAllText((Resolve-Path .github/workflows/windows-i2pd-headless.yml)).Replace("`r`n","`n")))).ToLowerInvariant())){throw "Unexpected I2P build provenance"}
+          if($env:CONTOUR_I2P_EXPECTED_SHA -notmatch "^[a-f0-9]{64}$"){throw "Missing same-run I2P checksum"}
+          $root=(Resolve-Path verified-i2p).Path
+          $actualFiles=@(Get-ChildItem -LiteralPath $root -File -Recurse | Where-Object Name -ne "build-receipt.json")
+          if($actualFiles.Count -ne $receipt.files.Count){throw "Unexpected I2P artifact contents"}
+          foreach($file in $actualFiles){$rel=[IO.Path]::GetRelativePath($root,$file.FullName).Replace('\','/');if(!$receipt.files.ContainsKey($rel) -or $receipt.files[$rel] -ne (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()){throw "I2P artifact integrity failed: $rel"}}
           $actual=(Get-FileHash verified-i2p/i2pd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           Write-Host "Headless I2P SHA256: $actual"
           if($actual -ne $env:CONTOUR_I2P_EXPECTED_SHA){throw "Headless I2P binary changed"}

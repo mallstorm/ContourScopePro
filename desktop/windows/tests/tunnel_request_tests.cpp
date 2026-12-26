@@ -37,6 +37,12 @@ int main(int argc,char** argv){try{
     bad=req;bad["dns_via_default"]=true;rejects(bad);
     bad=req;bad["cards"][0]["executables"]=Json::array({"C:/Contour/Modules/dpi/ciadpi.exe"});rejects(bad);
     bad=req;bad["cards"][1]["mode"]="i2p";rejects(bad);
+
+    auto with_reserve=req;with_reserve["cards"].push_back(Json{{"mode","server"},{"executables",Json::array()},{"domains",Json::array({"example.net"})},{"profile","socks5://127.0.0.1:1070"},{"reserves",Json::array({"socks5://127.0.0.1:1071"})}});
+    auto reserve_opts=parse(with_reserve);need(reserve_opts.cards.back().reserves.size()==1&&tunnel_config(reserve_opts)["routing"]["balancers"].size()==2,"Automatic reserves compile");
+    bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"socks5://127.0.0.1:1070"});rejects(bad);
+    bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"direct"});rejects(bad);
+    bad=req;bad["cards"][1]["reserves"]=Json::array({"socks5://127.0.0.1:1071"});rejects(bad);
     if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream f(argv[2],std::ios::binary);f<<cfg.dump(2);need(bool(f),"Config fixture write");}
     std::cout<<"PASS semantic tunnel plan, verified modules, TCP-only deny, private DNS and fail-closed validation\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL tunnel request: "<<e.what()<<"\n";return 1;}}

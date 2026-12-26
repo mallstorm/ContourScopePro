@@ -32,5 +32,20 @@ int main(int argc,char** argv){try{
     bad=o;bad.doh_url="http://example.com/dns-query";rejects([&]{tunnel_config(bad);});
     for(auto path:{"chrome.exe","C:/","C:/../bad.exe","C:/local/../bad.exe","C:/bad/*.exe","C:/bad.exe:secret","//server/share/app.exe"})rejects([&]{normalize_process_route_path(path);});
     if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<dc.dump(2);need(bool(file));}
-    std::cout<<"PASS strict TUN config and exact executable paths\n";return 0;
+
+    TunnelOptions reserve_plan=o;reserve_plan.cards.clear();reserve_plan.dns_exit=GatewayProfile::parse("socks5://127.0.0.1:3128");
+    auto primary=GatewayProfile::parse("socks5://127.0.0.1:3128"),reserve=GatewayProfile::parse("socks5://127.0.0.1:3129");
+    reserve_plan.cards.push_back({"",primary,{"route.contour.invalid"},false,{reserve}});
+    reserve_plan.default_exit=GatewayProfile::parse("socks5://127.0.0.1:3130");
+    auto rc=tunnel_config(reserve_plan);auto balances=rc["routing"]["balancers"];
+    need(balances.size()==2&&balances[0]["fallbackTag"]=="reserve-loop-1"&&balances[1]["fallbackTag"]=="deny");
+    need(rc["observatory"]["subjectSelector"]==Json::array({"observed-app-"}));
+    need(rc["routing"]["rules"][2]["inboundTag"][0]=="reserve-in-1"&&rc["routing"]["rules"][2]["balancerTag"]=="reserve-1");
+    need(rc["routing"]["rules"][3]["balancerTag"]=="primary-1"&&!rc["routing"]["rules"][3].contains("outboundTag"));
+    auto same=reserve_plan;same.cards.push_back({"C:/Other.exe",primary,{},false,{reserve}});need(tunnel_config(same)["routing"]["balancers"].size()==2);
+    auto invalid=reserve_plan;invalid.cards[0].reserves={primary};rejects([&]{tunnel_config(invalid);});
+    invalid=reserve_plan;invalid.cards[0].reserves={GatewayProfile::parse("direct")};rejects([&]{tunnel_config(invalid);});
+    invalid=reserve_plan;invalid.cards[0].exit=GatewayProfile::parse("direct");rejects([&]{tunnel_config(invalid);});
+    if(argc==3&&std::string(argv[1])=="--emit-reserves"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<rc.dump(2);need(bool(file));}
+    std::cout<<"PASS strict TUN config, exact executable paths and fail-closed reserve routing\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

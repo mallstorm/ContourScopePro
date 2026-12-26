@@ -1100,6 +1100,7 @@ struct App {
         if(route_fallback=="server"&&route_default_profile.empty()){route_feedback="Выберите сервер для остальных приложений";build();return;}
         std::wstring explanation=L"Контур запустит системный туннель Wintun через подтверждение администратора. ";
         explanation+=route_fallback=="block"?L"Программы без карточки будут заблокированы.":route_fallback=="server"?L"Остальные программы направятся через выбранный сервер.":L"Остальные программы пойдут напрямую.";
+        if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.auto_reserve&&!c.reserve.empty();}))explanation+=L" Автозамена проверяет HTTPS-соединение через выбранные серверы; если ни один не отвечает, карточка блокирует трафик.";
         explanation+=L" При остановке проверяется восстановление маршрутов. Подключение может временно изменить доступ к сети. Запустить?";
         if(MessageBoxW(hwnd,explanation.c_str(),L"Контур · системная маршрутизация",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         route_pending=true;route_feedback.clear();
@@ -1164,7 +1165,7 @@ struct App {
                 label(card.name,10,y+5,w-20,28,17,true,true);
                 auto detail=mode_label(card.mode);if(card.mode==CardMode::server)detail+=" · "+selected_server_label(card.profile_id);if(card.mode==CardMode::smart_dns)detail+=" · "+selected_dns_label(card.provider_id);
                 label(detail,10,y+36,w-20,30,14,false,true,palette.muted);
-                label(std::to_string(card.executables.size())+" EXE · "+std::to_string(card.domains.size())+" доменов · "+(card.enabled?"В конфигурации":"Выключена"),10,y+67,w-20,24,13,false,true,palette.muted);
+                label(std::to_string(card.executables.size())+" EXE · "+std::to_string(card.domains.size())+" доменов · "+(card.enabled?"В конфигурации":"Выключена")+(card.auto_reserve?" · Авто: "+std::to_string(card.reserve.size()):""),10,y+67,w-20,24,13,false,true,palette.muted);
                 button("Настроить",10,y+98,(w-32)*0.52f,30,[this,card]{if(!route_busy())edit_card(card);},true);
                 button("Удалить",22+(w-32)*0.52f,y+98,(w-32)*0.48f,30,[this,id=card.id]{
                     if(!route_busy()&&MessageBoxW(hwnd,L"Удалить карточку маршрута?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){delete_routing_card(*store,id);card_feedback="Карточка удалена";build();}
@@ -1190,7 +1191,12 @@ struct App {
         const CardMode modes[]={CardMode::server,CardMode::direct,CardMode::smart_dns,CardMode::blocked,CardMode::dpi,CardMode::tor};
         for(int i=0;i<6;++i){auto mode=modes[i];button(mode_label(mode),(i%2)*(half+8),y+(i/2)*38,half,32,[this,mode]{capture();card_draft.mode=mode;card_draft.profile_id.clear();card_draft.provider_id.clear();card_draft.reserve.clear();card_draft.auto_reserve=false;build();},card_draft.mode==mode);}
         y+=120;
-        if(card_draft.mode==CardMode::server){button("Сервер: "+selected_server_label(card_draft.profile_id),0,y,w,38,[&]{push("card-server");},true);y+=48;}
+        if(card_draft.mode==CardMode::server){
+            button("Сервер: "+selected_server_label(card_draft.profile_id),0,y,w,38,[&]{push("card-server");},true);y+=48;
+            button("Резервные серверы · "+std::to_string(card_draft.reserve.size()),0,y,w,38,[&]{push("card-reserves");});y+=48;
+            button(card_draft.auto_reserve?"Автозамена: включена":"Автозамена: выключена",0,y,w,36,[&]{if(!card_draft.reserve.empty()){card_draft.auto_reserve=!card_draft.auto_reserve;build();}},card_draft.auto_reserve);y+=43;
+            label("Основной сохраняется, пока отвечает на проверку HTTPS. Иначе выбирается доступный резерв с наименьшей задержкой. Без резерва связь блокируется.",0,y,w,70,13,false,false,palette.muted);y+=77;
+        }
         if(card_draft.mode==CardMode::smart_dns){button("DNS: "+selected_dns_label(card_draft.provider_id),0,y,w,38,[&]{push("card-dns");},true);y+=48;}
         label("DPI и Tor используют локальный TCP-шлюз. I2P и .onion/.i2p требуют отдельного браузера; прямой подмены нет.",0,y,w,50,13,false,false,palette.muted);y+=58;
         button(card_draft.enabled?"В конфигурации: да":"В конфигурации: нет",0,y,w,36,[&]{card_draft.enabled=!card_draft.enabled;build();});y+=48;
@@ -1208,10 +1214,28 @@ struct App {
     }
     float card_server_view(float w){
         label("Выбор сервера",0,8,w,36,21,true);float y=58;
-        if(store)for(const auto& p:saved_profiles(*store)){tile(p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{card_draft.profile_id=id;back();},card_draft.profile_id==p.id);y+=70;}
+        if(store)for(const auto& p:saved_profiles(*store)){tile(p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{card_draft.profile_id=id;auto& r=card_draft.reserve;r.erase(std::remove(r.begin(),r.end(),id),r.end());if(r.empty())card_draft.auto_reserve=false;back();},card_draft.profile_id==p.id);y+=70;}
         if(y==58){label("Сначала добавьте или импортируйте серверы.",0,y,w,52,14);y+=60;}return y+10;
     }
 
+
+    float card_reserves_view(float w){
+        label("Резервные серверы",0,8,w,36,21,true);float y=52;
+        label("Выберите до 16 сохранённых серверов. Основной не входит в резерв. Автозамена использует только отмеченные серверы.",0,y,w,65,14,false,false,palette.muted);y+=74;
+        const float half=(w-8)/2;
+        button("Готово · "+std::to_string(card_draft.reserve.size()),0,y,half,36,[&]{back();},true);
+        button("Очистить",half+8,y,half,36,[&]{card_draft.reserve.clear();card_draft.auto_reserve=false;build();});y+=46;
+        if(store)for(const auto& p:saved_profiles(*store)){
+            if(p.id==card_draft.profile_id)continue;
+            const bool selected=std::find(card_draft.reserve.begin(),card_draft.reserve.end(),p.id)!=card_draft.reserve.end();
+            tile((selected?"✓ ":"○ ")+p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{
+                auto& r=card_draft.reserve;auto it=std::find(r.begin(),r.end(),id);
+                if(it!=r.end())r.erase(it);else if(r.size()<16)r.push_back(id);
+                if(r.empty())card_draft.auto_reserve=false;build();
+            },selected);y+=70;
+        }
+        return y+10;
+    }
     Json dns_overrides(){
         Json flags=Json::object();if(!store)return flags;
         try{auto old=Json::parse(store->get("smart-dns-excluded-v1","[]"));if(old.is_array()&&old.size()<=128)for(const auto& id:old)if(id.is_string())flags[id.get<std::string>()]=false;}catch(...){}
@@ -1712,6 +1736,7 @@ struct App {
         if(page=="card-editor")end=card_editor_view(contentw);
         else if(page=="card-process")end=card_process_view(contentw);
         else if(page=="card-server")end=card_server_view(contentw);
+        else if(page=="card-reserves")end=card_reserves_view(contentw);
         else if(page=="route-default-server")end=default_server_view(contentw);
         else if(page=="card-dns")end=card_dns_view(contentw);
         else if(page=="routing-sources")end=routing_sources_view(contentw);

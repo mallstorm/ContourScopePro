@@ -6,6 +6,7 @@ struct ProcessRouteCard {
     std::optional<GatewayProfile> exit; // no value = explicitly block
     std::vector<std::string> domains; // empty for process-only rules
     bool tcp_only=false; // local SOCKS engines without UDP association: explicit UDP deny
+    std::vector<GatewayProfile> reserves; // nonempty only when explicitly enabled; primary remains preferred
 };
 struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;};
 struct TunnelOptions {

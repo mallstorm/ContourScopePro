@@ -44,18 +44,20 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
     require(request.contains("cards")&&request.at("cards").is_array()&&request.at("cards").size()>0&&request.at("cards").size()<=128,"No enabled routing cards or card limit");
     std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;
     for(const auto& card:request.at("cards")){
-        only(card,{"mode","executables","domains","profile","provider","port"});
+        only(card,{"mode","executables","domains","profile","provider","port","reserves"});
         auto mode=field(card,"mode",20),uri=field(card,"profile",4096,true),provider=field(card,"provider",80,true);
         auto paths=list(card,"executables",32,1024),domains=list(card,"domains",64,253);
         for(auto& path:paths)path=verify_process(path);
         for(auto& domain:domains){domain=normalize_route_domain(domain);require(!special(domain),"System .onion/.i2p routing requires remote-DNS browser; unavailable in this tunnel");}
         require(!paths.empty()||!domains.empty(),"Routing card requires executable or domain");
-        std::optional<GatewayProfile> exit;bool tcp_only=false;
+        std::optional<GatewayProfile> exit;bool tcp_only=false;std::vector<GatewayProfile> reserves;
+        require(mode=="server"||!card.contains("reserves"),"Reserve servers require a server card");
         if(mode=="block"||mode=="direct"){
             require(uri.empty()&&provider.empty()&&!card.contains("port"),"Unexpected routing card endpoint");
             if(mode=="direct")exit=GatewayProfile::parse("direct");
         }else if(mode=="server"){
             require(provider.empty()&&!card.contains("port"),"Unexpected server card metadata");exit=profile(uri);
+            if(card.contains("reserves")){auto selected=list(card,"reserves",16,4096);require(!selected.empty(),"Empty automatic reserve list");std::set<std::string> unique{exit->outbound().dump()};for(const auto& raw:selected){auto p=profile(raw);require(unique.insert(p.outbound().dump()).second,"Duplicate reserve server");reserves.push_back(std::move(p));}}
         }else if(mode=="smart-dns"){
             require(uri.empty()&&!provider.empty()&&!domains.empty()&&!card.contains("port"),"Smart DNS card requires provider and domains");
             std::string endpoint;for(const auto& p:registry.at("providers"))if(p.value("id","")==provider){endpoint=p.at("protocols").value("doh","");break;}
@@ -71,8 +73,8 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
             }else require(it->second.first==port,"Conflicting module listener");
             exit=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port));tcp_only=true;
         }else throw std::invalid_argument("Unsupported card mode in system tunnel");
-        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only});
-        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only});
+        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves});
+        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves});
     }
     (void)tunnel_config(result);return result;
 }

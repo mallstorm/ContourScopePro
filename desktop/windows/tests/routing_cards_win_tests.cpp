@@ -19,6 +19,13 @@ int main(){try{
     TunnelOptions base;base.interface_name="Contour-card-test";base.guid="12345678-1234-1234-1234-123456789abc";base.doh_url="https://1.1.1.1/dns-query";base.dns_exit=load_profile_by_id(store,id);
     auto options=compile_routing_cards(store,base,registry);need(options.cards.size()==2&&options.smart_dns.size()==1,"Card plan");
     need(tunnel_config(options)["dns"]["servers"][0]["address"]=="https://ru.magicdns.ru/dns-query","Smart DNS mapping");
+
+    save_profile(store,"socks5://reserve:private-other@127.0.0.1:3129");auto reserve_id=saved_profiles(store).back().id;yt.reserve={reserve_id};yt.auto_reserve=false;save_routing_card(store,yt);
+    auto manual=compile_routing_cards(store,base,registry);need(manual.cards[1].reserves.empty(),"Manual primary should not start reserve monitor");
+    yt.auto_reserve=true;save_routing_card(store,yt);
+    auto automatic=compile_routing_cards(store,base,registry);need(automatic.cards[1].reserves.size()==1,"Persistent reserve list");
+    auto semantic=make_tunnel_request(store,"block","","google",false);need(semantic["cards"][1]["reserves"].size()==1,"Semantic reserve list");
+    yt.reserve.clear();yt.auto_reserve=false;
     yt.mode=CardMode::dpi;yt.profile_id.clear();save_routing_card(store,yt);bool failed=false;try{compile_routing_cards(store,base,registry);}catch(...){failed=true;}need(failed,"Unavailable DPI silently routed direct");
     yt.enabled=false;save_routing_card(store,yt);need(compile_routing_cards(store,base,registry).cards.size()==1,"Disabled card active");
     yt.enabled=true;yt.mode=CardMode::server;yt.profile_id=id;save_routing_card(store,yt);remove_profile(store,0);

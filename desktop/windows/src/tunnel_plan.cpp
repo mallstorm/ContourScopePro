@@ -74,6 +74,7 @@ Json tunnel_config(const TunnelOptions& o){
     }
     dns_servers.push_back(o.doh_url);
     std::map<std::string,std::vector<std::string>> claims;
+    Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::size_t observed_count=0;
     struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered;std::size_t index=0;
     for(const auto& card:o.cards){
         auto path=card.executable.empty()?std::string{}:normalize_process_route_path(card.executable);
@@ -88,9 +89,32 @@ Json tunnel_config(const TunnelOptions& o){
             for(const auto& known:claimed)if(!known.empty()&&overlaps(d,known))invalid("Overlapping domain rules in the same application scope");
             claimed.push_back(d);
         }
-        std::string chosen="deny";
-        if(card.exit){chosen="app-"+std::to_string(++index);out.push_back(tagged(*card.exit,chosen));}
-        Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",chosen}};
+        std::string chosen="deny",balancer;
+        if(!card.reserves.empty()){
+            if(!card.exit||card.exit->protocol=="direct"||card.tcp_only||card.reserves.size()>16)invalid("Server reserves require a normal selected server");
+            Json group=Json::array({card.exit->outbound()});std::set<std::string> unique{card.exit->outbound().dump()};
+            for(const auto& reserve:card.reserves){
+                if(reserve.protocol=="direct"||!unique.insert(reserve.outbound().dump()).second)invalid("Invalid or duplicate reserve server");
+                group.push_back(reserve.outbound());
+            }
+            auto key=group.dump();auto found=reserve_groups.find(key);
+            if(found!=reserve_groups.end())balancer=found->second;
+            else{
+                observed_count+=group.size();if(observed_count>24)invalid("Too many automatically monitored servers (max 24)");
+                auto id=std::to_string(++index),primary="observed-app-"+id+"-primary",reserve_prefix="observed-app-"+id+"-reserve-",reserve_balancer="reserve-"+id,loop="reserve-loop-"+id,loop_in="reserve-in-"+id;
+                balancer="primary-"+id;reserve_groups.emplace(std::move(key),balancer);
+                out.push_back(tagged(*card.exit,primary));
+                std::size_t r=0;for(const auto& reserve:card.reserves)out.push_back(tagged(reserve,reserve_prefix+std::to_string(++r)));
+                // Keep the primary while its HTTPS connection probe responds; select the
+                // lowest-latency observed reserve only when primary is unavailable.
+                balancers.push_back(Json{{"tag",balancer},{"selector",Json::array({primary})},{"strategy",{{"type","leastPing"}}},{"fallbackTag",loop}});
+                balancers.push_back(Json{{"tag",reserve_balancer},{"selector",Json::array({reserve_prefix})},{"strategy",{{"type","leastPing"}}},{"fallbackTag","deny"}});
+                out.push_back(Json{{"tag",loop},{"protocol","loopback"},{"settings",{{"inboundTag",loop_in}}}});
+                rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({loop_in})},{"balancerTag",reserve_balancer}});
+            }
+        }else if(card.exit){chosen="app-"+std::to_string(++index);out.push_back(tagged(*card.exit,chosen));}
+        Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})}};
+        if(balancer.empty())rule["outboundTag"]=chosen;else rule["balancerTag"]=balancer;
         if(!path.empty())rule["process"]=Json::array({path});
         if(!domains.empty()){Json values=Json::array();for(const auto& d:domains)values.push_back("domain:"+d);rule["domain"]=values;}
         int priority=domains.empty()?2:path.empty()?1:0;
@@ -103,6 +127,13 @@ Json tunnel_config(const TunnelOptions& o){
     std::string fallback="deny";if(o.default_exit){if(o.default_exit->protocol=="direct"&&!o.allow_direct_default)invalid("Explicit confirmation required for direct default route");fallback="default-exit";out.push_back(tagged(*o.default_exit,fallback));}
     rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",fallback}});
     Json settings={{"name",o.interface_name},{"desc","Contour Scope Pro"},{"guid",o.guid},{"mtu",1500},{"gateway",Json::array({o.gateway4,o.gateway6})},{"dns",Json::array({dns4,dns6})},{"autoSystemRoutingTable",Json::array({"0.0.0.0/0","::/0"})},{"autoOutboundsInterface","auto"},{"autoSystemWfpBlockLeak",Json::array({"all","dns","misconfigtun"})}};
-    return {{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"hosts",{{"domain:onion",Json::array({"0.0.0.0","::"})},{"domain:i2p",Json::array({"0.0.0.0","::"})}}},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
+    Json config={{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"hosts",{{"domain:onion",Json::array({"0.0.0.0","::"})},{"domain:i2p",Json::array({"0.0.0.0","::"})}}},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
+    if(!balancers.empty()){
+        config["routing"]["balancers"]=balancers;
+        // The pinned Xray observatory measures HTTPS transport availability/RTT, not
+        // application content or HTTP 204 correctness. No direct fallback is introduced.
+        config["observatory"]={{"subjectSelector",Json::array({"observed-app-"})},{"probeURL","https://www.gstatic.com/generate_204"},{"probeInterval","30s"},{"enableConcurrency",true}};
+    }
+    return config;
 }
 }

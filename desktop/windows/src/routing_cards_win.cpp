@@ -62,8 +62,8 @@ Json make_tunnel_request(const Store& store,const std::string& fallback,const st
         Json row={{"mode",mode_name(card.mode)},{"executables",card.executables},{"domains",card.domains}};
         switch(card.mode){
             case CardMode::server:
-                if(card.auto_reserve||!card.reserve.empty())throw std::runtime_error("Автозамена и резервные серверы ещё не подключены к системному туннелю");
-                row["profile"]=load_profile_uri_by_id(store,card.profile_id);break;
+                row["profile"]=load_profile_uri_by_id(store,card.profile_id);
+                if(card.auto_reserve&&!card.reserve.empty()){row["reserves"]=Json::array();for(const auto& id:card.reserve)row["reserves"].push_back(load_profile_uri_by_id(store,id));}break;
             case CardMode::smart_dns:row["provider"]=card.provider_id;break;
             case CardMode::dpi:if(!dpi_port)throw std::runtime_error("Сначала включите локальный шлюз DPI");row["port"]=dpi_port;break;
             case CardMode::tor:if(!tor_port)throw std::runtime_error("Tor ещё не подключён к сети");row["port"]=tor_port;break;
@@ -77,14 +77,12 @@ Json make_tunnel_request(const Store& store,const std::string& fallback,const st
 }
 TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const Json& dns_registry){
     for(auto c:routing_cards(store)){
-        if(!c.enabled)continue;validate(c,true);std::optional<GatewayProfile> exit;
+        if(!c.enabled)continue;validate(c,true);std::optional<GatewayProfile> exit;std::vector<GatewayProfile> reserves;
         switch(c.mode){
             case CardMode::blocked:break;
             case CardMode::direct:exit=GatewayProfile::parse("direct");break;
             case CardMode::server:
-                // Reserves are preserved but only the selected primary is compiled until a supervised health/failover controller exists.
-                if(c.auto_reserve||!c.reserve.empty())throw std::runtime_error("Автозамена и резервы ещё не подключены к системному туннелю");
-                exit=load_profile_by_id(store,c.profile_id);break;
+                exit=load_profile_by_id(store,c.profile_id);if(c.auto_reserve)for(const auto& id:c.reserve)reserves.push_back(load_profile_by_id(store,id));break;
             case CardMode::smart_dns:{
                 std::string endpoint;
                 for(const auto& p:dns_registry.at("providers"))if(p.value("id","")==c.provider_id){endpoint=p.at("protocols").value("doh","");break;}
@@ -93,8 +91,8 @@ TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const 
             }
             default:throw std::runtime_error("Запрошенный локальный движок ещё не подключён. Маршрут не изменён.");
         }
-        if(c.executables.empty())base.cards.push_back({"",exit,c.domains});
-        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains});
+        if(c.executables.empty())base.cards.push_back({"",exit,c.domains,false,reserves});
+        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains,false,reserves});
     }
     // Validate all cross-card conflicts and fail-closed defaults before any system change.
     (void)tunnel_config(base);return base;

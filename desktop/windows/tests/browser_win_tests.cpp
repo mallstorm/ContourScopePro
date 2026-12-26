@@ -1,7 +1,11 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <objbase.h>
 #include "contour/browser_win.hpp"
 #include <chrono>
+#include <array>
+#include <vector>
 #include <filesystem>
 #include <iostream>
 #include <thread>
@@ -15,6 +19,24 @@ template<class Predicate>bool until(Predicate predicate,int seconds){
         if(predicate())return true;std::this_thread::sleep_for(std::chrono::milliseconds(25));
     }return false;
 }
+
+void verify_bridge(unsigned short upstream){
+    BrowserProxyBridge bridge;bridge.start(BrowserMode::tor,upstream);
+    struct Socket {SOCKET s=::socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}} sock;
+    need(sock.s!=INVALID_SOCKET,"Probe socket");
+    DWORD timeout=2000;setsockopt(sock.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+    sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(bridge.port());
+    need(connect(sock.s,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"Owned bridge connection");
+    auto write=[&](const void* data,int size){auto p=static_cast<const char*>(data);while(size){int n=send(sock.s,p,size,0);need(n>0,"Bridge send");p+=n;size-=n;}};
+    auto read=[&](void* data,int size){auto p=static_cast<char*>(data);while(size){int n=recv(sock.s,p,size,0);need(n>0,"Bridge response");p+=n;size-=n;}};
+    unsigned char greeting[]={5,1,0};write(greeting,3);std::array<unsigned char,2> response{};read(response.data(),2);need(response[0]==5&&response[1]==0,"Bridge greeting");
+    auto host=bridge.probe_host();std::vector<unsigned char> request={5,1,0,3,static_cast<unsigned char>(host.size())};request.insert(request.end(),host.begin(),host.end());request.push_back(0);request.push_back(80);
+    write(request.data(),static_cast<int>(request.size()));std::array<unsigned char,10> ack{};read(ack.data(),10);need(ack[0]==5&&ack[1]==0,"Bridge accepted challenge");
+    auto http="GET / HTTP/1.1\r\nHost: "+host+"\r\nConnection: close\r\n\r\n";write(http.data(),static_cast<int>(http.size()));
+    std::string received;std::array<char,1024> buffer{};while(received.size()<8192){int n=recv(sock.s,buffer.data(),static_cast<int>(buffer.size()),0);if(n<=0)break;received.append(buffer.data(),n);}
+    need(received.find(bridge.probe_title())!=std::string::npos&&bridge.probe_observed(),"Real bridge challenge HTML");
+    std::cout<<"PASS direct owned SOCKS bridge and HTTP challenge independently of WebView2\n";
+}
 bool reached(NativeBrowser& b,const std::string& title){
     until([&]{auto s=b.snapshot();return s.phase==BrowserPhase::error||s.phase==BrowserPhase::unavailable||(s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200);},25);
     auto s=b.snapshot();return s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200;
@@ -26,6 +48,7 @@ int wmain(int argc,wchar_t** argv){
     try{
         need(SUCCEEDED(com),"COM apartment");need(argc==3,"local HTTP and SOCKS fixture ports");
         auto direct=std::stoul(argv[1]),proxy=std::stoul(argv[2]);need(direct&&direct<=65535&&proxy&&proxy<=65535,"fixture ports");
+        verify_bridge(static_cast<unsigned short>(proxy));
         std::filesystem::create_directory(root);own=true;
         window=CreateWindowExW(0,L"STATIC",L"Contour browser fixture",WS_OVERLAPPEDWINDOW|WS_VISIBLE,50,50,680,500,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         need(window!=nullptr,"browser test surface");ShowWindow(window,SW_SHOW);

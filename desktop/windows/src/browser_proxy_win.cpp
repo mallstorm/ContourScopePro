@@ -88,21 +88,25 @@ struct BrowserProxyBridge::Impl{
     std::unique_ptr<Winsock> winsock;Socket listener;std::jthread acceptor;
     BrowserMode mode=BrowserMode::tor;unsigned short upstream=0,local=0;DWORD owner=0;std::string challenge,title;
     std::atomic_bool observed{false},healthy{false};
+    std::atomic_uint accepted{0},greetings{0},requests{0},challenge_port{0},http_requests{0},address_kind{0};
     void serve(SOCKET raw,std::stop_token stop){
-        Socket socket(raw);timeout(raw,1500);unsigned char greeting[2]{};
+        Socket socket(raw);accepted.fetch_add(1);timeout(raw,1500);unsigned char greeting[2]{};
         if(!receive(raw,greeting,2)||greeting[0]!=5||!greeting[1])return;
         std::array<unsigned char,255> methods{};if(!receive(raw,methods.data(),greeting[1]))return;
         const bool accepts=std::find(methods.begin(),methods.begin()+greeting[1],0)!=methods.begin()+greeting[1];
         const unsigned char response[]={5,static_cast<unsigned char>(accepts?0:255)};if(!send_all(raw,response,2)||!accepts)return;
-        unsigned char req[4]{};if(!receive(raw,req,4)||req[0]!=5||req[1]!=1||req[2]!=0||req[3]!=3){reply(raw,7);return;}
+        greetings.fetch_add(1);unsigned char req[4]{};if(!receive(raw,req,4))return;requests.fetch_add(1);address_kind.store(req[3]);
+        if(req[0]!=5||req[1]!=1||req[2]!=0||req[3]!=3){reply(raw,7);return;}
         unsigned char n=0;if(!receive(raw,&n,1)||n==0||n>253){reply(raw,8);return;}
         std::string host(n,0);unsigned char dest[2]{};
         if(!receive(raw,host.data(),n)||!receive(raw,dest,2))return;
         auto port=static_cast<unsigned short>((dest[0]<<8)|dest[1]);
+        if(host==challenge)challenge_port.store(port);
         if(host==challenge&&port==80){
             if(!reply(raw,0))return;std::string request;std::array<char,1024> data{};
             while(request.size()<8192&&!stop.stop_requested()){int count=recv(raw,data.data(),static_cast<int>(data.size()),0);if(count<=0)return;request.append(data.data(),count);if(request.find("\r\n\r\n")!=std::string::npos)break;}
             if(!request.starts_with("GET /")||request.find("\r\n\r\n")==std::string::npos)return;
+            http_requests.fetch_add(1);
             auto html="<html><head><title>"+title+"</title></head><body>Contour proxy verification</body></html>";
             auto packet="HTTP/1.1 200 OK\r\nConnection: close\r\nCache-Control: no-store\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: "+std::to_string(html.size())+"\r\n\r\n"+html;
             if(send_all(raw,packet.data(),packet.size()))observed=true;return;
@@ -115,7 +119,7 @@ struct BrowserProxyBridge::Impl{
     void start(BrowserMode m,unsigned short selected){
         stop();mode=m;if(mode==BrowserMode::web||!selected)throw std::runtime_error("Private browser requires a local SOCKS gateway");
         winsock=std::make_unique<Winsock>();upstream=selected;owner=listener_pid(upstream);if(!owner)throw std::runtime_error("Private browser gateway listener unavailable");
-        auto random=random_label();challenge="probe-"+random+".contour.invalid";title="Contour proxy "+random;observed=false;
+        auto random=random_label();challenge="probe-"+random+".contour.invalid";title="Contour proxy "+random;observed=false;accepted=0;greetings=0;requests=0;challenge_port=0;http_requests=0;address_kind=0;
         listener.value=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(listener.value==INVALID_SOCKET)throw std::runtime_error("Browser loopback socket");
         BOOL exclusive=TRUE;setsockopt(listener.value,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive));
         sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
@@ -153,4 +157,5 @@ unsigned short BrowserProxyBridge::port()const{return p_->healthy?p_->local:0;}
 std::string BrowserProxyBridge::probe_host()const{return p_->challenge;}
 std::string BrowserProxyBridge::probe_title()const{return p_->title;}
 bool BrowserProxyBridge::probe_observed()const{return p_->observed.load();}
+std::string BrowserProxyBridge::probe_diagnostics()const{return "TCP "+std::to_string(p_->accepted.load())+", greeting "+std::to_string(p_->greetings.load())+", request "+std::to_string(p_->requests.load())+", kind "+std::to_string(p_->address_kind.load())+", challenge-port "+std::to_string(p_->challenge_port.load())+", HTTP "+std::to_string(p_->http_requests.load())+", response "+(p_->observed.load()?"yes":"no");}
 }

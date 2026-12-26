@@ -17,6 +17,7 @@ public:
     std::string probe_host()const;
     std::string probe_title()const;
     bool probe_observed()const;
+    std::string probe_diagnostics()const;
 };
 bool browser_private_host_allowed(BrowserMode mode,const std::string& host);
 }

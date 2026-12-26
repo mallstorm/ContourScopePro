@@ -120,7 +120,7 @@ struct Session:std::enable_shared_from_this<Session>{
             ComPtr<ICoreWebView2NavigationCompletedEventArgs2> args2;if(SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))))args2->get_HttpStatusCode(&http);
             if(s->private_mode()&&!s->verified){
                 UINT64 id=0;if(FAILED(args->get_NavigationId(&id))||!s->probe_navigation_id||id!=s->probe_navigation_id)return S_OK;
-                if(!success||http!=200){COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->error("Проверка приватного прокси не пройдена (HTTP "+std::to_string(http)+", WebView "+std::to_string(static_cast<int>(code))+", SOCKS "+(s->bridge.probe_observed()?"yes":"no")+")");s->configured=false;if(s->controller)s->controller->Close();s->bridge.stop();return S_OK;}
+                if(!success||http!=200){COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->error("Проверка приватного прокси не пройдена (HTTP "+std::to_string(http)+", WebView "+std::to_string(static_cast<int>(code))+", "+s->bridge.probe_diagnostics()+")");s->configured=false;if(s->controller)s->controller->Close();s->bridge.stop();return S_OK;}
                 s->probe_completed=true;s->try_probe();return S_OK;
             }
             TaskString source,title;s->web->get_Source(&source.value);s->web->get_DocumentTitle(&title.value);
@@ -208,7 +208,7 @@ void NativeBrowser::start(const std::filesystem::path& data,BrowserMode mode,uns
         if(mode!=BrowserMode::web){
             if(env_override())throw std::runtime_error("Приватный режим заблокирован: обнаружена внешняя настройка WebView2/Proxy");
             state->profile=private_profile(data);state->unique_profile=true;state->bridge.start(mode,upstream);
-            flags+=L" --proxy-server=socks5://127.0.0.1:"+std::to_wstring(state->bridge.port())+L" --proxy-bypass-list=\"<-loopback>\" --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE localhost\" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --dns-prefetch-disable";
+            flags+=L" --proxy-server=socks5://127.0.0.1:"+std::to_wstring(state->bridge.port())+L" --proxy-bypass-list=\"<-loopback>\" --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --dns-prefetch-disable";
         }else{state->profile=data/L"BrowserWeb";std::filesystem::create_directories(state->profile);}
         if(FAILED(opts->put_AdditionalBrowserArguments(flags.c_str())))throw std::runtime_error("Параметры браузера отклонены");
         auto weak=std::weak_ptr<Session>(state);
@@ -227,7 +227,7 @@ void NativeBrowser::close()noexcept{if(p_->session){p_->session->close();p_->ses
 BrowserSnapshot NativeBrowser::snapshot(){
     auto s=p_->session;if(!s)return p_->fallback;
     if(s->private_mode()&&s->state.phase==BrowserPhase::verifying)s->try_probe();
-    if(s->private_mode()&&s->state.phase==BrowserPhase::verifying&&std::chrono::steady_clock::now()>s->probe_deadline){s->error("Локальный SOCKS-маршрут не подтверждён (nav "+std::string(s->probe_navigation_id?"yes":"no")+", response "+(s->probe_completed?"yes":"no")+", SOCKS "+(s->bridge.probe_observed()?"yes":"no")+")");if(s->controller)s->controller->Close();s->bridge.stop();}
+    if(s->private_mode()&&s->state.phase==BrowserPhase::verifying&&std::chrono::steady_clock::now()>s->probe_deadline){s->error("Локальный SOCKS-маршрут не подтверждён (nav "+std::string(s->probe_navigation_id?"yes":"no")+", response "+(s->probe_completed?"yes":"no")+", "+s->bridge.probe_diagnostics()+")");if(s->controller)s->controller->Close();s->bridge.stop();}
     if(s->private_mode()&&s->verified&&!s->bridge.alive()){s->verified=false;s->error("Локальный приватный шлюз отключён");if(s->controller)s->controller->Close();s->bridge.stop();}
     return s->state;
 }
