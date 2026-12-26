@@ -189,6 +189,10 @@ int wmain(int argc,wchar_t** argv) {
             auto sub_status=[&]{auto control=child(hwnd,270);if(!control)return std::wstring{};wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
             if(!until([&]{return sub_status().find(L"Добавлено: 2 · Дубли: 1 · Отклонено: 1")!=std::wstring::npos;})){snapshot(hwnd,evidence/L"13-subscription-failed.png");throw std::runtime_error("Subscription UI actual result not verified");}
             snapshot(hwnd,evidence/L"13-subscription-result.png");
+            invoke_id(181);
+            if(!until([&]{return child(hwnd,271)!=nullptr&&child(hwnd,10)!=nullptr;}))throw std::runtime_error("Distinct profile scan view missing");
+            snapshot(hwnd,evidence/L"14-profile-scanner.png");
+
 
             invoke_id(100);
         }

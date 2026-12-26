@@ -48,9 +48,13 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     trusted=False
     try:
         run(base+"/fixture","reject")
-        # This is a fresh GitHub-hosted runner only. Trust the generated one-day fixture temporarily.
-        # Production code does not install certificates or disable TLS verification.
-        subprocess.run(["certutil","-user","-f","-addstore","Root",str(der)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
+        if os.environ.get("GITHUB_ACTIONS")!="true":
+            print("Untrusted TLS rejected; positive fixture trust is CI-only")
+            sys.exit(77)
+        print("Installing ephemeral fixture root in disposable runner",flush=True)
+        # Current-user Root insertion prompts on Windows; machine root on an elevated CI VM does not.
+        subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15)
         trusted=True
         run(base+"/fixture","success")
         run(base+"/redirect","success")
@@ -59,6 +63,6 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/missing","reject")
         run("http://127.0.0.1:"+str(server.server_port)+"/fixture","reject")
     finally:
-        if trusted:subprocess.run(["certutil","-user","-delstore","Root",thumb],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)
         server.shutdown();server.server_close()
 print("HTTPS subscription fixture passed (certificate removed)")

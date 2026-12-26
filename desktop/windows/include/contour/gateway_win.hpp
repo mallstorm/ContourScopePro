@@ -9,7 +9,7 @@ class NativeGateway {
 public:
     NativeGateway();~NativeGateway();
     NativeGateway(const NativeGateway&)=delete;NativeGateway& operator=(const NativeGateway&)=delete;
-    void start(const std::filesystem::path& exe,const GatewayProfile& profile);
+    void start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress=GatewayIngress::socks5);
     void stop() noexcept;
     GatewayPhase poll();
     unsigned short port() const;

@@ -9,5 +9,6 @@ struct GatewayProfile {
     static GatewayProfile parse(std::string input);
     Json outbound() const;
 };
-Json gateway_config(const GatewayProfile& profile,unsigned short port,const std::string& local_user,const std::string& local_password);
+enum class GatewayIngress { socks5, http };
+Json gateway_config(const GatewayProfile& profile,unsigned short port,const std::string& local_user,const std::string& local_password,GatewayIngress ingress=GatewayIngress::socks5);
 }

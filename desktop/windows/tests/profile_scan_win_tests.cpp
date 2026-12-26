@@ -1,0 +1,23 @@
+#include "loopback.hpp"
+#include "contour/profile_scan_win.hpp"
+#include <iostream>
+using namespace contour;
+void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
+int wmain(int argc,wchar_t** argv){try{
+    need(argc==2,"Xray path");LoopbackFixture target;auto exe=std::filesystem::absolute(argv[1]);
+    auto direct=GatewayProfile::parse("direct");auto url=Url::parse(target.url("/200"));
+    auto first=probe_profile(exe,direct,url,200,"status: ready.*");
+    if(first.state!=ProfileHealthState::reachable)throw std::runtime_error("Direct fixture failed: "+first.detail);
+    auto bad_status=probe_profile(exe,direct,Url::parse(target.url("/403")),200);
+    need(bad_status.state==ProfileHealthState::unexpected_http&&bad_status.http_code==403,"HTTP 403 accepted as reachable");
+    NativeGateway upstream;upstream.start(exe,direct);
+    for(int n=0;n<100&&upstream.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    need(upstream.poll()==GatewayPhase::listening,"Owned upstream not running");
+    auto profile=GatewayProfile::parse("socks5://"+upstream.user()+":"+upstream.password()+"@127.0.0.1:"+std::to_string(upstream.port()));
+    auto proxied=probe_profile(exe,profile,url,200,"status: ready.*");
+    if(proxied.state!=ProfileHealthState::reachable)throw std::runtime_error("Two-hop fixture failed: "+proxied.detail);
+    upstream.stop();auto down=probe_profile(exe,profile,url,200,"status: ready.*");
+    need(down.state!=ProfileHealthState::reachable,"Offline upstream bypassed");
+    std::stop_source cancelled;cancelled.request_stop();need(probe_profile(exe,direct,url,200,{},cancelled.get_token()).state==ProfileHealthState::cancelled,"Cancel failed");
+    std::cout<<"PASS native profile health check, exact HTTP status, owned upstream and no direct fallback, cancellation\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

@@ -9,6 +9,7 @@
 #include "contour/gateway_win.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
+#include "contour/profile_scan_win.hpp"
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -34,7 +35,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
@@ -146,7 +147,9 @@ struct App {
     Report live;
     std::optional<BatchOutcome> live_batch;
     std::optional<AndroidImportPlan> import_plan;
-    std::jthread worker,connection_worker,subscription_worker;
+    std::jthread worker,connection_worker,subscription_worker,scan_worker;
+    struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;};
+    std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false;std::string scan_feedback;
     bool subscription_running=false;
     std::optional<SubscriptionPlan> subscription_ready;
     std::string subscription_error,subscription_feedback;
@@ -169,7 +172,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -265,8 +268,8 @@ struct App {
     void push(std::string page) {capture();if(page=="probe"){auto target=values()[target_id];if(target.starts_with("http://")||target.starts_with("https://"))state().inputs[page][target_id]=target;}state().back.push_back(state().page);state().page=std::move(page);state().scroll=0;build();}
     void back(){capture();if(!state().back.empty()){state().page=state().back.back();state().back.pop_back();}else state().page.clear();state().scroll=0;build();}
     void navigate(int tab){capture();root=tab;build();}
-    void open_section(const std::string& tool){capture();root=1;state().back.clear();state().page="tool:"+tool;state().scroll=0;build();}
-    std::string section_title() {if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}return std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root];}
+    void open_section(const std::string& tool){capture();root=1;state().back.clear();state().page=tool=="profile-scan"?"profile-scan":"tool:"+tool;state().scroll=0;build();}
+    std::string section_title() {if(root==1&&state().page=="profile-scan")return "Сканер серверов";if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}return std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root];}
     Report snapshot(){std::lock_guard lock(live_mutex);return live;}
     void persist(Report& r) {
         if(store&&!store->readonly())try{store->save(r);}catch(const std::exception& e){storage_error=e.what();}
@@ -609,7 +612,7 @@ struct App {
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
-        if(id=="keys"){button("Локальный прокси Xray",0,128,w,44,[&]{push("gateway");},true);label("Системная маршрутизация ещё не подключена. Локальный прокси работает отдельно и не перехватывает приложения автоматически.",0,190,w,90,15,false,false,palette.muted);return 294;}
+        if(id=="keys"){button("Локальный прокси Xray",0,128,w,44,[&]{push("gateway");},true);button("Сканер серверов",0,182,w,44,[&]{push("profile-scan");});label("Системная маршрутизация ещё не подключена. Локальный прокси работает отдельно и не перехватывает приложения автоматически.",0,238,w,90,15,false,false,palette.muted);return 342;}
         if(id=="channels"){button("Открыть локальный плеер",0,128,320,44,[&]{push("media");},true);return 216;}
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
         if(id=="audit"||id=="blocking") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
@@ -763,6 +766,67 @@ struct App {
         auto status=label(subscription_feedback.empty()?"Подписка не запрашивается автоматически. Серверы нужно проверять отдельно перед использованием.":subscription_feedback,0,432,w,70,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,270);
         if(!subscription_running)button("К сохранённым серверам",0,511,w,38,[&]{back();});
         return 560;
+    }
+    void start_profile_scan(){
+        if(scan_running)return;
+        if(!store)throw std::runtime_error("Хранилище недоступно");
+        if(scan_worker.joinable())scan_worker.join();
+        auto target=Url::parse(value(target_id));auto rule=SiteRule::parse(value(code_id),"");
+        if(!rule.expected_code)throw std::runtime_error("Укажите ожидаемый HTTP-код");
+        auto saved=saved_profiles(*store);if(saved.empty()){scan_feedback="Сначала импортируйте или добавьте серверы";build();return;}
+        std::vector<ScanRow> rows;rows.reserve(saved.size());
+        for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});
+        {std::lock_guard lock(scan_mutex);scan_rows=std::move(rows);}
+        scan_done=false;scan_running=true;scan_feedback=std::string(target.secure()?"HTTPS · ":"HTTP без TLS · ")+target.host+" · "+std::to_string(*rule.expected_code);
+        const auto window=hwnd;const auto code=*rule.expected_code;auto exe=bundled_xray();
+        scan_worker=std::jthread([this,window,target,code,exe](std::stop_token stop){
+            for(std::size_t i=0;;++i){
+                GatewayProfile p;
+                {std::lock_guard lock(scan_mutex);if(i>=scan_rows.size()||stop.stop_requested())break;p=scan_rows[i].profile;}
+                auto health=probe_profile(exe,p,target,code,{},stop);
+                {std::lock_guard lock(scan_mutex);scan_rows[i].health=std::move(health);}
+                PostMessageW(window,scan_message,0,0);
+                if(stop.stop_requested())break;
+            }
+            scan_done=true;PostMessageW(window,scan_message,0,0);
+        });build();
+    }
+    void finish_scan_update(){
+        if(scan_done&&scan_running){if(scan_worker.joinable())scan_worker.join();scan_running=false;scan_feedback+=(scan_worker.get_stop_token().stop_requested()?" · Остановлено":" · Завершено");}
+        if(root==1&&state().page=="profile-scan")build();
+    }
+    float profile_scan_view(float w){
+        label("Проверка сохранённых серверов",0,8,w,36,21,true);
+        label("Каждый сервер проверяется отдельно через собственное ядро Xray. Активный маршрут не изменяется. Время HTTPS/HTTP — не ICMP-пинг.",0,50,w,64,14,false,false,palette.muted);
+        auto target_field=edit(target_id,"https://www.gstatic.com/generate_204",0,126,w,36,false,"https://www.gstatic.com/generate_204");EnableWindow(target_field,!scan_running);
+        label("Ожидаемый HTTP-код",0,172,w*0.55f,32,14);
+        auto code_field=edit(code_id,"204",w*0.6f,172,w*0.4f,36,false,"204");EnableWindow(code_field,!scan_running);
+        if(scan_running)button("Остановить проверку",0,220,w,40,[&]{scan_worker.request_stop();scan_feedback="Отмена…";build();},true);
+        else button("Проверить сохранённые",0,220,w,40,[&]{start_profile_scan();},true);
+        std::vector<ScanRow> rows;{std::lock_guard lock(scan_mutex);rows=scan_rows;}
+        std::size_t completed=0,good=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;}
+        auto status=label(scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good),0,276,w,52,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
+        // Stable sorting puts successful profiles first, fastest first. Each explicit connect validates that the saved entry still matches.
+        std::stable_sort(rows.begin(),rows.end(),[](const ScanRow& a,const ScanRow& b){
+            const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;
+            if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;
+        });
+        float y=342;
+        if(rows.empty()){label("Результаты появятся после проверки. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
+        for(const auto& row:rows){
+            panel(0,y,w,116);
+            label(row.profile.protocol+" · "+row.profile.host+":"+std::to_string(row.profile.port),10,y+8,w-20,33,15,true,true);
+            const auto h=row.health;auto detail=h?h->detail:"Ожидает проверки";if(h&&h->state==ProfileHealthState::reachable)detail+=" · "+std::to_string(h->latency_ms)+" мс";
+            label(detail,10,y+42,w-20,30,14,false,true,h&&h->state==ProfileHealthState::reachable?palette.accent:palette.muted);
+            if(h&&h->state==ProfileHealthState::reachable&&!scan_running){auto index=row.index;auto expected=row.profile.outbound();button("Подключить локальный прокси",10,y+76,w-20,31,[this,index,expected]{
+                if(!store)throw std::runtime_error("Хранилище недоступно");auto p=load_profile(*store,index);
+                if(p.outbound()!=expected)throw std::runtime_error("Список изменился. Повторите проверку.");
+                if(gateway.poll()==GatewayPhase::listening&&MessageBoxW(hwnd,L"Заменить текущий локальный прокси?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+                start_gateway(p);push("gateway");
+            },true);}
+            y+=126;
+        }
+        return y+12;
     }
     float task_list(float w) {
         chips({"Все","В работе","Завершены","С ошибкой"},w,8);
@@ -970,7 +1034,7 @@ struct App {
         struct Nav {const char* name;int tab;const char* tool;int id;};
         const Nav entries[]={
             {"Обзор",0,"",100},
-            {"Сканер",1,"scanner",181},
+            {"Сканер",1,"profile-scan",181},
             {"Маршрутизация",1,"keys",182},
             {"Smart DNS",1,"smartdns",183},
             {"Локальный шлюз",1,"dpi",184},
@@ -999,7 +1063,8 @@ struct App {
         // Put detail controls in a common translated content area without losing the viewport clip.
         const auto before=widgets.size();
         float end=0;
-        if(page=="gateway")end=gateway_view(contentw);
+        if(page=="profile-scan")end=profile_scan_view(contentw);
+        else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
         else if(page=="media")end=media_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
@@ -1099,7 +1164,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1121,6 +1186,7 @@ struct App {
         case WM_SETTINGCHANGE:colors();build();return 0;
         case WM_GETMINMAXINFO:{auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(480)};return 0;}
         case media_message:if(media){media->native_event(static_cast<std::uint64_t>(wp),static_cast<DWORD>(lp));refresh_media();}return 0;
+        case scan_message:finish_scan_update();return 0;
         case subscription_message:finish_subscription();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}

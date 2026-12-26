@@ -53,13 +53,13 @@ struct NativeGateway::Impl {
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
 NativeGateway::~NativeGateway(){stop();}
 void NativeGateway::stop() noexcept {p_->stop();}
-void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile& profile){
+void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress){
     stop();auto& p=*p_;
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
         Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
         if(checked.h==INVALID_HANDLE_VALUE||!verify(checked.h))throw std::runtime_error("Xray 26.7.28 missing or SHA-256 mismatch");
-        p.port=free_port();p.user="contour";p.pass=random_password();auto config=gateway_config(profile,p.port,p.user,p.pass).dump();
+        p.port=free_port();p.user="contour";p.pass=random_password();auto config=gateway_config(profile,p.port,p.user,p.pass,ingress).dump();
         if(config.size()>16384)throw std::runtime_error("Proxy config exceeds limit");
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;
         if(!CreatePipe(&input.h,&writer.h,&security,65536)||!SetHandleInformation(writer.h,HANDLE_FLAG_INHERIT,0))throw std::runtime_error("Config pipe failed");

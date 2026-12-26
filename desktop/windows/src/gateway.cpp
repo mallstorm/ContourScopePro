@@ -88,9 +88,10 @@ Json GatewayProfile::outbound()const{
     }
     invalid();
 }
-Json gateway_config(const GatewayProfile& p,unsigned short port,const std::string& u,const std::string& pass){
+Json gateway_config(const GatewayProfile& p,unsigned short port,const std::string& u,const std::string& pass,GatewayIngress ingress){
     if(!port||!bounded(u,255)||!bounded(pass,255)||pass.size()<16)invalid();
     Json inbound={{"tag","local"},{"listen","127.0.0.1"},{"port",port},{"protocol","socks"},{"settings",{{"auth","password"},{"accounts",Json::array({Json{{"user",u},{"pass",pass}}})},{"udp",false}}}};
+    if(ingress==GatewayIngress::http){inbound["protocol"]="http";inbound["settings"]={{"users",Json::array({Json{{"user",u},{"pass",pass}}})},{"allowTransparent",false}};}
     // An unmatched request is never sent directly. Only the explicitly chosen exit is selected.
     return {{"log",{{"loglevel","none"}}},{"inbounds",Json::array({inbound})},{"outbounds",Json::array({Json{{"tag","deny"},{"protocol","blackhole"}},p.outbound()})},{"routing",{{"domainStrategy","AsIs"},{"rules",Json::array({Json{{"type","field"},{"inboundTag",Json::array({"local"})},{"outboundTag","selected"}}})}}}};
 }
