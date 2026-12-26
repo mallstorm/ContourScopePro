@@ -118,7 +118,7 @@ with tempfile.TemporaryDirectory(prefix="contour-full-ci-") as d:
     try:
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15);trusted=True
         with log.open("wb") as f:
-            proc=subprocess.Popen([str(host),str(core),name,guid,client.as_posix(),denied.as_posix(),str(socks.server_address[1]),f"https://127.0.0.1:{doh.server_port}/dns-query",str(corelog)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=f)
+            proc=subprocess.Popen([str(host),str(core),name,guid,client.as_posix(),denied.as_posix(),str(socks.server_address[1]),f"https://127.0.0.1:{doh.server_address[1]}/dns-query",str(corelog)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=f)
         messages=queue.Queue()
         def read():
             for line in proc.stdout:messages.put(line.decode("ascii","replace").strip())

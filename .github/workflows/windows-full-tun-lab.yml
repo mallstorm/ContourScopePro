@@ -18,7 +18,7 @@ jobs:
       - name: Compile only native owned full-tunnel fixture
         shell: pwsh
         run: |
-          cmake -S desktop/windows -B full-lab-build -A x64 -DCONTOUR_BUNDLE_DPI=OFF -DCONTOUR_BUNDLE_TOR=OFF
+          cmake -S desktop/windows -B full-lab-build -A x64 -DCONTOUR_BUNDLE_DPI=OFF -DCONTOUR_BUNDLE_TOR=OFF -DCONTOUR_ENABLE_WEBVIEW2=OFF
           if($LASTEXITCODE){exit $LASTEXITCODE}
           cmake --build full-lab-build --config Release --parallel 2 --target contour-tun-full-test contour-tun-lab-client
           if($LASTEXITCODE){exit $LASTEXITCODE}

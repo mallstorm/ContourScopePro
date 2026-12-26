@@ -56,8 +56,11 @@
     },
     {
       "id": "browser",
-      "state": "not_bundled",
-      "reason": "Fixed-version supported engine, licensing, updater and isolation acceptance pending"
+      "state": "optional_system_webview2",
+      "reason": "Native static loader uses existing system runtime; private HTTP(S) proxy challenge and domain filtering; no downloaded engine/runtime at app launch, no Tor Browser anonymity claim; runtime acceptance pending",
+      "version": "SDK 1.0.3856.49",
+      "source": "https://learn.microsoft.com/microsoft-edge/webview2/",
+      "sha256": "bc0f76eb911b569838dc4aa8f8d325269b966bedb592863d26211aef3a099f1a"
     },
     {
       "id": "media",

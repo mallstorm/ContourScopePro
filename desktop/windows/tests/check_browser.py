@@ -1,0 +1,67 @@
+"""Native browser rendering and proxy verification. All content and TCP endpoints owned locally."""
+import http.server,pathlib,queue,socket,socketserver,subprocess,sys,threading
+exe=pathlib.Path(sys.argv[1]).resolve()
+class Web(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.count+=1
+        body=b"<html><title>Contour fixture web</title><body>Owned web</body></html>"
+        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+    def log_message(self,*args):pass
+class Socks(socketserver.BaseRequestHandler):
+    def read(self,n):
+        data=b""
+        while len(data)<n:
+            b=self.request.recv(n-len(data))
+            if not b:raise OSError("SOCKS closed")
+            data+=b
+        return data
+    def handle(self):
+        self.request.settimeout(5)
+        try:
+            version,length=self.read(2);methods=self.read(length)
+            if version!=5 or 0 not in methods:return
+            self.request.sendall(b"\x05\x00")
+            v,cmd,r,kind=self.read(4)
+            if (v,cmd,r,kind)!=(5,1,0,3):return
+            domain=self.read(self.read(1)[0]).decode("ascii");port=int.from_bytes(self.read(2),"big")
+            if domain not in ("contour-fixture.onion","contour-fixture.i2p") or port!=80:
+                self.request.sendall(b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00");return
+            self.request.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+            req=b""
+            while b"\r\n\r\n" not in req and len(req)<8192:
+                b=self.request.recv(2048)
+                if not b:return
+                req+=b
+            if b"GET " not in req:return
+            self.server.domains.append(domain)
+            title="Contour fixture tor" if domain.endswith(".onion") else "Contour fixture i2p"
+            body=f"<html><title>{title}</title><body>Owned private fixture</body></html>".encode()
+            self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "+str(len(body)).encode()+b"\r\nConnection: close\r\n\r\n"+body)
+        except OSError:pass
+web=http.server.ThreadingHTTPServer(("127.0.0.1",0),Web);web.count=0
+socks=socketserver.ThreadingTCPServer(("127.0.0.1",0),Socks);socks.daemon_threads=True;socks.domains=[]
+threading.Thread(target=web.serve_forever,daemon=True).start()
+threading.Thread(target=socks.serve_forever,daemon=True).start()
+p=subprocess.Popen([str(exe),str(web.server_port),str(socks.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace")
+messages=queue.Queue()
+def read():
+    for line in p.stdout:messages.put(line.rstrip())
+    messages.put("EOF")
+threading.Thread(target=read,daemon=True).start()
+stopped=False
+try:
+    while True:
+        line=messages.get(timeout=40);print(line,flush=True)
+        if line=="STOP-SOCKS":
+            assert web.count>=1 and "contour-fixture.onion" in socks.domains and "contour-fixture.i2p" in socks.domains,(web.count,socks.domains)
+            socks.shutdown();socks.server_close();stopped=True
+            p.stdin.write("CONTINUE\n");p.stdin.flush()
+        if line=="EOF":break
+    p.wait(timeout=10)
+    if p.returncode==77:sys.exit(77)
+    assert p.returncode==0 and stopped,p.returncode
+    print("PASS actual embedded WebView2 ordinary/direct and separate remote-DNS private modes, no fallback; no public traffic")
+finally:
+    if p.poll() is None:p.terminate();p.wait(timeout=5)
+    if not stopped:socks.shutdown();socks.server_close()
+    web.shutdown();web.server_close()

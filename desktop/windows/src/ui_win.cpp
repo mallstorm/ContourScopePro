@@ -7,6 +7,7 @@
 #include "contour/dashboard_layout.hpp"
 #include "contour/workflow.hpp"
 #include "contour/gateway_win.hpp"
+#include "contour/browser_win.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
 #include "contour/profile_scan_win.hpp"
@@ -39,8 +40,8 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,browser_timer=27;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -133,6 +134,7 @@ struct App {
     HWND hwnd{},viewport{},input{};
     HFONT input_font{};
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
+    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;
@@ -191,7 +193,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(browser)browser->close();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -683,6 +685,36 @@ struct App {
         if(phase!=i2p_phase){i2p_phase=phase;tray();if(root==1&&state().page=="tool:anon"&&IsWindowVisible(hwnd))build();}
         if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,i2p_timer);
     }
+    std::string browser_mode_label()const{return browser_mode==BrowserMode::tor?"Tor":browser_mode==BrowserMode::i2p?"I2P":"Обычный";}
+    void open_browser(BrowserMode mode){
+        if(mode==BrowserMode::tor&&(tor_core.poll()!=TorPhase::ready||!tor_core.port())){MessageBoxW(hwnd,L"Сначала подключите Tor и дождитесь готовности сети.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
+        if(mode==BrowserMode::i2p&&(i2p_core.poll()!=GatewayPhase::listening||!i2p_core.port())){MessageBoxW(hwnd,L"Сначала запустите локальный шлюз I2P.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
+        if(browser)browser->close();browser_mode=mode;browser_start_pending=true;state().inputs["browser"].clear();push("browser");
+    }
+    void refresh_browser(){
+        if(!browser)return;auto snapshot=browser->snapshot();
+        if(!browser_visible)return;
+        if(auto status=GetDlgItem(viewport,278)){auto detail=snapshot.detail;if(!snapshot.title.empty())detail=snapshot.title+" · "+detail;SetWindowTextW(status,wide(detail).c_str());InvalidateRect(status,nullptr,FALSE);}
+        if(!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
+            auto field=GetDlgItem(viewport,target_id);if(field&&GetFocus()!=field){auto next=wide(snapshot.address);int n=GetWindowTextLengthW(field);std::wstring current(static_cast<std::size_t>(n)+1,0);GetWindowTextW(field,current.data(),n+1);current.resize(n);if(current!=next)SetWindowTextW(field,next.c_str());}
+        }
+    }
+    float browser_view(float w){
+        browser_visible=true;
+        if(!browser_surface){browser_surface=CreateWindowExW(0,L"STATIC",L"Встроенный браузер",WS_CHILD,0,0,1,1,viewport,reinterpret_cast<HMENU>(279),instance,nullptr);if(!browser_surface)throw std::runtime_error("Browser surface unavailable");browser=std::make_unique<NativeBrowser>(hwnd,browser_message,browser_surface);}
+        label("Браузер · "+browser_mode_label(),0,8,w,32,21,true);
+        float buttons=(w-24)/4;button("←",0,48,buttons,32,[&]{browser->back();});button("→",buttons+8,48,buttons,32,[&]{browser->forward();});button("Обновить",2*(buttons+8),48,buttons,32,[&]{browser->reload();});button("Сети",3*(buttons+8),48,buttons,32,[&]{browser->close();back();});
+        float inputw=std::max(100.f,w-92);edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",0,89,inputw,37);
+        button("Перейти",inputw+8,89,84,37,[&]{auto address=value(target_id);if(!address.empty())browser->navigate(address);refresh_browser();},true);
+        auto status=label("Браузер запускается…",0,135,w,44,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);
+        browser_y=184;browser_height=std::clamp(w*0.96f,290.f,480.f);
+        if(browser_start_pending){browser_start_pending=false;
+            unsigned short port=browser_mode==BrowserMode::tor?tor_core.port():browser_mode==BrowserMode::i2p?i2p_core.port():0;
+            browser->start(directory,browser_mode,port);SetTimer(hwnd,browser_timer,500,nullptr);}
+        float y=browser_y+browser_height+10;
+        label(browser_mode==BrowserMode::web?"Используется системный WebView2, без установки отдельного браузера.":"HTTP(S) через проверенный локальный SOCKS; JavaScript и внешние схемы отключены. Это не Tor Browser и не гарантия анонимности.",0,y,w,70,13,false,false,palette.muted);
+        return y+78;
+    }
     float anonymity_view(float w){
         label("Браузер и приватные сети",0,8,w,34,22,true);
         panel(0,52,w,166);label("Tor",12,62,w-24,28,20,true,true);
@@ -697,8 +729,12 @@ struct App {
             if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)button("Остановить I2P",10,342,w-20,40,[&]{bool clean=i2p_core.stop();i2p_phase=clean?GatewayPhase::off:GatewayPhase::error;KillTimer(hwnd,i2p_timer);tray();build();},true);
             else button("Подключить I2P",10,342,w-20,40,[&]{i2p_core.start(bundled_i2p(),directory/L"I2P",true);i2p_phase=i2p_core.poll();if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)SetTimer(hwnd,i2p_timer,800,nullptr);tray();build();},true);
         }
-        label("Tor и I2P работают как отдельные локальные SOCKS5. Встроенный браузер, карточки и проверка реальных сайтов ещё не интегрированы. Не является Tor Browser и не обещает его защиту от отпечатков.",0,410,w,100,14,false,false,palette.muted);
-        return 524;
+        float third=(w-12)/3;
+        button("Обычный веб",0,410,third,42,[&]{open_browser(BrowserMode::web);},true);
+        button("Браузер Tor",third+6,410,third,42,[&]{open_browser(BrowserMode::tor);});
+        button("Браузер I2P",2*(third+6),410,third,42,[&]{open_browser(BrowserMode::i2p);});
+        label("Встроенный браузер использует установленный системный WebView2. Приватные режимы HTTP(S) проверяют локальный SOCKS и не используют JavaScript. Не является Tor Browser.",0,464,w,84,14,false,false,palette.muted);
+        return 560;
     }
     std::string dpi_status() const {
         switch(dpi_phase){
@@ -1481,7 +1517,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;media_visible=false;seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        capture();rebuilding=true;media_visible=false;browser_visible=false;seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -1538,6 +1574,7 @@ struct App {
         else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
         else if(page=="media")end=media_view(contentw);
+        else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
         else if(page=="batch")end=batch_form(contentw);
@@ -1571,6 +1608,7 @@ struct App {
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
+        if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(contentw),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(contentw),px(browser_height));refresh_browser();}
         rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
     }
     void scroll(int amount) {
@@ -1635,7 +1673,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1661,6 +1699,7 @@ struct App {
         case source_message:finish_source_update();return 0;
         case dns_message:finish_dns_check();return 0;
         case dpi_scan_message:finish_dpi_scan();return 0;
+        case browser_message:refresh_browser();return 0;
         case subscription_message:finish_subscription();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}
@@ -1674,6 +1713,7 @@ struct App {
             if(wp==dpi_timer){refresh_dpi();return 0;}
             if(wp==tor_timer){refresh_tor();return 0;}
             if(wp==i2p_timer){refresh_i2p();return 0;}
+            if(wp==browser_timer){refresh_browser();return 0;}
             if(wp==media_timer){refresh_media();return 0;}
             if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
             break;
