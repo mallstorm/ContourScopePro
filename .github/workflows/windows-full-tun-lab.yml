@@ -1,0 +1,29 @@
+name: Windows disposable full TUN and DNS lab
+on:
+  push:
+    branches: ['desktop/windows-port']
+    paths: ['.github/workflows/windows-full-tun-lab.yml','desktop/windows/tests/check_tun_full_lab.py','desktop/windows/tests/tun_full_supervisor_tests.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-full-tun-lab-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  full-lab:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile only native owned full-tunnel fixture
+        shell: pwsh
+        run: |
+          cmake -S desktop/windows -B full-lab-build -A x64 -DCONTOUR_BUNDLE_DPI=OFF -DCONTOUR_BUNDLE_TOR=OFF
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          cmake --build full-lab-build --config Release --parallel 2 --target contour-tun-full-test contour-tun-lab-client
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Disposable full route, DNS and WFP test with independent watchdog
+        shell: pwsh
+        run: |
+          python desktop/windows/tests/check_tun_full_lab.py full-lab-build/verified-xray-26.12.22/xray.exe full-lab-build/Release/contour-tun-lab-client.exe full-lab-build/Release/contour-tun-full-test.exe
+          if($LASTEXITCODE){exit $LASTEXITCODE}

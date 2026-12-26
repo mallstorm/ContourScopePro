@@ -1,0 +1,37 @@
+#include <windows.h>
+#include "contour/tunnel_run_win.hpp"
+#include "contour/platform.hpp"
+#include <chrono>
+#include <iostream>
+#include <thread>
+using namespace contour;
+int wmain(int argc,wchar_t** argv){try{
+    wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Disposable CI full-tunnel fixture only");
+    if(argc!=8)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
+    auto port=std::stoul(argv[6]);if(!port||port>65535)throw std::runtime_error("Invalid local SOCKS fixture port");
+    TunnelOptions plan;plan.interface_name=utf8(argv[2]);plan.guid=utf8(argv[3]);
+    if(!plan.interface_name.starts_with("ContourLabFull-"))throw std::runtime_error("Invalid full fixture name");
+    // Explicit direct default preserves existing CI service connectivity. Test traffic is only owned loopback.
+    plan.default_exit=GatewayProfile::parse("direct");plan.allow_direct_default=true;
+    plan.dns_exit=GatewayProfile::parse("direct");plan.allow_direct_dns=true;plan.doh_url="https://1.1.1.1/dns-query";
+    auto endpoint=Url::parse(utf8(argv[7]));if(!endpoint.secure()||endpoint.host!="127.0.0.1")throw std::runtime_error("DoH must be the owned TLS fixture");
+    plan.smart_dns.push_back({"fixture",endpoint.string(),{"contour-full-fixture.test"}});
+    auto allowed=normalize_process_route_path(utf8(argv[4])),denied=normalize_process_route_path(utf8(argv[5]));
+    plan.cards={{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{},true},{denied,std::nullopt,{}}};
+    NativeTunnelRun run;run.start(std::filesystem::absolute(argv[1]),plan);
+    for(int n=0;n<400&&run.poll()==TunnelRunPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if(run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Default-route TUN not ready":run.error());
+    std::cout<<"READY"<<std::endl;
+    // An independent local watchdog always stops the disposable full tunnel,
+    // even if parent/runner connectivity is lost or its command never arrives.
+    bool expected=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(40);
+    HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    while(std::chrono::steady_clock::now()<until){
+        DWORD available=0;if(!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr))break;
+        if(available){std::string command;expected=static_cast<bool>(std::getline(std::cin,command))&&command=="STOP";break;}
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if(!run.stop())throw std::runtime_error(run.error());
+    if(!expected)throw std::runtime_error("Full tunnel watchdog stopped fixture without parent stop");
+    std::cout<<"STOPPED"<<std::endl;return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL full tunnel: "<<e.what()<<std::endl;return 1;}}

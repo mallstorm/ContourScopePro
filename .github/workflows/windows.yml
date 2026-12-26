@@ -29,6 +29,24 @@ jobs:
           run-id: 52021149522
           github-token: ${{ github.token }}
           path: verified-i2p
+      - name: Verify headless I2P artifact and canonical license
+        shell: pwsh
+        run: |
+          $actual=(Get-FileHash verified-i2p/i2pd.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Headless I2P SHA256: $actual"
+          if($actual -ne $env:CONTOUR_I2P_EXPECTED_SHA){throw "Headless I2P binary changed"}
+          $license=Resolve-Path verified-i2p/LICENSE
+          $old=(Get-FileHash $license -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "Artifact license SHA256: $old"
+          $expected="eb5ac2a5ede8cd6bed9e6d93ad943119a73bfaba378f21bafa307f9b026b2034"
+          if($old -ne $expected) {
+            # Git checkout on Windows may convert only LF to CRLF. Require exact upstream bytes after normalization.
+            $bytes=[Text.UTF8Encoding]::new($false).GetBytes([IO.File]::ReadAllText($license).Replace("`r`n","`n"))
+            $canonical=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+            if($canonical -ne $expected){throw "I2P license content differs from pinned upstream"}
+            [IO.File]::WriteAllBytes($license,$bytes)
+            Write-Host "Verified canonical upstream license after Windows newline normalization"
+          }
       - name: Configure and compile MSVC x64 static CRT
         shell: pwsh
         run: |
