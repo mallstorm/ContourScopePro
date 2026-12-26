@@ -6,10 +6,14 @@
 | Win32, Direct2D, DirectWrite, WinHTTP, Schannel, IP Helper, WLAN, UI Automation | Windows inbox | Microsoft Windows SDK / OS | System components, no third-party runtime distribution |
 | llvm-mingw (cross-build tool only) | 20261202, Clang 23.1.7 | https://github.com/mstorsjo/llvm-mingw/releases/tag/20261202 | a6e2251b0e80035795726afe6b8f5be7c095826ff28434188ce18c4b82f0802b; official asset digest verified |
 | CMake / Ninja (build only) | 4.5.1 / 1.13.2 in cloud | Official PyPI distributions | Not shipped |
+| Xray native core | 26.12.22 | https://github.com/XTLS/Xray-core/releases/tag/v26.12.22 | archive 911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d; exe ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb; bundled upstream license |
+| Wintun signed amd64 | 0.14.1 | https://www.wintun.net/ | vendor archive 07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51; dll e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce; prebuilt binaries license included; no automatic installation |
+| libcurl (static Schannel) | 8.24.0 | https://curl.se/download.html | fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174; COPYING included; not a runtime DLL |
+
 The authoritative dependency archive hashes are also enforced by CMake. JSON's MIT license is included in the package. SQLite's public-domain statement is reproduced by reference; no extension loading is enabled.
 
 Contour source ownership/redistribution terms and approval for original artwork need documenting before public distribution: the Android baseline has no top-level LICENSE. No release is authorized or published. Test-only unsigned development binaries must not be described as signed.
 
-Full modules are listed explicitly in resources/modules.json with their actual state. No downloaded executable is launched, no module is installed automatically and no unverified module is advertised as active. Wintun vendor signatures, sing-box/Xray redistribution obligations, supported browser updates and codec licensing remain release gates.
+Full modules are listed explicitly in resources/modules.json with their actual state. The verified, hash-pinned Xray executable is launched only inside a supervised Job Object for explicit local-proxy or health-check operations. No driver is installed automatically and no unverified module is advertised as active. Wintun is shipped only as the verified vendor DLL with license; live TUN tests execute only in a disposable elevated CI machine for an isolated documentation-prefix route. Wintun vendor signatures, sing-box/Xray redistribution obligations, supported browser updates and codec licensing remain release gates.
 
 Media uses the optional Windows inbox Media Foundation/IMFMediaEngine, loaded lazily from System32. mfuuid/uuid are SDK GUID libraries, not shipped runtimes. No decoder binaries or codec packs are downloaded or bundled. Windows N may lack these APIs. Media runtime, codec/device support and redistribution/format acceptance remain unverified; see MEDIA-STEP3.md.

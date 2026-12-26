@@ -37,8 +37,8 @@ def run(name):
  while proxyport==serverport:serverport=port()
  cfg['inbounds'][0]['port']=proxyport
  upstream=cfg['outbounds'][1]
- upstream['settings']['vnext'][0]['address']='127.0.0.1'
- upstream['settings']['vnext'][0]['port']=serverport
+ upstream['settings']['address']='127.0.0.1'
+ upstream['settings']['port']=serverport
  stream=upstream['streamSettings']
  stream['tlsSettings']['serverName']='localhost'
  stream['tlsSettings']['certificates']=[{'certificateFile':str(ROOT/'fixture-cert.pem'),'usage':'verify'}]
@@ -48,7 +48,7 @@ def run(name):
   stream['wsSettings']['host']='localhost';srvstream['wsSettings']['host']='localhost'
  if name=='tls-httpupgrade':
   stream['httpupgradeSettings']['host']='localhost';srvstream['httpupgradeSettings']['host']='localhost'
- srv={'log':{'loglevel':'warning'},'inbounds':[{'listen':'127.0.0.1','port':serverport,'protocol':'vless','settings':{'clients':[{'id':'12345678-1234-1234-1234-123456789abc','flow':'xtls-rprx-vision' if name=='tls-tcp' else ''}],'decryption':'none'},'streamSettings':srvstream}],'outbounds':[{'protocol':'freedom','settings':{'finalRules':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':str(server.server_port)},{'action':'block'}]}}]}
+ srv={'log':{'loglevel':'warning'},'inbounds':[{'listen':'127.0.0.1','port':serverport,'protocol':'vless','settings':{'clients':[{'id':'12345678-1234-1234-1234-123456789abc','flow':'xtls-rprx-vision' if name=='tls-tcp' else ''}],'decryption':'none'},'streamSettings':srvstream}],'outbounds':[{'protocol':'freedom','settings':{'firewall':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':str(server.server_port)},{'action':'block'}]}}]}
  ps=[]
  try:
   for label,data,pn in [('server',srv,serverport),('client',cfg,proxyport)]:

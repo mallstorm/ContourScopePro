@@ -12,17 +12,20 @@
     },
     {
       "id": "wintun",
-      "state": "not_bundled",
+      "state": "bundled_vendor_signed_optional_at_build",
       "source": "https://www.wintun.net/",
-      "reason": "Vendor-signed driver, redistribution and clean-machine tests pending"
+      "reason": "Vendor-signed library only; never installs at startup. Isolated CI lab and physical Windows driver acceptance pending.",
+      "version": "0.14.1",
+      "sha256": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+      "license": "Wintun Prebuilt Binaries License (included)"
     },
     {
       "id": "xray",
       "state": "bundled_local_proxy_optional_at_build",
       "source": "https://github.com/XTLS/Xray-core",
-      "reason": "Local authenticated SOCKS5 only; system tunnel and per-app routing not implemented",
-      "version": "26.7.28",
-      "sha256": "1d9674327972a21afd4c906a7a72bb0856935aa9e0227c87f34f03d11a88bddf"
+      "reason": "Bundled authenticated local gateway; proposed TUN config and isolated CI lab, full Windows route controller not accepted",
+      "version": "26.12.22",
+      "sha256": "ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"
     },
     {
       "id": "browser",
@@ -40,6 +43,14 @@
       "id": "rdp",
       "state": "not_bundled",
       "reason": "ActiveX or FreeRDP embedded panel acceptance pending"
+    },
+    {
+      "id": "libcurl",
+      "state": "static_native",
+      "version": "8.24.0",
+      "source": "https://curl.se/download.html",
+      "reason": "Strict SOCKS5 health checks; Schannel system TLS; no external runtime; COPYING included",
+      "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
     }
   ]
 }

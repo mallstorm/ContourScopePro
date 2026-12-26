@@ -69,8 +69,8 @@ GatewayProfile GatewayProfile::parse(std::string input){
 }
 Json GatewayProfile::outbound()const{
     if(protocol=="direct")return {{"tag","selected"},{"protocol","freedom"},{"settings",Json::object()}};
-    if(protocol=="socks5"||protocol=="http"){Json server={{"address",host},{"port",port}};if(!user.empty())server["users"]=Json::array({Json{{"user",user},{"pass",password}}});return {{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",{{"servers",Json::array({server})}}}};}
-    if(protocol=="vless"){Json u={{"id",user},{"encryption","none"}};if(!flow.empty())u["flow"]=flow;
+    if(protocol=="socks5"||protocol=="http"){Json server={{"address",host},{"port",port}};if(!user.empty()){server["user"]=user;server["pass"]=password;}return {{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",server}};}
+    if(protocol=="vless"){Json u={{"id",user},{"encryption","none"},{"address",host},{"port",port}};if(!flow.empty())u["flow"]=flow;
         Json stream={{"network",transport},{"security",security}};
         Json secure={{"serverName",sni}};if(!fingerprint.empty())secure["fingerprint"]=fingerprint;
         if(security=="reality"){
@@ -84,7 +84,7 @@ Json GatewayProfile::outbound()const{
             if(transport=="xhttp")settings["mode"]=mode;
             stream[transport=="ws"?"wsSettings":transport=="xhttp"?"xhttpSettings":"httpupgradeSettings"]=settings;
         }
-        return {{"tag","selected"},{"protocol","vless"},{"settings",{{"vnext",Json::array({Json{{"address",host},{"port",port},{"users",Json::array({u})}}})}}},{"streamSettings",stream}};
+        return {{"tag","selected"},{"protocol","vless"},{"settings",u},{"streamSettings",stream}};
     }
     invalid();
 }

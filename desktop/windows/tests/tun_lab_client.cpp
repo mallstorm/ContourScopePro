@@ -1,0 +1,23 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iostream>
+#include <string>
+#include <cstdlib>
+struct Wsa {WSADATA data{};Wsa(){if(WSAStartup(MAKEWORD(2,2),&data))throw 1;}~Wsa(){WSACleanup();}};
+struct Socket {SOCKET s=INVALID_SOCKET;~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}};
+int main(int argc,char** argv){
+    try{
+        if(argc!=3)return 2;Wsa w;Socket s;s.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s.s==INVALID_SOCKET)return 2;
+        unsigned long nonblock=1;if(ioctlsocket(s.s,FIONBIO,&nonblock))return 2;
+        sockaddr_in target{};target.sin_family=AF_INET;auto port=std::strtoul(argv[2],nullptr,10);if(!port||port>65535||inet_pton(AF_INET,argv[1],&target.sin_addr)!=1)return 2;target.sin_port=htons(static_cast<unsigned short>(port));
+        if(connect(s.s,reinterpret_cast<sockaddr*>(&target),sizeof(target))==SOCKET_ERROR){
+            if(WSAGetLastError()!=WSAEWOULDBLOCK)return 1;fd_set ready,errors;FD_ZERO(&ready);FD_ZERO(&errors);FD_SET(s.s,&ready);FD_SET(s.s,&errors);timeval timeout{5,0};
+            if(select(0,nullptr,&ready,&errors,&timeout)<=0)return 1;int code=0,n=sizeof(code);if(getsockopt(s.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&code),&n)||code)return 1;
+        }
+        nonblock=0;if(ioctlsocket(s.s,FIONBIO,&nonblock))return 2;DWORD ms=4000;setsockopt(s.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));setsockopt(s.s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
+        const std::string request="GET /fixture HTTP/1.1\r\nHost: owned-test\r\nConnection: close\r\n\r\n";std::size_t offset=0;
+        while(offset<request.size()){auto n=send(s.s,request.data()+offset,static_cast<int>(request.size()-offset),0);if(n<=0)return 1;offset+=n;}
+        std::string answer;char buffer[4096];while(answer.size()<16384){int n=recv(s.s,buffer,sizeof(buffer),0);if(n<=0)break;answer.append(buffer,n);if(answer.find("contour-tun-owned-fixture")!=std::string::npos&&answer.find("200 OK")!=std::string::npos){std::cout<<"PASS owned TUN fixture\n";return 0;}}
+        return 1;
+    }catch(...){return 2;}
+}

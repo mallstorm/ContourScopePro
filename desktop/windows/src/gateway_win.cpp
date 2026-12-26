@@ -36,7 +36,7 @@ bool verify(HANDLE file){
     }
     if(hash)BCryptDestroyHash(hash);if(alg)BCryptCloseAlgorithmProvider(alg,0);if(!ok)return false;
     std::string actual;for(auto x:digest){actual+="0123456789abcdef"[x>>4];actual+="0123456789abcdef"[x&15];}
-    return actual=="1d9674327972a21afd4c906a7a72bb0856935aa9e0227c87f34f03d11a88bddf";
+    return actual=="ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb";
 }
 struct Attributes {
     LPPROC_THREAD_ATTRIBUTE_LIST p=nullptr;bool ready=false;
@@ -58,7 +58,7 @@ void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile&
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
         Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(checked.h==INVALID_HANDLE_VALUE||!verify(checked.h))throw std::runtime_error("Xray 26.7.28 missing or SHA-256 mismatch");
+        if(checked.h==INVALID_HANDLE_VALUE||!verify(checked.h))throw std::runtime_error("Xray 26.12.22 missing or SHA-256 mismatch");
         p.port=free_port();p.user="contour";p.pass=random_password();auto config=gateway_config(profile,p.port,p.user,p.pass,ingress).dump();
         if(config.size()>16384)throw std::runtime_error("Proxy config exceeds limit");
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;

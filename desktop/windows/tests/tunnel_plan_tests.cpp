@@ -1,0 +1,27 @@
+#include "contour/tunnel_plan.hpp"
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+using namespace contour;
+int main(int argc,char** argv){try{
+    auto need=[](bool v){if(!v)throw std::runtime_error("Tunnel plan invariant");};
+    auto rejects=[&](auto fn){bool done=false;try{fn();}catch(...){done=true;}need(done);};
+    TunnelOptions o;o.interface_name="Contour-test";o.guid="12345678-1234-1234-1234-123456789abc";o.doh_url="https://1.1.1.1/dns-query";
+    o.dns_exit=GatewayProfile::parse("socks5://fixture:password@127.0.0.1:3128");
+    o.cards={{"C:\\Program Files\\App\\app.exe",GatewayProfile::parse("direct")},{"D:/Tools/Other.exe",GatewayProfile::parse("vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls")},{"C:/Blocked/blocked.exe",std::nullopt}};
+    const auto conf=tunnel_config(o);
+    need(conf["inbounds"][0]["settings"]["autoSystemWfpBlockLeak"][0]=="all");
+    need(conf["routing"]["rules"][0]["outboundTag"]=="dns-exit");
+    need(conf["routing"]["rules"][2]["process"][0]=="C:/Program Files/App/app.exe");
+    need(conf["routing"]["rules"].back()["outboundTag"]=="deny");
+    need(conf["outbounds"][0]["settings"]["firewall"][0]["action"]=="block");
+    auto global=o;global.default_exit=o.dns_exit;need(tunnel_config(global)["routing"]["rules"].back()["outboundTag"]=="default-exit");
+    auto bad=o;bad.default_exit=GatewayProfile::parse("direct");rejects([&]{tunnel_config(bad);});
+    bad=o;bad.dns_exit=GatewayProfile::parse("direct");rejects([&]{tunnel_config(bad);});
+    bad=o;bad.cards.push_back({"c:/program files/app/APP.exe",std::nullopt});rejects([&]{tunnel_config(bad);});
+    bad=o;bad.doh_url="http://example.com/dns-query";rejects([&]{tunnel_config(bad);});
+    for(auto path:{"chrome.exe","C:/","C:/../bad.exe","C:/local/../bad.exe","C:/bad/*.exe","C:/bad.exe:secret","//server/share/app.exe"})rejects([&]{normalize_process_route_path(path);});
+    if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<conf.dump(2);need(bool(file));}
+    std::cout<<"PASS strict TUN config and exact executable paths\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

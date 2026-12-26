@@ -12,6 +12,12 @@ if ($LASTEXITCODE) { throw "Install failed" }
 $exe = Join-Path $stage "Contour.exe"
 $signature = Get-AuthenticodeSignature $exe
 $signature | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content (Join-Path $out "authenticode.json")
+$driver = Join-Path $stage "Modules/xray/wintun.dll"
+if (Test-Path -LiteralPath $driver) {
+  $ds = Get-AuthenticodeSignature -FilePath $driver
+  if ($ds.Status -ne "Valid" -or $ds.SignerCertificate.Subject -notmatch "CN=WireGuard LLC") { throw "Wintun package signature invalid" }
+  $ds | Select-Object Status,StatusMessage,@{Name="Signer";Expression={$_.SignerCertificate.Subject}} | ConvertTo-Json | Set-Content (Join-Path $out "wintun-authenticode.json")
+}
 # This pipeline never reads Android signing secrets and never publishes a release.
 if ($signature.Status -ne "NotSigned") { Write-Host "Observed Authenticode status: $($signature.Status)" }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
