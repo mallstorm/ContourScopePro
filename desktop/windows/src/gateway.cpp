@@ -109,7 +109,7 @@ GatewayProfile GatewayProfile::parse(std::string input){
 }
 Json GatewayProfile::outbound()const{
     if(protocol=="direct")return {{"tag","selected"},{"protocol","freedom"},{"settings",Json::object()}};
-    if(protocol=="socks5"||protocol=="http"||protocol=="https"){Json server={{"address",host},{"port",port}};if(!user.empty()){server["user"]=user;server["pass"]=password;}Json out={{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",server}};if(protocol=="https")out["streamSettings"]={{"security","tls"},{"tlsSettings",{{"serverName",sni}}}};return out;}
+    if(protocol=="socks5"||protocol=="http"||protocol=="https"){Json server={{"address",host},{"port",port}};if(!user.empty()){server["user"]=user;server["pass"]=password;}Json out={{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",server}};if(protocol=="https")out["streamSettings"]={{"security","tls"},{"tlsSettings",{{"serverName",sni},{"alpn",Json::array({"http/1.1"})}}}};return out;}
     if(protocol=="ss")return {{"tag","selected"},{"protocol","shadowsocks"},{"settings",{{"address",host},{"port",port},{"method",user},{"password",password}}}};
     if(protocol=="vless"||protocol=="trojan"||protocol=="vmess"){Json u={{"address",host},{"port",port}};if(protocol=="vless"){u["id"]=user;u["encryption"]="none";if(!flow.empty())u["flow"]=flow;}else if(protocol=="vmess"){u["id"]=user;u["security"]=password;}else u["password"]=password;
         Json stream={{"network",transport},{"security",security}};

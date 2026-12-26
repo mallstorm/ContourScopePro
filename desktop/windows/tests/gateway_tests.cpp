@@ -41,7 +41,7 @@ int main(int argc,char** argv){try{
     for(const auto& [name,uri]:extra){
         auto profile=GatewayProfile::parse(uri);auto config=gateway_config(profile,12345,"contour","synthetic-password");
         const auto out=config["outbounds"][1];
-        if(name=="https-proxy")need(out["protocol"]=="http"&&out["streamSettings"]["security"]=="tls");
+        if(name=="https-proxy")need(out["protocol"]=="http"&&out["streamSettings"]["security"]=="tls"&&out["streamSettings"]["tlsSettings"]["alpn"][0]=="http/1.1");
         if(name=="trojan-tls")need(out["protocol"]=="trojan"&&out["settings"]["password"]=="fixture-secret");
         if(name=="ss-aead")need(out["protocol"]=="shadowsocks"&&out["settings"]["method"]=="aes-128-gcm"&&out["settings"]["password"]=="fixture-secret");
         if(name=="vmess-tls")need(out["protocol"]=="vmess"&&out["settings"]["security"]=="auto");
