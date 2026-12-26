@@ -32,12 +32,15 @@ namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20;
 constexpr UINT_PTR media_timer=20,progress_timer=21;
+constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
+constexpr int contour_icon=101;
+const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
 constexpr int target_id=10,code_id=11,marker_id=12,extra_id=13,consent_id=14;
 ID2D1Factory* factory=nullptr;
 IDWriteFactory* writer=nullptr;
 template<class T>void release(T*& p){if(p){p->Release();p=nullptr;}}
 D2D1_COLOR_F color(unsigned rgb){return D2D1::ColorF(rgb);}
-struct Palette {unsigned bg=0x0e1821,panel=0x192b37,border=0x35505e,text=0xe8f2f6,muted=0xb6cbd5,accent=0x9be6d6,accentText=0x12343d,selected=0x264b4e;};
+struct Palette {unsigned bg=0x202426,panel=0x282d30,border=0x40484b,text=0xd8cbb4,muted=0xb0a48e,accent=0x65cf9d,accentText=0x142820,selected=0x305745;};
 struct Skin {
     ID2D1HwndRenderTarget* target=nullptr;
     ID2D1SolidColorBrush* brush=nullptr;
@@ -127,7 +130,8 @@ struct App {
     std::string storage_error,theme="dark";
     double zoom=1;
     int root=0,next_id=500,content_height=0;
-    bool rebuilding=false,running=false,exiting=false;int rendered_root=0;std::string rendered_page;
+    bool rebuilding=false,running=false,exiting=false,tray_registered=false,tray_v4=false;
+    ULONGLONG last_tray_activation=0;int rendered_root=0;std::string rendered_page;
     std::array<RootState,4> roots;
     std::vector<HWND> widgets,backdrops;
     std::map<int,std::function<void()>> actions;
@@ -251,6 +255,8 @@ struct App {
     void push(std::string page) {capture();if(page=="probe"){auto target=values()[target_id];if(target.starts_with("http://")||target.starts_with("https://"))state().inputs[page][target_id]=target;}state().back.push_back(state().page);state().page=std::move(page);state().scroll=0;build();}
     void back(){capture();if(!state().back.empty()){state().page=state().back.back();state().back.pop_back();}else state().page.clear();state().scroll=0;build();}
     void navigate(int tab){capture();root=tab;build();}
+    void open_section(const std::string& tool){capture();root=1;state().back.clear();state().page="tool:"+tool;state().scroll=0;build();}
+    std::string section_title() {if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}return std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root];}
     Report snapshot(){std::lock_guard lock(live_mutex);return live;}
     void persist(Report& r) {
         if(store&&!store->readonly())try{store->save(r);}catch(const std::exception& e){storage_error=e.what();}
@@ -791,7 +797,8 @@ struct App {
         if(store){store->set("theme",theme);store->set("zoom",std::to_string(zoom));}
         if(choice==7||choice==8) {
             MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);auto wa=mi.rcWork;
-            int width=static_cast<int>((wa.right-wa.left)*(choice==7?0.6:0.8)),height=static_cast<int>((wa.bottom-wa.top)*0.75);
+            const int dpi=static_cast<int>(GetDpiForWindow(hwnd));
+            int width=choice==7?std::min<LONG>(MulDiv(660,dpi,96),wa.right-wa.left):static_cast<int>((wa.right-wa.left)*0.8),height=choice==7?std::min<LONG>(MulDiv(520,dpi,96),wa.bottom-wa.top):static_cast<int>((wa.bottom-wa.top)*0.8);
             SetWindowPos(hwnd,nullptr,wa.left+(wa.right-wa.left-width)/2,wa.top+(wa.bottom-wa.top-height)/2,width,height,SWP_NOZORDER);
         }
         colors();build();
@@ -802,20 +809,47 @@ struct App {
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
-        RECT rc;GetClientRect(hwnd,&rc);float w=rc.right/factor(),h=rc.bottom/factor();float contentw=w-48;
-        constexpr float shell_height=119;
-        MoveWindow(viewport,px(24),px(63),px(contentw),std::max(1,px(h-shell_height)),TRUE);
-        auto heading=widget(L"STATIC",std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root],next_id++,24,12,w-240,42,0,hwnd);
-        skin(heading,28,true,false,false,palette.bg,palette.text);
-        button("Настройки",w-190,12,166,36,[&]{settings();},false,hwnd,190);
-        auto dock=widget(L"STATIC","",next_id++,14,h-49,w-28,42,0,hwnd);
-        skin(dock,14,false,false,true,palette.bg,palette.text);backdrops.push_back(dock);
-        for(int tab=0;tab<4;++tab) {
-            const auto title=std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[tab];
-            button(title,24+tab*(w-48)/4,h-45,(w-60)/4,34,[this,tab]{navigate(tab);},tab==root,hwnd,100+tab);
+        RECT rc;GetClientRect(hwnd,&rc);float w=rc.right/factor(),h=rc.bottom/factor();
+        constexpr float shell_height=76,side=146;
+        const float contentw=std::max(1.0f,w-side-30);
+        MoveWindow(viewport,px(side+14),px(46),px(contentw),std::max(1,px(h-shell_height)),TRUE);
+        auto make_label=[&](const std::string& text,float x,float y,float width,float height,float font,bool bold,unsigned tint){
+            auto ctl=widget(L"STATIC",text,next_id++,x,y,width,height,0,hwnd);skin(ctl,font,bold,false,false,palette.bg,tint);return ctl;
+        };
+        make_label("КОНТУР",12,9,132,24,19,true,palette.accent);
+        make_label("SCOPE PRO",13,33,125,16,11,false,palette.muted);
+        make_label(section_title(),side+14,8,contentw,34,24,true,palette.text);
+        const float row=std::clamp((h-100.0f)/11.0f,22.0f,32.0f);
+        const float navh=row-2;
+        struct Nav {const char* name;int tab;const char* tool;int id;};
+        const Nav entries[]={
+            {"Обзор",0,"",100},
+            {"Сканер",1,"scanner",181},
+            {"Маршрутизация",1,"keys",182},
+            {"Smart DNS",1,"smartdns",183},
+            {"Локальный шлюз",1,"dpi",184},
+            {"Диагностика",1,"blocking",185},
+            {"Моя сеть",1,"devices",186},
+            {"Браузер",1,"anon",187},
+            {"Инструменты",1,"",101},
+            {"Задачи",2,"",102},
+            {"Данные",3,"",103}
+        };
+        int index=0;
+        for(const auto& nav:entries){
+            auto id=nav.id;auto tab=nav.tab;std::string tool=nav.tool;
+            const bool selected=tab==root&&(tool.empty()?(tab!=1||!state().page.starts_with("tool:")):state().page=="tool:"+tool);
+            button(nav.name,10,55+index*row,side-20,navh,[this,tab,tool]{if(tool.empty()){if(tab==1){capture();root=1;state().page.clear();state().back.clear();state().scroll=0;build();}else navigate(tab);}else open_section(tool);},selected,hwnd,id);
+            DWORD_PTR skin_data=0;if(auto control=GetDlgItem(hwnd,id);control&&GetWindowSubclass(control,skin_proc,1,&skin_data)){
+                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=13;style->palette.selected=selected?palette.accent:palette.panel;style->palette.border=selected?palette.accent:palette.bg;
+            }
+            ++index;
         }
+        button("Настройки",10,h-36,side-20,29,[&]{settings();},false,hwnd,190);
+        {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,side+14,h-25,contentw*.55f,20,12,false,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,227);}
+        make_label(running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
         float offset=0;auto page=state().page;
-        if(!page.empty()){button("Назад",0,0,128,36,[&]{back();});offset=52;}
+        if(!page.empty()){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
         const auto before=widgets.size();
         float end=0;
@@ -873,18 +907,44 @@ struct App {
         RedrawWindow(viewport,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
     }
     void tray(bool remove=false) {
-        NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP;
-        data.uCallbackMessage=tray_message;data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
+        NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_SHOWTIP;
+        data.uCallbackMessage=tray_message;data.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(contour_icon));if(!data.hIcon)data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
         wcscpy_s(data.szTip,running?L"Контур: выполняется задача; туннель выключен":L"Контур: туннель выключен");
-        if(remove){Shell_NotifyIconW(NIM_DELETE,&data);return;}
-        if(!Shell_NotifyIconW(NIM_MODIFY,&data))Shell_NotifyIconW(NIM_ADD,&data);
+        if(remove){Shell_NotifyIconW(NIM_DELETE,&data);tray_registered=false;tray_v4=false;return;}
+        if(!Shell_NotifyIconW(NIM_MODIFY,&data)){
+            tray_registered=Shell_NotifyIconW(NIM_ADD,&data)!=FALSE;
+            tray_v4=false;
+            if(tray_registered){data.uVersion=NOTIFYICON_VERSION_4;tray_v4=Shell_NotifyIconW(NIM_SETVERSION,&data)!=FALSE;}
+        }else tray_registered=true;
+        if(!tray_registered&&!IsWindowVisible(hwnd)&&!exiting)ShowWindow(hwnd,SW_SHOWNORMAL);
     }
+    void show_from_tray() {
+        if(!IsZoomed(hwnd)) {
+            NOTIFYICONIDENTIFIER ident{sizeof(ident)};ident.hWnd=hwnd;ident.uID=1;RECT icon{};
+            POINT cursor{};GetCursorPos(&cursor);
+            auto monitor=SUCCEEDED(Shell_NotifyIconGetRect(&ident,&icon))?MonitorFromRect(&icon,MONITOR_DEFAULTTONEAREST):MonitorFromPoint(cursor,MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi{sizeof(mi)};if(GetMonitorInfoW(monitor,&mi)){
+                RECT bounds{};GetWindowRect(hwnd,&bounds);
+                if(IsIconic(hwnd)){WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);bounds=p.rcNormalPosition;}
+                auto w=std::min<LONG>(bounds.right-bounds.left,mi.rcWork.right-mi.rcWork.left);
+                auto h=std::min<LONG>(bounds.bottom-bounds.top,mi.rcWork.bottom-mi.rcWork.top);
+                ShowWindow(hwnd,SW_RESTORE);
+                SetWindowPos(hwnd,HWND_TOP,std::max(mi.rcWork.left,mi.rcWork.right-w-4),std::max(mi.rcWork.top,mi.rcWork.bottom-h-4),w,h,SWP_NOACTIVATE);
+            }
+        }
+        ShowWindow(hwnd,SW_SHOW);SetForegroundWindow(hwnd);
+    }
+    void toggle_tray() {
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered)ShowWindow(hwnd,SW_HIDE);}
+        else show_from_tray();
+    }
+    void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_exit)shutdown();}
     void position() {
         MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);
-        auto work=mi.rcWork;int width=static_cast<int>((work.right-work.left)*0.8),height=static_cast<int>((work.bottom-work.top)*0.75);
+        auto work=mi.rcWork;auto dpi=static_cast<int>(GetDpiForWindow(hwnd));int width=std::min<LONG>(MulDiv(660,dpi,96),work.right-work.left),height=std::min<LONG>(MulDiv(520,dpi,96),work.bottom-work.top);
         int left=work.left+(work.right-work.left-width)/2,top=work.top+(work.bottom-work.top-height)/2;
         if(store)try {
-            auto saved=store->get("placement");if(!saved.empty()){auto p=Json::parse(saved);auto f=GetDpiForWindow(hwnd)/96.0;
+            auto saved=store->get("placement-compact-v2");if(!saved.empty()){auto p=Json::parse(saved);auto f=GetDpiForWindow(hwnd)/96.0;
                 width=std::clamp<LONG>(static_cast<int>(p.at("w").get<double>()*f),400,work.right-work.left);height=std::clamp<LONG>(static_cast<int>(p.at("h").get<double>()*f),360,work.bottom-work.top);
                 left=std::clamp<LONG>(static_cast<int>(p.at("x").get<double>()*f),work.left,work.right-width);top=std::clamp<LONG>(static_cast<int>(p.at("y").get<double>()*f),work.top,work.bottom-height);}
         }catch(...){}
@@ -895,24 +955,26 @@ struct App {
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
-            store->set("placement",Json({{"x",r.left/f},{"y",r.top/f},{"w",(r.right-r.left)/f},{"h",(r.bottom-r.top)/f}}).dump());
+            store->set("placement-compact-v2",Json({{"x",r.left/f},{"y",r.top/f},{"w",(r.right-r.left)/f},{"h",(r.bottom-r.top)/f}}).dump());
         }catch(...){}
         KillTimer(hwnd,media_timer);media.reset();MSG pending{};while(PeekMessageW(&pending,hwnd,media_message,media_message,PM_REMOVE)){}
         tray(true);DestroyWindow(hwnd);
     }
     LRESULT message(UINT msg,WPARAM wp,LPARAM lp) {
+        if(taskbar_created&&msg==taskbar_created){tray();return 0;}
         switch(msg) {
         case WM_CREATE:
             viewport=CreateWindowExW(WS_EX_CONTROLPARENT,L"ContourViewport",L"",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,0,0,1,1,hwnd,nullptr,instance,this);
             colors();position();build();tray();refresh_connection();return 0;
         case WM_PAINT:background.paint(hwnd);return 0;
         case WM_ERASEBKGND:return 1;
-        case WM_SIZE:if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
+        case WM_SIZE:if(wp==SIZE_MINIMIZED){if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
         case WM_DPICHANGED:{auto* rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER);colors();build();return 0;}
         case WM_SETTINGCHANGE:colors();build();return 0;
-        case WM_GETMINMAXINFO:{auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(440)};return 0;}
+        case WM_GETMINMAXINFO:{auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(480)};return 0;}
         case media_message:if(media){media->native_event(static_cast<std::uint64_t>(wp),static_cast<DWORD>(lp));refresh_media();}return 0;
         case connection_message:{
+            if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}
             if(auto control=GetDlgItem(viewport,226);control&&root==0&&state().page.empty()){
                 std::lock_guard lock(connection_mutex);SetWindowTextW(control,wide(connection).c_str());InvalidateRect(control,nullptr,FALSE);
             }
@@ -924,6 +986,7 @@ struct App {
             break;
         case WM_HSCROLL:if(media&&lp){auto control=reinterpret_cast<HWND>(lp);auto id=GetDlgCtrlID(control);if(id==223){media->volume(SendMessageW(control,TBM_GETPOS,0,0)/100.0);refresh_media();return 0;}if(id==222){auto code=LOWORD(wp);seek_drag=code==TB_THUMBTRACK;if(code!=TB_THUMBTRACK&&code!=TB_ENDTRACK){media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}if(code==TB_ENDTRACK){seek_drag=false;media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}refresh_media();return 0;}}break;
         case WM_COMMAND:
+            if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_exit){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
             if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
@@ -936,15 +999,20 @@ struct App {
         case WM_VSCROLL:{int code=LOWORD(wp);if(code==SB_THUMBTRACK){SCROLLINFO s{sizeof(s),SIF_TRACKPOS};GetScrollInfo(hwnd,SB_VERT,&s);scroll(s.nTrackPos-state().scroll);}else scroll(code==SB_LINEUP?-40:code==SB_LINEDOWN?40:code==SB_PAGEUP?-240:240);return 0;}
         case progress_message:checkpoint_batch();if(root==2&&!progress_pending){progress_pending=SetTimer(hwnd,progress_timer,160,nullptr)!=0;}return 0;
         case done_message:finish();return 0;
-        case tray_message:
-            if(lp==WM_LBUTTONDBLCLK){ShowWindow(hwnd,SW_RESTORE);SetForegroundWindow(hwnd);}
-            if(lp==WM_RBUTTONUP){auto menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,1,L"Открыть Контур");if(running)AppendMenuW(menu,MF_STRING,2,L"Остановить задачу");AppendMenuW(menu,MF_STRING,3,L"Выход");
-                POINT p;GetCursorPos(&p);SetForegroundWindow(hwnd);int chosen=TrackPopupMenu(menu,TPM_RETURNCMD,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);if(chosen==1){ShowWindow(hwnd,SW_RESTORE);SetForegroundWindow(hwnd);}if(chosen==2)cancel();if(chosen==3)shutdown();}return 0;
+        case tray_message:{
+            const auto event=tray_v4?LOWORD(lp):static_cast<UINT>(lp);
+            if(event==WM_LBUTTONUP||(tray_v4&&(event==NIN_SELECT||event==NIN_KEYSELECT))){
+                const auto now=GetTickCount64();
+                if(!last_tray_activation||now-last_tray_activation>=250){last_tray_activation=now;toggle_tray();}
+            }
+            if((tray_v4&&event==WM_CONTEXTMENU)||(!tray_v4&&event==WM_RBUTTONUP)){
+                auto menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,tray_open,L"Открыть Контур");if(running)AppendMenuW(menu,MF_STRING,tray_stop,L"Остановить задачу");AppendMenuW(menu,MF_STRING,tray_exit,L"Выход");
+                POINT p;GetCursorPos(&p);SetForegroundWindow(hwnd);int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);PostMessageW(hwnd,WM_NULL,0,0);tray_command(chosen);
+            }return 0;}
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(running){int choice=MessageBoxW(hwnd,L"Задача выполняется. Да — продолжить в трее. Нет — отменить задачу и выйти.",L"Контур",MB_YESNOCANCEL|MB_ICONQUESTION);
-                if(choice==IDYES){ShowWindow(hwnd,SW_HIDE);return 0;}if(choice!=IDNO)return 0;}
+            if(tray_registered){ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }
@@ -978,9 +1046,9 @@ int run_ui(HINSTANCE instance,int show,const std::filesystem::path& directory) {
     int code=0;
     try {
         App app(instance,directory);
-        WNDCLASSEXW wc{sizeof(wc)};wc.lpfnWndProc=window_proc;wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);wc.lpszClassName=L"ContourScopeProWindow";RegisterClassExW(&wc);
+        WNDCLASSEXW wc{sizeof(wc)};wc.lpfnWndProc=window_proc;wc.hInstance=instance;wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(contour_icon));if(!wc.hIcon)wc.hIcon=LoadIconW(nullptr,IDI_APPLICATION);wc.lpszClassName=L"ContourScopeProWindow";RegisterClassExW(&wc);
         wc.lpfnWndProc=viewport_proc;wc.lpszClassName=L"ContourViewport";RegisterClassExW(&wc);
-        auto hwnd=CreateWindowExW(0,L"ContourScopeProWindow",L"Contour Scope Pro · Windows 0.1.4-dev",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL,CW_USEDEFAULT,CW_USEDEFAULT,1069,576,nullptr,nullptr,instance,&app);
+        auto hwnd=CreateWindowExW(0,L"ContourScopeProWindow",L"Контур Scope Pro · Windows 0.1.5-dev",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL,CW_USEDEFAULT,CW_USEDEFAULT,660,520,nullptr,nullptr,instance,&app);
         if(!hwnd)throw std::runtime_error("Window creation failed");
         ShowWindow(hwnd,show);UpdateWindow(hwnd);
         MSG msg{};

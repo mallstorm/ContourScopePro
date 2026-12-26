@@ -88,7 +88,8 @@ struct NativeMedia::Impl {
         if(SUCCEEDED(hr))hr=create_file(MF_ACCESSMODE_READ,MF_OPENMODE_FAIL_IF_NOT_EXIST,MF_FILEFLAGS_NONE,local.c_str(),&stream);
         auto hint=L"file:///contour-local"+extension;BSTR url=SysAllocString(hint.c_str());if(!url)hr=E_OUTOFMEMORY;
         if(SUCCEEDED(hr))hr=engine->SetSourceFromByteStream(stream,url);SysFreeString(url);
-        if(SUCCEEDED(hr))hr=engine->Load();
+        // SetSourceFromByteStream already opens the resource. Load() reloads the URL
+        // hint (which intentionally does not designate a file) and can cause ERROR_FILE_NOT_FOUND.
         if(FAILED(hr)){reset();return error("Load local media",hr);}return true;
     }
     void poll(){if(engine){if(deadline!=std::chrono::steady_clock::time_point{}&&std::chrono::steady_clock::now()>deadline&&(state.phase==MediaPhase::opening||state.phase==MediaPhase::starting||state.phase==MediaPhase::seeking||pause_pending)){error("Media operation timeout",HRESULT_FROM_WIN32(ERROR_TIMEOUT));return;}state.clock(engine->GetCurrentTime(),engine->GetDuration());state.has_audio=engine->HasAudio()!=FALSE;state.has_video=engine->HasVideo()!=FALSE;}}

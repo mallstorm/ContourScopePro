@@ -3,6 +3,7 @@
 #include <commdlg.h>
 #include <dlgs.h>
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #include <ole2.h>
 #include <uiautomation.h>
@@ -46,6 +47,25 @@ int wmain(int argc,wchar_t** argv) {
         if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("CreateProcess Contour");
         CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);
         if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("No Contour window");
+        if(!media_only){
+            RECT initial{};GetWindowRect(hwnd,&initial);auto dpi=GetDpiForWindow(hwnd);
+            if(initial.right-initial.left>MulDiv(720,dpi,96)||initial.bottom-initial.top>MulDiv(580,dpi,96))
+                throw std::runtime_error("Default tray window exceeds compact bounds");
+            // Windows Server CI may lack a usable taskbar; verify the real shell registration when available.
+            NOTIFYICONIDENTIFIER ident{sizeof(ident)};ident.hWnd=hwnd;ident.uID=1;RECT icon{};
+            if(SUCCEEDED(Shell_NotifyIconGetRect(&ident,&icon))){
+                PostMessageW(hwnd,WM_CLOSE,0,0);
+                if(!until([&]{return !IsWindowVisible(hwnd)&&WaitForSingleObject(process.hProcess,0)==WAIT_TIMEOUT;}))throw std::runtime_error("Close did not keep tray process alive");
+                SendMessageW(hwnd,WM_APP+12,0,NIN_SELECT);SendMessageW(hwnd,WM_APP+12,0,WM_LBUTTONUP);
+                if(!until([&]{return IsWindowVisible(hwnd);}))throw std::runtime_error("Tray click did not reopen");
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                SendMessageW(hwnd,WM_APP+12,0,NIN_SELECT);SendMessageW(hwnd,WM_APP+12,0,WM_LBUTTONUP);
+                if(!until([&]{return !IsWindowVisible(hwnd);}))throw std::runtime_error("Second tray click did not hide");
+                SendMessageW(hwnd,WM_COMMAND,9101,0);
+                if(!until([&]{return IsWindowVisible(hwnd);}))throw std::runtime_error("Tray menu open did not reopen");
+                std::ofstream(evidence/L"tray-entry-point.txt")<<"Tray registration observed; hide/reopen and menu messages passed. Physical click not tested.\n";
+            }else std::ofstream(evidence/L"tray-entry-point.txt")<<"Shell icon rectangle unavailable; actual tray behavior requires target desktop.\n";
+        }
         ShowWindow(hwnd,SW_RESTORE);SetWindowPos(hwnd,HWND_TOP,10,10,1069,650,SWP_SHOWWINDOW);SetForegroundWindow(hwnd);
         Ptr<IUIAutomation> automation;check(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(automation.put())),"UI Automation");
         auto invoke_hwnd=[&](HWND control) {
@@ -96,7 +116,7 @@ int wmain(int argc,wchar_t** argv) {
                 snapshot(hwnd,evidence/L"09-media-observation.png");
                 std::ofstream receipt(evidence/L"media-entry-point.txt");receipt<<"PASS: ordinary Contour.exe -> Data -> local player -> native file dialog -> owned silent WAV -> real CANPLAY/PLAYING/clock/PAUSE; root and resize preserve state; in-app observation omits source path and never claims audio first frame. Seek/reopen are covered separately by windows-native-media. No MP4/video acceptance claimed.\n";
             }
-            PostMessageW(hwnd,WM_CLOSE,0,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Media app did not close");DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Media app exit was not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return result;
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Media app did not close");DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Media app exit was not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return result;
         }
         for(int tab=0;tab<4;++tab) {
             invoke_hwnd(child(hwnd,100+tab));std::this_thread::sleep_for(std::chrono::milliseconds(250));
@@ -170,7 +190,7 @@ int wmain(int argc,wchar_t** argv) {
         HANDLE processes=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(processes==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot observe processes");
         PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);bool children=false;if(Process32FirstW(processes,&entry))do{if(entry.th32ParentProcessID==process.dwProcessId)children=true;}while(Process32NextW(processes,&entry));CloseHandle(processes);
         if(children)throw std::runtime_error("Diagnostic path unexpectedly launched a child process");
-        PostMessageW(hwnd,WM_CLOSE,0,0);
+        PostMessageW(hwnd,WM_COMMAND,9103,0);
         if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("App did not exit");
         DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("App exit was not clean");
         CloseHandle(process.hProcess);process.hProcess=nullptr;
@@ -182,11 +202,11 @@ int wmain(int argc,wchar_t** argv) {
         invoke_name(L"CI project");
         if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("Persisted project did not open in app");
         snapshot(hwnd,evidence/L"07-persisted-project.png");
-        PostMessageW(hwnd,WM_CLOSE,0,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted app did not close");CloseHandle(process.hProcess);process.hProcess=nullptr;
+        PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted app did not close");CloseHandle(process.hProcess);process.hProcess=nullptr;
         std::ofstream receipt(evidence/L"ui-entry-point.txt");receipt<<"PASS: Contour.exe launch, four real tabs via UI Automation Invoke, input via Value, explicit ownership Toggle, loopback HTTP diagnostic, completed GUI task, in-app report facts, no child processes in diagnostic path, independent input state, persisted project after normal restart and clean exit.\n";
         std::cout<<"PASS GUI entry point and UI Automation; PNGs in evidence directory\n";CoUninitialize();return 0;
     }catch(const std::exception& e) {
-        if(hwnd)PostMessageW(hwnd,WM_CLOSE,0,0);
+        if(hwnd)PostMessageW(hwnd,WM_COMMAND,9103,0);
         if(process.hProcess){if(WaitForSingleObject(process.hProcess,5000)!=WAIT_OBJECT_0)TerminateProcess(process.hProcess,3);CloseHandle(process.hProcess);}
         std::cerr<<"FAIL UI "<<e.what()<<"\n";return 1;
     }

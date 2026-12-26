@@ -23,3 +23,7 @@ See STATUS.md, docs/ACCEPTANCE.md, docs/IMPLEMENTATION.md and docs/DEPENDENCIES.
 Local 0.1.1-dev increment adds loopback-only batch diagnostics, transactional parent/child history and partial sanitized Android v14 restore. See docs/PARITY-STEP2.md and STATUS.md. The tested remote CI baseline and the unsubmitted local increment are tracked separately.
 
 Local 0.1.2-dev adds Данные → Локальный плеер, a native optional Media Foundation WAV/MP3/MP4 module with real COM playback controls and embedded video HWND. Source paths/media bytes are not stored. No URL/playlist/recording support. Playback has not been executed on Windows yet; see docs/MEDIA-STEP3.md. Missing optional Media Foundation must leave diagnostic startup usable; this still needs Windows N verification.
+
+## Компактная оболочка 0.1.5-dev
+
+Размер нового окна по умолчанию — 660×520 DIP. Боковое меню открывает разделы в том же окне. Тёмная тема использует графит и тёплый бежевый текст. Левый клик по значку в системном трее показывает или скрывает окно; закрытие и сворачивание оставляют задачи активными при доступном трее. Для полного завершения выберите «Выход» в меню значка. При недоступном трее обычное закрытие завершает приложение. Сетевой туннель, DPI и Smart DNS пока не реализованы; их нельзя считать активными по одному лишь макету. Эталон функциональности следующего цикла — Android 1.10.36 (308).

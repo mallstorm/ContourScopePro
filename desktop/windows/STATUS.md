@@ -62,3 +62,11 @@ Based on the 0.1.3 four-screen visual pass. This increment connects the design s
 - Data distinguishes launch history from finished top-level reports using database-side filtering. Batch children remain accessible in the parent report. Projects open a named details view backed by SQLite. Backup/import and the separate local player are retained.
 - Browser, PDF, system tunnel and per-app routing are not implemented in this build. No new GitHub push, release, signing or Android modification is included.
 - Microsoft IP Helper API reference: https://learn.microsoft.com/en-us/windows/win32/api/iphlpapi/nf-iphlpapi-getadaptersaddresses
+
+## Windows 0.1.5-dev — 26.12.2026, compact tray-first shell
+Reference Android release: v1.10.36 (308), cff8a9ce8f1976febe926c4c49a1bd5d9762871f. Approved visual concept: compact 660×520 DIP at 1366×768, graphite, warm beige, green accents, vertical navigation. Existing native C++20 shell, diagnostic workflows, SQLite and media entry retained. Main Android branch is untouched.
+- Sidebar exposes navigation to real existing features and their explicitly unavailable states, plus the four original roots. No illustrative routes, traffic, or service metrics are presented as live data.
+- Real notification-area icon, single-click toggling (mouse and keyboard), explicit context-menu exit, hide on close/minimize while icon registered. The process and task remain alive when hidden; icon restarts after Explorer. Tray open uses the tray monitor work area. If notification registration fails the normal close path remains usable.
+- Native media: removed redundant reload after byte stream open; hypothesis for native ERROR_FILE_NOT_FOUND on baseline CI 49376066272. Test remains mandatory.
+- Windows CI required for all regressions, actual tray and display acceptance on Windows 10/11 pending.
+- Next: implement route domain/config with actual bundled native core, signed system tunnel and per-app identity; source scan/Smart DNS/DPI, followed by diagnostics and network tools, isolated browser/Tor/I2P, protocols/media/TV and complete import. Android API-specific camera/phone/radio features require Windows hardware equivalents, not simulated outputs.
