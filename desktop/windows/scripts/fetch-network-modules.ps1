@@ -3,7 +3,16 @@ $ErrorActionPreference="Stop"
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ("Contour-Modules-"+[Guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null
 function Get-Verified($url,$file,$sha) {
-  Invoke-WebRequest -Uri $url -OutFile $file -TimeoutSec 90
+  Write-Host "Downloading pinned asset $([IO.Path]::GetFileName($file))"
+  for($attempt=1;$attempt -le 3;$attempt++){
+    try { Invoke-WebRequest -Uri $url -OutFile $file -TimeoutSec 90; break }
+    catch {
+      if($attempt -eq 3){throw}
+      $status=$_.Exception.Response.StatusCode
+      if($status -and ([int]$status -lt 500) -and ([int]$status -ne 429)){throw}
+      Start-Sleep -Seconds (3*$attempt)
+    }
+  }
   if((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash.ToLowerInvariant() -ne $sha){throw "Pinned file mismatch: $([IO.Path]::GetFileName($file))"}
 }
 try {
@@ -34,12 +43,12 @@ try {
     $gpg=Get-Command gpg.exe -ErrorAction SilentlyContinue
     if($gpg){$gpg=$gpg.Source}else{$gpg=Join-Path $env:ProgramFiles "Git/usr/bin/gpg.exe"}
     if(-not(Test-Path -LiteralPath $gpg)){throw "GnuPG is required to verify Tor upstream signature"}
-    $home=New-Item -ItemType Directory (Join-Path $tmp "gnupg")
-    & $gpg --homedir $home.FullName --batch --import $key
+    $gpgHome=New-Item -ItemType Directory (Join-Path $tmp "gnupg")
+    & $gpg --homedir $gpgHome.FullName --batch --import $key
     if($LASTEXITCODE){throw "Tor key import failed"}
-    $fingerprints=& $gpg --homedir $home.FullName --batch --with-colons --fingerprint
+    $fingerprints=& $gpg --homedir $gpgHome.FullName --batch --with-colons --fingerprint
     if($LASTEXITCODE -or -not (($fingerprints -join "`n") -match "fpr:::::::::${finger}:")){throw "Tor key fingerprint mismatch"}
-    $result=& $gpg --homedir $home.FullName --batch --status-fd 1 --verify $sig $torArchive 2>&1
+    $result=& $gpg --homedir $gpgHome.FullName --batch --status-fd 1 --verify $sig $torArchive 2>&1
     if($LASTEXITCODE -or -not (($result -join "`n") -match "(?m)^\[GNUPG:\] VALIDSIG .* $finger\s*$")){throw "Tor signature validation failed"}
     $torDir=New-Item -ItemType Directory (Join-Path $tmp "tor")
     tar.exe -xzf $torArchive -C $torDir.FullName
