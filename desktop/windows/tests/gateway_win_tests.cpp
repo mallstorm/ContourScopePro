@@ -20,10 +20,10 @@ void check_gateway(NativeGateway& core,unsigned short target){
 }
 }
 int wmain(int argc,wchar_t** argv){try{require(argc==2,"Xray path");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
-    a.start(path,GatewayProfile::parse("direct"));ready(a);check_gateway(a,fixture.port());
-    b.start(path,GatewayProfile::parse("socks5://"+a.user()+":"+a.password()+"@127.0.0.1:"+std::to_string(a.port())));ready(b);check_gateway(b,fixture.port());
+    a.start(path,GatewayProfile::parse("direct"));ready(a);check_gateway(a,fixture.port);
+    b.start(path,GatewayProfile::parse("socks5://"+a.user()+":"+a.password()+"@127.0.0.1:"+std::to_string(a.port())));ready(b);check_gateway(b,fixture.port);
     a.stop();require(a.poll()==GatewayPhase::off,"Stop failed");
-    bool failed=false;try{check_gateway(b,fixture.port());}catch(...){failed=true;}require(failed,"Upstream outage silently fell back");
+    bool failed=false;try{check_gateway(b,fixture.port);}catch(...){failed=true;}require(failed,"Upstream outage silently fell back");
     b.stop();require(b.poll()==GatewayPhase::off,"Second stop failed");
     b.start(path.parent_path()/L"missing.exe",GatewayProfile::parse("direct"));require(b.poll()==GatewayPhase::error,"Missing core accepted");
     std::cout<<"PASS authenticated loopback, real HTTP through two Xray processes, no fallback, stop, missing core\n";return 0;
