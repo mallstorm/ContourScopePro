@@ -129,6 +129,7 @@ struct App {
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
+    std::string profile_feedback;
     std::filesystem::path directory;
     std::unique_ptr<Store> store;
     std::string storage_error,theme="dark";
@@ -673,11 +674,15 @@ struct App {
             float half=(w-8)*0.5f;
             button("Запустить прокси",0,294,half,36,[&]{auto raw=take_gateway_input();start_gateway(GatewayProfile::parse(raw));},true);
             button("Сохранить профиль",half+8,294,half,36,[&]{
-                if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
-                auto raw=take_gateway_input();bool added=save_profile(*store,raw);if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());
-                MessageBoxW(hwnd,added?L"Профиль сохранён в защищённом хранилище Windows.":L"Этот профиль уже сохранён.",L"Контур",MB_OK|MB_ICONINFORMATION);build();
+                std::string raw;
+                try {
+                    if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+                    raw=take_gateway_input();bool added=save_profile(*store,raw);
+                    profile_feedback=added?"Профиль сохранён":"Профиль уже сохранён";
+                }catch(const std::exception& e){profile_feedback=std::string("Ошибка сохранения: ")+e.what();}
+                if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
             });
-            label("Ключи хранятся зашифрованными для текущей учётной записи Windows. На другом ПК потребуется заново импортировать их.",0,340,w,60,13,false,false,palette.muted);
+            auto note=label(profile_feedback.empty()?"Ключи защищены учётной записью Windows. На другом ПК потребуется повторный импорт.":profile_feedback,0,340,w,60,14,true,false,profile_feedback.empty()?palette.muted:palette.accent);SetWindowLongPtrW(note,GWLP_ID,269);
             label("Сохранённые серверы",0,407,w,28,18,true);float y=445;
             if(!store){label("Хранилище недоступно.",0,y,w,36,14);return y+46;}
             try{

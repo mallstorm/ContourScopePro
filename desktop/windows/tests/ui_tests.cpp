@@ -176,11 +176,10 @@ int wmain(int argc,wchar_t** argv) {
             DWORD_PTR entered=0;const wchar_t* fixture_profile=L"socks5://fixture:synthetic-secret@127.0.0.1:3128";
             if(!SendMessageTimeoutW(profile_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(fixture_profile),SMTO_ABORTIFHUNG,1000,&entered)||!entered)throw std::runtime_error("Unable to enter owned fixture profile");
             invoke_name(L"Сохранить профиль");
-            HWND saved=nullptr;
-            if(!until([&]{struct C{DWORD pid;HWND found;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetDlgItem(w,IDOK)){c->found=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));saved=c.found;return saved!=nullptr;}))throw std::runtime_error("Profile save confirmation missing");
-            PostMessageW(saved,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),0);
-            if(!until([&]{Ptr<IUIAutomationElement> page;check(automation->ElementFromHandle(hwnd,page.put()),"profile page");VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(L"socks5 · 127.0.0.1:3128");Ptr<IUIAutomationCondition> cond;check(automation->CreatePropertyCondition(UIA_NamePropertyId,v,cond.put()),"profile label");VariantClear(&v);Ptr<IUIAutomationElement> item;check(page->FindFirst(TreeScope_Descendants,cond.p,item.put()),"saved profile");return item.p!=nullptr;}))throw std::runtime_error("Saved fixture profile not visible");
-
+            auto profile_status=[&]{auto control=child(hwnd,269);if(!control)return std::wstring{};wchar_t buffer[256]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,256,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
+            if(!until([&]{return profile_status()==L"Профиль сохранён";})){snapshot(hwnd,evidence/L"11-profile-save-failed.png");auto seen=profile_status();std::wcerr<<L"Observed save status: "<<seen<<L"\n";throw std::runtime_error("Profile save result not confirmed in native UI");}
+            if(!until([&]{Ptr<IUIAutomationElement> page;check(automation->ElementFromHandle(hwnd,page.put()),"profile page");VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(L"socks5 · 127.0.0.1:3128");Ptr<IUIAutomationCondition> cond;check(automation->CreatePropertyCondition(UIA_NamePropertyId,v,cond.put()),"profile label");VariantClear(&v);Ptr<IUIAutomationElement> item;check(page->FindFirst(TreeScope_Descendants,cond.p,item.put()),"saved profile");return item.p!=nullptr;})){snapshot(hwnd,evidence/L"12-profile-list-failed.png");throw std::runtime_error("Saved fixture profile not visible");}
+            snapshot(hwnd,evidence/L"11-profile-saved.png");
             invoke_id(100);
         }
         for(int tab=0;tab<4;++tab) {
