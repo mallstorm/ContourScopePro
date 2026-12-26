@@ -666,7 +666,7 @@ struct App {
         label("Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
-            label("Профиль: direct, SOCKS5, HTTP или VLESS TCP/TLS",0,198,w,45,14,true);
+            label("Профиль: direct, SOCKS5, HTTP или VLESS TLS/REALITY",0,198,w,45,14,true);
             auto field=widget(L"EDIT","direct",target_id,0,246,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
             input=field;SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
             SendMessageW(field,EM_SETLIMITTEXT,4096,0);SendMessageW(field,EM_SETPASSWORDCHAR,L'●',0);

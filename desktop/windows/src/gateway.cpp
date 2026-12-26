@@ -15,6 +15,7 @@ std::string decode(std::string s){std::string out;for(std::size_t i=0;i<s.size()
 }
 GatewayProfile GatewayProfile::parse(std::string input){
     input=trim(std::move(input));if(input=="direct")return {"direct"};
+    if(input.size()>4096)invalid();auto fragment=input.find('#');if(fragment!=std::string::npos)input.resize(fragment);
     if(!bounded(input,4096))invalid();const auto split=input.find("://");if(split==std::string::npos)invalid();
     GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="vless")invalid();
     auto authority=input.substr(split+3);auto hash=authority.find('#');if(hash!=std::string::npos)authority.resize(hash);
@@ -26,10 +27,43 @@ GatewayProfile GatewayProfile::parse(std::string input){
     p.host=authority.substr(0,colon);if(p.host.starts_with("[")&&p.host.ends_with("]"))p.host=p.host.substr(1,p.host.size()-2);else if(p.host.find(':')!=std::string::npos)invalid();
     if(!host_ok(p.host))invalid();p.port=port_of(authority.substr(colon+1));
     if(p.protocol=="vless"){
-        if(!uuid_ok(p.user)||opts["security"]!="tls"||(opts.contains("type")&&opts["type"]!="tcp")||(opts.contains("encryption")&&opts["encryption"]!="none"))invalid();
-        p.sni=opts.contains("sni")?opts["sni"]:p.host;if(!host_ok(p.sni)||p.sni.find(':')!=std::string::npos)invalid();
-        if(opts.contains("flow"))p.flow=opts["flow"];if(!p.flow.empty()&&p.flow!="xtls-rprx-vision")invalid();
-        for(auto& [name,value]:opts)if(name!="security"&&name!="type"&&name!="encryption"&&name!="sni"&&name!="flow")invalid();
+        auto take=[&](const std::string& key,const std::string& fallback=std::string{}){
+            auto it=opts.find(key);if(it==opts.end())return fallback;auto value=std::move(it->second);opts.erase(it);return value;
+        };
+        if(!uuid_ok(p.user)||take("encryption","none")!="none")invalid();
+        p.security=take("security");if(p.security!="tls"&&p.security!="reality")invalid();
+        p.transport=take("type","tcp");if(p.transport=="raw")p.transport="tcp";
+        if(p.transport!="tcp"&&p.transport!="ws"&&p.transport!="grpc"&&p.transport!="xhttp"&&p.transport!="httpupgrade")invalid();
+        p.sni=take("sni",p.host);if(!host_ok(p.sni)||p.sni.find(':')!=std::string::npos)invalid();
+        p.flow=take("flow");if(!p.flow.empty()&&(p.flow!="xtls-rprx-vision"||p.transport!="tcp"))invalid();
+        p.fingerprint=take("fp");if(!p.fingerprint.empty()&&p.fingerprint!="chrome"&&p.fingerprint!="firefox"&&p.fingerprint!="edge"&&p.fingerprint!="safari"&&p.fingerprint!="ios"&&p.fingerprint!="android"&&p.fingerprint!="random"&&p.fingerprint!="randomized")invalid();
+        if(p.security=="reality"){
+            if(p.transport=="ws"||p.transport=="httpupgrade"||p.fingerprint.empty())invalid();
+            p.server_key=take("pbk");p.short_id=take("sid");p.spider_path=take("spx","/");
+            if(p.server_key.size()!=43||std::string("AEIMQUYcgkosw048").find(p.server_key.back())==std::string::npos||!std::all_of(p.server_key.begin(),p.server_key.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-';}))invalid();
+            if(p.short_id.size()>16||p.short_id.size()%2||!std::all_of(p.short_id.begin(),p.short_id.end(),[](unsigned char c){return std::isxdigit(c)!=0;}))invalid();
+            if(p.spider_path.empty()||p.spider_path.front()!='/'||!bounded(p.spider_path,1024))invalid();
+        }else{
+            auto protocols=take("alpn");while(!protocols.empty()){
+                auto comma=protocols.find(',');auto name=protocols.substr(0,comma);
+                if(name!="h2"&&name!="http/1.1"&&name!="h3")invalid();
+                if(std::find(p.alpn.begin(),p.alpn.end(),name)!=p.alpn.end())invalid();p.alpn.push_back(name);
+                if(comma==std::string::npos)break;protocols.erase(0,comma+1);if(protocols.empty())invalid();
+            }
+            if(p.transport=="grpc"&&!p.alpn.empty()&&p.alpn[0]!="h2")invalid();
+        }
+        if(p.transport=="tcp"){
+            if(take("headerType","none")!="none")invalid();
+        }else if(p.transport=="grpc"){
+            p.service=take("serviceName");if(p.service.size()>512||!std::all_of(p.service.begin(),p.service.end(),[](unsigned char c){return std::isalnum(c)||c=='_'||c=='-'||c=='.'||c=='/';}))invalid();
+            p.mode=take("mode","gun");if(p.mode!="gun"&&p.mode!="multi")invalid();
+            p.transport_host=take("authority");if(!p.transport_host.empty()&&!host_ok(p.transport_host))invalid();
+        }else{
+            p.transport_host=take("host");if(!p.transport_host.empty()&&!host_ok(p.transport_host))invalid();
+            p.transport_path=take("path","/");if(p.transport_path.empty()||p.transport_path.front()!='/'||!bounded(p.transport_path,1024))invalid();
+            if(p.transport=="xhttp"){p.mode=take("mode","auto");if(p.mode!="auto"&&p.mode!="packet-up"&&p.mode!="stream-up"&&p.mode!="stream-one")invalid();}
+        }
+        if(!opts.empty())invalid();
     }else if(!opts.empty())invalid();
     return p;
 }
@@ -37,7 +71,20 @@ Json GatewayProfile::outbound()const{
     if(protocol=="direct")return {{"tag","selected"},{"protocol","freedom"},{"settings",Json::object()}};
     if(protocol=="socks5"||protocol=="http"){Json server={{"address",host},{"port",port}};if(!user.empty())server["users"]=Json::array({Json{{"user",user},{"pass",password}}});return {{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",{{"servers",Json::array({server})}}}};}
     if(protocol=="vless"){Json u={{"id",user},{"encryption","none"}};if(!flow.empty())u["flow"]=flow;
-        return {{"tag","selected"},{"protocol","vless"},{"settings",{{"vnext",Json::array({Json{{"address",host},{"port",port},{"users",Json::array({u})}}})}}},{"streamSettings",{{"network","tcp"},{"security","tls"},{"tlsSettings",{{"serverName",sni}}}}}};
+        Json stream={{"network",transport},{"security",security}};
+        Json secure={{"serverName",sni}};if(!fingerprint.empty())secure["fingerprint"]=fingerprint;
+        if(security=="reality"){
+            secure["password"]=server_key;secure["shortId"]=short_id;secure["spiderX"]=spider_path;stream["realitySettings"]=secure;
+        }else{
+            if(!alpn.empty())secure["alpn"]=alpn;stream["tlsSettings"]=secure;
+        }
+        if(transport=="grpc")stream["grpcSettings"]={{"serviceName",service},{"authority",transport_host},{"multiMode",mode=="multi"}};
+        else if(transport=="ws"||transport=="xhttp"||transport=="httpupgrade"){
+            Json settings={{"path",transport_path}};if(!transport_host.empty())settings["host"]=transport_host;
+            if(transport=="xhttp")settings["mode"]=mode;
+            stream[transport=="ws"?"wsSettings":transport=="xhttp"?"xhttpSettings":"httpupgradeSettings"]=settings;
+        }
+        return {{"tag","selected"},{"protocol","vless"},{"settings",{{"vnext",Json::array({Json{{"address",host},{"port",port},{"users",Json::array({u})}}})}}},{"streamSettings",stream}};
     }
     invalid();
 }
