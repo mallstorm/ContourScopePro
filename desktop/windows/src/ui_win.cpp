@@ -7,6 +7,7 @@
 #include "contour/dashboard_layout.hpp"
 #include "contour/workflow.hpp"
 #include "contour/gateway_win.hpp"
+#include "contour/profiles_win.hpp"
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -187,6 +188,7 @@ struct App {
         if(rebuilding||!viewport)return;
         auto& rendered=roots[static_cast<std::size_t>(rendered_root)];
         for(int id:{target_id,code_id,marker_id,extra_id})if(auto edit=GetDlgItem(viewport,id)) {
+            if(rendered_page=="gateway"&&id==target_id)continue;
             int n=GetWindowTextLengthW(edit);std::wstring value(static_cast<std::size_t>(n)+1,0);GetWindowTextW(edit,value.data(),n+1);value.resize(n);
             rendered.inputs[rendered_page][id]=utf8(value);
         }
@@ -645,6 +647,18 @@ struct App {
         if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Clipboard write failed");}CloseClipboard();
         MessageBoxW(hwnd,L"Адрес локального прокси и его временные данные доступа скопированы. Удалите их из буфера обмена после использования.",L"Контур",MB_OK|MB_ICONINFORMATION);
     }
+    std::string take_gateway_input(){
+        auto field=GetDlgItem(viewport,target_id);if(!field)throw std::runtime_error("Поле профиля недоступно");
+        int n=GetWindowTextLengthW(field);std::wstring text(static_cast<std::size_t>(n)+1,0);
+        GetWindowTextW(field,text.data(),n+1);text.resize(n);SetWindowTextW(field,L"");
+        auto result=utf8(text);if(!text.empty())SecureZeroMemory(text.data(),text.size()*sizeof(wchar_t));return result;
+    }
+    void start_gateway(const GatewayProfile& profile){
+        if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
+        if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);
+        tray();build();
+    }
     float gateway_view(float w){
         label("Локальный прокси Xray",0,8,w,30,22,true);
         panel(0,46,w,72);auto status=label(gateway_status(),12,59,w-24,50,15,true,true,gateway_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,268);
@@ -652,14 +666,33 @@ struct App {
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
             label("Профиль: direct, SOCKS5, HTTP или VLESS TCP/TLS",0,198,w,45,14,true);
-            auto field=edit(target_id,"direct или ссылка профиля",0,246,w,36,false,"direct");SendMessageW(field,EM_SETPASSWORDCHAR,L'●',0);
-            button("Запустить прокси",0,294,w,36,[&]{
-                const auto raw=value(target_id);values()[target_id].clear();if(input)SetWindowTextW(input,L"");
-                auto profile=GatewayProfile::parse(raw);
-                if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-                gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);tray();build();
-            },true);
-            label("Профиль используется в памяти, без сохранения ключа в базе. Неподдерживаемый формат отклоняется.",0,342,w,54,13,false,false,palette.muted);return 404;
+            auto field=widget(L"EDIT","direct",target_id,0,246,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
+            input=field;SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
+            SendMessageW(field,EM_SETLIMITTEXT,4096,0);SendMessageW(field,EM_SETPASSWORDCHAR,L'●',0);
+            SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"direct или ссылка профиля"));
+            float half=(w-8)*0.5f;
+            button("Запустить прокси",0,294,half,36,[&]{auto raw=take_gateway_input();start_gateway(GatewayProfile::parse(raw));},true);
+            button("Сохранить профиль",half+8,294,half,36,[&]{
+                if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+                auto raw=take_gateway_input();bool added=save_profile(*store,raw);if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());
+                MessageBoxW(hwnd,added?L"Профиль сохранён в защищённом хранилище Windows.":L"Этот профиль уже сохранён.",L"Контур",MB_OK|MB_ICONINFORMATION);build();
+            });
+            label("Ключи хранятся зашифрованными для текущей учётной записи Windows. На другом ПК потребуется заново импортировать их.",0,340,w,60,13,false,false,palette.muted);
+            label("Сохранённые серверы",0,407,w,28,18,true);float y=445;
+            if(!store){label("Хранилище недоступно.",0,y,w,36,14);return y+46;}
+            try{
+                auto profiles=saved_profiles(*store);
+                if(profiles.empty()){label("Сохранённых профилей пока нет.",0,y,w,42,14,false,false,palette.muted);return y+52;}
+                for(std::size_t i=0;i<profiles.size();++i){
+                    const auto& p=profiles[i];panel(0,y,w,89);
+                    label(p.protocol+" · "+p.host+":"+std::to_string(p.port),10,y+5,w-20,35,14,true,true);
+                    button("Подключить",10,y+44,(w-30)*0.55f,34,[this,i]{start_gateway(load_profile(*store,i));},true);
+                    button("Удалить",20+(w-30)*0.55f,y+44,(w-30)*0.45f,34,[this,i]{
+                        if(MessageBoxW(hwnd,L"Удалить этот сохранённый профиль?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){remove_profile(*store,i);build();}
+                    });y+=98;
+                }
+            }catch(const std::exception& e){label(e.what(),0,y,w,72,14,false,false,palette.muted);y+=80;}
+            return y+12;
         }
         button("Остановить",0,198,w,38,[&]{gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
         if(gateway_phase==GatewayPhase::listening)button("Копировать адрес и пароль",0,246,w,38,[&]{copy_gateway();});
