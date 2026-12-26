@@ -10,8 +10,8 @@ namespace {
 std::string lower(std::string value){for(auto& c:value)if(static_cast<unsigned char>(c)<128)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return value;}
 bool uuid(const std::string& s){if(s.size()!=36)return false;for(std::size_t i=0;i<s.size();++i){if(i==8||i==13||i==18||i==23){if(s[i]!='-')return false;}else if(!std::isxdigit(static_cast<unsigned char>(s[i])))return false;}return true;}
 Json tagged(const GatewayProfile& p,const std::string& tag){auto out=p.outbound();out["tag"]=tag;return out;}
-std::string addr4(const std::string& value){const auto slash=value.find('/');if(slash==std::string::npos)invalid("IPv4 gateway prefix required");auto subnet=Subnet4::parse(value);if(subnet.prefix!=30||subnet.address==subnet.network()||subnet.address==subnet.network()+3)invalid("IPv4 gateway must be usable /30");return value.substr(0,slash);}
-std::string addr6(const std::string& value){const auto slash=value.find('/');if(slash==std::string::npos)invalid("IPv6 gateway prefix required");auto subnet=Subnet6::parse(value);if(subnet.prefix!=126)invalid("IPv6 gateway /126 required");return value.substr(0,slash);}
+std::string addr4(const std::string& value){const auto slash=value.find('/');if(slash==std::string::npos)invalid("IPv4 gateway prefix required");auto subnet=Subnet4::parse(value);if(subnet.prefix!=30||subnet.address==subnet.network()||subnet.address==subnet.network()+3)invalid("IPv4 gateway must be usable /30");return Subnet4::text(subnet.network()+(subnet.address==subnet.network()+1?2:1));}
+std::string addr6(const std::string& value){const auto slash=value.find('/');if(slash==std::string::npos)invalid("IPv6 gateway prefix required");auto subnet=Subnet6::parse(value);if(subnet.prefix!=126)invalid("IPv6 gateway /126 required");auto peer=subnet.network;peer[15]=static_cast<unsigned char>(peer[15]+(subnet.address[15]==peer[15]+1?2:1));return Subnet6::text(peer);}
 }
 std::string normalize_process_route_path(std::string path){
     std::replace(path.begin(),path.end(),'\\','/');
@@ -43,6 +43,8 @@ std::vector<std::string> service_domains(const std::string& preset){
 }
 Json tunnel_config(const TunnelOptions& o){
     if(o.interface_name.empty()||o.interface_name.size()>32||!std::all_of(o.interface_name.begin(),o.interface_name.end(),[](unsigned char c){return std::isalnum(c)||c=='-'||c=='_';})||!uuid(o.guid))invalid("Invalid tunnel identity");
+    // Peer addresses (not the Windows-owned local interface addresses): packets to the
+    // local /30 or /126 address can be consumed by the host stack instead of Wintun.
     auto dns4=addr4(o.gateway4),dns6=addr6(o.gateway6);
     // Do not allow plain DNS unless it is a separate explicitly configured feature.
     const auto dns=Url::parse(o.doh_url);

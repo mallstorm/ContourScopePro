@@ -12,6 +12,8 @@ public:
     // Must be called only after explicit user action; starts UAC elevation in worker.
     void start(Json request);
     void request_stop() noexcept;
+    void wait_stop() noexcept;
+    bool rollback_confirmed()const;
     RouteHostPhase phase()const;
     std::string error()const;
 };

@@ -62,7 +62,7 @@ class DohHandler(http.server.BaseHTTPRequestHandler):
             m=q[cursor];cursor+=1
             if m>63 or cursor+m>len(q):self.send_error(400);return
             labels.append(q[cursor:cursor+m].lower());cursor+=m
-        if cursor+5>len(q) or b".".join(labels)!=b"contour-full-fixture.test":self.send_error(400);return
+        if cursor+5>len(q) or not b".".join(labels).endswith(b"contour-full-fixture.test"):self.send_error(400);return
         cursor+=1;kind=int.from_bytes(q[cursor:cursor+2],"big")
         if kind not in (1,28):self.send_error(400);return
         answer=bytearray(q[:cursor+4]);answer[2:4]=b"\x81\x80";answer[6:8]=b"\x00\x01";answer[8:12]=b"\x00\x00\x00\x00"
@@ -82,11 +82,11 @@ with tempfile.TemporaryDirectory(prefix="contour-full-ci-") as d:
     doh=http.server.ThreadingHTTPServer(("127.0.0.1",0),DohHandler);doh.count=0
     tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key);doh.socket=tls.wrap_socket(doh.socket,server_side=True)
     threading.Thread(target=socks.serve_forever,daemon=True).start();threading.Thread(target=doh.serve_forever,daemon=True).start()
-    proc=None;failure=None;trusted=False;before=baseline();log=root/"host.log"
+    proc=None;failure=None;trusted=False;before=baseline();log=root/"host.log";corelog=root/"core.log"
     try:
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15);trusted=True
         with log.open("wb") as f:
-            proc=subprocess.Popen([str(host),str(core),name,guid,client.as_posix(),denied.as_posix(),str(socks.server_address[1]),f"https://127.0.0.1:{doh.server_port}/dns-query"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=f)
+            proc=subprocess.Popen([str(host),str(core),name,guid,client.as_posix(),denied.as_posix(),str(socks.server_address[1]),f"https://127.0.0.1:{doh.server_port}/dns-query",str(corelog)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=f)
         messages=queue.Queue()
         def read():
             for line in proc.stdout:messages.put(line.decode("ascii","replace").strip())
@@ -100,12 +100,16 @@ with tempfile.TemporaryDirectory(prefix="contour-full-ci-") as d:
         if bad.returncode!=1 or socks.count!=1:raise RuntimeError("Denied application reached fixture")
         print("PASS full default route, exact EXE to loopback SOCKS, explicit denied copy",flush=True)
         # Real Windows DNS resolver through TUN. Domain is reserved .test and controlled locally.
-        answer=ps("Resolve-DnsName -Name contour-full-fixture.test -Type A -DnsOnly -NoHostsFile -ErrorAction Stop | Select-Object -ExpandProperty IPAddress")
-        if "198.18.77.2" not in answer or doh.count<1:raise RuntimeError("Smart DNS through actual system resolver not confirmed")
+        direct=ps("Resolve-DnsName -Name direct.contour-full-fixture.test -Server 198.18.0.2 -Type A -DnsOnly -NoHostsFile -ErrorAction Stop | Select-Object -ExpandProperty IPAddress")
+        if "198.18.77.2" not in direct or doh.count<1:raise RuntimeError("Direct query to TUN DNS peer failed")
+        answer=ps("Resolve-DnsName -Name system.contour-full-fixture.test -Type A -DnsOnly -NoHostsFile -ErrorAction Stop | Select-Object -ExpandProperty IPAddress")
+        if "198.18.77.2" not in answer or doh.count<2:raise RuntimeError("Smart DNS through actual system resolver not confirmed")
         print("PASS real per-domain Smart DNS through full TUN",flush=True)
     except BaseException as exc:
         failure=exc
+        print(f"DoH owned fixture requests: {doh.count}; SOCKS requests: {socks.count}",flush=True)
         if log.exists():print(log.read_text(errors="replace")[-3000:],flush=True)
+        if corelog.exists():print(corelog.read_text(errors="replace")[-9000:],flush=True)
     finally:
         if proc and proc.poll() is None:
             try:

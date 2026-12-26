@@ -35,17 +35,21 @@ std::string get_detail(const Json& response){
 }
 }
 struct NativeRouteHost::Impl {
-    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error;std::jthread worker;
+    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error;bool uncertain=false;std::jthread worker;
     void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);}
+    void pending(bool value){std::lock_guard lock(mutex);uncertain=value;}
 };
 NativeRouteHost::NativeRouteHost():p_(std::make_unique<Impl>()){}
-NativeRouteHost::~NativeRouteHost(){request_stop();if(p_->worker.joinable())p_->worker.join();}
+NativeRouteHost::~NativeRouteHost(){wait_stop();}
 void NativeRouteHost::request_stop() noexcept{if(p_->worker.joinable())p_->worker.request_stop();}
+void NativeRouteHost::wait_stop()noexcept{request_stop();try{if(p_->worker.joinable())p_->worker.join();}catch(...){}}
+bool NativeRouteHost::rollback_confirmed()const{std::lock_guard lock(p_->mutex);return !p_->uncertain;}
 RouteHostPhase NativeRouteHost::phase()const{std::lock_guard lock(p_->mutex);return p_->phase;}
 std::string NativeRouteHost::error()const{std::lock_guard lock(p_->mutex);return p_->error;}
 void NativeRouteHost::start(Json request){
     auto& p=*p_;auto current=phase();
     if(current!=RouteHostPhase::off&&current!=RouteHostPhase::error){routepipe::wipe(request);return;}
+    if(!rollback_confirmed()){routepipe::wipe(request);p.state(RouteHostPhase::error,"Previous system route rollback not confirmed");return;}
     if(p.worker.joinable())p.worker.join();
     p.state(RouteHostPhase::awaiting_admin);
     p.worker=std::jthread([&p,request=std::move(request)](std::stop_token stop)mutable{
@@ -55,6 +59,7 @@ void NativeRouteHost::start(Json request){
             if(stop.stop_requested()){routepipe::wipe(request);p.state(RouteHostPhase::off);return;}
             p.state(RouteHostPhase::starting);
             auto envelope=Json{{"op","start"},{"plan",std::move(request)}};
+            p.pending(true);
             auto sent=routepipe::send_json(host.pipe.h,envelope);routepipe::wipe(envelope);
             if(sent!=routepipe::Io::ok)throw std::runtime_error("Route plan delivery failed");
             auto last_reply=std::chrono::steady_clock::now(),last_ping=last_reply-std::chrono::seconds(2);
@@ -69,7 +74,7 @@ void NativeRouteHost::start(Json request){
                     last_reply=std::chrono::steady_clock::now();auto status=response.value("state","");
                     if(status=="starting")p.state(RouteHostPhase::starting);
                     else if(status=="ready")p.state(RouteHostPhase::ready);
-                    else if(status=="error"){p.state(RouteHostPhase::error,get_detail(response));return;}
+                    else if(status=="error"){if(response.value("rollback_confirmed",false))p.pending(false);p.state(RouteHostPhase::error,get_detail(response));return;}
                     else throw std::runtime_error("Unexpected route host status");
                 }else if(code==routepipe::Io::closed||code==routepipe::Io::error)throw std::runtime_error("Route host connection lost; rollback not confirmed");
                 if(std::chrono::steady_clock::now()-last_reply>std::chrono::seconds(18))throw std::runtime_error("Route host response timeout; rollback not confirmed");
@@ -80,8 +85,8 @@ void NativeRouteHost::start(Json request){
             while(std::chrono::steady_clock::now()<until){
                 Json response;auto code=routepipe::receive_json(host.pipe.h,response,400);
                 if(code==routepipe::Io::ok){auto status=response.value("state","");
-                    if(status=="stopped"){if(WaitForSingleObject(host.process.h,3000)!=WAIT_OBJECT_0)throw std::runtime_error("Route host did not exit");p.state(RouteHostPhase::off);return;}
-                    if(status=="error"){p.state(RouteHostPhase::error,get_detail(response));return;}
+                    if(status=="stopped"){if(WaitForSingleObject(host.process.h,3000)!=WAIT_OBJECT_0)throw std::runtime_error("Route host did not exit");p.pending(false);p.state(RouteHostPhase::off);return;}
+                    if(status=="error"){if(response.value("rollback_confirmed",false))p.pending(false);p.state(RouteHostPhase::error,get_detail(response));return;}
                 }else if(code==routepipe::Io::closed||code==routepipe::Io::error)break;
             }
             throw std::runtime_error("System route rollback not confirmed");

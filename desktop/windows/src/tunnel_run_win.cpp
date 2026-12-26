@@ -129,7 +129,7 @@ bool best_route(NET_LUID luid,const Prefix& target){
 }
 struct NativeTunnelRun::Impl {
     Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;
-    std::vector<Prefix> routes,addresses;std::vector<std::string> baseline;std::set<std::wstring> guard_baseline;
+    std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline;std::set<std::wstring> guard_baseline;
     bool full=false,started=false,pending_restore=false;TunnelRunPhase phase=TunnelRunPhase::off;std::string error;
     std::chrono::steady_clock::time_point deadline;
     bool readiness(){
@@ -137,7 +137,7 @@ struct NativeTunnelRun::Impl {
         wchar_t alias[IF_MAX_STRING_SIZE+1]{};if(ConvertInterfaceLuidToAlias(&luid,alias,IF_MAX_STRING_SIZE+1)!=NO_ERROR||name!=alias)return false;
         for(const auto& r:routes)if(!route_exists(luid,r))return false;
         for(const auto& a:addresses)if(!address_exists(luid,a))return false;
-        if(full){if(!dns_present(luid,addresses.at(0),addresses.at(1)))return false;
+        if(full){if(!dns_present(luid,dns_addresses.at(0),dns_addresses.at(1)))return false;
             if(!best_route(luid,Prefix::parse("198.18.100.2/32"))||!best_route(luid,Prefix::parse("2001:db8::1234/128")))return false;
             return owned_guard(guard_baseline,luid);
         }
@@ -164,14 +164,15 @@ struct NativeTunnelRun::Impl {
         else error.clear();return phase==TunnelRunPhase::off;
     }
     void fail(const std::string& message){bool restored=stop();phase=TunnelRunPhase::error;error=restored?message:message+"; "+error;}
-    void launch(const std::filesystem::path& exe,const Json& config,const std::string& name_value,const std::string& guid_value,std::vector<Prefix> expected_routes,std::vector<Prefix> expected_addresses,bool full_mode){
+    void launch(const std::filesystem::path& exe,const Json& config,const std::string& name_value,const std::string& guid_value,std::vector<Prefix> expected_routes,std::vector<Prefix> expected_addresses,bool full_mode,const std::filesystem::path& diagnostic_log={}){
         if(!stop())throw std::runtime_error("Previous tunnel baseline not restored");
         try{
             Winsock winsock;
             if(!exe.is_absolute()||!elevated()||!GetConsoleCP())throw std::runtime_error("Tunnel requires an explicitly elevated console host");
             name=std::wstring(name_value.begin(),name_value.end());guid=parse_guid(guid_value);
             NET_LUID existing{};if(ConvertInterfaceGuidToLuid(&guid,&existing)==NO_ERROR||ConvertInterfaceAliasToLuid(name.c_str(),&existing)==NO_ERROR)throw std::runtime_error("Tunnel identity already exists");
-            routes=std::move(expected_routes);addresses=std::move(expected_addresses);full=full_mode;
+            routes=std::move(expected_routes);addresses=std::move(expected_addresses);full=full_mode;dns_addresses.clear();
+            if(full){auto dns=config.at("inbounds").at(0).at("settings").at("dns");if(dns.size()!=2)throw std::runtime_error("Expected two TUN DNS peers");dns_addresses.push_back(Prefix::parse(dns.at(0).get<std::string>()+"/32"));dns_addresses.push_back(Prefix::parse(dns.at(1).get<std::string>()+"/128"));if(equal_addr(dns_addresses[0].address,addresses.at(0).address)||equal_addr(dns_addresses[1].address,addresses.at(1).address))throw std::runtime_error("DNS must target TUN peer addresses");}
             baseline=default_routes();guard_baseline=xray_sublayers();
             if(full&&!guard_baseline.empty())throw std::runtime_error("Another Xray WFP tunnel is running");
             Handle core,driver;core.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
@@ -180,7 +181,7 @@ struct NativeTunnelRun::Impl {
             auto payload=config.dump();if(payload.empty()||payload.size()>512*1024)throw std::runtime_error("Tunnel config exceeds bound");
             SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;
             if(!CreatePipe(&input.h,&writer.h,&security,65536)||!SetHandleInformation(writer.h,HANDLE_FLAG_INHERIT,0))throw std::runtime_error("Tunnel stdin pipe failed");
-            nul.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,nullptr);
+            nul.h=diagnostic_log.empty()?CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,nullptr):CreateFileW(diagnostic_log.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&security,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
             if(nul.h==INVALID_HANDLE_VALUE)throw std::runtime_error("Tunnel output unavailable");
             job.h=CreateJobObjectW(nullptr,nullptr);if(!job.h)throw std::runtime_error("Tunnel job creation failed");
             JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
@@ -212,6 +213,10 @@ bool NativeTunnelRun::stop()noexcept{return p_->stop();}
 std::string NativeTunnelRun::error()const{return p_->error;}
 void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan){
     try{Winsock w;auto cfg=tunnel_config(plan);p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true);}
+    catch(const std::exception& e){p_->fail(e.what());}
+}
+void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log){
+    try{wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);}
     catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const TunnelFixture& f){

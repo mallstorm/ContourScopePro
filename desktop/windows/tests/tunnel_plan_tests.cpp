@@ -12,6 +12,7 @@ int main(int argc,char** argv){try{
     o.cards={{"C:\\Program Files\\App\\app.exe",GatewayProfile::parse("direct")},{"D:/Tools/Other.exe",GatewayProfile::parse("vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls")},{"C:/Blocked/blocked.exe",std::nullopt}};
     const auto conf=tunnel_config(o);
     need(conf["inbounds"][0]["settings"]["autoSystemWfpBlockLeak"][0]=="all");
+    need(conf["inbounds"][0]["settings"]["dns"][0]=="198.18.0.2"&&conf["inbounds"][0]["settings"]["dns"][1]=="fd89:434f:4e54::2");
     need(conf["routing"]["rules"][0]["outboundTag"]=="dns-exit");
     need(conf["routing"]["rules"][2]["process"][0]=="C:/Program Files/App/app.exe");
     need(conf["routing"]["rules"].back()["outboundTag"]=="deny");

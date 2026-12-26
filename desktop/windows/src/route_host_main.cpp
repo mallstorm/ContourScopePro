@@ -74,14 +74,14 @@ int wmain(int argc,wchar_t** argv){
             auto verify_process=[](const std::string& path){return canonical_executable(std::filesystem::path(wide(path)));};
             auto module=[&](const std::string& kind,unsigned short port){auto path=verified_module(root,static_cast<DWORD>(parent),kind,port);local[kind]={port,path};return path;};
             plan=parse_tunnel_request(envelope.at("plan"),registry(root),"Contour-"+guid.substr(0,8),guid,verify_process,module);
-        }catch(...){routepipe::wipe(envelope);routepipe::send_json(pipe.h,{{"state","error"},{"detail","Tunnel plan rejected by elevated host"}});return 1;}
+        }catch(...){routepipe::wipe(envelope);routepipe::send_json(pipe.h,{{"state","error"},{"detail","Tunnel plan rejected by elevated host"},{"rollback_confirmed",true}});return 1;}
         routepipe::wipe(envelope);
 #ifdef CONTOUR_ROUTE_VALIDATION_TEST
         if(validate){routepipe::send_json(pipe.h,{{"state","validated"}});return 0;}
 #endif
         if(routepipe::send_json(pipe.h,{{"state","starting"}})!=routepipe::Io::ok)return 1;
         NativeTunnelRun run;run.start(root/L"Modules"/L"xray"/L"xray.exe",plan);
-        const auto reply=[&](){auto state=run.poll();return routepipe::send_json(pipe.h,{{"state",state_name(state)},{"detail",run.error()}});};
+        const auto reply=[&](){auto state=run.poll();auto detail=run.error();bool restored=false;if(state==TunnelRunPhase::error)restored=run.stop();return routepipe::send_json(pipe.h,{{"state",state_name(state)},{"detail",detail},{"rollback_confirmed",restored}});};
         if(reply()!=routepipe::Io::ok)return 1;
         if(run.poll()==TunnelRunPhase::error)return 1;
         auto heartbeat=std::chrono::steady_clock::now(),last_check=heartbeat;
@@ -93,12 +93,12 @@ int wmain(int argc,wchar_t** argv){
                 if(!cmd.is_object()||cmd.size()!=1||!cmd.contains("op")||!cmd["op"].is_string())break;
                 auto op=cmd["op"].get<std::string>();
                 if(op=="stop"){
-                    bool clean=run.stop();routepipe::send_json(pipe.h,{{"state",clean?"stopped":"error"},{"detail",run.error()}});return clean?0:1;
+                    bool clean=run.stop();routepipe::send_json(pipe.h,{{"state",clean?"stopped":"error"},{"detail",run.error()},{"rollback_confirmed",clean}});return clean?0:1;
                 }
                 if(op!="ping")break;heartbeat=now;
                 if(now-last_check>=std::chrono::seconds(1)){
                     try{for(const auto& [kind,binding]:local)if(verified_module(root,static_cast<DWORD>(parent),kind,binding.first)!=binding.second)throw std::runtime_error("Local gateway changed");}
-                    catch(...){bool clean=run.stop();routepipe::send_json(pipe.h,{{"state","error"},{"detail",clean?"Owned local gateway disconnected; system tunnel stopped":"Owned local gateway disconnected; rollback not confirmed"}});return 1;}
+                    catch(...){bool clean=run.stop();routepipe::send_json(pipe.h,{{"state","error"},{"detail",clean?"Owned local gateway disconnected; system tunnel stopped":"Owned local gateway disconnected; rollback not confirmed"},{"rollback_confirmed",clean}});return 1;}
                     last_check=now;
                 }
                 if(reply()!=routepipe::Io::ok)return 1;
