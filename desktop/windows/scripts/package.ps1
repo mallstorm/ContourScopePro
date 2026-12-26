@@ -18,6 +18,12 @@ if (Test-Path -LiteralPath $driver) {
   if ($ds.Status -ne "Valid" -or $ds.SignerCertificate.Subject -notmatch "CN=WireGuard LLC") { throw "Wintun package signature invalid" }
   $ds | Select-Object Status,StatusMessage,@{Name="Signer";Expression={$_.SignerCertificate.Subject}} | ConvertTo-Json | Set-Content (Join-Path $out "wintun-authenticode.json")
 }
+$dpi = Join-Path $stage "Modules/dpi/ciadpi.exe"
+if (Test-Path -LiteralPath $dpi) {
+  $dpiHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $dpi).Hash.ToLowerInvariant()
+  if($dpiHash -ne "eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"){throw "Packaged ByeDPI SHA mismatch"}
+  "$dpiHash  Modules/dpi/ciadpi.exe" | Set-Content (Join-Path $out "byedpi-sha256.txt")
+}
 # This pipeline never reads Android signing secrets and never publishes a release.
 if ($signature.Status -ne "NotSigned") { Write-Host "Observed Authenticode status: $($signature.Status)" }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"

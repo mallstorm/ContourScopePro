@@ -22,7 +22,7 @@ bool listener_owned(unsigned short port,DWORD pid){
     auto t=reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buffer.data());
     for(DWORD i=0;i<t->dwNumEntries;++i){const auto& r=t->table[i];if(r.dwOwningPid==pid&&ntohs(static_cast<unsigned short>(r.dwLocalPort))==port&&r.dwLocalAddr==htonl(INADDR_LOOPBACK))return true;}return false;
 }
-bool verify(HANDLE file){
+bool verify(HANDLE file,const std::string& expected="ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"){
     BCRYPT_ALG_HANDLE alg{};BCRYPT_HASH_HANDLE hash{};DWORD bytes=0,n=0;bool ok=false;
     std::array<unsigned char,32> digest{};
     if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0&&BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&bytes),sizeof(bytes),&n,0)>=0&&bytes<=1024*1024){
@@ -36,7 +36,7 @@ bool verify(HANDLE file){
     }
     if(hash)BCryptDestroyHash(hash);if(alg)BCryptCloseAlgorithmProvider(alg,0);if(!ok)return false;
     std::string actual;for(auto x:digest){actual+="0123456789abcdef"[x>>4];actual+="0123456789abcdef"[x&15];}
-    return actual=="ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb";
+    return actual==expected;
 }
 struct Attributes {
     LPPROC_THREAD_ATTRIBUTE_LIST p=nullptr;bool ready=false;
@@ -88,5 +88,69 @@ unsigned short NativeGateway::port()const{return p_->port;}
 std::string NativeGateway::user()const{return p_->user;}
 std::string NativeGateway::password()const{return p_->pass;}
 std::string NativeGateway::error()const{return p_->error;}
+namespace {
+bool socks_ready(unsigned short port,DWORD pid){
+    if(!listener_owned(port,pid))return false;
+    Winsock w;Socket s;s.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s.s==INVALID_SOCKET)return false;
+    DWORD ms=150;setsockopt(s.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&ms),sizeof(ms));
+    setsockopt(s.s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&ms),sizeof(ms));
+    sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(port);
+    if(connect(s.s,reinterpret_cast<const sockaddr*>(&a),sizeof(a))!=0)return false;
+    const char hello[]={5,1,0};
+    if(send(s.s,hello,3,0)!=3)return false;
+    char response[2]{};int got=0;
+    while(got<2){int count=recv(s.s,response+got,2-got,0);if(count<=0)return false;got+=count;}
+    return response[0]==5&&response[1]==0&&listener_owned(port,pid);
+}
+}
+struct NativeDpi::Impl {
+    Handle process,job;DWORD pid=0;unsigned short port=0;
+    GatewayPhase phase=GatewayPhase::off;std::string error;std::chrono::steady_clock::time_point deadline;
+    void stop() noexcept {
+        if(job.h)TerminateJobObject(job.h,0);
+        if(process.h)WaitForSingleObject(process.h,1500);
+        process.close();job.close();pid=0;port=0;phase=GatewayPhase::off;error.clear();
+    }
+    void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
+};
+NativeDpi::NativeDpi():p_(std::make_unique<Impl>()){}
+NativeDpi::~NativeDpi(){stop();}
+void NativeDpi::stop() noexcept {p_->stop();}
+void NativeDpi::start(const std::filesystem::path& exe){
+    stop();auto& p=*p_;
+    try{
+        if(!exe.is_absolute())throw std::runtime_error("Bundled DPI path invalid");
+        Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(checked.h==INVALID_HANDLE_VALUE||!verify(checked.h,"eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"))
+            throw std::runtime_error("ByeDPI 0.17.3 missing or SHA-256 mismatch");
+        p.port=free_port();
+        p.job.h=CreateJobObjectW(nullptr,nullptr);if(!p.job.h)throw std::runtime_error("DPI job creation failed");
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!SetInformationJobObject(p.job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("DPI supervision failed");
+        // A fixed verified strategy only. No arbitrary command line or public listener.
+        std::wstring command=L"\""+exe.wstring()+L"\" --ip 127.0.0.1 --port "+std::to_wstring(p.port)+L" --split 1";
+        STARTUPINFOW start{};start.cb=sizeof(start);PROCESS_INFORMATION proc{};
+        if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&start,&proc))
+            throw std::runtime_error("DPI process launch failed");
+        p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
+        if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("DPI supervision failed");}
+        if(ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("DPI resume failed");
+        p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+GatewayPhase NativeDpi::poll(){
+    auto& p=*p_;if(p.phase!=GatewayPhase::starting&&p.phase!=GatewayPhase::listening)return p.phase;
+    try{
+        if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("DPI process exited");return p.phase;}
+        if(p.phase==GatewayPhase::starting){
+            if(socks_ready(p.port,p.pid))p.phase=GatewayPhase::listening;
+            else if(std::chrono::steady_clock::now()>p.deadline)p.fail("DPI SOCKS5 handshake not confirmed");
+        }else if(!listener_owned(p.port,p.pid))p.fail("DPI listener lost");
+    }catch(const std::exception& e){p.fail(e.what());}
+    return p.phase;
+}
+unsigned short NativeDpi::port()const{return p_->port;}
+std::string NativeDpi::error()const{return p_->error;}
+std::filesystem::path bundled_dpi(){return bundled_xray().parent_path().parent_path()/L"dpi"/L"ciadpi.exe";}
 std::filesystem::path bundled_xray(){std::vector<wchar_t> p(32768);auto n=GetModuleFileNameW(nullptr,p.data(),static_cast<DWORD>(p.size()));if(!n||n>=p.size())throw std::runtime_error("Application path unavailable");return std::filesystem::path(std::wstring(p.data(),n)).parent_path()/L"Modules"/L"xray"/L"xray.exe";}
 }

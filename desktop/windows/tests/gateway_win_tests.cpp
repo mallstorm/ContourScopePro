@@ -19,12 +19,26 @@ void check_gateway(NativeGateway& core,unsigned short target){
     std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";send_all(s.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];for(int i=0;i<8;++i){auto n=recv(s.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Actual HTTP response absent");
 }
 }
-int wmain(int argc,wchar_t** argv){try{require(argc==2,"Xray path");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
+int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3,"Xray path and optional native DPI path");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
     a.start(path,GatewayProfile::parse("direct"));ready(a);check_gateway(a,fixture.port);
     b.start(path,GatewayProfile::parse("socks5://"+a.user()+":"+a.password()+"@127.0.0.1:"+std::to_string(a.port())));ready(b);check_gateway(b,fixture.port);
     a.stop();require(a.poll()==GatewayPhase::off,"Stop failed");
     bool failed=false;try{check_gateway(b,fixture.port);}catch(...){failed=true;}require(failed,"Upstream outage silently fell back");
     b.stop();require(b.poll()==GatewayPhase::off,"Second stop failed");
     b.start(path.parent_path()/L"missing.exe",GatewayProfile::parse("direct"));require(b.poll()==GatewayPhase::error,"Missing core accepted");
+    if(argc==3){
+        NativeDpi dpi;auto module=std::filesystem::absolute(argv[2]);
+        dpi.start(module);
+        for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());
+        auto port=dpi.port();
+        b.start(path,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)));ready(b);check_gateway(b,fixture.port);
+        dpi.stop();require(dpi.poll()==GatewayPhase::off,"DPI stop failed");
+        bool stopped=false;try{Sock socket;connect_local(socket,port);}catch(...){stopped=true;}require(stopped,"DPI listener remains after stop");
+        bool fallback=false;try{check_gateway(b,fixture.port);}catch(...){fallback=true;}require(fallback,"DPI outage silently fell back");
+        b.stop();
+        dpi.start(path);require(dpi.poll()==GatewayPhase::error,"Wrong executable accepted as DPI");
+        std::cout<<"PASS supervised native DPI, actual HTTP via authenticated Xray upstream, stop, no fallback, wrong executable rejected\n";
+    }
     std::cout<<"PASS authenticated loopback, real HTTP through two Xray processes, no fallback, stop, missing core\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL gateway: "<<e.what()<<"\n";return 1;}}

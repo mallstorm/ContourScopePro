@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$OutputDir,[switch]$IncludeTor)
+param([Parameter(Mandatory=$true)][string]$OutputDir,[switch]$IncludeTor,[switch]$DpiOnly)
 $ErrorActionPreference="Stop"
 $tmp=Join-Path ([IO.Path]::GetTempPath()) ("Contour-Modules-"+[Guid]::NewGuid())
 New-Item -ItemType Directory $tmp | Out-Null
@@ -21,14 +21,15 @@ try {
   $dpi=Join-Path $tmp "dpi";Expand-Archive $dpiZip -DestinationPath $dpi
   if((Get-FileHash (Join-Path $dpi "ciadpi.exe") -Algorithm SHA256).Hash.ToLowerInvariant() -ne "eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"){throw "ByeDPI executable hash mismatch"}
   Get-Verified "https://raw.githubusercontent.com/hufrea/byedpi/v0.17.3/LICENSE" (Join-Path $dpi "LICENSE") "18c854c6c25dffefe4b522cf1bdf5d15278a25ca785948258bddb94393f575eb"
+  $dpiOut=New-Item -ItemType Directory -Force (Join-Path $OutputDir "dpi")
+  Copy-Item (Join-Path $dpi "ciadpi.exe"),(Join-Path $dpi "LICENSE") $dpiOut.FullName -Force
+  if($DpiOnly){return}
   $i2pZip=Join-Path $tmp "i2pd.zip"
   Get-Verified "https://github.com/PurpleI2P/i2pd/releases/download/3.0.0/i2pd_3.0.0_win64_mingw.zip" $i2pZip "973abdd5793e05cd21171ee701f3e2603d756543872dfb81d0a5c2d1a3ff3fb3"
   $i2p=Join-Path $tmp "i2p";Expand-Archive $i2pZip -DestinationPath $i2p
   if((Get-FileHash (Join-Path $i2p "i2pd.exe") -Algorithm SHA256).Hash.ToLowerInvariant() -ne "6f501e1f4625ad5f3f1075e2fd4f4096aaf664386b04c526cee9b05a7301c2a2"){throw "i2pd executable hash mismatch"}
   Get-Verified "https://raw.githubusercontent.com/PurpleI2P/i2pd/3.0.0/LICENSE" (Join-Path $i2p "LICENSE") "eb5ac2a5ede8cd6bed9e6d93ad943119a73bfaba378f21bafa307f9b026b2034"
-  $dpiOut=New-Item -ItemType Directory -Force (Join-Path $OutputDir "dpi")
   $i2pOut=New-Item -ItemType Directory -Force (Join-Path $OutputDir "i2p")
-  Copy-Item (Join-Path $dpi "ciadpi.exe"),(Join-Path $dpi "LICENSE") $dpiOut.FullName -Force
   Copy-Item (Join-Path $i2p "i2pd.exe"),(Join-Path $i2p "LICENSE"),(Join-Path $i2p "contrib/certificates") $i2pOut.FullName -Recurse -Force
   # Do not distribute vendor service scripts, sample public consoles or tunnels.
   Write-Host "Verified native ByeDPI 0.17.3 and i2pd 3.0.0; no service registered"
@@ -44,12 +45,17 @@ try {
     if($gpg){$gpg=$gpg.Source}else{$gpg=Join-Path $env:ProgramFiles "Git/usr/bin/gpg.exe"}
     if(-not(Test-Path -LiteralPath $gpg)){throw "GnuPG is required to verify Tor upstream signature"}
     $gpgHome=New-Item -ItemType Directory (Join-Path $tmp "gnupg")
-    & $gpg --homedir $gpgHome.FullName --batch --import $key
-    if($LASTEXITCODE){throw "Tor key import failed"}
-    $fingerprints=& $gpg --homedir $gpgHome.FullName --batch --with-colons --fingerprint
-    if($LASTEXITCODE -or -not (($fingerprints -join "`n") -match "fpr:::::::::${finger}:")){throw "Tor key fingerprint mismatch"}
-    $result=& $gpg --homedir $gpgHome.FullName --batch --status-fd 1 --verify $sig $torArchive 2>&1
-    if($LASTEXITCODE -or -not (($result -join "`n") -match "(?m)^\[GNUPG:\] VALIDSIG .* $finger\s*$")){throw "Tor signature validation failed"}
+    # Git-for-Windows gpg uses MSYS paths. Relative paths in a controlled
+    # working directory work with both MSYS and native GnuPG.
+    Push-Location $tmp
+    try {
+      & $gpg --homedir ./gnupg --batch --import ./tor.key
+      if($LASTEXITCODE){throw "Tor key import failed"}
+      $fingerprints=& $gpg --homedir ./gnupg --batch --with-colons --fingerprint
+      if($LASTEXITCODE -or -not (($fingerprints -join "`n") -match "fpr:::::::::${finger}:")){throw "Tor key fingerprint mismatch"}
+      $result=& $gpg --homedir ./gnupg --batch --status-fd 1 --verify ./tor.tar.gz.asc ./tor.tar.gz 2>&1
+      if($LASTEXITCODE -or -not (($result -join "`n") -match "(?m)^\[GNUPG:\] VALIDSIG .* $finger\s*$")){throw "Tor signature validation failed"}
+    } finally {Pop-Location}
     $torDir=New-Item -ItemType Directory (Join-Path $tmp "tor")
     tar.exe -xzf $torArchive -C $torDir.FullName
     if($LASTEXITCODE){throw "Tor archive extraction failed"}

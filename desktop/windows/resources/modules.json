@@ -28,6 +28,15 @@
       "sha256": "ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"
     },
     {
+      "id": "byedpi",
+      "state": "bundled_local_proxy_optional_at_build",
+      "source": "https://github.com/hufrea/byedpi",
+      "version": "0.17.3",
+      "sha256": "eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4",
+      "license": "MIT (included)",
+      "reason": "Explicit local-only SOCKS5, pinned supervised child; public-reachability, card routing and strategy UI acceptance pending"
+    },
+    {
       "id": "browser",
       "state": "not_bundled",
       "reason": "Fixed-version supported engine, licensing, updater and isolation acceptance pending"

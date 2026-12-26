@@ -17,5 +17,19 @@ public:
     std::string password() const;
     std::string error() const;
 };
+// Local ByeDPI SOCKS5 module. Does not install services, intercept system traffic,
+ // claim public reachability, or start without an explicit request.
+class NativeDpi {
+    struct Impl;std::unique_ptr<Impl> p_;
+public:
+    NativeDpi();~NativeDpi();
+    NativeDpi(const NativeDpi&)=delete;NativeDpi& operator=(const NativeDpi&)=delete;
+    void start(const std::filesystem::path& exe);
+    void stop() noexcept;
+    GatewayPhase poll();
+    unsigned short port() const;
+    std::string error() const;
+};
+std::filesystem::path bundled_dpi();
 std::filesystem::path bundled_xray();
 }

@@ -1,5 +1,5 @@
 """Offline I2P module startup only (not network/bootstrap success)."""
-import pathlib,sys,socket,subprocess,tempfile,time
+import pathlib,sys,socket,subprocess,tempfile,time,zipfile
 module=pathlib.Path(sys.argv[1]).resolve()
 exe=module/"i2pd.exe"
 with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
@@ -8,7 +8,9 @@ with tempfile.TemporaryDirectory(prefix="contour-i2pd-fixture-") as d:
     # No peers, IP transports or reseed. Nothing is registered with Windows.
     conf=root/"i2pd.conf";conf.write_text("",encoding="ascii")
     tunnels=root/"tunnels.conf";tunnels.write_text("",encoding="ascii")
-    args=[str(exe),"--datadir="+d,"--conf="+str(conf),"--tunconf="+str(tunnels),"--certsdir="+str(module/"certificates"),"--notransit","--ntcp2.enabled=false","--ssu2.enabled=false","--reseed.threshold=0","--upnp.enabled=false","--http.enabled=false","--httpproxy.enabled=false","--socksproxy.enabled=true","--socksproxy.address=127.0.0.1","--socksproxy.port="+str(port),"--socksproxy.outproxy.enabled=false","--sam.enabled=false","--bob.enabled=false","--i2cp.enabled=false","--i2pcontrol.enabled=false","--log=file","--logfile="+str(root/"i2pd.log")]
+    reseed=root/"empty.zip"
+    with zipfile.ZipFile(reseed,"w"):pass
+    args=[str(exe),"--datadir="+d,"--conf="+str(conf),"--tunconf="+str(tunnels),"--certsdir="+str(module/"certificates"),"--notransit","--ntcp2.enabled=false","--ssu2.enabled=false","--reseed.threshold=0","--reseed.zipfile="+str(reseed),"--addressbook.enabled=false","--upnp.enabled=false","--http.enabled=false","--httpproxy.enabled=false","--socksproxy.enabled=true","--socksproxy.address=127.0.0.1","--socksproxy.port="+str(port),"--socksproxy.outproxy.enabled=false","--sam.enabled=false","--bob.enabled=false","--i2cp.enabled=false","--i2pcontrol.enabled=false","--log=file","--logfile="+str(root/"i2pd.log")]
     p=subprocess.Popen(args,cwd=d)
     try:
         for _ in range(60):

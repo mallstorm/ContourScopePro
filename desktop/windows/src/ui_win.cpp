@@ -39,7 +39,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -134,6 +134,7 @@ struct App {
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
+    NativeDpi dpi;GatewayPhase dpi_phase=GatewayPhase::off;
     std::string profile_feedback;
     RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;
     std::filesystem::path directory;
@@ -617,6 +618,7 @@ struct App {
     }
     float tool_view(float w,const std::string& id) {
         if(id=="keys")return routing_cards_view(w);
+        if(id=="dpi")return dpi_view(w);
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
@@ -639,6 +641,30 @@ struct App {
         panel(0,132,w,136);label("Недоступно в этой сборке",20,150,w-40,32,20,true,true);
         label("Функция не запускает внешние программы и не меняет сеть. Причина: "+it->reason,20,192,w-40,64,15,false,true);
         return 290;
+    }
+    std::string dpi_status() const {
+        switch(dpi_phase){
+        case GatewayPhase::off:return "Выключен";
+        case GatewayPhase::starting:return "Запуск ByeDPI…";
+        case GatewayPhase::listening:return "Слушатель подтверждён · 127.0.0.1:"+std::to_string(dpi.port());
+        case GatewayPhase::error:return "Ошибка: "+dpi.error();
+        }return {};
+    }
+    void refresh_dpi(){
+        auto phase=dpi.poll();
+        if(phase!=dpi_phase){dpi_phase=phase;tray();if(root==1&&state().page=="tool:dpi"&&IsWindowVisible(hwnd))build();}
+        if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,dpi_timer);
+    }
+    float dpi_view(float w){
+        label("Локальный шлюз",0,8,w,32,23,true);
+        panel(0,48,w,78);auto status=label(dpi_status(),12,60,w-24,52,15,true,true,dpi_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,274);
+        label("ByeDPI 0.17.3 · SOCKS5 · базовый профиль Split",0,136,w,38,15,true);
+        label("Локальный шлюз доступен только на этом ПК, без пароля. Он не перехватывает трафик Windows автоматически. Для доступа к сайтам нужна отдельная проверка стратегии.",0,184,w,90,14,false,false,palette.muted);
+        const bool active=dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening;
+        if(active)button("Остановить",0,286,w,42,[&]{dpi.stop();dpi_phase=GatewayPhase::off;KillTimer(hwnd,dpi_timer);tray();build();},true);
+        else button("Запустить локальный шлюз",0,286,w,42,[&]{dpi.start(bundled_dpi());dpi_phase=dpi.poll();if(dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening)SetTimer(hwnd,dpi_timer,350,nullptr);tray();build();},true);
+        label("Автоподбор и подключение карточек Windows находятся в разработке. Системные маршруты и настройки прокси не меняются этим экраном.",0,342,w,68,13,false,false,palette.muted);
+        return 420;
     }
     std::string gateway_status() const {
         switch(gateway_phase){
@@ -1280,7 +1306,7 @@ struct App {
         }
         button("Настройки",10,h-36,side-20,29,[&]{settings();},false,hwnd,190);
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,side+14,h-25,contentw*.55f,20,12,false,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,227);}
-        make_label(gateway_phase==GatewayPhase::listening?"Прокси работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
+        make_label((gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
         float offset=0;auto page=state().page;
         if(!page.empty()){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
@@ -1350,7 +1376,7 @@ struct App {
     void tray(bool remove=false) {
         NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_SHOWTIP;
         data.uCallbackMessage=tray_message;data.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(contour_icon));if(!data.hIcon)data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
-        wcscpy_s(data.szTip,gateway_phase==GatewayPhase::listening?L"Контур: локальный прокси работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":L"Контур: туннель выключен");
+        wcscpy_s(data.szTip,(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening)?L"Контур: локальный шлюз работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":L"Контур: туннель выключен");
         if(remove){Shell_NotifyIconW(NIM_DELETE,&data);tray_registered=false;tray_v4=false;return;}
         if(!Shell_NotifyIconW(NIM_MODIFY,&data)){
             tray_registered=Shell_NotifyIconW(NIM_ADD,&data)!=FALSE;
@@ -1392,7 +1418,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);gateway.stop();dpi.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1426,6 +1452,7 @@ struct App {
         }
         case WM_TIMER:
             if(wp==gateway_timer){refresh_gateway();return 0;}
+            if(wp==dpi_timer){refresh_dpi();return 0;}
             if(wp==media_timer){refresh_media();return 0;}
             if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
             break;
