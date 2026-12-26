@@ -96,6 +96,24 @@ class VpnDispatchTest {
         assertFalse(ms.contour.scope.uce.AppRouteAutostart.wanted(c))
         assertTrue(ms.contour.scope.dpi.DpiStore.autostart(c))
     }
+    @Test fun routeIntentPersistsAfterErrorButManualStopPreventsRedispatch() {
+        val c = context(); val m = VpnSessionManager
+        assertTrue(m.startAppRoutes(c))
+        assertTrue(VpnRestoreStore.routesWanted(c))
+        assertFalse(c.sent.last().getBooleanExtra(VpnContract.AUTOMATIC_RESTORE, false))
+        val ticket = m.slot.request
+        assertTrue(m.report(VpnOwner.APP_ROUTES, VpnPhase.ERROR, "network not ready", ticket))
+        assertTrue(VpnRestoreStore.routesWanted(c))
+        assertTrue(m.startAppRoutes(c, VpnOrigin.AUTOMATIC))
+        assertTrue(c.sent.last().getBooleanExtra(VpnContract.AUTOMATIC_RESTORE, false))
+        assertTrue(m.stopAppRoutes(c))
+        assertFalse(VpnRestoreStore.routesWanted(c))
+        m.report(VpnOwner.APP_ROUTES, VpnPhase.IDLE, "", m.slot.request)
+        c.sent.clear()
+        assertFalse(m.startAppRoutes(c, VpnOrigin.AUTOMATIC))
+        assertTrue(c.sent.isEmpty())
+    }
+
     @Test fun noUntaggedServiceReportCanResurrectStoppedSession() {
         assertFalse(VpnSessionManager.report(VpnOwner.DPI_VPN, VpnPhase.ACTIVE))
     }

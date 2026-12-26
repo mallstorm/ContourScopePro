@@ -134,7 +134,10 @@ object VpnSessionManager {
     }
     @JvmStatic @JvmOverloads @Synchronized
     fun startAppRoutes(context: Context, origin: VpnOrigin = VpnOrigin.USER): Boolean {
-        if (origin == VpnOrigin.AUTOMATIC && !VpnRestoreStore.routesWanted(context)) return false
+        if (origin == VpnOrigin.AUTOMATIC) {
+            check(!slot.phase.occupies) { "VPN уже работает" }
+            if (!VpnRestoreStore.routesWanted(context)) return false
+        }
         val intent = VpnContract.intent(context, VpnContract.APP_ROUTES_SERVICE, VpnContract.APP_ROUTES_START)
             .putExtra(VpnContract.AUTOMATIC_RESTORE, origin == VpnOrigin.AUTOMATIC)
         start(context, VpnOwner.APP_ROUTES, intent, origin, "appRoutes")
