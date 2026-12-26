@@ -1,5 +1,6 @@
 #include "contour/subscription_win.hpp"
 #include "contour/platform.hpp"
+#include "contour/protected_settings.hpp"
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -56,4 +57,45 @@ static SubscriptionPlan download_list(const std::string& url,std::stop_token sto
 }
 SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return download_list(url,stop,nullptr);}
 SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return download_list(url,stop,&protocol);}
+namespace {
+constexpr auto source_manifest_key="source-cache-manifest-v1";
+constexpr std::size_t source_chunk_budget=400*1024,source_chunk_limit=128,source_row_limit=8192;
+struct CacheManifest {std::string slot="b",fetched_at;std::size_t chunks=0,rows=0;};
+CacheManifest source_manifest(const Store& store){
+    auto raw=store.get(source_manifest_key);if(raw.empty())return {};
+    auto j=Json::parse(raw);if(!j.is_object()||j.value("v",0)!=1)throw std::runtime_error("Кэш источников повреждён");
+    CacheManifest m{j.at("slot").get<std::string>(),j.at("fetched_at").get<std::string>(),j.at("chunks").get<std::size_t>(),j.at("rows").get<std::size_t>()};
+    if((m.slot!="a"&&m.slot!="b")||m.fetched_at.size()>40||m.chunks>source_chunk_limit||m.rows>source_row_limit||(!m.chunks&&m.rows))throw std::runtime_error("Кэш источников повреждён");
+    return m;
+}
+std::string source_chunk_key(const std::string& slot,std::size_t index){return "source-cache-dpapi-v1-"+slot+"-"+std::to_string(index);}
+void validate_source_row(const SourceCacheRow& row){
+    if(row.uri.empty()||row.uri.size()>4096||row.source.empty()||row.source.size()>256||GatewayProfile::parse(row.uri).protocol=="direct")throw std::runtime_error("Недопустимая запись источника");
+}
+}
+SourceCache load_source_cache(const Store& store){
+    auto m=source_manifest(store);SourceCache c{m.fetched_at,{}};c.rows.reserve(m.rows);
+    for(std::size_t i=0;i<m.chunks;++i){
+        auto chunk=read_protected_setting(store,source_chunk_key(m.slot,i));if(!chunk.is_array()||chunk.empty()||chunk.size()>m.rows-c.rows.size())throw std::runtime_error("Фрагмент кэша источников отсутствует или повреждён");
+        for(const auto& j:chunk){SourceCacheRow row{j.at("uri").get<std::string>(),j.at("source").get<std::string>()};validate_source_row(row);c.rows.push_back(std::move(row));}
+    }
+    if(c.rows.size()!=m.rows)throw std::runtime_error("Кэш источников неполон");
+    return c;
+}
+void save_source_cache(Store& store,const SourceCache& cache){
+    if(store.readonly()||cache.rows.size()>source_row_limit||cache.fetched_at.size()>40||cache.fetched_at.empty())throw std::runtime_error("Недопустимый кэш источников");
+    auto previous=source_manifest(store);const auto slot=previous.slot=="a"?"b":"a";
+    Json chunk=Json::array();std::size_t bytes=2,index=0;
+    auto flush=[&]{
+        if(chunk.empty())return;if(index>=source_chunk_limit)throw std::runtime_error("Кэш источников превышает лимит");
+        write_protected_setting(store,source_chunk_key(slot,index++),chunk);chunk=Json::array();bytes=2;
+    };
+    for(const auto& row:cache.rows){
+        validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
+    }
+    flush();store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()}}).dump());
+    // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.
+    for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}
+}
+
 }

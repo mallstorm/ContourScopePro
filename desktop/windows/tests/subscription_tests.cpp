@@ -30,5 +30,23 @@ int main(){try{
     need(public_source_ipv4("8.8.8.8")&&public_source_ipv4("1.1.1.1"),"public source literals");
     auto protocols=parse_source_list("https://example.com:443\ntrojan://fixture@example.com:443\nss://aes-128-gcm:fixture@example.com:443\nsocks5h://1.1.1.1:1080\nsocks5://1.1.1.1:1080\n","");
     need(protocols.uris.size()==4&&protocols.duplicates==1&&protocols.invalid==0,"expanded mixed source protocols");
+
+    for(auto host:{"::1","::","::ffff:8.8.8.8","fc00::1","fe80::1","ff02::1","2001:db8::1","2001:0::1","2002::1","3fff::1","64:ff9b::808:808","2606:4700::1%3","2606:4700::1/64"})need(!public_source_ipv6(host),"nonpublic IPv6 rejection");
+    need(public_source_ipv6("2606:4700:4700::1111")&&public_source_ipv6("2001:4860::8888"),"global IPv6");
+    for(auto host:{"localhost","host.local","host.home.arpa","host.onion","host.i2p","host.invalid","10.1.3.4","1.2.3","bad..example.com","a-.example.com","example.com.","_host.example.com"})need(!public_source_hostname(host),"unsafe DNS names");
+    need(public_source_hostname("server.example.com")&&public_source_hostname("a-b.example.net"),"FQDN eligible");
+    need(choose_public_source_address({"2606:4700::1","1.1.1.1"})=="1.1.1.1","prefer IPv4 among verified global addresses");
+    need(public_source_ipv6(choose_public_source_address({"2606:4700:0000::1"})),"IPv6 canonical selection");
+    for(const auto& addresses:std::vector<std::vector<std::string>>{{},{"1.1.1.1","192.168.0.1"},{"2606:4700::1","::1"},{"127.0.0.1"}}){bool rejected=false;try{(void)choose_public_source_address(addresses);}catch(...){rejected=true;}need(rejected,"mixed or private DNS denied");}
+    const std::string base="vless://12345678-1234-1234-1234-123456789abc@server.example.com:443?";
+    std::vector<std::string> pin_cases={"socks5://me:p%40ss@server.example.com:1080","http://server.example.com:8080","https://server.example.com:443","ss://aes-128-gcm:p%40ss@server.example.com:8388","trojan://p%40ss@server.example.com:443",base+"security=tls&type=ws&path=%2Fchat",base+"security=tls&type=grpc&serviceName=chat&mode=multi",base+"security=tls&type=xhttp&mode=stream-up&path=%2Fchat&host=vhost.example.net",base+"security=reality&fp=chrome&pbk=9qnmoHhL3Y11QYT87kh2gG-wffp4nQBMjoY5sObegGw&sid=0123456789abcdef"};
+    pin_cases.push_back("vmess://"+encode(Json({{"v","2"},{"add","server.example.com"},{"port",443},{"id","12345678-1234-1234-1234-123456789abc"},{"aid","0"},{"scy","auto"},{"net","ws"},{"type","none"},{"path","/test"},{"tls","tls"}}).dump()));
+    for(const auto& raw:pin_cases)for(const auto& literal:std::vector<std::string>{"1.1.1.1","2606:4700::1"}){
+        auto original=GatewayProfile::parse(raw);auto pinned=GatewayProfile::parse(pinned_source_uri(original,literal));
+        need(pinned.host==choose_public_source_address({literal}),"pinned public address");
+        need(pinned.protocol==original.protocol&&pinned.sni==original.sni&&pinned.user==original.user&&pinned.password==original.password,"preserve authentication and SNI");
+        if(original.transport=="ws"&&original.transport_host.empty())need(pinned.transport_host==original.host,"preserve implicit WS authority");
+    }
+    bool rejected=false;try{(void)pinned_source_uri(GatewayProfile::parse(pin_cases[0]),"127.0.0.1");}catch(...){rejected=true;}need(rejected,"no private pinned URI");
     std::cout<<"Subscription format and rejection tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

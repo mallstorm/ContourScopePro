@@ -4,6 +4,7 @@
 namespace contour {
 struct Adapter { std::string name, addresses, dns, gateway; bool up{}; unsigned index{},type{}; };
 std::vector<Adapter> local_adapters();
+std::vector<std::string> resolve_source_host(const std::string& host,std::stop_token stop={});
 std::string local_connection_label();
 std::vector<Fact> wlan_status();
 struct ProbeOptions {

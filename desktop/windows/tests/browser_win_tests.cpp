@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <objbase.h>
 #include "contour/browser_win.hpp"
 #include <chrono>
 #include <filesystem>

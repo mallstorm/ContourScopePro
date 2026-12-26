@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cctype>
 #include <stdexcept>
 #include <unordered_set>
 namespace contour {
@@ -71,4 +72,90 @@ bool public_source_ipv4(const std::string& host){
     if(a==0||a==10||a==127||a>=224||(a==100&&b>=64&&b<=127)||(a==169&&b==254)||(a==172&&b>=16&&b<=31)||(a==192&&(b==168||b==0||b==88))||(a==198&&(b==18||b==19||(b==51&&c==100)))||(a==203&&b==0&&c==113))return false;
     return true;
 }
+bool public_source_ipv6(const std::string& host){
+    if(host.find(':')==std::string::npos||host.find_first_of("/%[]")!=std::string::npos)return false;
+    try{
+        auto a=Subnet6::parse(host+"/128").address;
+        // Global unicast only. Reject IETF protocol assignments, documentation, 6to4 and new documentation block.
+        if((a[0]&0xe0)!=0x20)return false;
+        if(a[0]==0x20&&a[1]==0x01&&(a[2]<2||(a[2]==0x0d&&a[3]==0xb8)))return false;
+        if(a[0]==0x20&&a[1]==0x02)return false;
+        if(a[0]==0x3f&&a[1]==0xff&&(a[2]&0xf0)==0)return false;
+        return true;
+    }catch(...){return false;}
+}
+bool public_source_hostname(const std::string& host){
+    if(host.empty()||host.size()>253||host.find('.')==std::string::npos||host.ends_with("."))return false;
+    std::string lower;lower.reserve(host.size());
+    for(unsigned char c:host){if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='.'))return false;lower+=static_cast<char>(std::tolower(c));}
+    std::size_t start=0,last=0;
+    while(start<lower.size()){
+        auto end=lower.find('.',start);if(end==std::string::npos)end=lower.size();
+        if(end==start||end-start>63||lower[start]=='-'||lower[end-1]=='-')return false;
+        last=start;start=end+1;
+    }
+    if(lower[last]<'a'||lower[last]>'z')return false; // reject ambiguous numeric aliases
+    for(const std::string suffix:{".localhost",".local",".internal",".home.arpa",".onion",".i2p",".test",".example",".invalid",".lan",".arpa"})if(lower.ends_with(suffix))return false;
+    return true;
+}
+std::string choose_public_source_address(const std::vector<std::string>& addresses){
+    if(addresses.empty()||addresses.size()>64)throw std::invalid_argument("DNS: нет допустимых адресов");
+    std::string ipv4,ipv6;
+    for(const auto& host:addresses){
+        if(public_source_ipv4(host)){if(ipv4.empty())ipv4=host;}
+        else if(public_source_ipv6(host)){if(ipv6.empty())ipv6=Subnet6::text(Subnet6::parse(host+"/128").address);}
+        else throw std::invalid_argument("Исключён непубличный или специальный адрес");
+    }
+    return ipv4.empty()?ipv6:ipv4;
+}
+
+std::string pinned_source_uri(GatewayProfile p,const std::string& literal){
+    const auto safe=choose_public_source_address({literal});
+    if(p.protocol=="direct")throw std::invalid_argument("Не является сервером");
+    const auto original=p.host;
+    if(original!=safe&&public_source_hostname(original)&&p.transport_host.empty()){
+        if(p.transport=="ws"||p.transport=="httpupgrade"||p.transport=="xhttp")p.transport_host=original;
+        // gRPC falls back to the TLS server name if no authority is provided; sni is preserved below.
+    }
+    p.host=safe;
+    auto esc=[](const std::string& value){
+        constexpr char hex[]="0123456789ABCDEF";std::string out;
+        for(unsigned char c:value){if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~')out+=static_cast<char>(c);else{out+='%';out+=hex[c>>4];out+=hex[c&15];}}
+        return out;
+    };
+    auto b64encode=[](const std::string& value){
+        constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string out;unsigned acc=0,bits=0;for(unsigned char c:value){acc=(acc<<8)|c;bits+=8;while(bits>=6){bits-=6;out+=alphabet[(acc>>bits)&63];}}
+        if(bits)out+=alphabet[(acc<<(6-bits))&63];while(out.size()%4)out+='=';return out;
+    };
+    std::string alpn;for(auto& name:p.alpn){if(!alpn.empty())alpn+=",";alpn+=name;}
+    std::string uri;
+    if(p.protocol=="vmess"){
+        Json j={{"v","2"},{"add",p.host},{"port",p.port},{"id",p.user},{"aid","0"},{"scy",p.password},{"net",p.transport},{"type",p.transport=="grpc"?p.mode:"none"},{"tls","tls"},{"sni",p.sni}};
+        if(!p.fingerprint.empty())j["fp"]=p.fingerprint;if(!alpn.empty())j["alpn"]=alpn;
+        if(p.transport=="grpc"){j["host"]=p.transport_host;j["path"]=p.service;}
+        else if(p.transport!="tcp"){j["host"]=p.transport_host;j["path"]=p.transport_path;}
+        uri="vmess://"+b64encode(j.dump());
+    }else{
+        uri=p.protocol+"://";
+        if(p.protocol=="vless")uri+=esc(p.user)+"@";
+        else if(p.protocol=="trojan")uri+=esc(p.password)+"@";
+        else if(!p.user.empty())uri+=esc(p.user)+":"+esc(p.password)+"@";
+        uri+=(p.host.find(':')!=std::string::npos?"["+p.host+"]":p.host)+":"+std::to_string(p.port);
+        bool first=true;auto add=[&](const char* key,const std::string& value){uri+=first?"?":"&";first=false;uri+=std::string(key)+"="+esc(value);};
+        if(p.protocol=="https")add("sni",p.sni);
+        if(p.protocol=="vless"||p.protocol=="trojan"){
+            add("security",p.security);add("type",p.transport);add("sni",p.sni);
+            if(!p.flow.empty())add("flow",p.flow);if(!p.fingerprint.empty())add("fp",p.fingerprint);
+            if(p.security=="reality"){add("pbk",p.server_key);add("sid",p.short_id);add("spx",p.spider_path);}
+            else if(!alpn.empty())add("alpn",alpn);
+            if(p.transport=="grpc"){add("serviceName",p.service);add("mode",p.mode);if(!p.transport_host.empty())add("authority",p.transport_host);}
+            else if(p.transport!="tcp"){add("path",p.transport_path);if(!p.transport_host.empty())add("host",p.transport_host);if(p.transport=="xhttp")add("mode",p.mode);}
+        }
+    }
+    // Reject any serialization that changes parameters or introduces unsupported syntax.
+    if(GatewayProfile::parse(uri).outbound()!=p.outbound())throw std::invalid_argument("Не удалось безопасно закрепить адрес сервера");
+    return uri;
+}
+
 }

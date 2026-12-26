@@ -71,6 +71,31 @@ struct LookupOwner {
 };
 struct Cancelled {};
 }
+
+std::vector<std::string> resolve_source_host(const std::string& host,std::stop_token stop){
+    if(host.empty()||host.size()>253||stop.stop_requested())throw std::runtime_error("DNS отменён");
+    Wsa wsa;ADDRINFOEXW hints{};hints.ai_family=AF_UNSPEC;hints.ai_socktype=SOCK_STREAM;
+    LookupOwner lookup;timeval timeout{5,0};
+    const auto name=wide(host+"."); // fully qualified query, no DNS local search suffix
+    auto code=GetAddrInfoExW(name.c_str(),nullptr,NS_DNS,nullptr,&hints,&lookup.query->result,&timeout,&lookup.query->overlapped,lookup_complete,&lookup.cancel);
+    if(code!=WSA_IO_PENDING)lookup_complete(static_cast<DWORD>(code),0,&lookup.query->overlapped);
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+    while(WaitForSingleObject(lookup.query->event,50)==WAIT_TIMEOUT){
+        if(stop.stop_requested())throw std::runtime_error("DNS отменён");
+        if(std::chrono::steady_clock::now()>=deadline)throw std::runtime_error("DNS: время ожидания истекло");
+    }
+    if(stop.stop_requested())throw std::runtime_error("DNS отменён");
+    code=lookup.query->error.load(std::memory_order_acquire);
+    if(code!=0)throw std::runtime_error("DNS: "+error_text(static_cast<DWORD>(code)));
+    std::vector<std::string> addresses;
+    for(auto* a=lookup.query->result;a;a=a->ai_next){
+        if(addresses.size()>=64)throw std::runtime_error("DNS: превышен лимит адресов");
+        if(a->ai_family!=AF_INET&&a->ai_family!=AF_INET6)throw std::runtime_error("DNS: неизвестный тип адреса");
+        addresses.push_back(numeric(a->ai_addr,static_cast<int>(a->ai_addrlen)));
+    }
+    return addresses;
+}
+
 std::vector<Adapter> local_adapters() {
     Wsa wsa; ULONG size=16384; std::vector<unsigned char> data(size);
     ULONG result{};

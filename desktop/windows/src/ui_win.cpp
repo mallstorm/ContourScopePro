@@ -170,9 +170,9 @@ struct App {
     std::optional<BatchOutcome> live_batch;
     std::optional<AndroidImportPlan> import_plan;
     std::jthread worker,connection_worker,subscription_worker,scan_worker,source_worker;
-    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; };
+    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; };
     std::mutex source_mutex; std::vector<SourceRow> source_rows; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;
-    std::atomic<bool> source_done=false; bool source_running=false; std::string source_feedback,source_filter="Все"; std::size_t source_page=0;
+    std::atomic<bool> source_done=false; bool source_running=false,source_cache_loaded=false; std::string source_feedback,source_filter="Все"; std::size_t source_page=0;
     struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;};
     std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false;std::string scan_feedback;
     bool subscription_running=false;
@@ -1310,15 +1310,30 @@ struct App {
         if(source_done&&source_running){if(source_worker.joinable())source_worker.join();source_running=false;}
         if(root==1&&state().page=="routing-sources")build();
     }
+    void restore_source_cache(){
+        if(source_cache_loaded||source_running)return;source_cache_loaded=true;
+        if(!store)return;
+        source_running=true;source_done=false;
+        {std::lock_guard lock(source_mutex);source_feedback="Загрузка сохранённого списка…";}
+        source_worker=std::jthread([this,dir=directory,window=hwnd](std::stop_token stop){
+            try{
+                Store saved(dir,true);auto cache=load_source_cache(saved);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());
+                for(auto& row:cache.rows){if(stop.stop_requested())break;auto profile=GatewayProfile::parse(row.uri);rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{}});}
+                std::lock_guard lock(source_mutex);source_rows=std::move(rows);
+                source_feedback=source_rows.empty()?"Сохранённых кандидатов нет":"Сохранено "+cache.fetched_at+" · "+std::to_string(source_rows.size())+" кандидатов · требуется свежая проверка";
+            }catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback=e.what();}
+            source_done=true;PostMessageW(window,source_message,0,0);
+        });
+    }
     void collect_sources(){
-        if(source_running)return;
+        if(source_running)return;source_cache_loaded=true;
         auto registry=read_registry(L"uce-registry.json");std::vector<Json> selected;
         for(const auto& row:registry.at("sources"))if(source_selected.contains(row.at("id").get<std::string>()))selected.push_back(row);
         if(selected.empty()){source_feedback="Выберите источники";build();return;}
         if(source_worker.joinable())source_worker.join();
         {std::lock_guard lock(source_mutex);source_rows.clear();source_reports.clear();source_feedback="Скачивание выбранных списков…";}
         source_page=0;source_running=true;source_done=false;
-        source_worker=std::jthread([this,selected=std::move(selected),window=hwnd](std::stop_token stop){
+        source_worker=std::jthread([this,selected=std::move(selected),window=hwnd,dir=directory,write_cache=store&&!store->readonly()](std::stop_token stop){
             std::set<std::string> known;std::size_t skipped=0;
             for(const auto& row:selected){
                 if(stop.stop_requested())break;std::string report,id=row.value("id","");
@@ -1331,14 +1346,18 @@ struct App {
                         std::lock_guard lock(source_mutex);
                         if(source_rows.size()>=8192){++skipped;continue;}
                         if(!known.insert(p.outbound().dump()).second){++dupes;continue;}
-                        source_rows.push_back({std::move(uri),row.value("name",id),std::move(p),std::nullopt});++added;
+                        source_rows.push_back({std::move(uri),row.value("name",id),std::move(p),std::nullopt,{}});++added;
                     }
                     report="Кандидатов: "+std::to_string(added)+" · Дубли: "+std::to_string(dupes)+" · Отклонено: "+std::to_string(plan.invalid)+" · За лимитом: "+std::to_string(plan.truncated);
                 }catch(const std::exception& e){report=e.what();}
                 {std::lock_guard lock(source_mutex);source_reports[id]=std::move(report);}
                 PostMessageW(window,source_message,0,0);
             }
-            {std::lock_guard lock(source_mutex);source_feedback=(stop.stop_requested()?"Сбор остановлен: ":"Собрано: ")+std::to_string(source_rows.size())+" · За общим лимитом: "+std::to_string(skipped);}
+            SourceCache cache{utc_now(),{}};
+            {std::lock_guard lock(source_mutex);source_feedback=(stop.stop_requested()?"Сбор остановлен: ":"Собрано: ")+std::to_string(source_rows.size())+" · За общим лимитом: "+std::to_string(skipped);
+             if(write_cache&&!source_rows.empty()){cache.rows.reserve(source_rows.size());for(const auto& row:source_rows)cache.rows.push_back({row.uri,row.name});}}
+            if(!cache.rows.empty())try{Store saved(dir);save_source_cache(saved,cache);}
+            catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback+=" · Кэш не сохранён: "+std::string(e.what());}
             source_done=true;PostMessageW(window,source_message,0,0);
         });build();
     }
@@ -1354,12 +1373,19 @@ struct App {
                     auto position=next.fetch_add(1);if(position>=indexes.size())break;
                     auto i=indexes[position];GatewayProfile p;
                     {std::lock_guard lock(source_mutex);if(i>=source_rows.size())continue;p=source_rows[i].profile;}
-                    ProfileHealth h;
-                    if(!public_source_ipv4(p.host))h.detail="Требуется проверка публичного адреса (DNS/IPv6)";
-                    else try{h=probe_profile(exe,p,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);}
-                    catch(const std::exception& e){h.detail=e.what();}
+                    ProfileHealth h;std::string pinned;
+                    try{
+                        std::string literal;
+                        if(public_source_ipv4(p.host)||public_source_ipv6(p.host))literal=choose_public_source_address({p.host});
+                        else if(public_source_hostname(p.host))literal=choose_public_source_address(resolve_source_host(p.host,stop));
+                        else throw std::invalid_argument("Исключён непубличный или специальный адрес");
+                        pinned=pinned_source_uri(p,literal);auto checked=GatewayProfile::parse(pinned);
+                        h=probe_profile(exe,checked,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
+                        if(h.state==ProfileHealthState::reachable)h.detail+=" · IP закреплён: "+literal;
+                        else pinned.clear();
+                    }catch(const std::exception& e){h.detail=e.what();pinned.clear();}
                     std::size_t count=0;
-                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;source_rows[i].health=std::move(h);source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · до 3 параллельно";}
+                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · до 3 параллельно";}
                     if(count%5==0||count==indexes.size())PostMessageW(window,source_message,0,0);
                 }
             };
@@ -1371,6 +1397,7 @@ struct App {
         });build();
     }
     float routing_sources_view(float w){
+        restore_source_cache();
         label("Источники серверов",0,8,w,36,21,true);
         label("Выберите списки Android, соберите кандидатов и проверьте HTTPS. Непроверенные серверы не подключаются автоматически.",0,48,w,53,14,false,false,palette.muted);
         if(source_running)button("Остановить",0,112,w,36,[&]{source_worker.request_stop();},true);
@@ -1395,13 +1422,13 @@ struct App {
             for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=76;
             constexpr std::size_t page_size=25;if(source_page*page_size>=rows.size())source_page=0;
             auto first=std::min(source_page*page_size,rows.size()),last=std::min(first+page_size,rows.size());std::vector<std::size_t> checks;
-            for(auto i=first;i<last;++i)if(public_source_ipv4(rows[i].second.profile.host))checks.push_back(rows[i].first);
-            std::vector<std::size_t> all_checks;for(const auto& item:rows)if(public_source_ipv4(item.second.profile.host))all_checks.push_back(item.first);
+            for(auto i=first;i<last;++i)checks.push_back(rows[i].first);
+            std::vector<std::size_t> all_checks;for(const auto& item:rows)all_checks.push_back(item.first);
             if(!source_running&&!all_checks.empty()){
                 float half=(w-8)/2;
                 if(!checks.empty())button("Проверить страницу",0,y,half,34,[this,checks]{check_source(checks);});
                 button("Проверить всё ("+std::to_string(all_checks.size())+")",half+8,y,half,34,[this,all_checks]{check_source(all_checks);},true);
-            }else label("Проверяются только публичные IPv4; DNS/IPv6 пока недоступны.",0,y,w,34,13,false,false,palette.muted);
+            }else label("Проверка публичных IPv4/IPv6 и DNS с закреплением адреса.",0,y,w,34,13,false,false,palette.muted);
             y+=40;
             button("←",0,y,50,30,[&]{if(source_page){--source_page;build();}});
             label(std::to_string(rows.empty()?0:first+1)+"–"+std::to_string(last)+" из "+std::to_string(rows.size()),60,y,w-120,30,14,true);
@@ -1410,10 +1437,10 @@ struct App {
                 panel(0,y,w,good?120:90);
                 label(r.profile.protocol+" · "+r.profile.host+":"+std::to_string(r.profile.port),10,y+4,w-20,29,15,true,true);
                 label(r.name,10,y+33,w-20,21,12,false,true,palette.muted);
-                label(r.health?(r.health->detail+(good?" · "+std::to_string(r.health->latency_ms)+" мс":"")):(public_source_ipv4(r.profile.host)?"Не проверен":"DNS/IPv6: пока не проверяется"),10,y+55,w-20,29,13,false,true,good?palette.accent:palette.muted);
+                label(r.health?(r.health->detail+(good?" · "+std::to_string(r.health->latency_ms)+" мс":"")):"Не проверен",10,y+55,w-20,29,13,false,true,good?palette.accent:palette.muted);
                 if(good&&!source_running)button("Сохранить проверенный сервер",10,y+84,w-20,29,[this,index]{
                     if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");SubscriptionPlan plan;
-                    {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||!public_source_ipv4(r.profile.host))throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.uri);}
+                    {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||r.pinned_uri.empty())throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.pinned_uri);}
                     auto receipt=import_profiles(*store,plan);{std::lock_guard lock(source_mutex);source_feedback=receipt.added?"Сервер сохранён":"Сервер уже есть или хранилище заполнено";}build();
                 },true);
                 y+=good?128:98;
