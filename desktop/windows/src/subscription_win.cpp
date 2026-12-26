@@ -1,6 +1,8 @@
 #include "contour/subscription_win.hpp"
 #include "contour/platform.hpp"
 #include "contour/protected_settings.hpp"
+#include "contour/dns_health.hpp"
+#include <fstream>
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -13,7 +15,7 @@ struct Internet { HINTERNET h{};explicit Internet(HINTERNET x):h(x){}~Internet()
 struct ClearText {std::string value;~ClearText(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}};
 [[noreturn]] void fail(const char* stage){auto code=GetLastError();throw std::runtime_error(std::string(stage)+" (Windows "+std::to_string(code)+")");}
 }
-static SubscriptionPlan download_list(const std::string& url,std::stop_token stop,const std::string* source_protocol){
+static std::string download_body(const std::string& url,std::stop_token stop){
     Url target;try{target=Url::parse(url);if(!target.secure()||url.find('#')!=std::string::npos)throw std::invalid_argument("https");}catch(...){throw std::invalid_argument("Нужна корректная ссылка HTTPS на подписку без фрагмента или логина в адресе");}
     const auto begin=std::chrono::steady_clock::now();
     auto check=[&]{if(stop.stop_requested())throw std::runtime_error("Загрузка отменена");if(std::chrono::steady_clock::now()-begin>std::chrono::seconds(30))throw std::runtime_error("Истекло время загрузки подписки");};
@@ -51,12 +53,12 @@ static SubscriptionPlan download_list(const std::string& url,std::stop_token sto
             if(!got)break;if(body.value.size()+got>1024*1024)throw std::runtime_error("Подписка превышает 1 МБ");
             body.value.append(chunk.data(),got);SecureZeroMemory(chunk.data(),got);
         }
-        check();return source_protocol?parse_source_list(std::move(body.value),*source_protocol):parse_subscription(std::move(body.value));
+        check();return std::move(body.value);
     }
     throw std::runtime_error("Перенаправление подписки не завершилось");
 }
-SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return download_list(url,stop,nullptr);}
-SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return download_list(url,stop,&protocol);}
+SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return parse_subscription(download_body(url,stop));}
+SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return parse_source_list(download_body(url,stop),protocol);}
 namespace {
 constexpr auto source_manifest_key="source-cache-manifest-v1";
 constexpr std::size_t source_chunk_budget=400*1024,source_chunk_limit=128,source_row_limit=8192;
@@ -96,6 +98,28 @@ void save_source_cache(Store& store,const SourceCache& cache){
     flush();store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()}}).dump());
     // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.
     for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}
+}
+
+Json install_dns_registry(const std::filesystem::path& target,const std::string& body,std::stop_token stop){
+    if(body.empty()||body.size()>128*1024)throw std::runtime_error("Реестр DNS превышает допустимый размер");
+    auto parsed=Json::parse(body);validate_dns_registry(parsed);
+    if(stop.stop_requested())throw std::runtime_error("Обновление отменено");
+    // The same Modules registry is consumed by the GUI and the elevated route host.
+    DWORD dir=GetFileAttributesW(target.parent_path().c_str()),file=GetFileAttributesW(target.c_str());
+    if(dir==INVALID_FILE_ATTRIBUTES||!(dir&FILE_ATTRIBUTE_DIRECTORY)||(dir&FILE_ATTRIBUTE_REPARSE_POINT)||file==INVALID_FILE_ATTRIBUTES||(file&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)))throw std::runtime_error("Каталог реестра недоступен");
+    auto temp=target;temp+=L".new-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    HANDLE handle=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(handle==INVALID_HANDLE_VALUE)fail("Не удалось создать временный реестр");
+    DWORD written=0;bool ok=WriteFile(handle,body.data(),static_cast<DWORD>(body.size()),&written,nullptr)&&written==body.size()&&FlushFileBuffers(handle);
+    CloseHandle(handle);
+    if(!ok||stop.stop_requested()){DeleteFileW(temp.c_str());throw std::runtime_error("Новый реестр не сохранён; прежний оставлен без изменений");}
+    if(!MoveFileExW(temp.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){DeleteFileW(temp.c_str());throw std::runtime_error("Не удалось заменить реестр; прежний оставлен без изменений");}
+    return parsed;
+}
+
+Json refresh_dns_registry(const std::filesystem::path& target,std::stop_token stop){
+    constexpr auto url="https://raw.githubusercontent.com/mallstorm/OmniChat-DNS-Registry/main/dns-registry.json";
+    return install_dns_registry(target,download_body(url,stop),stop);
 }
 
 }

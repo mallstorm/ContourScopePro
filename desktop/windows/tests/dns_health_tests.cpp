@@ -29,5 +29,11 @@ int main(){try{
     rejected([&]{auto bad=response(q,1);rr(bad,ptr,1,"xxx");dns_wire_answer(q,bad);});
     rejected([&]{auto bad=response(q,1);rr(bad,std::string("\xc0\xff",2),1,ipv4);dns_wire_answer(q,bad);});
     rejected([&]{dns_wire_query("*.chatgpt.com",1);});
+    Json reg={{"version",1},{"updated","2026-12-25T22:30:50Z"},{"providers",Json::array({Json{{"id","fixture"},{"name","Fixture"},{"enabled",false},{"protocols",{{"doh","https://resolver.example.com/dns-query"}}}}})}};
+    validate_dns_registry(reg);
+    for(const std::string endpoint:{"http://resolver.example.com/dns-query","https://127.0.0.1/dns-query","https://[::1]/dns-query","https://router.local/dns-query","https://user@resolver.example.com/dns-query","https://resolver.example.com/dns-query#secret"})
+        rejected([&]{auto bad=reg;bad["providers"][0]["protocols"]["doh"]=endpoint;validate_dns_registry(bad);});
+    rejected([&]{auto bad=reg;bad["providers"].push_back(bad["providers"][0]);validate_dns_registry(bad);});
+    rejected([&]{auto bad=reg;bad["version"]=2;validate_dns_registry(bad);});
     std::cout<<"PASS DNS wire A/AAAA, matching question, CNAME, NODATA, NXDOMAIN, truncation, malformed, unrelated answers\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

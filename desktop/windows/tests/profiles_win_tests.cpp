@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <filesystem>
 #include <iostream>
+#include <fstream>
 #include <stdexcept>
 using namespace contour;
 namespace {
@@ -32,5 +33,14 @@ auto key="source-cache-dpapi-v1-"+m.at("slot").get<std::string>()+"-0";auto raw=
 auto manifest=store.get("source-cache-manifest-v1");auto invalid=cache;invalid.rows.push_back({"direct","invalid"});bool failed=false;try{save_source_cache(store,invalid);}catch(...){failed=true;}require(failed&&store.get("source-cache-manifest-v1")==manifest&&load_source_cache(store).rows.size()==2000,"failed source transaction retained old cache");
 SourceCache next{"2026-12-26T23:35:00Z",{{"http://server.example.com:8080","New"}}};save_source_cache(store,next);require(load_source_cache(store).rows.size()==1&&load_source_cache(store).rows[0].uri==next.rows[0].uri,"replace source cache");
 auto m=Json::parse(store.get("source-cache-manifest-v1"));auto key="source-cache-dpapi-v1-"+m.at("slot").get<std::string>()+"-0";auto raw=store.get(key);raw[raw.size()/2]=raw[raw.size()/2]=='a'?'b':'a';store.set(key,raw);failed=false;try{(void)load_source_cache(store);}catch(...){failed=true;}require(failed,"damaged source cache rejected");}}
+
+{Temp registry_dir;std::filesystem::create_directories(registry_dir.path);auto target=registry_dir.path/L"dns-registry.json";
+Json valid={{"version",1},{"updated","2026-12-25T22:30:50Z"},{"providers",Json::array({Json{{"id","fixture"},{"name","Fixture"},{"enabled",false},{"protocols",{{"doh","https://resolver.example.com/dns-query"}}}}})}};
+{std::ofstream f(target,std::ios::binary);f<<valid.dump();}
+auto read=[&](){std::ifstream f(target,std::ios::binary);return Json::parse(f);};
+auto bad=valid;bad["providers"][0]["protocols"]["doh"]="https://127.0.0.1/dns-query";
+bool failed=false;try{install_dns_registry(target,bad.dump());}catch(...){failed=true;}require(failed&&read()==valid,"invalid DNS registry replaced working file");
+auto next=valid;next["updated"]="2026-12-26T23:39:00Z";std::stop_source stopped;stopped.request_stop();failed=false;try{install_dns_registry(target,next.dump(),stopped.get_token());}catch(...){failed=true;}require(failed&&read()==valid,"cancel changed DNS registry");
+require(install_dns_registry(target,next.dump())==next&&read()==next,"atomic validated DNS registry replacement");}
 std::cout<<"PASS real DPAPI profile persistence / duplicates / corruption / deletion\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL protected profile test: "<<e.what()<<"\n";return 1;}}

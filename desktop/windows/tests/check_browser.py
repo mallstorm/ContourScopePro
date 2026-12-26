@@ -1,5 +1,7 @@
 """Native browser rendering and proxy verification. All content and TCP endpoints owned locally."""
 import http.server,pathlib,queue,socket,socketserver,subprocess,sys,threading
+sys.stdout.reconfigure(encoding="utf-8",errors="backslashreplace")
+sys.stderr.reconfigure(encoding="utf-8",errors="backslashreplace")
 exe=pathlib.Path(sys.argv[1]).resolve()
 class Web(http.server.BaseHTTPRequestHandler):
     def do_GET(self):

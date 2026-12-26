@@ -19,6 +19,7 @@ int main(int argc,char** argv){try{
     };
     auto parse=[&](const Json& value){return parse_tunnel_request(value,registry,"Contour-test","12345678-1234-1234-1234-123456789abc",process,module);};
     auto options=parse(req);need(options.cards.size()==3&&options.internal_direct.size()==2&&options.smart_dns.size()==1,"Semantic plan");
+    registry["providers"][0]["enabled"]=false;need(parse(req).smart_dns.size()==1,"explicit card may select a registry provider disabled by default");registry["providers"][0]["enabled"]=true;
     auto cfg=tunnel_config(options);auto rules=cfg.at("routing").at("rules");
     need(rules[2]["process"][0]=="C:/Contour/Modules/dpi/ciadpi.exe"&&rules[2]["outboundTag"]=="internal-module-direct","Verified module escape before domain routes");
     bool udp=false,tcp=false;

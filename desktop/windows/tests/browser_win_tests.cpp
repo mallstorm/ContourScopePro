@@ -16,7 +16,8 @@ template<class Predicate>bool until(Predicate predicate,int seconds){
     }return false;
 }
 bool reached(NativeBrowser& b,const std::string& title){
-    return until([&]{auto s=b.snapshot();return s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200;},25);
+    until([&]{auto s=b.snapshot();return s.phase==BrowserPhase::error||s.phase==BrowserPhase::unavailable||(s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200);},25);
+    auto s=b.snapshot();return s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200;
 }
 }
 int wmain(int argc,wchar_t** argv){
@@ -38,10 +39,10 @@ int wmain(int argc,wchar_t** argv){
             else{
                 std::cout<<"PASS actual ordinary embedded HTML title\n"<<std::flush;
                 browser.start(root,BrowserMode::tor,static_cast<unsigned short>(proxy));browser.navigate("http://contour-fixture.onion/");
-                need(reached(browser,"Contour fixture tor"),"Tor browser proxy fixture: "+browser.snapshot().detail);
+                if(!reached(browser,"Contour fixture tor"))throw std::runtime_error("Tor browser proxy fixture: "+browser.snapshot().detail);
                 std::cout<<"PASS actual Tor-mode remote hostname through verified local proxy\n"<<std::flush;
                 browser.start(root,BrowserMode::i2p,static_cast<unsigned short>(proxy));browser.navigate("http://contour-fixture.i2p/");
-                need(reached(browser,"Contour fixture i2p"),"I2P browser proxy fixture: "+browser.snapshot().detail);
+                if(!reached(browser,"Contour fixture i2p"))throw std::runtime_error("I2P browser proxy fixture: "+browser.snapshot().detail);
                 browser.navigate("http://contour-fixture.onion/");
                 need(browser.snapshot().phase==BrowserPhase::error,"I2P allowed non-I2P hostname");
                 std::cout<<"PASS actual I2P-mode remote hostname and foreign host rejected\n"<<std::flush;

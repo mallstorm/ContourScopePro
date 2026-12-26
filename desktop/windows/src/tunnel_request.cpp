@@ -58,7 +58,7 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
             require(provider.empty()&&!card.contains("port"),"Unexpected server card metadata");exit=profile(uri);
         }else if(mode=="smart-dns"){
             require(uri.empty()&&!provider.empty()&&!domains.empty()&&!card.contains("port"),"Smart DNS card requires provider and domains");
-            std::string endpoint;for(const auto& p:registry.at("providers"))if(p.value("id","")==provider&&p.value("enabled",false)){endpoint=p.at("protocols").value("doh","");break;}
+            std::string endpoint;for(const auto& p:registry.at("providers"))if(p.value("id","")==provider){endpoint=p.at("protocols").value("doh","");break;}
             require(!endpoint.empty(),"Selected Smart DNS provider unavailable");
             result.smart_dns.push_back({provider,endpoint,domains});exit=GatewayProfile::parse("direct");
         }else if(mode=="dpi"||mode=="tor"){

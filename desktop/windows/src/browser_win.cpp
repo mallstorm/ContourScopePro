@@ -65,7 +65,7 @@ std::filesystem::path private_profile(const std::filesystem::path& base){
 struct Session:std::enable_shared_from_this<Session>{
     HWND notify{},surface{};UINT message=0;BrowserSnapshot state;BrowserProxyBridge bridge;
     std::filesystem::path profile;bool unique_profile=false,closed=false,configured=false,verified=false,probe_completed=false;
-    std::chrono::steady_clock::time_point probe_deadline;std::string queued;
+    std::chrono::steady_clock::time_point probe_deadline;std::string queued;UINT64 probe_navigation_id=0;
     int width=0,height=0;
     ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> web;
     void post(){if(!closed&&notify)PostMessageW(notify,message,0,0);}
@@ -112,12 +112,17 @@ struct Session:std::enable_shared_from_this<Session>{
         if(FAILED(web->add_NavigationStarting(Callback<ICoreWebView2NavigationStartingEventHandler>([weak](ICoreWebView2*,ICoreWebView2NavigationStartingEventArgs* args)->HRESULT{
             auto s=weak.lock();if(!s||s->closed){args->put_Cancel(TRUE);return S_OK;}TaskString uri;args->get_Uri(&uri.value);
             if(!uri.value||!s->allow(uri.value)){args->put_Cancel(TRUE);s->state.detail="Навигация заблокирована правилами режима";s->post();}
+            else if(s->private_mode()&&!s->verified&&parse_uri(uri.value).host==s->bridge.probe_host())args->get_NavigationId(&s->probe_navigation_id);
             return S_OK;
         }).Get(),&token))){error("Не удалось подключить контроль навигации");return;}
         if(FAILED(web->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>([weak](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT{
             auto s=weak.lock();if(!s||s->closed)return S_OK;BOOL success=FALSE;args->get_IsSuccess(&success);int http=0;
             ComPtr<ICoreWebView2NavigationCompletedEventArgs2> args2;if(SUCCEEDED(args->QueryInterface(IID_PPV_ARGS(&args2))))args2->get_HttpStatusCode(&http);
-            if(s->private_mode()&&!s->verified){if(!success||http!=200){s->error("Проверка приватного прокси не пройдена");s->configured=false;if(s->controller)s->controller->Close();s->bridge.stop();return S_OK;}s->probe_completed=true;s->try_probe();return S_OK;}
+            if(s->private_mode()&&!s->verified){
+                UINT64 id=0;if(FAILED(args->get_NavigationId(&id))||!s->probe_navigation_id||id!=s->probe_navigation_id)return S_OK;
+                if(!success||http!=200){COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->error("Проверка приватного прокси не пройдена (HTTP "+std::to_string(http)+", WebView "+std::to_string(static_cast<int>(code))+", SOCKS "+(s->bridge.probe_observed()?"yes":"no")+")");s->configured=false;if(s->controller)s->controller->Close();s->bridge.stop();return S_OK;}
+                s->probe_completed=true;s->try_probe();return S_OK;
+            }
             TaskString source,title;s->web->get_Source(&source.value);s->web->get_DocumentTitle(&title.value);
             s->state.address=text(source.value);s->state.title=text(title.value);s->state.http_code=http;
             if(success){s->state.phase=BrowserPhase::ready;s->state.detail=http?"HTTP "+std::to_string(http):"Страница загружена";}
@@ -221,7 +226,8 @@ void NativeBrowser::resize(int width,int height){if(auto s=p_->session){s->width
 void NativeBrowser::close()noexcept{if(p_->session){p_->session->close();p_->session.reset();}p_->fallback={};}
 BrowserSnapshot NativeBrowser::snapshot(){
     auto s=p_->session;if(!s)return p_->fallback;
-    if(s->private_mode()&&s->state.phase==BrowserPhase::verifying&&std::chrono::steady_clock::now()>s->probe_deadline){s->error("Локальный SOCKS-маршрут не подтверждён");if(s->controller)s->controller->Close();s->bridge.stop();}
+    if(s->private_mode()&&s->state.phase==BrowserPhase::verifying)s->try_probe();
+    if(s->private_mode()&&s->state.phase==BrowserPhase::verifying&&std::chrono::steady_clock::now()>s->probe_deadline){s->error("Локальный SOCKS-маршрут не подтверждён (nav "+std::string(s->probe_navigation_id?"yes":"no")+", response "+(s->probe_completed?"yes":"no")+", SOCKS "+(s->bridge.probe_observed()?"yes":"no")+")");if(s->controller)s->controller->Close();s->bridge.stop();}
     if(s->private_mode()&&s->verified&&!s->bridge.alive()){s->verified=false;s->error("Локальный приватный шлюз отключён");if(s->controller)s->controller->Close();s->bridge.stop();}
     return s->state;
 }

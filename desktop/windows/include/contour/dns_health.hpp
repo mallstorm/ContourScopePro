@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <stop_token>
 namespace contour {
+void validate_dns_registry(const Json& registry);
 struct DnsWireAnswer {unsigned rcode=0,addresses=0;bool truncated=false;};
 std::string dns_wire_query(std::string domain,std::uint16_t type);
 DnsWireAnswer dns_wire_answer(const std::string& query,const std::string& reply);

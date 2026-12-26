@@ -69,7 +69,10 @@ void relay(SOCKET a,SOCKET b,std::stop_token stop){
 }
 std::string random_label(){
     GUID guid{};wchar_t value[40]{};if(FAILED(CoCreateGuid(&guid))||!StringFromGUID2(guid,value,40))throw std::runtime_error("Browser probe identity");
-    auto s=utf8(std::wstring(value));s.erase(std::remove_if(s.begin(),s.end(),[](char c){return c=='{'||c=='}'||c=='-';}),s.end());return s;
+    auto s=utf8(std::wstring(value));s.erase(std::remove_if(s.begin(),s.end(),[](char c){return c=='{'||c=='}'||c=='-';}),s.end());
+    // A DNS hostname is case-insensitive and the WebView normalizes its host to lowercase.
+    // Windows StringFromGUID2 emits uppercase hex; canonicalize before using as the challenge.
+    std::transform(s.begin(),s.end(),s.begin(),[](char c){return c>='A'&&c<='F'?static_cast<char>(c-'A'+'a'):c;});return s;
 }
 }
 bool browser_private_host_allowed(BrowserMode mode,const std::string& raw){

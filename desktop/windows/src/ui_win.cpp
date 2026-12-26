@@ -37,6 +37,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <string_view>
 #include <set>
 #include <thread>
 #include <vector>
@@ -150,7 +151,7 @@ struct App {
     bool route_pending=false,route_attempted=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_started_dpi=false,route_started_tor=false;
     std::string route_fallback="direct",route_default_profile,route_dns="google",route_feedback;
     bool route_dns_via_default=true;
-    std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false;
+    std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::string dns_service="ChatGPT",dns_feedback;
     std::string profile_feedback;
     RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;
@@ -1023,7 +1024,7 @@ struct App {
     Json read_registry(const wchar_t* file) {
         auto path=bundled_xray().parent_path().parent_path()/file;
         if(!std::filesystem::is_regular_file(path)||std::filesystem::file_size(path)>1024*1024)throw std::runtime_error("Реестр не найден или повреждён");
-        std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Реестр недоступен");return Json::parse(f);
+        std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Реестр недоступен");auto j=Json::parse(f);if(std::wstring_view(file)==L"dns-registry.json")validate_dns_registry(j);return j;
     }
     static std::string join_lines(const std::vector<std::string>& items){std::string text;for(const auto& item:items){if(!text.empty())text+="\r\n";text+=item;}return text;}
     static std::vector<std::string> split_lines(std::string text,bool domains=false){
@@ -1091,6 +1092,7 @@ struct App {
     }
     void start_route(){
         if(route_busy()||route_recovery_required||!store||store->readonly())return;
+        if(dns_registry_running){route_feedback="Дождитесь завершения обновления реестра DNS";build();return;}
         auto cards=routing_cards(*store);route_need_dpi=route_need_tor=false;unsigned enabled=0;
         for(const auto& card:cards)if(card.enabled){++enabled;if(card.mode==CardMode::i2p){route_feedback="I2P пока доступен как отдельный локальный прокси, не системный маршрут.";build();return;}
             for(const auto& domain:card.domains)if(domain=="onion"||domain=="i2p"||domain.ends_with(".onion")||domain.ends_with(".i2p")){route_feedback="Домены .onion и .i2p открываются во встроенном браузере, а не через системный DNS.";build();return;}if(card.mode==CardMode::dpi)route_need_dpi=true;if(card.mode==CardMode::tor)route_need_tor=true;}
@@ -1209,16 +1211,34 @@ struct App {
         if(store)for(const auto& p:saved_profiles(*store)){tile(p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{card_draft.profile_id=id;back();},card_draft.profile_id==p.id);y+=70;}
         if(y==58){label("Сначала добавьте или импортируйте серверы.",0,y,w,52,14);y+=60;}return y+10;
     }
+
+    Json dns_overrides(){
+        Json flags=Json::object();if(!store)return flags;
+        try{auto old=Json::parse(store->get("smart-dns-excluded-v1","[]"));if(old.is_array()&&old.size()<=128)for(const auto& id:old)if(id.is_string())flags[id.get<std::string>()]=false;}catch(...){}
+        try{auto j=Json::parse(store->get("smart-dns-overrides-v1","{}"));if(j.is_object()&&j.size()<=256)for(auto it=j.begin();it!=j.end();++it)if(it.value().is_boolean())flags[it.key()]=it.value();}catch(...){}
+        return flags;
+    }
     std::set<std::string> dns_excluded(){
-        std::set<std::string> excluded;
-        if(!store)return excluded;
-        try{auto j=Json::parse(store->get("smart-dns-excluded-v1","[]"));if(j.is_array()&&j.size()<=128)for(const auto& x:j)if(x.is_string())excluded.insert(x.get<std::string>());}catch(...){}
-        return excluded;
+        std::set<std::string> excluded;auto flags=dns_overrides();
+        try{auto registry=read_registry(L"dns-registry.json");for(const auto& row:registry.at("providers")){
+            auto id=row.value("id","");if(!id.empty()&&!flags.value(id,row.value("enabled",false)))excluded.insert(id);
+        }}catch(...){}return excluded;
     }
     void dns_exclude(const std::string& id,bool excluded){
         if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
-        auto value=dns_excluded();if(excluded)value.insert(id);else value.erase(id);
-        store->set("smart-dns-excluded-v1",Json(value).dump());build();
+        auto flags=dns_overrides();flags[id]=!excluded;store->set("smart-dns-overrides-v1",flags.dump());build();
+    }
+    void update_dns_registry(){
+        if(dns_running)return;
+        if(route_busy()){dns_feedback="Отключите системную маршрутизацию перед обновлением реестра";build();return;}
+        if(dns_worker.joinable())dns_worker.join();
+        dns_done=false;dns_running=true;dns_registry_running=true;{std::lock_guard lock(dns_mutex);dns_feedback="Загрузка реестра GitHub…";}
+        auto target=bundled_xray().parent_path().parent_path()/L"dns-registry.json";
+        dns_worker=std::jthread([this,target,window=hwnd](std::stop_token stop){
+            try{auto registry=contour::refresh_dns_registry(target,stop);std::lock_guard lock(dns_mutex);dns_results.clear();dns_feedback="Обновлён: "+registry.at("updated").get<std::string>()+" · "+std::to_string(registry.at("providers").size())+" провайдеров";}
+            catch(const std::exception& e){std::lock_guard lock(dns_mutex);dns_feedback=e.what();}
+            dns_done=true;PostMessageW(window,dns_message,0,0);
+        });build();
     }
     std::string dns_result_text(const DnsHealth& result){
         switch(result.state){
@@ -1230,7 +1250,7 @@ struct App {
         }return {};
     }
     void finish_dns_check(){
-        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();dns_running=false;}
+        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();dns_running=false;dns_registry_running=false;}
         if(root==1&&state().page=="tool:smartdns"&&IsWindowVisible(hwnd))build();
     }
     void check_smart_dns(const std::string& only={}){
@@ -1239,7 +1259,7 @@ struct App {
         auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();
         std::vector<std::pair<std::string,std::string>> checks;
         for(const auto& row:registry.at("providers")){
-            auto id=row.value("id","");if(id.empty()||!row.value("enabled",false))continue;
+            auto id=row.value("id","");if(id.empty())continue;
             if(only.empty()?excluded.contains(id):id!=only)continue;
             auto endpoint=row.at("protocols").value("doh","");if(!endpoint.empty())checks.emplace_back(id,endpoint);
         }
@@ -1271,22 +1291,22 @@ struct App {
         label("Домен: "+domain,0,208,w,28,14,true);
         std::map<std::string,std::pair<DnsHealth,DnsHealth>> results;std::string feedback;
         {std::lock_guard lock(dns_mutex);results=dns_results;feedback=dns_feedback;}
-        if(dns_running)button("Остановить проверку",0,242,w,40,[&]{dns_worker.request_stop();},true);
-        else button("Проверить отмеченные",0,242,w,40,[&]{check_smart_dns();},true);
+        if(dns_running)button(dns_registry_running?"Отменить обновление":"Остановить проверку",0,242,w,40,[&]{dns_worker.request_stop();},true);
+        else{const auto half=(w-8)/2;button("Проверить отмеченные",0,242,half,40,[&]{check_smart_dns();},true);button("Обновить реестр",half+8,242,half,40,[&]{update_dns_registry();});}
         label(feedback.empty()?"Проверка ещё не выполнена":feedback,0,290,w,42,14,true,false,palette.accent);
         float y=339;
         if(!dns_running&&!results.empty()){
             button("Снять отметки у неответивших",0,y,w,38,[&]{
-                auto excluded=dns_excluded();std::lock_guard lock(dns_mutex);
-                for(const auto& [id,pair]:dns_results)if(pair.first.state==DnsHealthState::transport_error&&pair.second.state==DnsHealthState::transport_error)excluded.insert(id);
+                auto flags=dns_overrides();std::lock_guard lock(dns_mutex);
+                for(const auto& [id,pair]:dns_results)if(pair.first.state==DnsHealthState::transport_error&&pair.second.state==DnsHealthState::transport_error)flags[id]=false;
                 if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
-                store->set("smart-dns-excluded-v1",Json(excluded).dump());
+                store->set("smart-dns-overrides-v1",flags.dump());
                 PostMessageW(hwnd,dns_message,0,0);
             });y+=48;
         }
         auto excluded=dns_excluded();
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& row:registry.at("providers")){
-            auto id=row.value("id",""),name=row.value("name",id);if(id.empty()||!row.value("enabled",false))continue;
+            auto id=row.value("id",""),name=row.value("name",id);if(id.empty())continue;
             panel(0,y,w,114);label(name,12,y+8,w-24,24,16,true,true);
             auto it=results.find(id);
             auto summary=it==results.end()?"Доступность не проверена":"A: "+dns_result_text(it->second.first)+"\nAAAA: "+dns_result_text(it->second.second);
@@ -1301,9 +1321,9 @@ struct App {
     }
     float card_dns_view(float w){
         label("Провайдер Smart DNS",0,8,w,36,21,true);label("Доступность зависит от сети. Здесь показан каталог, не результат проверки.",0,49,w,50,13,false,false,palette.muted);float y=110;
-        try{auto registry=read_registry(L"dns-registry.json");for(const auto& p:registry.at("providers")){
-            auto id=p.value("id",""),name=p.value("name",id);if(id.empty()||!p.value("enabled",false))continue;
-            tile(name,dns_excluded().contains(id)?"DoH · исключён из массовой проверки":"DoH · проверку можно запустить в Smart DNS",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id);y+=70;
+        try{auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();for(const auto& p:registry.at("providers")){
+            auto id=p.value("id",""),name=p.value("name",id);if(id.empty())continue;
+            tile(name,excluded.contains(id)?"DoH · исключён из массовой проверки":"DoH · проверку можно запустить в Smart DNS",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id);y+=70;
         }}catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+12;
     }
     void finish_source_update(){

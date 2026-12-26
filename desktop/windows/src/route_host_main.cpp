@@ -10,6 +10,7 @@
 #include <thread>
 #include "contour/tunnel_run_win.hpp"
 #include "contour/tunnel_request.hpp"
+#include "contour/dns_health.hpp"
 #include "contour/process_routes_win.hpp"
 #include "route_pipe_win.hpp"
 #include "native_integrity_win.hpp"
@@ -46,7 +47,7 @@ Json registry(const std::filesystem::path& root){
     if(!size||size>128*1024)throw std::runtime_error("DNS registry size");
     std::ifstream input(file,std::ios::binary);std::string bytes(static_cast<std::size_t>(size),0);
     if(!input.read(bytes.data(),static_cast<std::streamsize>(bytes.size())))throw std::runtime_error("DNS registry unavailable");
-    return Json::parse(bytes);
+    auto j=Json::parse(bytes);validate_dns_registry(j);return j;
 }
 std::string state_name(TunnelRunPhase p){
     switch(p){case TunnelRunPhase::off:return "off";case TunnelRunPhase::starting:return "starting";case TunnelRunPhase::ready:return "ready";case TunnelRunPhase::error:return "error";}return "error";

@@ -1,5 +1,6 @@
 #include "contour/dns_health.hpp"
 #include "contour/tunnel_plan.hpp"
+#include "contour/subscription.hpp"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -82,4 +83,20 @@ DnsWireAnswer dns_wire_answer(const std::string& q,const std::string& reply){
     }
     return report;
 }
+void validate_dns_registry(const Json& registry){
+    if(!registry.is_object()||registry.value("version",0)!=1)throw std::invalid_argument("Неподдерживаемая версия реестра DNS");
+    auto updated=registry.at("updated").get<std::string>();
+    if(updated.size()!=20||updated[4]!='-'||updated[7]!='-'||updated[10]!='T'||updated.back()!='Z')throw std::invalid_argument("Некорректная дата реестра DNS");
+    const auto& providers=registry.at("providers");if(!providers.is_array()||providers.empty()||providers.size()>128)throw std::invalid_argument("Недопустимое количество провайдеров DNS");
+    std::set<std::string> ids;
+    for(const auto& row:providers){
+        auto id=row.at("id").get<std::string>(),name=row.at("name").get<std::string>();
+        if(id.empty()||id.size()>64||!std::all_of(id.begin(),id.end(),[](char x){return (x>='a'&&x<='z')||(x>='0'&&x<='9')||x=='-';})||!ids.insert(id).second||name.empty()||name.size()>256||!row.at("enabled").is_boolean())throw std::invalid_argument("Некорректная запись DNS");
+        for(unsigned char ch:name)if(ch<32||ch==127)throw std::invalid_argument("Некорректное название DNS");
+        const auto& protocols=row.at("protocols");auto endpoint=protocols.at("doh").get<std::string>();auto url=Url::parse(endpoint);
+        if(!url.secure()||endpoint.find('#')!=std::string::npos||!(public_source_hostname(url.host)||public_source_ipv4(url.host)||public_source_ipv6(url.host)))throw std::invalid_argument("В реестре DNS ожидается публичный HTTPS DoH");
+        if(auto jt=row.find("domains");jt!=row.end()&&(!jt->is_array()||jt->size()>512||!std::all_of(jt->begin(),jt->end(),[](const Json& v){return v.is_string()&&v.get<std::string>().size()<=253;})))throw std::invalid_argument("Некорректные домены DNS");
+    }
+}
+
 }
