@@ -1,0 +1,64 @@
+name: Windows headless I2P core
+on:
+  push:
+    branches: ['desktop/windows-port']
+    paths: ['.github/workflows/windows-i2pd-headless.yml']
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: windows-headless-i2p-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  headless:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned official i2pd source
+        uses: actions/checkout@v4
+        with:
+          repository: PurpleI2P/i2pd
+          ref: 137dde2f433b2142eec7a2307608d7d082be086f
+          path: i2pd-upstream
+          persist-credentials: false
+      - name: Prepare headless error reporting
+        shell: pwsh
+        run: |
+          if ((git -C i2pd-upstream rev-parse HEAD) -ne '137dde2f433b2142eec7a2307608d7d082be086f') { throw "Unexpected upstream source" }
+          $file = "i2pd-upstream/Win32/DaemonWin32.cpp"
+          $source = [IO.File]::ReadAllText((Resolve-Path $file))
+          $old = 'MessageBox(0, TEXT(s.c_str ()), TEXT("i2pd"), MB_ICONERROR | MB_TASKMODAL | MB_OK );'
+          if (!$source.Contains($old)) { throw "Expected upstream popup callback missing" }
+          [IO.File]::WriteAllText((Resolve-Path $file),$source.Replace($old,'LogPrint(eLogCritical, s);'))
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: base-devel git mingw-w64-x86_64-gcc mingw-w64-x86_64-boost mingw-w64-x86_64-openssl mingw-w64-x86_64-zlib
+      - name: Build static native console core without tray, UPnP or service registration
+        shell: msys2 {0}
+        run: |
+          set -e
+          cd i2pd-upstream
+          mkdir -p obj/Win32 obj/libi2pd obj/libi2pd_client obj/daemon
+          make USE_WIN32_APP=no USE_UPNP=no DEBUG=no USE_GIT_VERSION=no -j3
+          mkdir -p ../headless-i2p
+          cp i2pd.exe LICENSE ../headless-i2p/
+          cp -r contrib/certificates ../headless-i2p/
+          objdump -p i2pd.exe > ../headless-i2p/PE-imports.txt
+          grep -i 'Subsystem.*Windows CUI' ../headless-i2p/PE-imports.txt
+          if grep -Ei 'DLL Name: (libgcc|libstdc|libwinpthread|libboost|libssl|libcrypto|msvcp|vcruntime)' ../headless-i2p/PE-imports.txt; then exit 1; fi
+          sha256sum ../headless-i2p/i2pd.exe
+      - name: Verify owned offline SOCKS5 listener and cleanup
+        shell: pwsh
+        run: |
+          python desktop/windows/tests/check_i2p_module.py headless-i2p
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          Get-FileHash headless-i2p/i2pd.exe -Algorithm SHA256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-i2pd-headless-x64
+          path: headless-i2p/
+          retention-days: 7
