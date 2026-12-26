@@ -20,7 +20,7 @@ $dumpbin = Get-ChildItem (Join-Path $vs "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin
 $imports = & $dumpbin.FullName /dependents $exe
 if ($LASTEXITCODE) { throw "dumpbin failed" }
 $imports | Set-Content (Join-Path $out "pe-imports.txt")
-if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|WebView2Loader|Qt[56]|node)\S*\.dll") {
+if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll") {
   throw "Unexpected non-system runtime dependency"
 }
 $zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
