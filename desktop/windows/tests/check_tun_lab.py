@@ -1,5 +1,5 @@
 """Disposable Windows CI adapter test: isolated IPv4 /32 & IPv6 /128, TCP+UDP; never a default route."""
-import ctypes,http.server,json,os,pathlib,shutil,signal,socketserver,subprocess,sys,tempfile,threading,time,uuid
+import ctypes,http.server,json,os,pathlib,queue,shutil,signal,socketserver,subprocess,sys,tempfile,threading,time,uuid
 
 if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true":
     print("TUN live fixture requires disposable Windows CI; local interfaces untouched")
@@ -8,6 +8,7 @@ if not ctypes.windll.shell32.IsUserAnAdmin():
     print("TUN live fixture requires elevated CI runner; no changes performed")
     sys.exit(77)
 xray=pathlib.Path(sys.argv[1]).resolve();client=pathlib.Path(sys.argv[2]).resolve()
+supervisor=pathlib.Path(sys.argv[3]).resolve() if len(sys.argv)>3 else None
 name="ContourLab-"+uuid.uuid4().hex[:12]
 guid=str(uuid.uuid4())
 # TEST-NET benchmarking addresses; only this single host route will enter the new TUN.
@@ -52,7 +53,18 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
     logpath=work/"core.log"
     try:
         with logpath.open("wb") as log:
-            p=subprocess.Popen([str(xray),"run","-config",str(cfgpath)],stdout=log,stderr=log,creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+            if supervisor:
+                p=subprocess.Popen([str(supervisor),str(xray),name,guid,gateway6,host6,client.as_posix(),str(server.server_port),str(udpserver.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=log)
+                messages=queue.Queue()
+                def read_supervisor():
+                    for line in p.stdout:
+                        messages.put(line.decode("ascii","replace").strip())
+                    messages.put("EOF")
+                threading.Thread(target=read_supervisor,daemon=True).start()
+                observed=messages.get(timeout=45)
+                if observed!="READY":raise RuntimeError("Native TUN supervisor did not confirm readiness: "+observed)
+            else:
+                p=subprocess.Popen([str(xray),"run","-config",str(cfgpath)],stdout=log,stderr=log,creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
         ready=False
         for _ in range(40):
             if p.poll() is not None:break
@@ -84,8 +96,15 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
         print(logpath.read_text(errors="replace")[-3000:] if logpath.exists() else "No core log",flush=True)
     finally:
         if p and p.poll() is None:
-            try:p.send_signal(signal.CTRL_BREAK_EVENT);p.wait(timeout=10)
-            except (OSError,subprocess.TimeoutExpired):
+            try:
+                if supervisor:
+                    p.stdin.write(b"STOP\n");p.stdin.flush()
+                    p.wait(timeout=20)
+                    if p.returncode!=0 or messages.get(timeout=2)!="STOPPED":
+                        if failure is None:failure=RuntimeError("Native supervisor did not confirm graceful baseline restoration")
+                else:
+                    p.send_signal(signal.CTRL_BREAK_EVENT);p.wait(timeout=10)
+            except (OSError,subprocess.TimeoutExpired,queue.Empty):
                 p.terminate();p.wait(timeout=5)
                 if failure is None:failure=RuntimeError("Graceful tunnel stop did not complete")
         # Assert cleanup from the backend, do not hide a failure by erasing evidence first.
@@ -97,4 +116,4 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
         if routes()!=baseline and failure is None:failure=RuntimeError("Default routing baseline changed")
         server.shutdown();server.server_close();udpserver.shutdown();udpserver.server_close()
     if failure:raise failure
-print("PASS real adapter, isolated IPv4/IPv6 routes, graceful cleanup and unchanged default routes")
+print("PASS real adapter, isolated IPv4/IPv6 routes, graceful cleanup and unchanged default routes"+(" via native supervisor" if supervisor else ""))

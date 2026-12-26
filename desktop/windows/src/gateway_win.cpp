@@ -6,6 +6,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include "contour/gateway_win.hpp"
+#include "native_integrity_win.hpp"
 #include <chrono>
 #include <stdexcept>
 #include <vector>
@@ -24,22 +25,7 @@ bool listener_owned(unsigned short port,DWORD pid){
     auto t=reinterpret_cast<MIB_TCPTABLE_OWNER_PID*>(buffer.data());
     for(DWORD i=0;i<t->dwNumEntries;++i){const auto& r=t->table[i];if(r.dwOwningPid==pid&&ntohs(static_cast<unsigned short>(r.dwLocalPort))==port&&r.dwLocalAddr==htonl(INADDR_LOOPBACK))return true;}return false;
 }
-bool verify(HANDLE file,const std::string& expected="ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"){
-    BCRYPT_ALG_HANDLE alg{};BCRYPT_HASH_HANDLE hash{};DWORD bytes=0,n=0;bool ok=false;
-    std::array<unsigned char,32> digest{};
-    if(BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0&&BCryptGetProperty(alg,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&bytes),sizeof(bytes),&n,0)>=0&&bytes<=1024*1024){
-        std::vector<unsigned char> object(bytes);
-        if(BCryptCreateHash(alg,&hash,object.data(),bytes,nullptr,0,0)>=0){
-            std::vector<unsigned char> buffer(65536);DWORD read=0;ok=true;std::uint64_t total=0;
-            for(;;){if(!ReadFile(file,buffer.data(),static_cast<DWORD>(buffer.size()),&read,nullptr)){ok=false;break;}if(!read)break;total+=read;if(total>128*1024*1024||BCryptHashData(hash,buffer.data(),read,0)<0){ok=false;break;}}
-            if(ok)ok=BCryptFinishHash(hash,digest.data(),static_cast<ULONG>(digest.size()),0)>=0;
-            BCryptDestroyHash(hash);hash=nullptr;
-        }
-    }
-    if(hash)BCryptDestroyHash(hash);if(alg)BCryptCloseAlgorithmProvider(alg,0);if(!ok)return false;
-    std::string actual;for(auto x:digest){actual+="0123456789abcdef"[x>>4];actual+="0123456789abcdef"[x&15];}
-    return actual==expected;
-}
+
 struct Attributes {
     LPPROC_THREAD_ATTRIBUTE_LIST p=nullptr;bool ready=false;
     Attributes(){SIZE_T n=0;InitializeProcThreadAttributeList(nullptr,1,0,&n);p=reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(),0,n));if(!p)throw std::runtime_error("Process attribute memory");if(!InitializeProcThreadAttributeList(p,1,0,&n)){HeapFree(GetProcessHeap(),0,p);p=nullptr;throw std::runtime_error("Process attribute initialization");}ready=true;}
@@ -60,7 +46,7 @@ void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile&
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
         Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(checked.h==INVALID_HANDLE_VALUE||!verify(checked.h))throw std::runtime_error("Xray 26.12.22 missing or SHA-256 mismatch");
+        if(checked.h==INVALID_HANDLE_VALUE||!verify_native_file(checked.h))throw std::runtime_error("Xray 26.12.22 missing or SHA-256 mismatch");
         p.port=free_port();p.user="contour";p.pass=random_password();auto config=gateway_config(profile,p.port,p.user,p.pass,ingress).dump();
         if(config.size()>16384)throw std::runtime_error("Proxy config exceeds limit");
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;
@@ -129,7 +115,7 @@ void NativeDpi::start(const std::filesystem::path& exe,DpiStrategy strategy){
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled DPI path invalid");
         Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(checked.h==INVALID_HANDLE_VALUE||!verify(checked.h,"eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"))
+        if(checked.h==INVALID_HANDLE_VALUE||!verify_native_file(checked.h,"eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"))
             throw std::runtime_error("ByeDPI 0.17.3 missing or SHA-256 mismatch");
         p.port=free_port();
         p.job.h=CreateJobObjectW(nullptr,nullptr);if(!p.job.h)throw std::runtime_error("DPI job creation failed");
@@ -272,7 +258,7 @@ void NativeTor::start(const std::filesystem::path& exe,const std::filesystem::pa
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled Tor path invalid");
         Handle verified;verified.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(verified.h==INVALID_HANDLE_VALUE||!verify(verified.h,"67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43"))throw std::runtime_error("Tor 0.4.9.18 missing or SHA-256 mismatch");
+        if(verified.h==INVALID_HANDLE_VALUE||!verify_native_file(verified.h,"67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43"))throw std::runtime_error("Tor 0.4.9.18 missing or SHA-256 mismatch");
         private_directory(data);
         auto conf=data/L"contour-empty.torrc";p.cookie=data/L"control_auth_cookie";
         p.config.h=CreateFileW(conf.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
