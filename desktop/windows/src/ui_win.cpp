@@ -6,7 +6,9 @@
 #include "contour/media_win.hpp"
 #include "contour/dashboard_layout.hpp"
 #include "contour/workflow.hpp"
+#include "contour/gateway_win.hpp"
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <windowsx.h>
 #include <commctrl.h>
@@ -31,7 +33,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20;
-constexpr UINT_PTR media_timer=20,progress_timer=21;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -125,6 +127,7 @@ struct App {
     HFONT input_font{};
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     Palette palette;
+    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
     std::filesystem::path directory;
     std::unique_ptr<Store> store;
     std::string storage_error,theme="dark";
@@ -599,6 +602,7 @@ struct App {
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
+        if(id=="keys"){button("Локальный прокси Xray",0,128,w,44,[&]{push("gateway");},true);label("Системная маршрутизация ещё не подключена. Локальный прокси работает отдельно и не перехватывает приложения автоматически.",0,190,w,90,15,false,false,palette.muted);return 294;}
         if(id=="channels"){button("Открыть локальный плеер",0,128,320,44,[&]{push("media");},true);return 216;}
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
         if(id=="audit"||id=="blocking") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
@@ -617,6 +621,49 @@ struct App {
         panel(0,132,w,136);label("Недоступно в этой сборке",20,150,w-40,32,20,true,true);
         label("Функция не запускает внешние программы и не меняет сеть. Причина: "+it->reason,20,192,w-40,64,15,false,true);
         return 290;
+    }
+    std::string gateway_status() const {
+        switch(gateway_phase){
+        case GatewayPhase::off:return "Выключен";
+        case GatewayPhase::starting:return "Запуск ядра Xray…";
+        case GatewayPhase::listening:return "Локальный SOCKS5 · 127.0.0.1:"+std::to_string(gateway.port())+" · слушатель подтверждён";
+        case GatewayPhase::error:return "Ошибка: "+gateway.error();
+        }
+        return {};
+    }
+    void refresh_gateway() {
+        auto phase=gateway.poll();
+        if(phase!=gateway_phase){gateway_phase=phase;tray();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
+        if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,gateway_timer);
+    }
+    void copy_gateway() {
+        if(gateway.poll()!=GatewayPhase::listening)return;
+        auto value=wide("socks5://"+gateway.user()+":"+gateway.password()+"@127.0.0.1:"+std::to_string(gateway.port()));
+        auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!memory)throw std::runtime_error("Clipboard allocation failed");
+        auto data=GlobalLock(memory);if(!data){GlobalFree(memory);throw std::runtime_error("Clipboard allocation failed");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
+        if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Clipboard unavailable");}EmptyClipboard();
+        if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Clipboard write failed");}CloseClipboard();
+        MessageBoxW(hwnd,L"Адрес локального прокси и его временные данные доступа скопированы. Удалите их из буфера обмена после использования.",L"Контур",MB_OK|MB_ICONINFORMATION);
+    }
+    float gateway_view(float w){
+        label("Локальный прокси Xray",0,8,w,30,22,true);
+        panel(0,46,w,72);auto status=label(gateway_status(),12,59,w-24,50,15,true,true,gateway_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,268);
+        label("Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
+        const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
+        if(!active){
+            label("Профиль: direct, SOCKS5, HTTP или VLESS TCP/TLS",0,198,w,45,14,true);
+            auto field=edit(target_id,"direct или ссылка профиля",0,246,w,36,false,"direct");SendMessageW(field,EM_SETPASSWORDCHAR,L'●',0);
+            button("Запустить прокси",0,294,w,36,[&]{
+                const auto raw=value(target_id);values()[target_id].clear();if(input)SetWindowTextW(input,L"");
+                auto profile=GatewayProfile::parse(raw);
+                if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+                gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);tray();build();
+            },true);
+            label("Профиль используется в памяти, без сохранения ключа в базе. Неподдерживаемый формат отклоняется.",0,342,w,54,13,false,false,palette.muted);return 404;
+        }
+        button("Остановить",0,198,w,38,[&]{gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
+        if(gateway_phase==GatewayPhase::listening)button("Копировать адрес и пароль",0,246,w,38,[&]{copy_gateway();});
+        label("Состояние слушателя не означает подтверждённый доступ к внешним сайтам.",0,298,w,55,13,false,false,palette.muted);return 365;
     }
     float task_list(float w) {
         chips({"Все","В работе","Завершены","С ошибкой"},w,8);
@@ -847,13 +894,14 @@ struct App {
         }
         button("Настройки",10,h-36,side-20,29,[&]{settings();},false,hwnd,190);
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,side+14,h-25,contentw*.55f,20,12,false,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,227);}
-        make_label(running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
+        make_label(gateway_phase==GatewayPhase::listening?"Прокси работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
         float offset=0;auto page=state().page;
         if(!page.empty()){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
         const auto before=widgets.size();
         float end=0;
-        if(page=="media")end=media_view(contentw);
+        if(page=="gateway")end=gateway_view(contentw);
+        else if(page=="media")end=media_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
         else if(page=="batch")end=batch_form(contentw);
@@ -909,7 +957,7 @@ struct App {
     void tray(bool remove=false) {
         NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_SHOWTIP;
         data.uCallbackMessage=tray_message;data.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(contour_icon));if(!data.hIcon)data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
-        wcscpy_s(data.szTip,running?L"Контур: выполняется задача; туннель выключен":L"Контур: туннель выключен");
+        wcscpy_s(data.szTip,gateway_phase==GatewayPhase::listening?L"Контур: локальный прокси работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":L"Контур: туннель выключен");
         if(remove){Shell_NotifyIconW(NIM_DELETE,&data);tray_registered=false;tray_v4=false;return;}
         if(!Shell_NotifyIconW(NIM_MODIFY,&data)){
             tray_registered=Shell_NotifyIconW(NIM_ADD,&data)!=FALSE;
@@ -932,7 +980,7 @@ struct App {
                 SetWindowPos(hwnd,HWND_TOP,std::max(mi.rcWork.left,mi.rcWork.right-w-4),std::max(mi.rcWork.top,mi.rcWork.bottom-h-4),w,h,SWP_NOACTIVATE);
             }
         }
-        ShowWindow(hwnd,SW_SHOW);SetForegroundWindow(hwnd);
+        ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
         if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered)ShowWindow(hwnd,SW_HIDE);}
@@ -951,7 +999,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -981,6 +1029,7 @@ struct App {
             return 0;
         }
         case WM_TIMER:
+            if(wp==gateway_timer){refresh_gateway();return 0;}
             if(wp==media_timer){refresh_media();return 0;}
             if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
             break;

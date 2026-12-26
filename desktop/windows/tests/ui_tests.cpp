@@ -142,6 +142,22 @@ int wmain(int argc,wchar_t** argv) {
             }
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Media app did not close");DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Media app exit was not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return result;
         }
+        if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"xray"/L"xray.exe")){
+            invoke_hwnd(child(hwnd,182));
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            invoke_name(L"Локальный прокси Xray");
+            if(!until([&]{return child(hwnd,268)!=nullptr;}))throw std::runtime_error("Gateway UI absent");
+            invoke_name(L"Запустить прокси");
+            HWND question=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND found;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetDlgItem(w,IDYES)){c->found=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));question=c.found;return question!=nullptr;}))throw std::runtime_error("Direct route consent missing");
+            PostMessageW(question,WM_COMMAND,MAKEWPARAM(IDYES,BN_CLICKED),0);
+            auto status=[&]{auto control=child(hwnd,268);if(!control)return std::wstring{};wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
+            if(!until([&]{return status().find(L"слушатель подтверждён")!=std::wstring::npos;},20))throw std::runtime_error("Native gateway UI did not observe listener");
+            snapshot(hwnd,evidence/L"10-gateway-listener.png");
+            invoke_name(L"Остановить");
+            if(!until([&]{return status()==L"Выключен";}))throw std::runtime_error("Gateway UI did not observe stop");
+            invoke_hwnd(child(hwnd,100));
+        }
         for(int tab=0;tab<4;++tab) {
             invoke_hwnd(child(hwnd,100+tab));std::this_thread::sleep_for(std::chrono::milliseconds(250));
             snapshot(hwnd,evidence/(L"0"+std::to_wstring(tab+1)+L"-screen.png"));

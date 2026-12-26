@@ -1,0 +1,30 @@
+#include "loopback.hpp"
+#include "contour/gateway_win.hpp"
+#include <iostream>
+#include <filesystem>
+#include <vector>
+using namespace contour;
+namespace {
+void require(bool v,const char* error){if(!v)throw std::runtime_error(error);}
+struct Sock {SOCKET handle=INVALID_SOCKET;~Sock(){if(handle!=INVALID_SOCKET)closesocket(handle);}};
+void send_all(SOCKET s,const std::vector<unsigned char>& b){std::size_t n=0;while(n<b.size()){int r=send(s,reinterpret_cast<const char*>(b.data()+n),static_cast<int>(b.size()-n),0);require(r>0,"SOCKS send");n+=r;}}
+std::vector<unsigned char> receive(SOCKET s,std::size_t n){std::vector<unsigned char> b(n);std::size_t k=0;while(k<n){int r=recv(s,reinterpret_cast<char*>(b.data()+k),static_cast<int>(n-k),0);require(r>0,"SOCKS read");k+=r;}return b;}
+void connect_local(Sock& s,unsigned short port){s.handle=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);require(s.handle!=INVALID_SOCKET,"socket");DWORD ms=3000;setsockopt(s.handle,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));setsockopt(s.handle,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(port);require(connect(s.handle,reinterpret_cast<sockaddr*>(&a),sizeof(a))==0,"connect SOCKS");}
+void ready(NativeGateway& core){for(int n=0;n<100;++n){auto state=core.poll();if(state==GatewayPhase::listening)return;if(state==GatewayPhase::error)throw std::runtime_error(core.error());std::this_thread::sleep_for(std::chrono::milliseconds(100));}throw std::runtime_error("Xray listener timeout");}
+void check_gateway(NativeGateway& core,unsigned short target){
+    {Sock s;connect_local(s,core.port());send_all(s.handle,{5,1,0});require(receive(s.handle,2)==std::vector<unsigned char>({5,255}),"Unauthenticated SOCKS accepted");}
+    Sock s;connect_local(s,core.port());send_all(s.handle,{5,1,2});require(receive(s.handle,2)==std::vector<unsigned char>({5,2}),"SOCKS auth negotiation");
+    const auto u=core.user(),p=core.password();std::vector<unsigned char> auth{1,static_cast<unsigned char>(u.size())};auth.insert(auth.end(),u.begin(),u.end());auth.push_back(static_cast<unsigned char>(p.size()));auth.insert(auth.end(),p.begin(),p.end());send_all(s.handle,auth);require(receive(s.handle,2)==std::vector<unsigned char>({1,0}),"SOCKS auth");
+    send_all(s.handle,{5,1,0,1,127,0,0,1,static_cast<unsigned char>(target>>8),static_cast<unsigned char>(target&255)});auto response=receive(s.handle,4);require(response[1]==0,"SOCKS connect rejected");if(response[3]==1)receive(s.handle,6);else if(response[3]==4)receive(s.handle,18);else if(response[3]==3){auto n=receive(s.handle,1);receive(s.handle,n[0]+2);}else throw std::runtime_error("SOCKS addr type");
+    std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";send_all(s.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];for(int i=0;i<8;++i){auto n=recv(s.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Actual HTTP response absent");
+}
+}
+int wmain(int argc,wchar_t** argv){try{require(argc==2,"Xray path");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
+    a.start(path,GatewayProfile::parse("direct"));ready(a);check_gateway(a,fixture.port());
+    b.start(path,GatewayProfile::parse("socks5://"+a.user()+":"+a.password()+"@127.0.0.1:"+std::to_string(a.port())));ready(b);check_gateway(b,fixture.port());
+    a.stop();require(a.poll()==GatewayPhase::off,"Stop failed");
+    bool failed=false;try{check_gateway(b,fixture.port());}catch(...){failed=true;}require(failed,"Upstream outage silently fell back");
+    b.stop();require(b.poll()==GatewayPhase::off,"Second stop failed");
+    b.start(path.parent_path()/L"missing.exe",GatewayProfile::parse("direct"));require(b.poll()==GatewayPhase::error,"Missing core accepted");
+    std::cout<<"PASS authenticated loopback, real HTTP through two Xray processes, no fallback, stop, missing core\n";return 0;
+}catch(const std::exception& e){std::cerr<<"FAIL gateway: "<<e.what()<<"\n";return 1;}}

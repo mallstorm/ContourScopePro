@@ -18,9 +18,11 @@
     },
     {
       "id": "xray",
-      "state": "not_bundled",
+      "state": "bundled_local_proxy_optional_at_build",
       "source": "https://github.com/XTLS/Xray-core",
-      "reason": "Config compatibility and lifecycle tests pending"
+      "reason": "Local authenticated SOCKS5 only; system tunnel and per-app routing not implemented",
+      "version": "26.7.28",
+      "sha256": "1d9674327972a21afd4c906a7a72bb0856935aa9e0227c87f34f03d11a88bddf"
     },
     {
       "id": "browser",
