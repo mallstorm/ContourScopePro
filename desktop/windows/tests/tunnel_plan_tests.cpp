@@ -17,11 +17,19 @@ int main(int argc,char** argv){try{
     need(conf["routing"]["rules"].back()["outboundTag"]=="deny");
     need(conf["outbounds"][0]["settings"]["firewall"][0]["action"]=="block");
     auto global=o;global.default_exit=o.dns_exit;need(tunnel_config(global)["routing"]["rules"].back()["outboundTag"]=="default-exit");
+    auto with_domains=o;with_domains.cards.push_back({"",GatewayProfile::parse("direct"),service_domains("ChatGPT")});
+    with_domains.smart_dns.push_back({"magicdns-ru","https://ru.magicdns.ru/dns-query",service_domains("ChatGPT")});
+    auto dc=tunnel_config(with_domains);
+    need(dc["dns"]["disableFallbackIfMatch"]==true&&dc["dns"]["servers"][0]["tag"]=="dns-smart-1");
+    need(dc["routing"]["rules"][3]["domain"][0]=="domain:chatgpt.com");
+    need(dc["inbounds"][0]["sniffing"]["routeOnly"]==true);
+    auto conflict=with_domains;conflict.smart_dns.push_back({"other","https://example.com/dns-query",{"openai.com"}});rejects([&]{tunnel_config(conflict);});
+    auto explicit_direct=o;explicit_direct.default_exit=GatewayProfile::parse("direct");explicit_direct.allow_direct_default=true;need(tunnel_config(explicit_direct)["routing"]["rules"].back()["outboundTag"]=="default-exit");
     auto bad=o;bad.default_exit=GatewayProfile::parse("direct");rejects([&]{tunnel_config(bad);});
     bad=o;bad.dns_exit=GatewayProfile::parse("direct");rejects([&]{tunnel_config(bad);});
     bad=o;bad.cards.push_back({"c:/program files/app/APP.exe",std::nullopt});rejects([&]{tunnel_config(bad);});
     bad=o;bad.doh_url="http://example.com/dns-query";rejects([&]{tunnel_config(bad);});
     for(auto path:{"chrome.exe","C:/","C:/../bad.exe","C:/local/../bad.exe","C:/bad/*.exe","C:/bad.exe:secret","//server/share/app.exe"})rejects([&]{normalize_process_route_path(path);});
-    if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<conf.dump(2);need(bool(file));}
+    if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<dc.dump(2);need(bool(file));}
     std::cout<<"PASS strict TUN config and exact executable paths\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

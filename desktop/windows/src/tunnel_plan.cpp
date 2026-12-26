@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
+#include <map>
 #include <stdexcept>
 namespace contour {
 namespace {
@@ -19,26 +20,77 @@ std::string normalize_process_route_path(std::string path){
     if(path.find(':',2)!=std::string::npos||path.find("//")!=std::string::npos||path.find("/../")!=std::string::npos||path.find("/./")!=std::string::npos)invalid("Noncanonical executable path");
     return path; // Case preserved because Xray's process path matching is case-sensitive.
 }
+std::string normalize_route_domain(std::string domain){
+    domain=lower(trim(std::move(domain)));if(domain.ends_with('.'))domain.pop_back();
+    if(domain.size()>253||domain.find('.')==std::string::npos||domain.empty())invalid("Explicit domain required");
+    std::size_t from=0;bool alpha=false;
+    for(std::size_t i=0;i<=domain.size();++i){
+        if(i==domain.size()||domain[i]=='.'){
+            if(i==from||i-from>63||domain[from]=='-'||domain[i-1]=='-')invalid("Invalid domain label");from=i+1;continue;
+        }
+        auto c=static_cast<unsigned char>(domain[i]);if(c>127||(!std::isalnum(c)&&c!='-'))invalid("Only ASCII or punycode domains");if(std::isalpha(c))alpha=true;
+    }
+    if(!alpha)invalid("Use domains, not IP literals");return domain;
+}
+std::vector<std::string> service_domains(const std::string& preset){
+    if(preset=="ChatGPT")return {"chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com"};
+    if(preset=="Claude")return {"claude.ai","claude.com","anthropic.com"};
+    if(preset=="Gemini")return {"gemini.google.com","aistudio.google.com","generativelanguage.googleapis.com"};
+    if(preset=="Grok")return {"grok.com","x.ai"};
+    if(preset=="Copilot")return {"copilot.microsoft.com","githubcopilot.com"};
+    if(preset=="YouTube")return {"youtube.com","youtu.be","googlevideo.com","ytimg.com","youtube-nocookie.com","youtubei.googleapis.com","youtube.googleapis.com"};
+    return {};
+}
 Json tunnel_config(const TunnelOptions& o){
     if(o.interface_name.empty()||o.interface_name.size()>32||!std::all_of(o.interface_name.begin(),o.interface_name.end(),[](unsigned char c){return std::isalnum(c)||c=='-'||c=='_';})||!uuid(o.guid))invalid("Invalid tunnel identity");
     auto dns4=addr4(o.gateway4),dns6=addr6(o.gateway6);
     // Do not allow plain DNS unless it is a separate explicitly configured feature.
     const auto dns=Url::parse(o.doh_url);
     if(!dns.secure()||o.doh_url.find('#')!=std::string::npos||dns.path=="/")invalid("An explicit HTTPS DoH endpoint is required");
-    if(o.dns_exit.protocol=="direct")invalid("Strict tunnel requires protected DNS exit");
+    if(o.dns_exit.protocol=="direct"&&!o.allow_direct_dns)invalid("Explicit confirmation required for direct common DNS");
     if(o.cards.size()>128)invalid("Too many application routes");
     Json out=Json::array({Json{{"tag","deny"},{"protocol","freedom"},{"settings",{{"firewall",Json::array({Json{{"action","block"},{"delay","0"}}})}}}},tagged(o.dns_exit,"dns-exit"),Json{{"tag","system-dns"},{"protocol","dns"}}});
     Json rules=Json::array({Json{{"type","field"},{"inboundTag",Json::array({"dns-internal"})},{"outboundTag","dns-exit"}},Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"port",53},{"outboundTag","system-dns"}}});
-    std::set<std::string> unique;std::size_t index=0;
-    for(const auto& card:o.cards){
-        auto path=normalize_process_route_path(card.executable);if(!unique.insert(lower(path)).second)invalid("Duplicate application route");
-        auto tag="deny";std::string chosen=tag;
-        if(card.exit){chosen="app-"+std::to_string(++index);out.push_back(tagged(*card.exit,chosen));}
-        rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"process",Json::array({path})},{"outboundTag",chosen}});
+    Json dns_servers=Json::array();std::vector<std::string> dns_claims;std::size_t dns_index=0;
+    if(o.smart_dns.size()>32)invalid("Too many Smart DNS policies");
+    for(const auto& policy:o.smart_dns){
+        const auto url=Url::parse(policy.doh_url);if(policy.provider_id.empty()||!url.secure()||url.path=="/"||policy.doh_url.find('#')!=std::string::npos||policy.domains.empty()||policy.domains.size()>64)invalid("Invalid Smart DNS policy");
+        Json match=Json::array();for(const auto& raw:policy.domains){auto d=normalize_route_domain(raw);
+            for(const auto& previous:dns_claims)if(d==previous||d.ends_with("."+previous)||previous.ends_with("."+d))invalid("Conflicting shared DNS domain policies");
+            dns_claims.push_back(d);match.push_back("domain:"+d);
+        }
+        auto tag="dns-smart-"+std::to_string(++dns_index);auto exit=tag+"-direct";
+        dns_servers.push_back(Json{{"address",policy.doh_url},{"domains",match},{"skipFallback",true},{"tag",tag}});
+        out.push_back(tagged(GatewayProfile::parse("direct"),exit));rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({tag})},{"outboundTag",exit}});
     }
-    std::string fallback="deny";if(o.default_exit){if(o.default_exit->protocol=="direct")invalid("Unknown-process traffic cannot silently bypass strict tunnel");fallback="default-exit";out.push_back(tagged(*o.default_exit,fallback));}
+    dns_servers.push_back(o.doh_url);
+    std::map<std::string,std::vector<std::string>> claims;
+    struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered;std::size_t index=0;
+    for(const auto& card:o.cards){
+        auto path=card.executable.empty()?std::string{}:normalize_process_route_path(card.executable);
+        std::vector<std::string> domains;for(const auto& d:card.domains)domains.push_back(normalize_route_domain(d));
+        if(path.empty()&&domains.empty())invalid("Application or domain required");
+        if(domains.size()>64)invalid("Too many domains in card");
+        const auto scope=lower(path);auto& claimed=claims[scope];
+        auto overlaps=[](const std::string& a,const std::string& b){return a==b||a.ends_with("."+b)||b.ends_with("."+a);};
+        if(domains.empty()){
+            if(std::find(claimed.begin(),claimed.end(),"")!=claimed.end())invalid("Duplicate application route");claimed.push_back("");
+        }else for(const auto& d:domains){
+            for(const auto& known:claimed)if(!known.empty()&&overlaps(d,known))invalid("Overlapping domain rules in the same application scope");
+            claimed.push_back(d);
+        }
+        std::string chosen="deny";
+        if(card.exit){chosen="app-"+std::to_string(++index);out.push_back(tagged(*card.exit,chosen));}
+        Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",chosen}};
+        if(!path.empty())rule["process"]=Json::array({path});
+        if(!domains.empty()){Json values=Json::array();for(const auto& d:domains)values.push_back("domain:"+d);rule["domain"]=values;}
+        int priority=domains.empty()?2:path.empty()?1:0;ordered.push_back({priority,std::move(rule)});
+    }
+    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& x,const auto& y){return x.priority<y.priority;});
+    for(auto& item:ordered)rules.push_back(std::move(item.rule));
+    std::string fallback="deny";if(o.default_exit){if(o.default_exit->protocol=="direct"&&!o.allow_direct_default)invalid("Explicit confirmation required for direct default route");fallback="default-exit";out.push_back(tagged(*o.default_exit,fallback));}
     rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",fallback}});
     Json settings={{"name",o.interface_name},{"desc","Contour Scope Pro"},{"guid",o.guid},{"mtu",1500},{"gateway",Json::array({o.gateway4,o.gateway6})},{"dns",Json::array({dns4,dns6})},{"autoSystemRoutingTable",Json::array({"0.0.0.0/0","::/0"})},{"autoOutboundsInterface","auto"},{"autoSystemWfpBlockLeak",Json::array({"all","dns","misconfigtun"})}};
-    return {{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"servers",Json::array({o.doh_url})}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
+    return {{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
 }
 }

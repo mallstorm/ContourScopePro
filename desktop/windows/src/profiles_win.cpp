@@ -1,52 +1,41 @@
 #include "contour/profiles_win.hpp"
+#include "contour/protected_settings.hpp"
 #include <windows.h>
-#include <dpapi.h>
-#include <algorithm>
+#include <bcrypt.h>
+#include <array>
 #include <stdexcept>
 #include <unordered_set>
 namespace contour {
 namespace {
 constexpr char key[]="gateway-profiles-dpapi-v1";
-constexpr std::size_t max_payload=1024*1024, max_profiles=256;
-struct Blob {
-    DATA_BLOB data{};
-    ~Blob(){if(data.pbData){SecureZeroMemory(data.pbData,data.cbData);LocalFree(data.pbData);}}
-};
-struct ClearString { std::string value; ~ClearString(){if(!value.empty())SecureZeroMemory(value.data(),value.size());} };
-[[noreturn]] void damaged(){throw std::runtime_error("Не удалось открыть защищённые профили. Проверьте учётную запись Windows; данные не изменены.");}
-std::string to_hex(const DATA_BLOB& b){
-    constexpr char hex[]="0123456789abcdef";std::string s;s.reserve(static_cast<std::size_t>(b.cbData)*2);
-    for(DWORD i=0;i<b.cbData;i++){auto x=b.pbData[i];s+=hex[x>>4];s+=hex[x&15];}return s;
-}
-std::vector<BYTE> from_hex(const std::string& s){
-    if(s.empty()||s.size()%2||s.size()>4*max_payload)damaged();
-    auto digit=[](char c)->unsigned{if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;damaged();};
-    std::vector<BYTE> b;b.reserve(s.size()/2);for(std::size_t i=0;i<s.size();i+=2)b.push_back(static_cast<BYTE>((digit(s[i])<<4)|digit(s[i+1])));return b;
-}
+constexpr std::size_t max_profiles=256;
 std::vector<std::string> read_profiles(const Store& store){
-    auto encrypted=store.get(key);if(encrypted.empty())return {};
-    auto bytes=from_hex(encrypted);DATA_BLOB input{static_cast<DWORD>(bytes.size()),bytes.data()};Blob clear;
-    if(!CryptUnprotectData(&input,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&clear.data)||clear.data.cbData>max_payload)damaged();
-    try{
-        ClearString plain{{reinterpret_cast<const char*>(clear.data.pbData),clear.data.cbData}};
-        auto j=Json::parse(plain.value);if(!j.is_array()||j.size()>max_profiles)damaged();
-        auto result=j.get<std::vector<std::string>>();for(const auto& uri:result){auto p=GatewayProfile::parse(uri);if(p.protocol=="direct")damaged();}
-        return result;
-    }catch(...){damaged();}
+    try{auto j=read_protected_setting(store,key);if(!j.is_array()||j.size()>max_profiles)throw std::runtime_error("schema");
+        auto result=j.get<std::vector<std::string>>();for(const auto& uri:result){auto p=GatewayProfile::parse(uri);if(p.protocol=="direct")throw std::runtime_error("direct");}return result;
+    }catch(...){throw std::runtime_error("Не удалось открыть защищённые профили. Данные не изменены.");}
 }
 void write_profiles(Store& store,const std::vector<std::string>& profiles){
-    if(store.readonly())throw std::runtime_error("Хранилище доступно только для чтения");
     if(profiles.size()>max_profiles)throw std::runtime_error("Не больше 256 профилей");
-    ClearString plain{Json(profiles).dump()};
-    if(plain.value.size()>max_payload)throw std::runtime_error("Хранилище профилей переполнено");
-    DATA_BLOB input{static_cast<DWORD>(plain.value.size()),reinterpret_cast<BYTE*>(plain.value.data())};Blob encrypted;
-    if(!CryptProtectData(&input,L"Contour Scope Pro profiles",nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&encrypted.data))throw std::runtime_error("Windows не смогла защитить профиль");
-    store.set(key,to_hex(encrypted.data));
+    write_protected_setting(store,key,Json(profiles));
 }
+}
+std::string profile_id(const GatewayProfile& p){
+    // Logical profile identity is stable across Xray JSON schema updates. This ID is not exported.
+    auto secret=Json::array({p.protocol,p.host,p.port,p.user,p.password,p.sni,p.flow,p.transport,p.security,p.fingerprint,p.server_key,p.short_id,p.spider_path,p.transport_host,p.transport_path,p.service,p.mode,p.alpn}).dump();
+    BCRYPT_ALG_HANDLE alg{};std::array<BYTE,32> digest{};
+    auto status=BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0);
+    if(status>=0)status=BCryptHash(alg,nullptr,0,reinterpret_cast<PUCHAR>(secret.data()),static_cast<ULONG>(secret.size()),digest.data(),static_cast<ULONG>(digest.size()));
+    if(alg)BCryptCloseAlgorithmProvider(alg,0);if(!secret.empty())SecureZeroMemory(secret.data(),secret.size());
+    if(status<0)throw std::runtime_error("Не удалось определить идентификатор профиля");
+    std::string id;for(auto x:digest){id+="0123456789abcdef"[x>>4];id+="0123456789abcdef"[x&15];}return id;
+}
+GatewayProfile load_profile_by_id(const Store& store,const std::string& id){
+    for(const auto& uri:read_profiles(store)){auto p=GatewayProfile::parse(uri);if(profile_id(p)==id)return p;}
+    throw std::runtime_error("Сохранённый сервер удалён");
 }
 std::vector<SavedProfile> saved_profiles(const Store& store){
     auto uris=read_profiles(store);std::vector<SavedProfile> list;list.reserve(uris.size());
-    for(const auto& uri:uris){auto p=GatewayProfile::parse(uri);list.push_back({p.protocol,p.host,p.port});}return list;
+    for(const auto& uri:uris){auto p=GatewayProfile::parse(uri);list.push_back({p.protocol,p.host,p.port,profile_id(p)});}return list;
 }
 bool save_profile(Store& store,const std::string& uri){
     auto profile=GatewayProfile::parse(uri);if(profile.protocol=="direct")throw std::invalid_argument("Прямой выход не нужно сохранять");

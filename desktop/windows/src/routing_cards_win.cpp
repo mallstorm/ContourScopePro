@@ -1,0 +1,81 @@
+#include "contour/routing_cards_win.hpp"
+#include "contour/protected_settings.hpp"
+#include "contour/process_routes_win.hpp"
+#include "contour/platform.hpp"
+#include <windows.h>
+#include <objbase.h>
+#include <algorithm>
+#include <cctype>
+#include <unordered_set>
+#include <stdexcept>
+namespace contour {
+namespace {
+constexpr char key[]="routing-cards-dpapi-v1";
+std::string mode_name(CardMode m){
+    switch(m){case CardMode::blocked:return "blocked";case CardMode::direct:return "direct";case CardMode::server:return "server";case CardMode::smart_dns:return "smart-dns";case CardMode::dpi:return "dpi";case CardMode::tor:return "tor";case CardMode::i2p:return "i2p";}throw std::runtime_error("Некорректный режим карточки");
+}
+CardMode parse_mode(const std::string& value){
+    for(auto m:{CardMode::blocked,CardMode::direct,CardMode::server,CardMode::smart_dns,CardMode::dpi,CardMode::tor,CardMode::i2p})if(mode_name(m)==value)return m;
+    throw std::runtime_error("Неизвестный режим карточки");
+}
+bool identifier(const std::string& id){return !id.empty()&&id.size()<=80&&std::all_of(id.begin(),id.end(),[](unsigned char c){return std::isalnum(c)||c=='-'||c=='_';});}
+bool profile_key(const std::string& id){return id.size()==64&&std::all_of(id.begin(),id.end(),[](unsigned char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});}
+void validate(RoutingCard& c,bool actual_path){
+    if(!identifier(c.id)||trim(c.name).empty()||c.name.size()>160||c.executables.size()>32||c.domains.size()>64||c.reserve.size()>16)throw std::invalid_argument("Некорректная карточка маршрута");
+    if(c.executables.empty()&&c.domains.empty())throw std::invalid_argument("Добавьте EXE или домены");
+    std::unordered_set<std::string> seen;
+    for(auto& p:c.executables){p=actual_path?canonical_executable(std::filesystem::path(wide(p))):normalize_process_route_path(p);if(!seen.insert(p).second)throw std::invalid_argument("Повтор приложения в карточке");}
+    seen.clear();for(auto& d:c.domains){d=normalize_route_domain(d);if(!seen.insert(d).second)throw std::invalid_argument("Повтор домена в карточке");}
+    if(c.mode==CardMode::server){if(!profile_key(c.profile_id))throw std::invalid_argument("Выберите сохранённый сервер");seen.clear();seen.insert(c.profile_id);for(auto& id:c.reserve)if(!profile_key(id)||!seen.insert(id).second)throw std::invalid_argument("Некорректный резерв");}
+    else if(!c.profile_id.empty()||!c.reserve.empty()||c.auto_reserve)throw std::invalid_argument("Серверные резервы применимы только к серверной карточке");
+    if(c.mode==CardMode::smart_dns){if(!identifier(c.provider_id)||c.domains.empty())throw std::invalid_argument("Smart DNS требует провайдера и домены");}
+    else if(!c.provider_id.empty())throw std::invalid_argument("Провайдер DNS указан вне Smart DNS");
+}
+Json encode(const RoutingCard& c){return {{"id",c.id},{"name",c.name},{"executables",c.executables},{"domains",c.domains},{"mode",mode_name(c.mode)},{"profile_id",c.profile_id},{"provider_id",c.provider_id},{"reserve",c.reserve},{"enabled",c.enabled},{"auto_reserve",c.auto_reserve}};}
+RoutingCard decode(const Json& j){
+    RoutingCard c;c.id=j.at("id");c.name=j.at("name");c.executables=j.at("executables").get<std::vector<std::string>>();c.domains=j.at("domains").get<std::vector<std::string>>();c.mode=parse_mode(j.at("mode"));
+    c.profile_id=j.value("profile_id","");c.provider_id=j.value("provider_id","");c.reserve=j.value("reserve",std::vector<std::string>{});c.enabled=j.value("enabled",true);c.auto_reserve=j.value("auto_reserve",false);validate(c,false);return c;
+}
+void persist(Store& store,const std::vector<RoutingCard>& cards){
+    if(cards.size()>128)throw std::invalid_argument("Не больше 128 карточек");Json out=Json::array();for(const auto& c:cards)out.push_back(encode(c));write_protected_setting(store,key,out);
+}
+}
+std::string new_card_id(){GUID guid{};if(FAILED(CoCreateGuid(&guid)))throw std::runtime_error("Не удалось создать идентификатор карточки");wchar_t text[40]{};StringFromGUID2(guid,text,40);auto id=utf8(std::wstring(text));return id.substr(1,id.size()-2);}
+std::vector<RoutingCard> routing_cards(const Store& store){
+    try{auto j=read_protected_setting(store,key);if(!j.is_array()||j.size()>128)throw std::runtime_error("schema");std::vector<RoutingCard> result;std::unordered_set<std::string> seen;for(auto& row:j){auto c=decode(row);if(!seen.insert(c.id).second)throw std::runtime_error("duplicate");result.push_back(std::move(c));}return result;}
+    catch(...){throw std::runtime_error("Карточки недоступны или повреждены. Данные не изменены.");}
+}
+void save_routing_card(Store& store,RoutingCard card){
+    if(card.id.empty())card.id=new_card_id();validate(card,card.enabled);
+    if(card.enabled&&card.mode==CardMode::server){(void)load_profile_by_id(store,card.profile_id);for(auto& id:card.reserve)(void)load_profile_by_id(store,id);}
+    auto cards=routing_cards(store);auto it=std::find_if(cards.begin(),cards.end(),[&](const auto& c){return c.id==card.id;});if(it==cards.end())cards.push_back(std::move(card));else *it=std::move(card);persist(store,cards);
+}
+void delete_routing_card(Store& store,const std::string& id){
+    auto cards=routing_cards(store);auto it=std::find_if(cards.begin(),cards.end(),[&](const auto& c){return c.id==id;});if(it==cards.end())throw std::runtime_error("Карточка не найдена");
+    cards.erase(it);persist(store,cards);
+}
+TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const Json& dns_registry){
+    for(auto c:routing_cards(store)){
+        if(!c.enabled)continue;validate(c,true);std::optional<GatewayProfile> exit;
+        switch(c.mode){
+            case CardMode::blocked:break;
+            case CardMode::direct:exit=GatewayProfile::parse("direct");break;
+            case CardMode::server:
+                // Reserves are preserved but only the selected primary is compiled until a supervised health/failover controller exists.
+                if(c.auto_reserve||!c.reserve.empty())throw std::runtime_error("Автозамена и резервы ещё не подключены к системному туннелю");
+                exit=load_profile_by_id(store,c.profile_id);break;
+            case CardMode::smart_dns:{
+                std::string endpoint;
+                for(const auto& p:dns_registry.at("providers"))if(p.value("id","")==c.provider_id){endpoint=p.at("protocols").value("doh","");break;}
+                if(endpoint.empty())throw std::runtime_error("Smart DNS провайдер недоступен");
+                base.smart_dns.push_back({c.provider_id,endpoint,c.domains});exit=GatewayProfile::parse("direct");break;
+            }
+            default:throw std::runtime_error("Запрошенный локальный движок ещё не подключён. Маршрут не изменён.");
+        }
+        if(c.executables.empty())base.cards.push_back({"",exit,c.domains});
+        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains});
+    }
+    // Validate all cross-card conflicts and fail-closed defaults before any system change.
+    (void)tunnel_config(base);return base;
+}
+}

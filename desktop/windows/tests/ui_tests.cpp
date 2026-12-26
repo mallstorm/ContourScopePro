@@ -161,7 +161,12 @@ int wmain(int argc,wchar_t** argv) {
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"xray"/L"xray.exe")){
             invoke_id(182);
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
-            invoke_name(L"Локальный прокси Xray");
+            invoke_name(L"Добавить карточку");
+            invoke_name(L"ChatGPT");
+            invoke_name(L"Сохранить карточку");
+            if(!until([&]{auto control=child(hwnd,272);if(!control)return false;wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return false;return std::wstring(buffer)==L"Карточка сохранена";}))throw std::runtime_error("Routing card was not saved in GUI");
+            snapshot(hwnd,evidence/L"15-routing-card.png");
+            invoke_name(L"Серверы");
             if(!until([&]{return child(hwnd,268)!=nullptr;}))throw std::runtime_error("Gateway UI absent");
             invoke_name(L"Запустить прокси");
             HWND question=nullptr;

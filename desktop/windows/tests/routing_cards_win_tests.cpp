@@ -1,0 +1,28 @@
+#include "contour/routing_cards_win.hpp"
+#include <windows.h>
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+using namespace contour;
+namespace {void need(bool yes,const char* msg){if(!yes)throw std::runtime_error(msg);}
+struct Temp {std::filesystem::path dir=std::filesystem::temp_directory_path()/(L"contour-cards-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));~Temp(){std::error_code ec;std::filesystem::remove_all(dir,ec);}};
+}
+int main(){try{
+    Temp t;Store store(t.dir);
+    save_profile(store,"socks5://fixture:private-password@127.0.0.1:3128");auto profiles=saved_profiles(store);need(profiles.size()==1,"Missing profile");auto id=profiles[0].id;
+    need(profile_id(GatewayProfile::parse("socks5://fixture:private-password@127.0.0.1:3128#renamed"))==id,"Profile identity changed with label");
+    RoutingCard chat;chat.id="chat";chat.name="ChatGPT";chat.domains=service_domains("ChatGPT");chat.mode=CardMode::smart_dns;chat.provider_id="magicdns-ru";save_routing_card(store,chat);
+    RoutingCard yt;yt.id="yt";yt.name="YouTube";yt.domains=service_domains("YouTube");yt.mode=CardMode::server;yt.profile_id=id;save_routing_card(store,yt);
+    auto all=routing_cards(store);need(all.size()==2&&all[0].domains.size()==4,"Cards not persisted");
+    need(store.get("routing-cards-dpapi-v1").find("chatgpt.com")==std::string::npos,"Plaintext card stored");
+    Json registry={{"providers",Json::array({Json{{"id","magicdns-ru"},{"protocols",{{"doh","https://ru.magicdns.ru/dns-query"}}}}})}};
+    TunnelOptions base;base.interface_name="Contour-card-test";base.guid="12345678-1234-1234-1234-123456789abc";base.doh_url="https://1.1.1.1/dns-query";base.dns_exit=load_profile_by_id(store,id);
+    auto options=compile_routing_cards(store,base,registry);need(options.cards.size()==2&&options.smart_dns.size()==1,"Card plan");
+    need(tunnel_config(options)["dns"]["servers"][0]["address"]=="https://ru.magicdns.ru/dns-query","Smart DNS mapping");
+    yt.mode=CardMode::dpi;yt.profile_id.clear();save_routing_card(store,yt);bool failed=false;try{compile_routing_cards(store,base,registry);}catch(...){failed=true;}need(failed,"Unavailable DPI silently routed direct");
+    yt.enabled=false;save_routing_card(store,yt);need(compile_routing_cards(store,base,registry).cards.size()==1,"Disabled card active");
+    yt.enabled=true;yt.mode=CardMode::server;yt.profile_id=id;save_routing_card(store,yt);remove_profile(store,0);
+    failed=false;try{compile_routing_cards(store,base,registry);}catch(...){failed=true;}need(failed,"Missing profile silently replaced");
+    delete_routing_card(store,"yt");need(routing_cards(store).size()==1,"Card removal");
+    std::cout<<"PASS protected persistent cards, Smart DNS domain planning, unsupported/missing route fail closed\n";return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
