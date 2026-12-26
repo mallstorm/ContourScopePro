@@ -118,7 +118,13 @@ struct NativeDpi::Impl {
 NativeDpi::NativeDpi():p_(std::make_unique<Impl>()){}
 NativeDpi::~NativeDpi(){stop();}
 void NativeDpi::stop() noexcept {p_->stop();}
-void NativeDpi::start(const std::filesystem::path& exe){
+std::vector<std::pair<DpiStrategy,std::string>> dpi_strategies(){return {
+    {DpiStrategy::split1,"Split 1"},{DpiStrategy::split2,"Split 2"},{DpiStrategy::split3,"Split 3"},
+    {DpiStrategy::sni1,"Split SNI +1"},{DpiStrategy::sni3,"Split SNI +3"},
+    {DpiStrategy::tls1,"TLS record SNI +1"},{DpiStrategy::tls5,"TLS record SNI +5"},
+    {DpiStrategy::tls_split,"TLS record + Split"},{DpiStrategy::win_disorder,"Split + Disorder (Windows)"}
+};}
+void NativeDpi::start(const std::filesystem::path& exe,DpiStrategy strategy){
     stop();auto& p=*p_;
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled DPI path invalid");
@@ -129,8 +135,21 @@ void NativeDpi::start(const std::filesystem::path& exe){
         p.job.h=CreateJobObjectW(nullptr,nullptr);if(!p.job.h)throw std::runtime_error("DPI job creation failed");
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if(!SetInformationJobObject(p.job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("DPI supervision failed");
-        // A fixed verified strategy only. No arbitrary command line or public listener.
-        std::wstring command=L"\""+exe.wstring()+L"\" --ip 127.0.0.1 --port "+std::to_wstring(p.port)+L" --split 1";
+        // Whitelist upstream platform-compatible presets. No arbitrary shell or public listener.
+        const wchar_t* args=nullptr;
+        switch(strategy){
+        case DpiStrategy::split1:args=L" --split 1";break;
+        case DpiStrategy::split2:args=L" --split 2";break;
+        case DpiStrategy::split3:args=L" --split 3";break;
+        case DpiStrategy::sni1:args=L" --split 1+s";break;
+        case DpiStrategy::sni3:args=L" --split 3+s";break;
+        case DpiStrategy::tls1:args=L" --tlsrec 1+s";break;
+        case DpiStrategy::tls5:args=L" --tlsrec 5+s";break;
+        case DpiStrategy::tls_split:args=L" --tlsrec 1+s --split 1+s";break;
+        case DpiStrategy::win_disorder:args=L" --split 1+s --disorder 3+s";break;
+        }
+        if(!args)throw std::runtime_error("Invalid DPI strategy");
+        std::wstring command=L"\""+exe.wstring()+L"\" --ip 127.0.0.1 --port "+std::to_wstring(p.port)+args;
         STARTUPINFOW start{};start.cb=sizeof(start);PROCESS_INFORMATION proc{};
         if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&start,&proc))
             throw std::runtime_error("DPI process launch failed");

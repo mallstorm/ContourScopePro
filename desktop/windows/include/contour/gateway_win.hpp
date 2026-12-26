@@ -2,6 +2,7 @@
 #include "gateway.hpp"
 #include <filesystem>
 #include <memory>
+#include <utility>
 namespace contour {
 enum class GatewayPhase { off, starting, listening, error };
 class NativeGateway {
@@ -19,12 +20,14 @@ public:
 };
 // Local ByeDPI SOCKS5 module. Does not install services, intercept system traffic,
  // claim public reachability, or start without an explicit request.
+enum class DpiStrategy { split1, split2, split3, sni1, sni3, tls1, tls5, tls_split, win_disorder };
+std::vector<std::pair<DpiStrategy,std::string>> dpi_strategies();
 class NativeDpi {
     struct Impl;std::unique_ptr<Impl> p_;
 public:
     NativeDpi();~NativeDpi();
     NativeDpi(const NativeDpi&)=delete;NativeDpi& operator=(const NativeDpi&)=delete;
-    void start(const std::filesystem::path& exe);
+    void start(const std::filesystem::path& exe,DpiStrategy strategy=DpiStrategy::split1);
     void stop() noexcept;
     GatewayPhase poll();
     unsigned short port() const;

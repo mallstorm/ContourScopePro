@@ -51,7 +51,15 @@ int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3,"Xray path and o
         bool stopped=false;try{Sock socket;connect_local(socket,port);}catch(...){stopped=true;}require(stopped,"DPI listener remains after stop");
         bool fallback=false;try{check_gateway(b,fixture.port);}catch(...){fallback=true;}require(fallback,"DPI outage silently fell back");
         b.stop();
+        for(const auto& [strategy,name]:dpi_strategies()){
+            dpi.start(module,strategy);
+            for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            require(dpi.poll()==GatewayPhase::listening,name.c_str());
+            auto candidate=dpi.port();dpi.stop();
+            bool closed=false;try{Sock socket;connect_local(socket,candidate);}catch(...){closed=true;}require(closed,"Strategy listener remains after stop");
+        }
         dpi.start(path);require(dpi.poll()==GatewayPhase::error,"Wrong executable accepted as DPI");
+        std::cout<<"PASS all nine Windows DPI presets launch, handshake and stop; public strategy efficacy not claimed\n";
         std::cout<<"PASS supervised native DPI, actual HTTP via authenticated Xray upstream, stop, no fallback, wrong executable rejected\n";
     }
     std::cout<<"PASS authenticated loopback, real HTTP through two Xray processes, no fallback, stop, missing core\n";return 0;
