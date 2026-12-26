@@ -12,7 +12,7 @@ struct Internet { HINTERNET h{};explicit Internet(HINTERNET x):h(x){}~Internet()
 struct ClearText {std::string value;~ClearText(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}};
 [[noreturn]] void fail(const char* stage){auto code=GetLastError();throw std::runtime_error(std::string(stage)+" (Windows "+std::to_string(code)+")");}
 }
-SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){
+static SubscriptionPlan download_list(const std::string& url,std::stop_token stop,const std::string* source_protocol){
     Url target;try{target=Url::parse(url);if(!target.secure()||url.find('#')!=std::string::npos)throw std::invalid_argument("https");}catch(...){throw std::invalid_argument("Нужна корректная ссылка HTTPS на подписку без фрагмента или логина в адресе");}
     const auto begin=std::chrono::steady_clock::now();
     auto check=[&]{if(stop.stop_requested())throw std::runtime_error("Загрузка отменена");if(std::chrono::steady_clock::now()-begin>std::chrono::seconds(30))throw std::runtime_error("Истекло время загрузки подписки");};
@@ -50,8 +50,10 @@ SubscriptionPlan download_subscription(const std::string& url,std::stop_token st
             if(!got)break;if(body.value.size()+got>1024*1024)throw std::runtime_error("Подписка превышает 1 МБ");
             body.value.append(chunk.data(),got);SecureZeroMemory(chunk.data(),got);
         }
-        check();return parse_subscription(std::move(body.value));
+        check();return source_protocol?parse_source_list(std::move(body.value),*source_protocol):parse_subscription(std::move(body.value));
     }
     throw std::runtime_error("Перенаправление подписки не завершилось");
 }
+SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return download_list(url,stop,nullptr);}
+SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return download_list(url,stop,&protocol);}
 }

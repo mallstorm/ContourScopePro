@@ -33,11 +33,12 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <set>
 #include <thread>
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
@@ -150,7 +151,10 @@ struct App {
     Report live;
     std::optional<BatchOutcome> live_batch;
     std::optional<AndroidImportPlan> import_plan;
-    std::jthread worker,connection_worker,subscription_worker,scan_worker;
+    std::jthread worker,connection_worker,subscription_worker,scan_worker,source_worker;
+    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; };
+    std::mutex source_mutex; std::vector<SourceRow> source_rows; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;
+    std::atomic<bool> source_done=false; bool source_running=false; std::string source_feedback,source_filter="Все"; std::size_t source_page=0;
     struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;};
     std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false;std::string scan_feedback;
     bool subscription_running=false;
@@ -175,7 +179,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -367,7 +371,7 @@ struct App {
         if(worker.joinable())worker.join();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
-    void cancel(){if(running)worker.request_stop();}
+    void cancel(){if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
     void show_report(std::int64_t id){state().selected=id;state().technical=false;state().report_line=0;push("report");}
     std::optional<Report> selected_report() {
         if(running){auto s=snapshot();if(s.id==state().selected)return s;}
@@ -938,12 +942,113 @@ struct App {
             tile(name,"DoH · доступность не проверена",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id);y+=70;
         }}catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+12;
     }
+    void finish_source_update(){
+        if(source_done&&source_running){if(source_worker.joinable())source_worker.join();source_running=false;}
+        if(root==1&&state().page=="routing-sources")build();
+    }
+    void collect_sources(){
+        if(source_running)return;
+        auto registry=read_registry(L"uce-registry.json");std::vector<Json> selected;
+        for(const auto& row:registry.at("sources"))if(source_selected.contains(row.at("id").get<std::string>()))selected.push_back(row);
+        if(selected.empty()){source_feedback="Выберите источники";build();return;}
+        if(source_worker.joinable())source_worker.join();
+        {std::lock_guard lock(source_mutex);source_rows.clear();source_reports.clear();source_feedback="Скачивание выбранных списков…";}
+        source_page=0;source_running=true;source_done=false;
+        source_worker=std::jthread([this,selected=std::move(selected),window=hwnd](std::stop_token stop){
+            std::set<std::string> known;std::size_t skipped=0;
+            for(const auto& row:selected){
+                if(stop.stop_requested())break;std::string report,id=row.value("id","");
+                try{
+                    auto plan=download_source_list(row.at("url").get<std::string>(),row.value("protocol",""),stop);
+                    std::size_t added=0,dupes=plan.duplicates;
+                    for(auto& uri:plan.uris){
+                        if(stop.stop_requested())break;
+                        auto p=GatewayProfile::parse(uri);
+                        std::lock_guard lock(source_mutex);
+                        if(source_rows.size()>=8192){++skipped;continue;}
+                        if(!known.insert(p.outbound().dump()).second){++dupes;continue;}
+                        source_rows.push_back({std::move(uri),row.value("name",id),std::move(p),std::nullopt});++added;
+                    }
+                    report="Кандидатов: "+std::to_string(added)+" · Дубли: "+std::to_string(dupes)+" · Отклонено: "+std::to_string(plan.invalid)+" · За лимитом: "+std::to_string(plan.truncated);
+                }catch(const std::exception& e){report=e.what();}
+                {std::lock_guard lock(source_mutex);source_reports[id]=std::move(report);}
+                PostMessageW(window,source_message,0,0);
+            }
+            {std::lock_guard lock(source_mutex);source_feedback=(stop.stop_requested()?"Сбор остановлен: ":"Собрано: ")+std::to_string(source_rows.size())+" · За общим лимитом: "+std::to_string(skipped);}
+            source_done=true;PostMessageW(window,source_message,0,0);
+        });build();
+    }
+    void check_source(std::vector<std::size_t> indexes){
+        if(source_running||indexes.empty())return;
+        if(source_worker.joinable())source_worker.join();
+        source_running=true;source_done=false;{std::lock_guard lock(source_mutex);source_feedback="Проверка через изолированные шлюзы…";}
+        auto exe=bundled_xray();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd](std::stop_token stop){
+            for(auto i:indexes){
+                if(stop.stop_requested())break;GatewayProfile p;
+                {std::lock_guard lock(source_mutex);if(i>=source_rows.size())break;p=source_rows[i].profile;}
+                ProfileHealth h;
+                if(!public_source_ipv4(p.host)){h.detail="Требуется проверка публичного адреса (DNS/IPv6)";}
+                else {
+                    try{h=probe_profile(exe,p,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);}
+                    catch(const std::exception& e){h.detail=e.what();}
+                }
+                {std::lock_guard lock(source_mutex);source_rows[i].health=std::move(h);}
+                PostMessageW(window,source_message,0,0);
+            }
+            {std::lock_guard lock(source_mutex);source_feedback=stop.stop_requested()?"Проверка остановлена":"Проверка завершена";}
+            source_done=true;PostMessageW(window,source_message,0,0);
+        });build();
+    }
     float routing_sources_view(float w){
         label("Источники серверов",0,8,w,36,21,true);
-        label("Каталог Android 1.10.36. Сбор из списка источников ещё не подключён; импорт HTTPS-подписки уже работает.",0,48,w,64,14,false,false,palette.muted);float y=124;
+        label("Выберите списки Android, соберите кандидатов и проверьте HTTPS. Непроверенные серверы не подключаются автоматически.",0,48,w,53,14,false,false,palette.muted);
+        if(source_running)button("Остановить",0,112,w,36,[&]{source_worker.request_stop();},true);
+        else {
+            button("Собрать",0,112,w*0.37f,36,[&]{collect_sources();},true);
+            button("Все списки",w*0.39f,112,w*0.30f,36,[&]{auto reg=read_registry(L"uce-registry.json");for(const auto& r:reg.at("sources"))source_selected.insert(r.at("id").get<std::string>());build();});
+            button("Снять",w*0.71f,112,w*0.29f,36,[&]{source_selected.clear();build();});
+        }
+        std::vector<std::pair<std::size_t,SourceRow>> rows;std::map<std::string,std::string> reports;std::string feedback;std::size_t total=0,worked=0;
+        {std::lock_guard lock(source_mutex);reports=source_reports;feedback=source_feedback;total=source_rows.size();
+         for(std::size_t i=0;i<source_rows.size();++i){auto& r=source_rows[i];
+             bool good=r.health&&r.health->state==ProfileHealthState::reachable;if(good)++worked;
+             if(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol)rows.emplace_back(i,r);
+         }}
+        if(source_filter=="Рабочие")std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.second.health->latency_ms<b.second.health->latency_ms;});
+        auto info=label(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback,0,154,w,36,14,true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);
+        float y=200;
+        if(total){
+            label("Кандидаты: "+std::to_string(total)+" · Рабочие: "+std::to_string(worked),0,y,w,29,16,true);y+=33;
+            const std::vector<std::string> filters={"Все","HTTP","socks5","vless","Рабочие"};
+            auto fw=(w-16)/5;
+            for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,i*(fw+4),y,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=40;
+            constexpr std::size_t page_size=25;if(source_page*page_size>=rows.size())source_page=0;
+            auto first=std::min(source_page*page_size,rows.size()),last=std::min(first+page_size,rows.size());std::vector<std::size_t> checks;
+            for(auto i=first;i<last;++i)if(public_source_ipv4(rows[i].second.profile.host))checks.push_back(rows[i].first);
+            if(!source_running&&!checks.empty())button("Проверить эту страницу",0,y,w,34,[this,checks]{check_source(checks);},true);
+            else label("Проверяются только публичные IPv4; DNS/IPv6 пока недоступны.",0,y,w,34,13,false,false,palette.muted);y+=40;
+            button("←",0,y,50,30,[&]{if(source_page){--source_page;build();}});
+            label(std::to_string(rows.empty()?0:first+1)+"–"+std::to_string(last)+" из "+std::to_string(rows.size()),60,y,w-120,30,14,true);
+            button("→",w-50,y,50,30,[this,last,count=rows.size()]{if(last<count){++source_page;build();}});y+=38;
+            for(auto i=first;i<last;++i){auto index=rows[i].first;const auto& r=rows[i].second;const bool good=r.health&&r.health->state==ProfileHealthState::reachable;
+                panel(0,y,w,good?120:90);
+                label(r.profile.protocol+" · "+r.profile.host+":"+std::to_string(r.profile.port),10,y+4,w-20,29,15,true,true);
+                label(r.name,10,y+33,w-20,21,12,false,true,palette.muted);
+                label(r.health?(r.health->detail+(good?" · "+std::to_string(r.health->latency_ms)+" мс":"")):(public_source_ipv4(r.profile.host)?"Не проверен":"DNS/IPv6: пока не проверяется"),10,y+55,w-20,29,13,false,true,good?palette.accent:palette.muted);
+                if(good&&!source_running)button("Сохранить проверенный сервер",10,y+84,w-20,29,[this,index]{
+                    if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");SubscriptionPlan plan;
+                    {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||!public_source_ipv4(r.profile.host))throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.uri);}
+                    auto receipt=import_profiles(*store,plan);{std::lock_guard lock(source_mutex);source_feedback=receipt.added?"Сервер сохранён":"Сервер уже есть или хранилище заполнено";}build();
+                },true);
+                y+=good?128:98;
+            }
+        }
+        label("Каталог источников",0,y,w,32,18,true);y+=40;
         try{auto registry=read_registry(L"uce-registry.json");for(const auto& row:registry.at("sources")){
-            panel(0,y,w,70);label(row.value("name",""),10,y+6,w-20,27,15,true,true);
-            label(row.value("protocol","").empty()?"Смешанные протоколы":row.value("protocol",""),10,y+35,w-20,25,13,false,true,palette.muted);y+=78;
+            auto id=row.at("id").get<std::string>();auto selected=source_selected.contains(id);auto name=row.value("name","");
+            panel(0,y,w,104);button((selected?"✓ ":"○ ")+name,8,y+4,w-16,32,[this,id]{if(!source_running){if(source_selected.contains(id))source_selected.erase(id);else source_selected.insert(id);build();}},selected);
+            auto protocol=row.value("protocol","");label(protocol.empty()?"Смешанные протоколы":protocol,10,y+39,w-20,22,13,false,true,palette.muted);
+            label(reports.contains(id)?reports[id]:"Не загружен",10,y+63,w-20,34,13,false,true,palette.muted);y+=112;
         }}catch(const std::exception& e){label(e.what(),0,y,w,68,14);y+=76;}return y+12;
     }
     float task_list(float w) {
@@ -1287,7 +1392,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1310,6 +1415,7 @@ struct App {
         case WM_GETMINMAXINFO:{auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(480)};return 0;}
         case media_message:if(media){media->native_event(static_cast<std::uint64_t>(wp),static_cast<DWORD>(lp));refresh_media();}return 0;
         case scan_message:finish_scan_update();return 0;
+        case source_message:finish_source_update();return 0;
         case subscription_message:finish_subscription();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}

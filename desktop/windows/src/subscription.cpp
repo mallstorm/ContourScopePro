@@ -1,5 +1,7 @@
 #include "contour/subscription.hpp"
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <stdexcept>
 #include <unordered_set>
 namespace contour {
@@ -20,10 +22,10 @@ std::string decode_base64(const std::string& input){
 }
 std::string strip_bom(std::string s){if(s.starts_with("\xef\xbb\xbf"))s.erase(0,3);return s;}
 }
-SubscriptionPlan parse_subscription(std::string text){
+static SubscriptionPlan parse_list(std::string text,const std::string& protocol,bool source){
     if(text.size()>limit)throw std::invalid_argument("Подписка превышает 1 МБ");
     text=trim(strip_bom(std::move(text)));if(text.empty())throw std::invalid_argument("Подписка пуста");
-    if(text.find("://")==std::string::npos)text=strip_bom(decode_base64(text));
+    if(text.find("://")==std::string::npos&&protocol.empty())text=strip_bom(decode_base64(text));
     if(text.size()>limit)throw std::invalid_argument("Подписка превышает 1 МБ");
     SubscriptionPlan plan;std::unordered_set<std::string> seen;
     std::size_t pos=0,lines=0;
@@ -31,7 +33,8 @@ SubscriptionPlan parse_subscription(std::string text){
         auto end=text.find('\n',pos);if(end==std::string::npos)end=text.size();
         std::string line=trim(text.substr(pos,end-pos));pos=end+1;
         if(line.empty()||line[0]=='#')continue;
-        if(++lines>max_lines)throw std::invalid_argument("Слишком много записей подписки");
+        if(++lines>max_lines){if(source){++plan.truncated;continue;}throw std::invalid_argument("Слишком много записей подписки");}
+        if(!protocol.empty()&&line.find("://")==std::string::npos)line=protocol+"://"+line;
         try{
             auto profile=GatewayProfile::parse(line);if(profile.protocol=="direct")throw std::invalid_argument("direct");
             // Ignore a provider's error placeholder even if disguised as a syntactically valid VLESS link.
@@ -49,5 +52,23 @@ SubscriptionPlan parse_subscription(std::string text){
     }
     if(!lines)throw std::invalid_argument("В подписке нет записей");
     return plan;
+}
+SubscriptionPlan parse_subscription(std::string text){return parse_list(std::move(text),"",false);}
+SubscriptionPlan parse_source_list(std::string text,const std::string& protocol){return parse_list(std::move(text),protocol,true);}
+bool public_source_ipv4(const std::string& host){
+    std::array<unsigned,4> oct{};std::size_t begin=0;
+    for(std::size_t i=0;i<4;++i){
+        auto end=host.find('.',begin);
+        if(i==3){if(end!=std::string::npos)return false;end=host.size();}
+        else if(end==std::string::npos)return false;
+        if(end<=begin||end-begin>3||(end-begin>1&&host[begin]=='0'))return false;
+        auto r=std::from_chars(host.data()+begin,host.data()+end,oct[i]);
+        if(r.ec!=std::errc{}||r.ptr!=host.data()+end||oct[i]>255)return false;
+        begin=end+1;
+    }
+    auto a=oct[0],b=oct[1],c=oct[2];
+    // Reject special-purpose, private, CGNAT, loopback, link-local, documentation and multicast/reserved blocks.
+    if(a==0||a==10||a==127||a>=224||(a==100&&b>=64&&b<=127)||(a==169&&b==254)||(a==172&&b>=16&&b<=31)||(a==192&&(b==168||b==0||b==88))||(a==198&&(b==18||b==19||(b==51&&c==100)))||(a==203&&b==0&&c==113))return false;
+    return true;
 }
 }

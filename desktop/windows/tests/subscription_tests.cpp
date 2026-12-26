@@ -21,5 +21,12 @@ int main(){try{
     auto urlsafe=parse_subscription(b64);need(urlsafe.uris==p.uris&&urlsafe.duplicates==1,"base64url");
     for(auto bad:{"","%%%","AAAA=A","A","YQ===","YR=="}){bool rejected=false;try{(void)parse_subscription(bad);}catch(...){rejected=true;}need(rejected,"malformed base64");}
     auto no=parse_subscription("https://example.com/sub\n"+vless+"#%D0%9E%D1%88%D0%B8%D0%B1%D0%BA%D0%B0%20%D0%B8%D0%BC%D0%BF%D0%BE%D1%80%D1%82%D0%B0%20%D0%BA%D0%BB%D1%8E%D1%87%D0%B0");need(no.uris.empty()&&no.invalid==2,"placeholder exclusion");
+    auto bare=parse_source_list("8.8.8.8:8080\n8.8.8.8:8080\nhttp://1.1.1.1:3128\ninvalid\n","http");
+    need(bare.uris.size()==2&&bare.duplicates==1&&bare.invalid==1,"registry bare list and dedup");
+    need(parse_source_list(encode(vless),"").uris.size()==1,"registry mixed base64");
+    std::string large;for(int i=0;i<4100;++i)large+="8.8.8.8:8080\n";
+    auto limited=parse_source_list(large,"http");need(limited.uris.size()==1&&limited.truncated==4&&limited.duplicates==4095,"registry explicit truncation");
+    for(auto host:{"127.0.0.1","10.1.2.3","172.16.0.2","192.168.1.2","169.254.1.1","100.64.0.1","198.18.1.1","192.0.2.1","203.0.113.1","198.51.100.1","224.0.0.1","255.255.255.255","0.1.2.3","001.1.1.1","1.2.3","1.2.3.4.5","::1","example.com","2130706433"})need(!public_source_ipv4(host),"nonpublic or ambiguous source address");
+    need(public_source_ipv4("8.8.8.8")&&public_source_ipv4("1.1.1.1"),"public source literals");
     std::cout<<"Subscription format and rejection tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

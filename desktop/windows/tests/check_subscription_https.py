@@ -28,6 +28,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             try:self.wfile.write(b"x"*(1024*1024+1))
             except (BrokenPipeError,ConnectionResetError):pass
             return
+        if self.path=="/source":
+            body=b"8.8.8.8:8080\n8.8.8.8:8080\nhttp://1.1.1.1:3128\ninvalid\n"
+            self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path!="/fixture":
             self.send_response(404);self.end_headers();return
         self.send_response(200);self.send_header("Content-Length",str(len(BODY)));self.end_headers();self.wfile.write(BODY)
@@ -57,6 +60,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15)
         trusted=True
         run(base+"/fixture","success")
+        run(base+"/source","source")
         if len(sys.argv)==4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
         run(base+"/redirect","success")
