@@ -9,6 +9,7 @@
 struct LoopbackFixture {
     SOCKET listener=INVALID_SOCKET;
     unsigned short port{};
+    std::atomic<unsigned> requests{0};
     std::jthread thread;
     LoopbackFixture() {
         WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("fixture WSAStartup");
@@ -24,6 +25,7 @@ struct LoopbackFixture {
                 DWORD bound=500;setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&bound),sizeof(bound));setsockopt(client,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&bound),sizeof(bound));
                 char request[8192]{};int n=recv(client,request,sizeof(request)-1,0);
                 if(n>0) {
+                    ++requests;
                     std::string text(request,static_cast<std::size_t>(n));int code=200;std::string body="status: ready.*",extra;
                     auto first=text.find(' '),end=text.find(' ',first+1);auto path=text.substr(first+1,end-first-1);
                     if(path=="/403")code=403;else if(path=="/404")code=404;else if(path=="/429")code=429;else if(path=="/503")code=503;

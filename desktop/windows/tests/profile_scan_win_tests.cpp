@@ -1,10 +1,14 @@
 #include "loopback.hpp"
 #include "contour/profile_scan_win.hpp"
+#include "contour/platform.hpp"
 #include <iostream>
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
-    need(argc==2,"Xray path");LoopbackFixture target;auto exe=std::filesystem::absolute(argv[1]);
+    need(argc==2||argc==4,"Xray path");auto exe=std::filesystem::absolute(argv[1]);
+    if(argc==4){need(std::wstring(argv[2])==L"--https","HTTPS argument");auto endpoint=Url::parse(utf8(argv[3]));need(endpoint.secure(),"HTTPS target required");auto result=probe_profile(exe,GatewayProfile::parse("direct"),endpoint,200);
+        if(result.state!=ProfileHealthState::reachable)throw std::runtime_error("HTTPS via verified peer failed: "+result.detail);std::cout<<"PASS trusted HTTPS via actual owned proxy TCP peer\n";return 0;}
+    LoopbackFixture target;
     auto direct=GatewayProfile::parse("direct");auto url=Url::parse(target.url("/200"));
     auto first=probe_profile(exe,direct,url,200,"status: ready.*");
     if(first.state!=ProfileHealthState::reachable)throw std::runtime_error("Direct fixture failed: "+first.detail);
@@ -16,8 +20,9 @@ int wmain(int argc,wchar_t** argv){try{
     auto profile=GatewayProfile::parse("socks5://"+upstream.user()+":"+upstream.password()+"@127.0.0.1:"+std::to_string(upstream.port()));
     auto proxied=probe_profile(exe,profile,url,200,"status: ready.*");
     if(proxied.state!=ProfileHealthState::reachable)throw std::runtime_error("Two-hop fixture failed: "+proxied.detail);
-    upstream.stop();auto down=probe_profile(exe,profile,url,200,"status: ready.*");
+    upstream.stop();auto before=target.requests.load();auto down=probe_profile(exe,profile,url,200,"status: ready.*");
     need(down.state!=ProfileHealthState::reachable,"Offline upstream bypassed");
+    need(target.requests.load()==before,"HTTP request reached fixture without the selected upstream");
     std::stop_source cancelled;cancelled.request_stop();need(probe_profile(exe,direct,url,200,{},cancelled.get_token()).state==ProfileHealthState::cancelled,"Cancel failed");
     std::cout<<"PASS native profile health check, exact HTTP status, owned upstream and no direct fallback, cancellation\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

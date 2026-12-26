@@ -57,6 +57,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15)
         trusted=True
         run(base+"/fixture","success")
+        if len(sys.argv)==4:
+            subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
         run(base+"/redirect","success")
         run(base+"/cross","reject")
         run(base+"/oversize","reject")
