@@ -54,6 +54,27 @@ void delete_routing_card(Store& store,const std::string& id){
     auto cards=routing_cards(store);auto it=std::find_if(cards.begin(),cards.end(),[&](const auto& c){return c.id==id;});if(it==cards.end())throw std::runtime_error("Карточка не найдена");
     cards.erase(it);persist(store,cards);
 }
+Json make_tunnel_request(const Store& store,const std::string& fallback,const std::string& default_profile_id,const std::string& dns,bool dns_via_default,unsigned short dpi_port,unsigned short tor_port){
+    Json request={{"schema",1},{"fallback",fallback},{"dns",dns},{"dns_via_default",dns_via_default},{"cards",Json::array()}};
+    if(fallback=="server")request["fallback_profile"]=load_profile_uri_by_id(store,default_profile_id);
+    for(auto card:routing_cards(store)){
+        if(!card.enabled)continue;validate(card,true);
+        Json row={{"mode",mode_name(card.mode)},{"executables",card.executables},{"domains",card.domains}};
+        switch(card.mode){
+            case CardMode::server:
+                if(card.auto_reserve||!card.reserve.empty())throw std::runtime_error("Автозамена и резервные серверы ещё не подключены к системному туннелю");
+                row["profile"]=load_profile_uri_by_id(store,card.profile_id);break;
+            case CardMode::smart_dns:row["provider"]=card.provider_id;break;
+            case CardMode::dpi:if(!dpi_port)throw std::runtime_error("Сначала включите локальный шлюз DPI");row["port"]=dpi_port;break;
+            case CardMode::tor:if(!tor_port)throw std::runtime_error("Tor ещё не подключён к сети");row["port"]=tor_port;break;
+            case CardMode::i2p:throw std::runtime_error("I2P требует браузер с удалённым DNS; системный маршрут ещё не поддерживается");
+            default:break;
+        }
+        request["cards"].push_back(std::move(row));
+    }
+    if(request["cards"].empty())throw std::runtime_error("Включите хотя бы одну карточку маршрутизации");
+    return request;
+}
 TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const Json& dns_registry){
     for(auto c:routing_cards(store)){
         if(!c.enabled)continue;validate(c,true);std::optional<GatewayProfile> exit;

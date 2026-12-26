@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
@@ -17,12 +18,21 @@ jobs:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
+    env:
+      CONTOUR_I2P_EXPECTED_SHA: 1b24c28c85d6155d344af80add998e1862f6f580615a68636cc807d7d1a298a4
     steps:
       - uses: actions/checkout@v4
+      - name: Download exact verified headless I2P build
+        uses: actions/download-artifact@v4
+        with:
+          name: verified-i2pd-headless-x64
+          run-id: 52021149522
+          github-token: ${{ github.token }}
+          path: verified-i2p
       - name: Configure and compile MSVC x64 static CRT
         shell: pwsh
         run: |
-          cmake -S desktop/windows -B windows-build -A x64
+          cmake -S desktop/windows -B windows-build -A x64 "-DCONTOUR_I2P_DIR=$((Resolve-Path verified-i2p).Path)" "-DCONTOUR_I2P_EXPECTED_SHA=$env:CONTOUR_I2P_EXPECTED_SHA"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --build windows-build --config Release --parallel 2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

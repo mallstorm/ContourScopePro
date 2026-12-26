@@ -30,6 +30,12 @@ if (Test-Path -LiteralPath $tor) {
   if($torHash -ne "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43"){throw "Packaged Tor SHA mismatch"}
   "$torHash  Modules/tor/tor/tor.exe" | Set-Content (Join-Path $out "tor-sha256.txt")
 }
+$i2p=Join-Path $stage "Modules/i2p/i2pd.exe"
+if(Test-Path -LiteralPath $i2p) {
+  $i2pHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $i2p).Hash.ToLowerInvariant()
+  if($env:CONTOUR_I2P_EXPECTED_SHA -and $i2pHash -ne $env:CONTOUR_I2P_EXPECTED_SHA){throw "Packaged I2P SHA mismatch"}
+  "$i2pHash  Modules/i2p/i2pd.exe" | Set-Content (Join-Path $out "i2p-sha256.txt")
+}
 # This pipeline never reads Android signing secrets and never publishes a release.
 if ($signature.Status -ne "NotSigned") { Write-Host "Observed Authenticode status: $($signature.Status)" }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -41,6 +47,11 @@ $imports | Set-Content (Join-Path $out "pe-imports.txt")
 if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll") {
   throw "Unexpected non-system runtime dependency"
 }
+$hostExe=Join-Path $stage "ContourRouteHost.exe"
+$hostImports=& $dumpbin.FullName /dependents $hostExe
+if($LASTEXITCODE){throw "Route host PE inspection failed"}
+$hostImports | Set-Content (Join-Path $out "route-host-pe-imports.txt")
+if(($hostImports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll"){throw "Unexpected route host dependency"}
 $zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
 $hashes = @($exe,$zip) | ForEach-Object {

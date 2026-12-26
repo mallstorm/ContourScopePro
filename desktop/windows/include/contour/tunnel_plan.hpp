@@ -5,6 +5,7 @@ struct ProcessRouteCard {
     std::string executable; // Canonical absolute DOS path supplied by the Windows selector.
     std::optional<GatewayProfile> exit; // no value = explicitly block
     std::vector<std::string> domains; // empty for process-only rules
+    bool tcp_only=false; // local SOCKS engines without UDP association: explicit UDP deny
 };
 struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;};
 struct TunnelOptions {
@@ -16,6 +17,7 @@ struct TunnelOptions {
     std::optional<GatewayProfile> default_exit; // unknown process: block by default
     std::vector<ProcessRouteCard> cards;
     std::vector<SmartDnsDomainPolicy> smart_dns;
+    std::vector<std::string> internal_direct; // only validated own bundled module paths, prevents recirculation
 };
 std::string normalize_process_route_path(std::string path);
 std::string normalize_route_domain(std::string domain);

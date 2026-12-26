@@ -51,6 +51,13 @@ Json tunnel_config(const TunnelOptions& o){
     if(o.cards.size()>128)invalid("Too many application routes");
     Json out=Json::array({Json{{"tag","deny"},{"protocol","freedom"},{"settings",{{"firewall",Json::array({Json{{"action","block"},{"delay","0"}}})}}}},tagged(o.dns_exit,"dns-exit"),Json{{"tag","system-dns"},{"protocol","dns"}}});
     Json rules=Json::array({Json{{"type","field"},{"inboundTag",Json::array({"dns-internal"})},{"outboundTag","dns-exit"}},Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"port",53},{"outboundTag","system-dns"}}});
+    std::set<std::string> internal;
+    if(o.internal_direct.size()>3)invalid("Too many internal exits");
+    if(!o.internal_direct.empty()){
+        out.push_back(tagged(GatewayProfile::parse("direct"),"internal-module-direct"));
+        for(const auto& raw:o.internal_direct){auto path=normalize_process_route_path(raw);if(!internal.insert(lower(path)).second)invalid("Duplicate internal module");
+            rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"process",Json::array({path})},{"outboundTag","internal-module-direct"}});}
+    }
     Json dns_servers=Json::array();std::vector<std::string> dns_claims;std::size_t dns_index=0;
     if(o.smart_dns.size()>32)invalid("Too many Smart DNS policies");
     for(const auto& policy:o.smart_dns){
@@ -71,7 +78,7 @@ Json tunnel_config(const TunnelOptions& o){
         std::vector<std::string> domains;for(const auto& d:card.domains)domains.push_back(normalize_route_domain(d));
         if(path.empty()&&domains.empty())invalid("Application or domain required");
         if(domains.size()>64)invalid("Too many domains in card");
-        const auto scope=lower(path);auto& claimed=claims[scope];
+        const auto scope=lower(path);if(internal.contains(scope))invalid("Bundled module cannot be a user routing card");auto& claimed=claims[scope];
         auto overlaps=[](const std::string& a,const std::string& b){return a==b||a.ends_with("."+b)||b.ends_with("."+a);};
         if(domains.empty()){
             if(std::find(claimed.begin(),claimed.end(),"")!=claimed.end())invalid("Duplicate application route");claimed.push_back("");
@@ -84,13 +91,16 @@ Json tunnel_config(const TunnelOptions& o){
         Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",chosen}};
         if(!path.empty())rule["process"]=Json::array({path});
         if(!domains.empty()){Json values=Json::array();for(const auto& d:domains)values.push_back("domain:"+d);rule["domain"]=values;}
-        int priority=domains.empty()?2:path.empty()?1:0;ordered.push_back({priority,std::move(rule)});
+        int priority=domains.empty()?2:path.empty()?1:0;
+        if(card.tcp_only){if(!card.exit||card.exit->protocol!="socks5"||card.exit->host!="127.0.0.1")invalid("TCP-only flag requires an owned local SOCKS exit");
+            auto deny=rule;deny["network"]="udp";deny["outboundTag"]="deny";ordered.push_back({priority,std::move(deny)});rule["network"]="tcp";}
+        ordered.push_back({priority,std::move(rule)});
     }
     std::stable_sort(ordered.begin(),ordered.end(),[](const auto& x,const auto& y){return x.priority<y.priority;});
     for(auto& item:ordered)rules.push_back(std::move(item.rule));
     std::string fallback="deny";if(o.default_exit){if(o.default_exit->protocol=="direct"&&!o.allow_direct_default)invalid("Explicit confirmation required for direct default route");fallback="default-exit";out.push_back(tagged(*o.default_exit,fallback));}
     rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",fallback}});
     Json settings={{"name",o.interface_name},{"desc","Contour Scope Pro"},{"guid",o.guid},{"mtu",1500},{"gateway",Json::array({o.gateway4,o.gateway6})},{"dns",Json::array({dns4,dns6})},{"autoSystemRoutingTable",Json::array({"0.0.0.0/0","::/0"})},{"autoOutboundsInterface","auto"},{"autoSystemWfpBlockLeak",Json::array({"all","dns","misconfigtun"})}};
-    return {{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
+    return {{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"hosts",{{"domain:onion",Json::array({"0.0.0.0","::"})},{"domain:i2p",Json::array({"0.0.0.0","::"})}}},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
 }
 }

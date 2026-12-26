@@ -1,0 +1,79 @@
+#include "contour/tunnel_request.hpp"
+#include <algorithm>
+#include <cctype>
+#include <map>
+#include <set>
+#include <stdexcept>
+namespace contour {
+namespace {
+void require(bool value,const char* why){if(!value)throw std::invalid_argument(why);}
+void only(const Json& j,std::initializer_list<const char*> fields){
+    require(j.is_object(),"Invalid tunnel request object");
+    for(auto it=j.begin();it!=j.end();++it)require(std::any_of(fields.begin(),fields.end(),[&](const char* key){return it.key()==key;}),"Unknown tunnel request field");
+}
+std::string field(const Json& j,const char* key,std::size_t max,bool optional=false){
+    if(optional&&!j.contains(key))return {};
+    require(j.contains(key)&&j.at(key).is_string(),"Missing or invalid tunnel field");
+    auto value=j.at(key).get<std::string>();require(value.size()<=max,"Tunnel field limit");return value;
+}
+std::vector<std::string> list(const Json& j,const char* key,std::size_t count,std::size_t length){
+    require(j.contains(key)&&j.at(key).is_array()&&j.at(key).size()<=count,"Tunnel array limit");
+    std::vector<std::string> values;
+    for(const auto& x:j.at(key)){require(x.is_string(),"Invalid tunnel array item");auto value=x.get<std::string>();require(!value.empty()&&value.size()<=length,"Tunnel item length");values.push_back(std::move(value));}
+    return values;
+}
+GatewayProfile profile(const std::string& raw){auto value=GatewayProfile::parse(raw);require(value.protocol!="direct","Server profile required");return value;}
+bool special(const std::string& d){return d.ends_with(".onion")||d.ends_with(".i2p");}
+}
+TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,const std::string& name,const std::string& guid,const ProcessVerifier& verify_process,const LocalModuleVerifier& verify_module){
+    only(request,{"schema","fallback","fallback_profile","dns","dns_via_default","cards"});
+    require(request.value("schema",0)==1,"Unknown tunnel request schema");
+    TunnelOptions result;result.interface_name=name;result.guid=guid;
+    const auto fallback=field(request,"fallback",12),fallback_uri=field(request,"fallback_profile",4096,true);
+    if(fallback=="direct"){require(fallback_uri.empty(),"Unexpected default server");result.default_exit=GatewayProfile::parse("direct");result.allow_direct_default=true;}
+    else if(fallback=="server")result.default_exit=profile(fallback_uri);
+    else require(fallback=="block"&&fallback_uri.empty(),"Invalid default route");
+    auto dns=field(request,"dns",20);
+    if(dns=="cloudflare")result.doh_url="https://cloudflare-dns.com/dns-query";
+    else if(dns=="google")result.doh_url="https://dns.google/dns-query";
+    else throw std::invalid_argument("Unknown common DNS provider");
+    require(request.contains("dns_via_default")&&request.at("dns_via_default").is_boolean(),"Common DNS route required");
+    if(request.at("dns_via_default").get<bool>()){
+        require(fallback=="server"&&result.default_exit.has_value(),"Common DNS requires selected default server");result.dns_exit=*result.default_exit;
+    }else{result.dns_exit=GatewayProfile::parse("direct");result.allow_direct_dns=true;}
+    require(request.contains("cards")&&request.at("cards").is_array()&&request.at("cards").size()>0&&request.at("cards").size()<=128,"No enabled routing cards or card limit");
+    std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;
+    for(const auto& card:request.at("cards")){
+        only(card,{"mode","executables","domains","profile","provider","port"});
+        auto mode=field(card,"mode",20),uri=field(card,"profile",4096,true),provider=field(card,"provider",80,true);
+        auto paths=list(card,"executables",32,1024),domains=list(card,"domains",64,253);
+        for(auto& path:paths)path=verify_process(path);
+        for(auto& domain:domains){domain=normalize_route_domain(domain);require(!special(domain),"System .onion/.i2p routing requires remote-DNS browser; unavailable in this tunnel");}
+        require(!paths.empty()||!domains.empty(),"Routing card requires executable or domain");
+        std::optional<GatewayProfile> exit;bool tcp_only=false;
+        if(mode=="block"||mode=="direct"){
+            require(uri.empty()&&provider.empty()&&!card.contains("port"),"Unexpected routing card endpoint");
+            if(mode=="direct")exit=GatewayProfile::parse("direct");
+        }else if(mode=="server"){
+            require(provider.empty()&&!card.contains("port"),"Unexpected server card metadata");exit=profile(uri);
+        }else if(mode=="smart-dns"){
+            require(uri.empty()&&!provider.empty()&&!domains.empty()&&!card.contains("port"),"Smart DNS card requires provider and domains");
+            std::string endpoint;for(const auto& p:registry.at("providers"))if(p.value("id","")==provider&&p.value("enabled",false)){endpoint=p.at("protocols").value("doh","");break;}
+            require(!endpoint.empty(),"Selected Smart DNS provider unavailable");
+            result.smart_dns.push_back({provider,endpoint,domains});exit=GatewayProfile::parse("direct");
+        }else if(mode=="dpi"||mode=="tor"){
+            require(uri.empty()&&provider.empty()&&card.contains("port")&&card.at("port").is_number_unsigned(),"Local module requires verified port");
+            const auto number=card.at("port").get<std::uint64_t>();require(number>0&&number<=65535,"Invalid local module port");auto port=static_cast<unsigned short>(number);
+            auto it=modules.find(mode);
+            if(it==modules.end()){
+                require(used_ports.insert(port).second,"Conflicting local modules");
+                auto exe=normalize_process_route_path(verify_module(mode,port));result.internal_direct.push_back(exe);modules.emplace(mode,std::make_pair(port,exe));
+            }else require(it->second.first==port,"Conflicting module listener");
+            exit=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port));tcp_only=true;
+        }else throw std::invalid_argument("Unsupported card mode in system tunnel");
+        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only});
+        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only});
+    }
+    (void)tunnel_config(result);return result;
+}
+}

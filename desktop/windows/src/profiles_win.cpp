@@ -29,9 +29,12 @@ std::string profile_id(const GatewayProfile& p){
     if(status<0)throw std::runtime_error("Не удалось определить идентификатор профиля");
     std::string id;for(auto x:digest){id+="0123456789abcdef"[x>>4];id+="0123456789abcdef"[x&15];}return id;
 }
-GatewayProfile load_profile_by_id(const Store& store,const std::string& id){
-    for(const auto& uri:read_profiles(store)){auto p=GatewayProfile::parse(uri);if(profile_id(p)==id)return p;}
+std::string load_profile_uri_by_id(const Store& store,const std::string& id){
+    for(const auto& uri:read_profiles(store)){auto p=GatewayProfile::parse(uri);if(profile_id(p)==id)return uri;}
     throw std::runtime_error("Сохранённый сервер удалён");
+}
+GatewayProfile load_profile_by_id(const Store& store,const std::string& id){
+    auto uri=load_profile_uri_by_id(store,id);auto profile=GatewayProfile::parse(uri);if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());return profile;
 }
 std::vector<SavedProfile> saved_profiles(const Store& store){
     auto uris=read_profiles(store);std::vector<SavedProfile> list;list.reserve(uris.size());

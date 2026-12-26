@@ -46,6 +46,15 @@
       "reason": "Owned loopback control and SOCKS, authenticated bootstrap status; browser and public network acceptance pending"
     },
     {
+      "id": "i2pd",
+      "state": "bundled_headless_native_optional_at_build",
+      "source": "https://github.com/PurpleI2P/i2pd",
+      "version": "3.0.0 / Contour headless",
+      "sha256": "1b24c28c85d6155d344af80add998e1862f6f580615a68636cc807d7d1a298a4",
+      "license": "BSD-3-Clause (included)",
+      "reason": "Verified static UCRT64 headless core, no separate windows/tray; private persistent data and graceful event; public network/site acceptance pending"
+    },
+    {
       "id": "browser",
       "state": "not_bundled",
       "reason": "Fixed-version supported engine, licensing, updater and isolation acceptance pending"
