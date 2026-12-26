@@ -43,6 +43,9 @@ jobs:
           set -e
           cd i2pd-upstream
           mkdir -p obj/Win32 obj/libi2pd obj/libi2pd_client obj/daemon
+          # UCRT64's newer static Boost.JSON and OpenSSL need these transitive imports.
+          test -f "$MINGW_PREFIX/lib/libboost_charconv-mt.a"
+          sed -i 's@libboost_json-mt.a@libboost_json-mt.a $(MINGW_PREFIX)/lib/libboost_charconv-mt.a@;s@libcrypto.a@libcrypto.a -lbcrypt@' Makefile.mingw
           make USE_WIN32_APP=no USE_UPNP=no DEBUG=no USE_GIT_VERSION=no -j3
           mkdir -p ../headless-i2p
           cp i2pd.exe LICENSE ../headless-i2p/
