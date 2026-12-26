@@ -11,7 +11,7 @@ int main(int argc,char** argv){try{
     need(vless.outbound()["streamSettings"]["security"]=="tls");
     auto cfg=gateway_config(socks,12345,"contour","abcdefghijklmnop");need(cfg["inbounds"][0]["listen"]=="127.0.0.1"&&cfg["inbounds"][0]["settings"]["auth"]=="password"&&cfg["inbounds"][0]["settings"]["udp"]==false);
     need(cfg["outbounds"][0]["protocol"]=="blackhole"&&cfg["outbounds"][1]["protocol"]=="socks"&&cfg["routing"]["rules"][0]["outboundTag"]=="selected");
-    for(auto invalid:{"vless://garbage@example.com:443?security=tls","vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=none","vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls&allowInsecure=1","socks5://x@localhost:1","socks5://127.0.0.1:0","https://example.com:443","socks5://localhost:1080?unused=1"}){bool rejected=false;try{(void)GatewayProfile::parse(invalid);}catch(...){rejected=true;}need(rejected);}
+    for(auto invalid:{"vless://garbage@example.com:443?security=tls","vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=none","vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls&allowInsecure=1","socks5://x@localhost:1","socks5://127.0.0.1:0","https://example.com:443?allowInsecure=1","trojan://@example.com:443","ss://none:pass@example.com:443","ss://aes-128-gcm:pass@example.com:443?plugin=unknown","socks5://localhost:1080?unused=1"}){bool rejected=false;try{(void)GatewayProfile::parse(invalid);}catch(...){rejected=true;}need(rejected);}
     const std::string base="vless://12345678-1234-1234-1234-123456789abc@example.com:443?";
     const std::string reality="security=reality&sni=example.com&fp=chrome&pbk=9qnmoHhL3Y11QYT87kh2gG-wffp4nQBMjoY5sObegGw&sid=0123456789abcdef&spx=%2F";
     const std::vector<std::pair<std::string,std::string>> fixtures{
@@ -33,6 +33,22 @@ int main(int argc,char** argv){try{
             auto path=std::filesystem::path(argv[2]);std::filesystem::create_directories(path);std::ofstream out(path/(name+".json"),std::ios::binary);out<<config.dump();if(!out)throw std::runtime_error("Fixture write failed");
         }
     }
+    const std::vector<std::pair<std::string,std::string>> extra{
+       {"https-proxy","https://user:pass@example.com:443"},
+       {"trojan-tls","trojan://fixture-secret@example.com:443?security=tls"},
+       {"ss-aead","ss://YWVzLTEyOC1nY206Zml4dHVyZS1zZWNyZXQ=@example.com:443"},
+       {"vmess-tls","vmess://eyJ2IjoiMiIsInBzIjoiRml4dHVyZSIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsImlkIjoiMTIzNDU2NzgtMTIzNC0xMjM0LTEyMzQtMTIzNDU2Nzg5YWJjIiwiYWlkIjoiMCIsInNjeSI6ImF1dG8iLCJuZXQiOiJ0Y3AiLCJ0eXBlIjoibm9uZSIsInRscyI6InRscyJ9"}};
+    for(const auto& [name,uri]:extra){
+        auto profile=GatewayProfile::parse(uri);auto config=gateway_config(profile,12345,"contour","synthetic-password");
+        const auto out=config["outbounds"][1];
+        if(name=="https-proxy")need(out["protocol"]=="http"&&out["streamSettings"]["security"]=="tls");
+        if(name=="trojan-tls")need(out["protocol"]=="trojan"&&out["settings"]["password"]=="fixture-secret");
+        if(name=="ss-aead")need(out["protocol"]=="shadowsocks"&&out["settings"]["method"]=="aes-128-gcm"&&out["settings"]["password"]=="fixture-secret");
+        if(name=="vmess-tls")need(out["protocol"]=="vmess"&&out["settings"]["security"]=="auto");
+        if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream file(std::filesystem::path(argv[2])/(name+".json"),std::ios::binary);file<<config.dump();if(!file)throw std::runtime_error("Fixture write failed");}
+    }
+    need(GatewayProfile::parse("ss://YWVzLTEyOC1nY206Zml4dHVyZS1zZWNyZXRAZXhhbXBsZS5jb206NDQz").outbound()==GatewayProfile::parse("ss://aes-128-gcm:fixture-secret@example.com:443").outbound());
+    need(GatewayProfile::parse("socks5h://example.com:1080").protocol=="socks5");
     for(const auto& invalid:std::vector<std::string>{
         "security=tls&type=ws&flow=xtls-rprx-vision",
         "security=tls&type=ws&path=bad",

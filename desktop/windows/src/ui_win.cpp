@@ -681,7 +681,7 @@ struct App {
         label("Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
-            label("Профиль: direct, SOCKS5, HTTP или VLESS TLS/REALITY",0,198,w,45,14,true);
+            label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks или direct",0,198,w,45,14,true);
             auto field=widget(L"EDIT","direct",target_id,0,246,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
             input=field;SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
             SendMessageW(field,EM_SETLIMITTEXT,4096,0);SendMessageW(field,EM_SETPASSWORDCHAR,L'●',0);
@@ -1019,9 +1019,9 @@ struct App {
         float y=200;
         if(total){
             label("Кандидаты: "+std::to_string(total)+" · Рабочие: "+std::to_string(worked),0,y,w,29,16,true);y+=33;
-            const std::vector<std::string> filters={"Все","HTTP","socks5","vless","Рабочие"};
+            const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","Рабочие"};
             auto fw=(w-16)/5;
-            for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,i*(fw+4),y,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=40;
+            for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=76;
             constexpr std::size_t page_size=25;if(source_page*page_size>=rows.size())source_page=0;
             auto first=std::min(source_page*page_size,rows.size()),last=std::min(first+page_size,rows.size());std::vector<std::size_t> checks;
             for(auto i=first;i<last;++i)if(public_source_ipv4(rows[i].second.profile.host))checks.push_back(rows[i].first);

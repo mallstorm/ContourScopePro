@@ -39,16 +39,31 @@ def run(name):
  upstream=cfg['outbounds'][1]
  upstream['settings']['address']='127.0.0.1'
  upstream['settings']['port']=serverport
- stream=upstream['streamSettings']
- stream['tlsSettings']['serverName']='localhost'
- stream['tlsSettings']['certificates']=[{'certificateFile':str(ROOT/'fixture-cert.pem'),'usage':'verify'}]
- stream['tlsSettings']['disableSystemRoot']=True
- srvstream=json.loads(json.dumps(stream));srvstream['tlsSettings']={'certificates':[{'certificateFile':str(ROOT/'fixture-cert.pem'),'keyFile':str(ROOT/'fixture-key.pem')}]}
- if name=='tls-ws':
-  stream['wsSettings']['host']='localhost';srvstream['wsSettings']['host']='localhost'
- if name=='tls-httpupgrade':
-  stream['httpupgradeSettings']['host']='localhost';srvstream['httpupgradeSettings']['host']='localhost'
- srv={'log':{'loglevel':'warning'},'inbounds':[{'listen':'127.0.0.1','port':serverport,'protocol':'vless','settings':{'clients':[{'id':'12345678-1234-1234-1234-123456789abc','flow':'xtls-rprx-vision' if name=='tls-tcp' else ''}],'decryption':'none'},'streamSettings':srvstream}],'outbounds':[{'protocol':'freedom','settings':{'firewall':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':str(server.server_port)},{'action':'block'}]}}]}
+ stream=upstream.get('streamSettings')
+ srvstream=None
+ if stream is not None:
+  stream['tlsSettings']['serverName']='localhost'
+  stream['tlsSettings']['certificates']=[{'certificateFile':str(ROOT/'fixture-cert.pem'),'usage':'verify'}]
+  stream['tlsSettings']['disableSystemRoot']=True
+  srvstream=json.loads(json.dumps(stream));srvstream['tlsSettings']={'certificates':[{'certificateFile':str(ROOT/'fixture-cert.pem'),'keyFile':str(ROOT/'fixture-key.pem')}]}
+  if name=='tls-ws':
+   stream['wsSettings']['host']='localhost';srvstream['wsSettings']['host']='localhost'
+  if name=='tls-httpupgrade':
+   stream['httpupgradeSettings']['host']='localhost';srvstream['httpupgradeSettings']['host']='localhost'
+ protocol=upstream['protocol']
+ if protocol=='http':
+  settings={'users':[{'user':'user','pass':'pass'}]}
+ elif protocol=='trojan':
+  settings={'clients':[{'password':'fixture-secret'}]}
+ elif protocol=='shadowsocks':
+  settings={'method':'aes-128-gcm','password':'fixture-secret','network':'tcp'}
+ elif protocol=='vmess':
+  settings={'clients':[{'id':'12345678-1234-1234-1234-123456789abc','security':'auto'}]}
+ else:
+  settings={'clients':[{'id':'12345678-1234-1234-1234-123456789abc','flow':'xtls-rprx-vision' if name=='tls-tcp' else ''}],'decryption':'none'}
+ inbound={'listen':'127.0.0.1','port':serverport,'protocol':protocol,'settings':settings}
+ if srvstream is not None:inbound['streamSettings']=srvstream
+ srv={'log':{'loglevel':'warning'},'inbounds':[inbound],'outbounds':[{'protocol':'freedom','settings':{'firewall':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':str(server.server_port)},{'action':'block'}]}}]}
  ps=[]
  try:
   for label,data,pn in [('server',srv,serverport),('client',cfg,proxyport)]:
@@ -75,7 +90,7 @@ def run(name):
    try:p.wait(5)
    except subprocess.TimeoutExpired:p.kill();p.wait()
 failed=0
-for name in ['tls-tcp','tls-ws','tls-grpc','tls-httpupgrade','tls-xhttp']:
+for name in ['tls-tcp','tls-ws','tls-grpc','tls-httpupgrade','tls-xhttp','https-proxy','trojan-tls','ss-aead','vmess-tls']:
  try:run(name)
  except Exception as e:
   failed+=1;print('FAIL',name,repr(e),flush=True)

@@ -4,7 +4,7 @@ execute_process(COMMAND "${GENERATOR}" --emit "${FIXTURES}" RESULT_VARIABLE gene
 if(NOT generated EQUAL 0)
   message(FATAL_ERROR "Transport fixture generation failed")
 endif()
-set(expected tls-tcp tls-ws tls-grpc tls-httpupgrade tls-xhttp reality-tcp reality-grpc reality-xhttp)
+set(expected tls-tcp tls-ws tls-grpc tls-httpupgrade tls-xhttp reality-tcp reality-grpc reality-xhttp https-proxy trojan-tls ss-aead vmess-tls)
 foreach(mode IN LISTS expected)
   execute_process(COMMAND "${XRAY}" run -test -config "${FIXTURES}/${mode}.json" RESULT_VARIABLE checked OUTPUT_VARIABLE output ERROR_VARIABLE error TIMEOUT 10)
   if(NOT checked EQUAL 0 OR NOT output MATCHES "Configuration OK")
