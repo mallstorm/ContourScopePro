@@ -46,6 +46,18 @@ public:
     unsigned short port() const; // exposed only after real bootstrap and owned SOCKS listener
     std::string error() const;
 };
+class NativeI2p {
+    struct Impl;std::unique_ptr<Impl> p_;
+public:
+    NativeI2p();~NativeI2p();
+    NativeI2p(const NativeI2p&)=delete;NativeI2p& operator=(const NativeI2p&)=delete;
+    void start(const std::filesystem::path& exe,const std::filesystem::path& data,bool enable_network=true);
+    bool stop() noexcept;
+    GatewayPhase poll();
+    unsigned short port() const;
+    std::string error() const;
+};
+std::filesystem::path bundled_i2p();
 std::filesystem::path bundled_tor();
 std::filesystem::path bundled_dpi();
 std::filesystem::path bundled_xray();

@@ -1,0 +1,10 @@
+#pragma once
+#include <string>
+#include <utility>
+#include <vector>
+namespace contour {
+inline constexpr char i2p_binary_sha[]="@I2P_BINARY_SHA@";
+inline const std::vector<std::pair<std::wstring,std::string>> i2p_certificates={
+@I2P_CERT_MANIFEST@
+};
+}

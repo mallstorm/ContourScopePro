@@ -40,7 +40,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -141,6 +141,7 @@ struct App {
     struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;};
     std::vector<DpiResult> dpi_results;std::string dpi_feedback;
     NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
+    NativeI2p i2p_core;GatewayPhase i2p_phase=GatewayPhase::off;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::string dns_service="ChatGPT",dns_feedback;
     std::string profile_feedback;
@@ -190,7 +191,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -669,6 +670,19 @@ struct App {
         if(phase!=tor_phase||progress!=tor_progress){tor_phase=phase;tor_progress=progress;tray();if(root==1&&state().page=="tool:anon"&&IsWindowVisible(hwnd))build();}
         if(phase==TorPhase::off||phase==TorPhase::error)KillTimer(hwnd,tor_timer);
     }
+    std::string i2p_status() const{
+        switch(i2p_phase){
+        case GatewayPhase::off:return "Выключен";
+        case GatewayPhase::starting:return "Запуск I2P и начальная загрузка сети…";
+        case GatewayPhase::listening:return "Локальный SOCKS5 · 127.0.0.1:"+std::to_string(i2p_core.port())+" · доступ к сайтам не проверен";
+        case GatewayPhase::error:return "Ошибка: "+i2p_core.error();
+        }return {};
+    }
+    void refresh_i2p(){
+        auto phase=i2p_core.poll();
+        if(phase!=i2p_phase){i2p_phase=phase;tray();if(root==1&&state().page=="tool:anon"&&IsWindowVisible(hwnd))build();}
+        if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,i2p_timer);
+    }
     float anonymity_view(float w){
         label("Браузер и приватные сети",0,8,w,34,22,true);
         panel(0,52,w,166);label("Tor",12,62,w-24,28,20,true,true);
@@ -676,10 +690,15 @@ struct App {
         const bool active=tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready;
         if(active)button("Остановить Tor",10,164,w-20,40,[&]{tor_core.stop();tor_phase=TorPhase::off;tor_progress=0;KillTimer(hwnd,tor_timer);tray();build();},true);
         else button("Подключить Tor",10,164,w-20,40,[&]{tor_core.start(bundled_tor(),directory/L"Tor",true);tor_phase=tor_core.poll();tor_progress=tor_core.bootstrap_percent();if(tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready)SetTimer(hwnd,tor_timer,800,nullptr);tray();build();},true);
-        panel(0,230,w,105);label("I2P",12,242,w-24,27,20,true,true);
-        label("Проверен нативный движок; готовится сборка без отдельной панели и трея.",12,274,w-24,52,14,false,true,palette.muted);
-        label("Tor пока работает как отдельный локальный SOCKS5. Встроенный браузер, карточки и проверка реальных сайтов ещё не интегрированы. Не является Tor Browser и не обещает его защиту от отпечатков.",0,350,w,100,14,false,false,palette.muted);
-        return 464;
+        panel(0,230,w,166);label("I2P",12,242,w-24,28,20,true,true);
+        const bool packaged=std::filesystem::is_regular_file(bundled_i2p());
+        auto i2status=label(packaged?i2p_status():"Проверенный headless-модуль ещё не включён в эту сборку",12,276,w-24,48,14,true,true,i2p_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(i2status,GWLP_ID,276);
+        if(packaged){
+            if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)button("Остановить I2P",10,342,w-20,40,[&]{bool clean=i2p_core.stop();i2p_phase=clean?GatewayPhase::off:GatewayPhase::error;KillTimer(hwnd,i2p_timer);tray();build();},true);
+            else button("Подключить I2P",10,342,w-20,40,[&]{i2p_core.start(bundled_i2p(),directory/L"I2P",true);i2p_phase=i2p_core.poll();if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)SetTimer(hwnd,i2p_timer,800,nullptr);tray();build();},true);
+        }
+        label("Tor и I2P работают как отдельные локальные SOCKS5. Встроенный браузер, карточки и проверка реальных сайтов ещё не интегрированы. Не является Tor Browser и не обещает его защиту от отпечатков.",0,410,w,100,14,false,false,palette.muted);
+        return 524;
     }
     std::string dpi_status() const {
         switch(dpi_phase){
@@ -1504,7 +1523,7 @@ struct App {
         }
         button("Настройки",10,h-36,side-20,29,[&]{settings();},false,hwnd,190);
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,side+14,h-25,contentw*.55f,20,12,false,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,227);}
-        make_label((gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
+        make_label((gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
         float offset=0;auto page=state().page;
         if(!page.empty()){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
@@ -1616,7 +1635,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);gateway.stop();dpi_core.stop();tor_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1654,6 +1673,7 @@ struct App {
             if(wp==gateway_timer){refresh_gateway();return 0;}
             if(wp==dpi_timer){refresh_dpi();return 0;}
             if(wp==tor_timer){refresh_tor();return 0;}
+            if(wp==i2p_timer){refresh_i2p();return 0;}
             if(wp==media_timer){refresh_media();return 0;}
             if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
             break;

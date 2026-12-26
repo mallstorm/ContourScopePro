@@ -1,5 +1,5 @@
 """Disposable Windows CI adapter test: isolated IPv4 /32 & IPv6 /128, TCP+UDP; never a default route."""
-import ctypes,http.server,json,os,pathlib,queue,shutil,signal,socketserver,subprocess,sys,tempfile,threading,time,uuid
+import ctypes,http.server,ipaddress,json,os,pathlib,queue,shutil,signal,socketserver,subprocess,sys,tempfile,threading,time,uuid
 
 if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true":
     print("TUN live fixture requires disposable Windows CI; local interfaces untouched")
@@ -13,8 +13,10 @@ name="ContourLab-"+uuid.uuid4().hex[:12]
 guid=str(uuid.uuid4())
 # TEST-NET benchmarking addresses; only this single host route will enter the new TUN.
 host="198.18.15.2";prefix=host+"/32";gateway="198.18.15.1/30"
-v6base="fd89:434f:4e54:"+uuid.uuid4().hex[:4]+"::"
-host6=v6base+"2";prefix6=host6+"/128";gateway6=v6base+"1/126"
+# Get-NetRoute serializes IPv6 in compressed canonical form; a random leading
+# zero in the hextet must not make an existing route appear absent.
+v6base="fd89:434f:4e54:"+format(int(uuid.uuid4().hex[:4],16) or 1,"x")+"::"
+host6=str(ipaddress.IPv6Address(v6base+"2"));prefix6=host6+"/128";gateway6=str(ipaddress.IPv6Address(v6base+"1"))+"/126"
 def ps(code):
     return subprocess.check_output(["powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",code],text=True,timeout=20).strip()
 def routes():
@@ -71,7 +73,11 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
             if fixture_routes()=="2" and adapters()=="1":
                 ready=True;break
             time.sleep(.25)
-        if not ready:raise RuntimeError("TUN adapter/host route not observed: "+logpath.read_text(errors="replace")[-1500:])
+        if not ready:
+            print(f"Expected routes: {prefix}, {prefix6}; alias {name}",flush=True)
+            print(ps(f"Get-NetRoute -InterfaceAlias '{name}' -ErrorAction SilentlyContinue | Select-Object DestinationPrefix,InterfaceIndex,NextHop,RouteMetric | ConvertTo-Json -Compress"),flush=True)
+            print(ps(f"Get-NetAdapter -Name '{name}' -IncludeHidden -ErrorAction SilentlyContinue | Select-Object Name,InterfaceGuid,Status | ConvertTo-Json -Compress"),flush=True)
+            raise RuntimeError("TUN adapter/host route not observed: "+logpath.read_text(errors="replace")[-1500:])
         assert routes()==baseline,"unexpected change to default routes"
         ok=subprocess.run([str(client),host,str(server.server_port)],timeout=12)
         if ok.returncode!=0 or server.count!=1:raise RuntimeError(f"Selected exact executable did not transfer via TUN (code={ok.returncode}, requests={server.count})")

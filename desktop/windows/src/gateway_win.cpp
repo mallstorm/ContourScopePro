@@ -7,6 +7,10 @@
 #include <sddl.h>
 #include "contour/gateway_win.hpp"
 #include "native_integrity_win.hpp"
+#include "contour_i2p_manifest.hpp"
+#include <objbase.h>
+#include <set>
+#include <cwchar>
 #include <chrono>
 #include <stdexcept>
 #include <vector>
@@ -306,6 +310,110 @@ TorPhase NativeTor::poll(){
 int NativeTor::bootstrap_percent()const{return p_->progress;}
 unsigned short NativeTor::port()const{return p_->phase==TorPhase::ready?p_->socks:0;}
 std::string NativeTor::error()const{return p_->error;}
+
+namespace {
+void empty_config(Handle& file,const std::filesystem::path& path){
+    file.h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if(file.h==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(file.h,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||info.nFileSizeLow||info.nFileSizeHigh)throw std::runtime_error("Unexpected I2P configuration file");
+}
+void offline_reseed_zip(Handle& checked,const std::filesystem::path& path){
+    const std::array<unsigned char,22> zip{'P','K',5,6};
+    {Handle created;created.h=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if(created.h!=INVALID_HANDLE_VALUE){DWORD written=0;if(!WriteFile(created.h,zip.data(),static_cast<DWORD>(zip.size()),&written,nullptr)||written!=zip.size())throw std::runtime_error("Offline I2P fixture creation failed");}
+    else if(GetLastError()!=ERROR_FILE_EXISTS&&GetLastError()!=ERROR_ALREADY_EXISTS)throw std::runtime_error("Offline I2P fixture unavailable");}
+    checked.h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};std::array<unsigned char,22> actual{};DWORD read=0;
+    if(checked.h==INVALID_HANDLE_VALUE||!GetFileInformationByHandle(checked.h,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||info.nFileSizeHigh||info.nFileSizeLow!=zip.size()||!ReadFile(checked.h,actual.data(),static_cast<DWORD>(actual.size()),&read,nullptr)||read!=actual.size()||actual!=zip)throw std::runtime_error("Unexpected offline reseed data");
+}
+std::vector<wchar_t> event_environment(const std::wstring& name){
+    LPWCH env=GetEnvironmentStringsW();if(!env)throw std::runtime_error("I2P environment unavailable");
+    struct Env {LPWCH p;~Env(){FreeEnvironmentStringsW(p);}} owner{env};
+    std::vector<std::wstring> rows;
+    for(auto p=env;*p;p+=std::wcslen(p)+1){std::wstring value=p;auto end=value.find(L'=');if(end==std::wstring::npos||CompareStringOrdinal(value.c_str(),static_cast<int>(end),L"CONTOUR_I2P_STOP_EVENT",static_cast<int>(std::wcslen(L"CONTOUR_I2P_STOP_EVENT")),TRUE)!=CSTR_EQUAL)rows.push_back(std::move(value));}
+    rows.push_back(L"CONTOUR_I2P_STOP_EVENT="+name);
+    std::sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return CompareStringOrdinal(a.c_str(),static_cast<int>(a.size()),b.c_str(),static_cast<int>(b.size()),TRUE)==CSTR_LESS_THAN;});
+    std::vector<wchar_t> result;
+    for(const auto& row:rows){result.insert(result.end(),row.begin(),row.end());result.push_back(0);}result.push_back(0);return result;
+}
+std::wstring i2p_event_name(){
+    GUID g{};wchar_t value[40]{};if(FAILED(CoCreateGuid(&g))||!StringFromGUID2(g,value,40))throw std::runtime_error("I2P event identity");
+    return L"Local\\ContourI2pStop-"+std::wstring(value);
+}
+void verify_i2p_certs(const std::filesystem::path& root,std::vector<std::unique_ptr<Handle>>& locks){
+    if(i2p_certificates.empty()||!std::filesystem::is_directory(root))throw std::runtime_error("Verified I2P certificates unavailable");
+    std::set<std::wstring> files;
+    for(const auto& entry:std::filesystem::recursive_directory_iterator(root)){
+        auto attrs=GetFileAttributesW(entry.path().c_str());
+        if(attrs==INVALID_FILE_ATTRIBUTES||(attrs&FILE_ATTRIBUTE_REPARSE_POINT))throw std::runtime_error("I2P certificate reparse point");
+        if(!(attrs&FILE_ATTRIBUTE_DIRECTORY))files.insert(entry.path().lexically_relative(root).generic_wstring());
+    }
+    if(files.size()!=i2p_certificates.size())throw std::runtime_error("I2P certificate manifest mismatch");
+    for(const auto& [relative,sha]:i2p_certificates){
+        if(!files.contains(relative))throw std::runtime_error("I2P certificate missing");
+        auto checked=std::make_unique<Handle>();auto path=root/relative;
+        checked->h=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if(checked->h==INVALID_HANDLE_VALUE||!verify_native_file(checked->h,sha))throw std::runtime_error("I2P certificate SHA-256 mismatch");
+        locks.push_back(std::move(checked));
+    }
+}
+}
+struct NativeI2p::Impl {
+    Handle process,job,event,config,tunnels,reseed;std::vector<std::unique_ptr<Handle>> certs;
+    DWORD pid=0;unsigned short port=0;GatewayPhase phase=GatewayPhase::off;std::string error;std::chrono::steady_clock::time_point deadline;
+    bool stop() noexcept{
+        bool graceful=true;
+        if(process.h&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
+            graceful=event.h&&SetEvent(event.h)&&WaitForSingleObject(process.h,7000)==WAIT_OBJECT_0;
+            if(!graceful&&job.h){TerminateJobObject(job.h,1);WaitForSingleObject(process.h,1500);}
+        }
+        process.close();job.close();event.close();config.close();tunnels.close();reseed.close();certs.clear();pid=0;port=0;
+        phase=graceful?GatewayPhase::off:GatewayPhase::error;
+        error=graceful?"":"I2P required forced shutdown; inspect local log";
+        return graceful;
+    }
+    void fail(const std::string& msg){bool clean=stop();phase=GatewayPhase::error;error=clean?msg:msg+"; "+error;}
+};
+NativeI2p::NativeI2p():p_(std::make_unique<Impl>()){}
+NativeI2p::~NativeI2p(){stop();}
+bool NativeI2p::stop()noexcept{return p_->stop();}
+void NativeI2p::start(const std::filesystem::path& exe,const std::filesystem::path& data,bool enable_network){
+    stop();auto& p=*p_;
+    try{
+        if(!exe.is_absolute()||std::string(i2p_binary_sha).empty())throw std::runtime_error("Headless I2P module not bundled");
+        Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(checked.h==INVALID_HANDLE_VALUE||!verify_native_file(checked.h,i2p_binary_sha))throw std::runtime_error("Headless I2P executable SHA-256 mismatch");
+        auto certroot=exe.parent_path()/L"certificates";verify_i2p_certs(certroot,p.certs);
+        private_directory(data);auto conf=data/L"contour-empty.conf",tunnels=data/L"contour-tunnels.conf",reseed=data/L"contour-offline.zip";
+        empty_config(p.config,conf);empty_config(p.tunnels,tunnels);if(!enable_network)offline_reseed_zip(p.reseed,reseed);
+        p.port=free_port();auto name=i2p_event_name();SetLastError(ERROR_SUCCESS);p.event.h=CreateEventW(nullptr,TRUE,FALSE,name.c_str());
+        if(!p.event.h||GetLastError()==ERROR_ALREADY_EXISTS)throw std::runtime_error("I2P shutdown event creation failed");
+        auto env=event_environment(name);
+        p.job.h=CreateJobObjectW(nullptr,nullptr);if(!p.job.h)throw std::runtime_error("I2P job creation failed");
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if(!SetInformationJobObject(p.job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("I2P supervision failed");
+        std::wstring command=quoted(exe)+L" --datadir="+quoted(data)+L" --conf="+quoted(conf)+L" --tunconf="+quoted(tunnels)+L" --certsdir="+quoted(certroot)+
+            L" --notransit --ntcp2.enabled=true --ntcp2.published=false --ssu2.enabled=false --upnp.enabled=false --nettime.enabled=false --nettime.frompeers=false --reseed.verify=true --http.enabled=false --httpproxy.enabled=false --socksproxy.enabled=true --socksproxy.address=127.0.0.1 --socksproxy.port="+std::to_wstring(p.port)+
+            L" --socksproxy.outproxy.enabled=false --sam.enabled=false --bob.enabled=false --i2cp.enabled=false --i2pcontrol.enabled=false --log=file --loglevel=warn --logfile="+quoted(data/L"i2pd.log");
+        if(!enable_network)command+=L" --address4=127.0.0.1 --addressbook.enabled=false --reseed.zipfile="+quoted(reseed);
+        STARTUPINFOW start{};start.cb=sizeof(start);PROCESS_INFORMATION proc{};
+        if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW|CREATE_UNICODE_ENVIRONMENT,env.data(),exe.parent_path().c_str(),&start,&proc))throw std::runtime_error("I2P process launch failed");
+        p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
+        if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("I2P supervision failed");}
+        if(ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("I2P resume failed");
+        p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+(enable_network?std::chrono::minutes(4):std::chrono::seconds(30));
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+GatewayPhase NativeI2p::poll(){
+    auto& p=*p_;if(p.phase!=GatewayPhase::starting&&p.phase!=GatewayPhase::listening)return p.phase;
+    try{if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("I2P process exited");return p.phase;}
+        if(p.phase==GatewayPhase::starting){if(socks_ready(p.port,p.pid))p.phase=GatewayPhase::listening;else if(std::chrono::steady_clock::now()>p.deadline)p.fail("I2P SOCKS5 not ready; check local log");}
+        else if(!listener_owned(p.port,p.pid))p.fail("I2P listener lost");
+    }catch(const std::exception& e){p.fail(e.what());}return p.phase;
+}
+unsigned short NativeI2p::port()const{return p_->phase==GatewayPhase::listening?p_->port:0;}
+std::string NativeI2p::error()const{return p_->error;}
+std::filesystem::path bundled_i2p(){return bundled_xray().parent_path().parent_path()/L"i2p"/L"i2pd.exe";}
 std::filesystem::path bundled_tor(){return bundled_xray().parent_path().parent_path()/L"tor"/L"tor"/L"tor.exe";}
 std::filesystem::path bundled_dpi(){return bundled_xray().parent_path().parent_path()/L"dpi"/L"ciadpi.exe";}
 std::filesystem::path bundled_xray(){std::vector<wchar_t> p(32768);auto n=GetModuleFileNameW(nullptr,p.data(),static_cast<DWORD>(p.size()));if(!n||n>=p.size())throw std::runtime_error("Application path unavailable");return std::filesystem::path(std::wstring(p.data(),n)).parent_path()/L"Modules"/L"xray"/L"xray.exe";}

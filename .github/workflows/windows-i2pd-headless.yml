@@ -31,7 +31,29 @@ jobs:
           $source = [IO.File]::ReadAllText((Resolve-Path $file))
           $old = 'MessageBox(0, TEXT(s.c_str ()), TEXT("i2pd"), MB_ICONERROR | MB_TASKMODAL | MB_OK );'
           if (!$source.Contains($old)) { throw "Expected upstream popup callback missing" }
-          [IO.File]::WriteAllText((Resolve-Path $file),$source.Replace($old,'LogPrint(eLogCritical, s);'))
+          $source=$source.Replace($old,'LogPrint(eLogCritical, s);')
+          $source=$source.Replace('#include "Win32Service.h"', '#include "Win32Service.h"'+[Environment]::NewLine+'#include <windows.h>')
+          $pattern='while\s*\(running\)\s*\{\s*std::this_thread::sleep_for\s*\(std::chrono::seconds\(1\)\);\s*\}'
+          if ([regex]::Matches($source,$pattern).Count -ne 1){throw "Expected headless Windows run loop missing"}
+          $replacement=@'
+          wchar_t stopName[200]{};
+          DWORD size = GetEnvironmentVariableW(L"CONTOUR_I2P_STOP_EVENT", stopName, 200);
+          HANDLE stopEvent = nullptr;
+          if (size > 0 && size < 200 && std::wstring(stopName).rfind(L"Local\\ContourI2pStop-", 0) == 0)
+              stopEvent = OpenEventW(SYNCHRONIZE, FALSE, stopName);
+          while (running)
+          {
+              if (stopEvent)
+              {
+                  DWORD wait = WaitForSingleObject(stopEvent, 250);
+                  if (wait == WAIT_OBJECT_0 || wait == WAIT_FAILED) break;
+              }
+              else std::this_thread::sleep_for(std::chrono::seconds(1));
+          }
+          if (stopEvent) CloseHandle(stopEvent);
+          '@
+          $source=[regex]::Replace($source,$pattern,$replacement)
+          [IO.File]::WriteAllText((Resolve-Path $file),$source)
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -57,11 +79,11 @@ jobs:
       - name: Verify owned offline SOCKS5 listener and cleanup
         shell: pwsh
         run: |
-          python desktop/windows/tests/check_i2p_module.py headless-i2p
+          python desktop/windows/tests/check_i2p_module.py headless-i2p --headless-event
           if($LASTEXITCODE){exit $LASTEXITCODE}
           Get-FileHash headless-i2p/i2pd.exe -Algorithm SHA256
       - uses: actions/upload-artifact@v4
         with:
           name: verified-i2pd-headless-x64
           path: headless-i2p/
-          retention-days: 7
+          retention-days: 30
