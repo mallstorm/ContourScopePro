@@ -1,0 +1,39 @@
+name: Windows native network modules verification
+on:
+  push:
+    branches: ['desktop/windows-port']
+    paths: ['desktop/windows/scripts/fetch-network-modules.ps1','desktop/windows/tests/check_dpi_module.py','desktop/windows/tests/check_i2p_module.py','.github/workflows/windows-network-modules.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-native-modules-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dpi-i2p:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Obtain and verify pinned native modules
+        shell: pwsh
+        run: ./desktop/windows/scripts/fetch-network-modules.ps1 -OutputDir network-audit
+      - name: Actual isolated ByeDPI SOCKS5 fixture
+        shell: pwsh
+        run: python desktop/windows/tests/check_dpi_module.py network-audit/dpi/ciadpi.exe
+      - name: Offline i2pd listener and cleanup
+        shell: pwsh
+        run: python desktop/windows/tests/check_i2p_module.py network-audit/i2p
+  tor:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify stable Tor expert bundle including upstream signature
+        shell: pwsh
+        run: |
+          ./desktop/windows/scripts/fetch-network-modules.ps1 -OutputDir network-audit -IncludeTor
+          $tor=@(Get-ChildItem network-audit/tor -Recurse -File -Filter tor.exe)
+          if ($tor.Count -ne 1) { throw "Tor executable missing" }
+          & $tor[0].FullName --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

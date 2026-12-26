@@ -1,5 +1,5 @@
-"""Disposable Windows CI adapter test: one documentation /32 only; never a default route."""
-import ctypes,http.server,json,os,pathlib,shutil,signal,subprocess,sys,tempfile,threading,time,uuid
+"""Disposable Windows CI adapter test: isolated IPv4 /32 & IPv6 /128, TCP+UDP; never a default route."""
+import ctypes,http.server,json,os,pathlib,shutil,signal,socketserver,subprocess,sys,tempfile,threading,time,uuid
 
 if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true":
     print("TUN live fixture requires disposable Windows CI; local interfaces untouched")
@@ -12,12 +12,14 @@ name="ContourLab-"+uuid.uuid4().hex[:12]
 guid=str(uuid.uuid4())
 # TEST-NET benchmarking addresses; only this single host route will enter the new TUN.
 host="198.18.15.2";prefix=host+"/32";gateway="198.18.15.1/30"
+v6base="fd89:434f:4e54:"+uuid.uuid4().hex[:4]+"::"
+host6=v6base+"2";prefix6=host6+"/128";gateway6=v6base+"1/126"
 def ps(code):
     return subprocess.check_output(["powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",code],text=True,timeout=20).strip()
 def routes():
     return ps("Get-NetRoute | Where-Object {$_.DestinationPrefix -in @('0.0.0.0/0','::/0')} | Sort-Object InterfaceIndex,DestinationPrefix,NextHop,RouteMetric | Select-Object InterfaceIndex,DestinationPrefix,NextHop,RouteMetric | ConvertTo-Json -Compress")
 def fixture_routes():
-    return ps(f"@(Get-NetRoute -DestinationPrefix '{prefix}' -ErrorAction SilentlyContinue).Count")
+    return ps(f"@(Get-NetRoute -ErrorAction SilentlyContinue | Where-Object {{$_.DestinationPrefix -in @(\'{prefix}\',\'{prefix6}\')}}).Count")
 def adapters():
     return ps(f"@(Get-NetAdapter -Name '{name}' -IncludeHidden -ErrorAction SilentlyContinue).Count")
 if fixture_routes()!="0" or adapters()!="0":
@@ -30,14 +32,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
 server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.count=0
 thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+class UdpHandler(socketserver.BaseRequestHandler):
+    def handle(self):
+        payload,sock=self.request
+        if payload==b"contour-udp-request":
+            self.server.count+=1;sock.sendto(b"contour-udp-reply",self.client_address)
+udpserver=socketserver.ThreadingUDPServer(("127.0.0.1",0),UdpHandler);udpserver.count=0
+threading.Thread(target=udpserver.serve_forever,daemon=True).start()
 p=None;failure=None
 with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
     work=pathlib.Path(temp);denied=work/"DeniedClient.exe";shutil.copy2(client,denied)
     cfg={
       "log":{"loglevel":"warning"},
-      "inbounds":[{"tag":"lab","protocol":"tun","settings":{"name":name,"guid":guid,"desc":"Contour CI lab only","mtu":1500,"gateway":[gateway],"autoSystemRoutingTable":[prefix],"autoOutboundsInterface":""}}],
-      "outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"fixture","protocol":"freedom","settings":{"redirect":f"127.0.0.1:{server.server_port}"}}],
-      "routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["lab"],"process":[client.as_posix()],"outboundTag":"fixture"},{"type":"field","inboundTag":["lab"],"outboundTag":"deny"}]}
+      "inbounds":[{"tag":"lab","protocol":"tun","settings":{"name":name,"guid":guid,"desc":"Contour CI lab only","mtu":1500,"gateway":[gateway,gateway6],"autoSystemRoutingTable":[prefix,prefix6],"autoOutboundsInterface":""}}],
+      "outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"fixture","protocol":"freedom","settings":{"redirect":f"127.0.0.1:{server.server_port}"}},{"tag":"udp-fixture","protocol":"freedom","settings":{"redirect":f"127.0.0.1:{udpserver.server_address[1]}"}}],
+      "routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["lab"],"network":"udp","process":[client.as_posix()],"outboundTag":"udp-fixture"},{"type":"field","inboundTag":["lab"],"network":"tcp","process":[client.as_posix()],"outboundTag":"fixture"},{"type":"field","inboundTag":["lab"],"outboundTag":"deny"}]}
     }
     cfgpath=work/"lab.json";cfgpath.write_text(json.dumps(cfg),encoding="utf-8")
     logpath=work/"core.log"
@@ -47,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
         ready=False
         for _ in range(40):
             if p.poll() is not None:break
-            if fixture_routes()=="1" and adapters()=="1":
+            if fixture_routes()=="2" and adapters()=="1":
                 ready=True;break
             time.sleep(.25)
         if not ready:raise RuntimeError("TUN adapter/host route not observed: "+logpath.read_text(errors="replace")[-1500:])
@@ -57,7 +66,19 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
         before=server.count
         bad=subprocess.run([str(denied),host,str(server.server_port)],timeout=12)
         if bad.returncode!=1 or server.count!=before:raise RuntimeError("Unexpected route for unselected executable")
-        print("PASS exact process path route and denied other executable via real Wintun",flush=True)
+        print("PASS IPv4 TCP exact process path and denied other executable",flush=True)
+        for family,target,protocol,port,fixture in [
+            ("IPv6",host6,"tcp",server.server_port,server),
+            ("IPv4",host,"udp",udpserver.server_address[1],udpserver),
+            ("IPv6",host6,"udp",udpserver.server_address[1],udpserver)]:
+            args=[target,str(port)]+(["udp"] if protocol=="udp" else [])
+            before=fixture.count
+            good=subprocess.run([str(client),*args],timeout=12)
+            if good.returncode!=0 or fixture.count!=before+1:raise RuntimeError(f"{family} {protocol}: requested process not transferred (code={good.returncode}, requests={fixture.count-before})")
+            before=fixture.count
+            bad=subprocess.run([str(denied),*args],timeout=12)
+            if bad.returncode!=1 or fixture.count!=before:raise RuntimeError(f"{family} {protocol}: unexpected route for denied executable")
+            print(f"PASS {family} {protocol} exact process path and blocked other executable",flush=True)
     except BaseException as exc:
         failure=exc
         print(logpath.read_text(errors="replace")[-3000:] if logpath.exists() else "No core log",flush=True)
@@ -72,8 +93,8 @@ with tempfile.TemporaryDirectory(prefix="contour-tun-lab-") as temp:
         if residual:
             if failure is None:failure=RuntimeError("Backend left its fixture route or adapter after stop")
             # Cleanup only the unique lab-owned name on an ephemeral runner.
-            ps(f"Get-NetRoute -InterfaceAlias '{name}' -DestinationPrefix '{prefix}' -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue")
+            for owned in [prefix,prefix6]:ps(f"Get-NetRoute -InterfaceAlias '{name}' -DestinationPrefix '{owned}' -ErrorAction SilentlyContinue | Remove-NetRoute -Confirm:$false -ErrorAction SilentlyContinue")
         if routes()!=baseline and failure is None:failure=RuntimeError("Default routing baseline changed")
-        server.shutdown();server.server_close()
+        server.shutdown();server.server_close();udpserver.shutdown();udpserver.server_close()
     if failure:raise failure
-print("PASS real adapter, one host route, graceful cleanup and unchanged default routes")
+print("PASS real adapter, isolated IPv4/IPv6 routes, graceful cleanup and unchanged default routes")
