@@ -1,10 +1,8 @@
 package ms.contour.scope.uce
 
-import android.content.Context
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
-import ms.contour.scope.VpnNetworkCoordinator
 import ms.contour.scope.vpn.session.VpnOrigin
 import ms.contour.scope.vpn.session.VpnOwner
 import ms.contour.scope.vpn.session.VpnSessionManager
@@ -18,11 +16,14 @@ internal class AppRouteRestore(
     private val executor: ScheduledThreadPoolExecutor,
     private val ticket: () -> Long,
     private val tunnel: () -> Boolean,
+    private val snapshot: () -> NetworkStatus,
+    private val awaitReady: (() -> Unit) -> Unit,
     private val apply: () -> Unit,
     private val guarded: (Long?, Int, () -> Unit) -> Unit,
     private val onWaiting: (String, Long) -> Unit,
     private val finish: (String) -> Unit
 ) {
+    data class NetworkStatus(val physicalReady: Boolean, val vpnPresent: Boolean)
     private val generation = AtomicLong()
     fun newRequest(): Long = generation.incrementAndGet()
     fun cancel() { generation.incrementAndGet() }
@@ -49,15 +50,15 @@ internal class AppRouteRestore(
         }
         guarded(sequence, failures, action@{
             if (!tunnel()) {
-                val network = VpnNetworkCoordinator.snapshot(service)
-                if (network.underlying == null || network.vpnPresent) {
+                val network = snapshot()
+                if (!network.physicalReady || network.vpnPresent) {
                     val reason = if (network.vpnPresent) "Ожидание освобождения VPN" else "Ожидание Wi-Fi или мобильной сети"
                     waitForRetry(sequence, failures, reason, false)
                     return@action
                 }
-                VpnNetworkCoordinator.awaitReady(service, 15000L, {
+                awaitReady {
                     if (!current(sequence)) throw InterruptedException("Запуск отменён")
-                }, null)
+                }
             }
             if (current(sequence)) apply()
         })
@@ -78,10 +79,10 @@ internal class AppRouteRestore(
         }
 
         /** Never replace another Android VPN without an explicit user stop. */
-        fun awaitFreeVpn(context: Context) {
+        fun awaitFreeVpn(vpnPresent: () -> Boolean) {
             val deadline = System.currentTimeMillis() + 4000
-            while (VpnNetworkCoordinator.snapshot(context).vpnPresent && System.currentTimeMillis() < deadline) Thread.sleep(200)
-            check(!VpnNetworkCoordinator.snapshot(context).vpnPresent) { "Сначала выключите другой VPN (в том числе VPN «Контур» и защиту от утечки)" }
+            while (vpnPresent() && System.currentTimeMillis() < deadline) Thread.sleep(200)
+            check(!vpnPresent()) { "Сначала выключите другой VPN (в том числе VPN «Контур» и защиту от утечки)" }
         }
 
         fun establish(service: VpnService, apps: Set<String>): ParcelFileDescriptor {

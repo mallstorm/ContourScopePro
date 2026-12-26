@@ -85,7 +85,9 @@ class AppRouteService : VpnService() {
 
     private var sessionTicket = 0L
     private val sessionState = SessionState()
-    private val restore = AppRouteRestore(this, worker, { sessionTicket }, { tun != null }, ::apply, ::guarded,
+    private val restore = AppRouteRestore(this, worker, { sessionTicket }, { tun != null },
+        { VpnNetworkCoordinator.snapshot(this).let { AppRouteRestore.NetworkStatus(it.underlying != null, it.vpnPresent) } },
+        { cancel -> VpnNetworkCoordinator.awaitReady(this, 15000L, { cancel() }, null) }, ::apply, ::guarded,
         { reason, delay ->
             if (tun == null) sessionState.update { it.copy(phase = AppRoutesPhase.STARTING, message = reason) }
             foreground("$reason · повтор через $delay с")
@@ -223,7 +225,7 @@ class AppRouteService : VpnService() {
                 health = s.health.filterKeys { id -> id in kept && previous.firstOrNull { it.id == id }?.smartDns == cards.first { it.id == id }.smartDns }) }
         }
 
-        if (tun == null) AppRouteRestore.awaitFreeVpn(this)
+        if (tun == null) AppRouteRestore.awaitFreeVpn { VpnNetworkCoordinator.snapshot(this).vpnPresent }
         val wanted = cards.flatMap { it.packages }.filter { installed(it) }.toSet()
         // Без списка приложений Android завёл бы в туннель весь телефон.
         check(wanted.isNotEmpty()) { "Приложения из карточек не установлены" }

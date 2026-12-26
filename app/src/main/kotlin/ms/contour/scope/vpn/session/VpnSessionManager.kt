@@ -156,6 +156,13 @@ object VpnSessionManager {
             true
         } catch (_: IllegalStateException) { false }
     }
+    /** App route stop notification is also issued through the VPN contract. */
+    fun appRoutesStopPendingIntent(context: Context, ticket: Long): android.app.PendingIntent {
+        val intent = VpnContract.intent(context, VpnContract.APP_ROUTES_SERVICE, VpnContract.APP_ROUTES_STOP)
+            .putExtra(VpnContract.SESSION, ticket)
+        return android.app.PendingIntent.getService(context, 1, intent,
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT)
+    }
     /** Notification actions address the owning service and carry its session ticket. */
     fun dpiStopPendingIntent(context: Context, ticket: Long): android.app.PendingIntent {
         val target = if (ticket > 0L) VpnContract.DPI_VPN_SERVICE else VpnContract.DPI_PROXY_SERVICE
