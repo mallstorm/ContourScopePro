@@ -3,6 +3,7 @@
 #include <dpapi.h>
 #include <algorithm>
 #include <stdexcept>
+#include <unordered_set>
 namespace contour {
 namespace {
 constexpr char key[]="gateway-profiles-dpapi-v1";
@@ -59,5 +60,17 @@ GatewayProfile load_profile(const Store& store,std::size_t index){
 void remove_profile(Store& store,std::size_t index){
     auto list=read_profiles(store);if(index>=list.size())throw std::runtime_error("Профиль не найден");
     list.erase(list.begin()+static_cast<std::ptrdiff_t>(index));write_profiles(store,list);
+}
+SubscriptionReceipt import_profiles(Store& store,const SubscriptionPlan& plan){
+    auto list=read_profiles(store);std::unordered_set<std::string> existing;
+    for(const auto& entry:list)existing.insert(GatewayProfile::parse(entry).outbound().dump());
+    SubscriptionReceipt receipt{0,plan.duplicates,plan.invalid};
+    for(const auto& uri:plan.uris){
+        auto profile=GatewayProfile::parse(uri);if(profile.protocol=="direct")throw std::invalid_argument("Прямой выход не импортируется");
+        if(!existing.insert(profile.outbound().dump()).second){++receipt.duplicates;continue;}
+        list.push_back(uri);++receipt.added;
+    }
+    // One DPAPI write only, so a failed or oversized import preserves all earlier profiles.
+    if(receipt.added)write_profiles(store,list);return receipt;
 }
 }

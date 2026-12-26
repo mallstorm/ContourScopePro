@@ -180,6 +180,16 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{return profile_status()==L"Профиль сохранён";})){snapshot(hwnd,evidence/L"11-profile-save-failed.png");auto seen=profile_status();std::wcerr<<L"Observed save status: "<<seen<<L"\n";throw std::runtime_error("Profile save result not confirmed in native UI");}
             if(!until([&]{Ptr<IUIAutomationElement> page;check(automation->ElementFromHandle(hwnd,page.put()),"profile page");VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(L"socks5 · 127.0.0.1:3128");Ptr<IUIAutomationCondition> cond;check(automation->CreatePropertyCondition(UIA_NamePropertyId,v,cond.put()),"profile label");VariantClear(&v);Ptr<IUIAutomationElement> item;check(page->FindFirst(TreeScope_Descendants,cond.p,item.put()),"saved profile");return item.p!=nullptr;})){snapshot(hwnd,evidence/L"12-profile-list-failed.png");throw std::runtime_error("Saved fixture profile not visible");}
             snapshot(hwnd,evidence/L"11-profile-saved.png");
+            invoke_name(L"Импорт подписок");
+            if(!until([&]{return child(hwnd,270)!=nullptr&&child(hwnd,12)!=nullptr;}))throw std::runtime_error("Subscription view missing");
+            auto body=child(hwnd,12);DWORD_PTR set_list=0;
+            const wchar_t* synthetic_list=L"socks5://127.0.0.1:3129\r\nhttp://127.0.0.1:3130\r\nsocks5://127.0.0.1:3129#duplicate\r\nnot-a-profile";
+            if(!SendMessageTimeoutW(body,WM_SETTEXT,0,reinterpret_cast<LPARAM>(synthetic_list),SMTO_ABORTIFHUNG,1000,&set_list)||!set_list)throw std::runtime_error("Subscription text input failed");
+            invoke_name(L"Импортировать список");
+            auto sub_status=[&]{auto control=child(hwnd,270);if(!control)return std::wstring{};wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
+            if(!until([&]{return sub_status().find(L"Добавлено: 2 · Дубли: 1 · Отклонено: 1")!=std::wstring::npos;})){snapshot(hwnd,evidence/L"13-subscription-failed.png");throw std::runtime_error("Subscription UI actual result not verified");}
+            snapshot(hwnd,evidence/L"13-subscription-result.png");
+
             invoke_id(100);
         }
         for(int tab=0;tab<4;++tab) {

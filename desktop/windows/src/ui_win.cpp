@@ -8,6 +8,7 @@
 #include "contour/workflow.hpp"
 #include "contour/gateway_win.hpp"
 #include "contour/profiles_win.hpp"
+#include "contour/subscription_win.hpp"
 #include <cmath>
 #include <cstring>
 #include <cstdio>
@@ -33,7 +34,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103;
 constexpr int contour_icon=101;
@@ -145,7 +146,10 @@ struct App {
     Report live;
     std::optional<BatchOutcome> live_batch;
     std::optional<AndroidImportPlan> import_plan;
-    std::jthread worker,connection_worker;
+    std::jthread worker,connection_worker,subscription_worker;
+    bool subscription_running=false;
+    std::optional<SubscriptionPlan> subscription_ready;
+    std::string subscription_error,subscription_feedback;
     std::mutex connection_mutex;
     std::string connection="Определение сети…";
     bool progress_pending=false;
@@ -165,7 +169,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -189,7 +193,7 @@ struct App {
         if(rebuilding||!viewport)return;
         auto& rendered=roots[static_cast<std::size_t>(rendered_root)];
         for(int id:{target_id,code_id,marker_id,extra_id})if(auto edit=GetDlgItem(viewport,id)) {
-            if(rendered_page=="gateway"&&id==target_id)continue;
+            if((rendered_page=="gateway"&&id==target_id)||rendered_page=="gateway-import")continue;
             int n=GetWindowTextLengthW(edit);std::wstring value(static_cast<std::size_t>(n)+1,0);GetWindowTextW(edit,value.data(),n+1);value.resize(n);
             rendered.inputs[rendered_page][id]=utf8(value);
         }
@@ -648,8 +652,8 @@ struct App {
         if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Clipboard write failed");}CloseClipboard();
         MessageBoxW(hwnd,L"Адрес локального прокси и его временные данные доступа скопированы. Удалите их из буфера обмена после использования.",L"Контур",MB_OK|MB_ICONINFORMATION);
     }
-    std::string take_gateway_input(){
-        auto field=GetDlgItem(viewport,target_id);if(!field)throw std::runtime_error("Поле профиля недоступно");
+    std::string take_gateway_input(int id=target_id){
+        auto field=GetDlgItem(viewport,id);if(!field)throw std::runtime_error("Поле профиля недоступно");
         int n=GetWindowTextLengthW(field);std::wstring text(static_cast<std::size_t>(n)+1,0);
         GetWindowTextW(field,text.data(),n+1);text.resize(n);SetWindowTextW(field,L"");
         auto result=utf8(text);if(!text.empty())SecureZeroMemory(text.data(),text.size()*sizeof(wchar_t));return result;
@@ -683,7 +687,8 @@ struct App {
                 if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
             });
             auto note=label(profile_feedback.empty()?"Ключи защищены учётной записью Windows. На другом ПК потребуется повторный импорт.":profile_feedback,0,340,w,60,14,true,false,profile_feedback.empty()?palette.muted:palette.accent);SetWindowLongPtrW(note,GWLP_ID,269);
-            label("Сохранённые серверы",0,407,w,28,18,true);float y=445;
+            button("Импорт подписок",0,407,w,36,[&]{push("gateway-import");},true);
+            label("Сохранённые серверы",0,455,w,28,18,true);float y=492;
             if(!store){label("Хранилище недоступно.",0,y,w,36,14);return y+46;}
             try{
                 auto profiles=saved_profiles(*store);
@@ -702,6 +707,62 @@ struct App {
         button("Остановить",0,198,w,38,[&]{gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
         if(gateway_phase==GatewayPhase::listening)button("Копировать адрес и пароль",0,246,w,38,[&]{copy_gateway();});
         label("Состояние слушателя не означает подтверждённый доступ к внешним сайтам.",0,298,w,55,13,false,false,palette.muted);return 365;
+    }
+    void apply_subscription(const SubscriptionPlan& plan){
+        if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+        auto receipt=import_profiles(*store,plan);
+        subscription_feedback="Добавлено: "+std::to_string(receipt.added)+" · Дубли: "+std::to_string(receipt.duplicates)+" · Отклонено: "+std::to_string(receipt.invalid);
+        if(!receipt.added)subscription_feedback+=". Новых поддерживаемых профилей нет.";
+    }
+    void start_subscription(){
+        if(subscription_running)return;
+        if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+        if(subscription_worker.joinable())subscription_worker.join();
+        auto url=take_gateway_input();subscription_running=true;subscription_feedback="Загрузка HTTPS…";subscription_error.clear();subscription_ready.reset();
+        auto window=hwnd;
+        subscription_worker=std::jthread([this,window,url=std::move(url)](std::stop_token stop) mutable {
+            try {
+                auto plan=download_subscription(url,stop);
+                if(stop.stop_requested())subscription_error="Загрузка отменена";else subscription_ready=std::move(plan);
+            }catch(const std::exception& e){subscription_error=e.what();}
+            if(!url.empty())SecureZeroMemory(url.data(),url.size());
+            PostMessageW(window,subscription_message,0,0);
+        });
+        build();
+    }
+    void finish_subscription(){
+        if(subscription_worker.joinable())subscription_worker.join();
+        subscription_running=false;
+        try{
+            if(subscription_ready){if(subscription_worker.get_stop_token().stop_requested())subscription_feedback="Загрузка отменена";else apply_subscription(*subscription_ready);}
+            else subscription_feedback=subscription_error.empty()?"Загрузка не завершена":subscription_error;
+        }catch(const std::exception& e){subscription_feedback=e.what();}
+        subscription_ready.reset();subscription_error.clear();
+        if(root==1&&state().page=="gateway-import")build();
+    }
+    float subscription_view(float w){
+        label("Импорт подписок",0,8,w,32,22,true);
+        label("Вставьте HTTPS-ссылку либо содержимое подписки (список строк или Base64). Ключи защищаются DPAPI, дубликаты не добавляются.",0,50,w,68,14,false,false,palette.muted);
+        if(!subscription_running){
+            auto field=widget(L"EDIT","",target_id,0,128,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
+            SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,4096,0);
+            SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"https://… ссылка подписки"));
+            button("Скачать и импортировать",0,174,w,38,[&]{start_subscription();},true);
+            label("Или вставьте содержимое",0,225,w,28,15,true);
+            auto body=widget(L"EDIT","",marker_id,0,259,w,110,WS_TABSTOP|WS_BORDER|ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL);
+            SendMessageW(body,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(body,EM_SETLIMITTEXT,1024*1024,0);
+            button("Импортировать список",0,380,w,38,[&]{
+                std::string raw;
+                try{raw=take_gateway_input(marker_id);apply_subscription(parse_subscription(raw));}
+                catch(const std::exception& e){subscription_feedback=e.what();}
+                if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
+            },true);
+        }else{
+            button("Отменить загрузку",0,128,w,40,[&]{subscription_worker.request_stop();subscription_feedback="Отмена загрузки…";build();});
+        }
+        auto status=label(subscription_feedback.empty()?"Подписка не запрашивается автоматически. Серверы нужно проверять отдельно перед использованием.":subscription_feedback,0,432,w,70,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,270);
+        if(!subscription_running)button("К сохранённым серверам",0,511,w,38,[&]{back();});
+        return 560;
     }
     float task_list(float w) {
         chips({"Все","В работе","Завершены","С ошибкой"},w,8);
@@ -939,6 +1000,7 @@ struct App {
         const auto before=widgets.size();
         float end=0;
         if(page=="gateway")end=gateway_view(contentw);
+        else if(page=="gateway-import")end=subscription_view(contentw);
         else if(page=="media")end=media_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
@@ -1037,7 +1099,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,gateway_timer);gateway.stop();if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -1059,6 +1121,7 @@ struct App {
         case WM_SETTINGCHANGE:colors();build();return 0;
         case WM_GETMINMAXINFO:{auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(480)};return 0;}
         case media_message:if(media){media->native_event(static_cast<std::uint64_t>(wp),static_cast<DWORD>(lp));refresh_media();}return 0;
+        case subscription_message:finish_subscription();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}
             if(auto control=GetDlgItem(viewport,226);control&&root==0&&state().page.empty()){

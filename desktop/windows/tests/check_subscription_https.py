@@ -1,0 +1,64 @@
+"""Owned CI-only HTTPS fixture. No external requests, no application machine changes."""
+import http.server
+import pathlib
+import shutil
+import ssl
+import subprocess
+import tempfile
+import threading
+import sys
+import os
+import base64
+
+cli=pathlib.Path(sys.argv[1]).resolve()
+openssl=shutil.which("openssl")
+if not openssl:
+    candidate=pathlib.Path(os.environ.get("ProgramFiles",r"C:\Program Files"))/"Git"/"usr"/"bin"/"openssl.exe"
+    if candidate.is_file():openssl=str(candidate)
+if not openssl:raise RuntimeError("OpenSSL fixture tool unavailable")
+BODY=base64.b64encode(b"socks5://one:two@127.0.0.1:1080\nhttp://127.0.0.1:3128\nhttp://127.0.0.1:3128#duplicate\nunsupported\n")
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path=="/redirect":
+            self.send_response(302);self.send_header("Location","/fixture");self.end_headers();return
+        if self.path=="/cross":
+            self.send_response(302);self.send_header("Location",f"https://localhost:{self.server.server_port}/fixture");self.end_headers();return
+        if self.path=="/oversize":
+            self.send_response(200);self.send_header("Content-Length",str(1024*1024+1));self.end_headers()
+            try:self.wfile.write(b"x"*(1024*1024+1))
+            except (BrokenPipeError,ConnectionResetError):pass
+            return
+        if self.path!="/fixture":
+            self.send_response(404);self.end_headers();return
+        self.send_response(200);self.send_header("Content-Length",str(len(BODY)));self.end_headers();self.wfile.write(BODY)
+    def log_message(self,*args):pass
+
+with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
+    tmp=pathlib.Path(tmp);cert=tmp/"cert.pem";key=tmp/"key.pem";der=tmp/"cert.cer"
+    subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),"-days","1","-subj","/CN=Contour CI subscription fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
+    import hashlib
+    thumb=hashlib.sha1(der.read_bytes()).hexdigest()
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
+    thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    base=f"https://127.0.0.1:{server.server_port}"
+    def run(url,expect):
+        subprocess.run([str(cli),url,expect],check=True,timeout=35)
+    trusted=False
+    try:
+        run(base+"/fixture","reject")
+        # This is a fresh GitHub-hosted runner only. Trust the generated one-day fixture temporarily.
+        # Production code does not install certificates or disable TLS verification.
+        subprocess.run(["certutil","-user","-f","-addstore","Root",str(der)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        trusted=True
+        run(base+"/fixture","success")
+        run(base+"/redirect","success")
+        run(base+"/cross","reject")
+        run(base+"/oversize","reject")
+        run(base+"/missing","reject")
+        run("http://127.0.0.1:"+str(server.server_port)+"/fixture","reject")
+    finally:
+        if trusted:subprocess.run(["certutil","-user","-delstore","Root",thumb],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        server.shutdown();server.server_close()
+print("HTTPS subscription fixture passed (certificate removed)")
