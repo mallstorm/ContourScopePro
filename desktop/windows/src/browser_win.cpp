@@ -3,12 +3,14 @@
 #include <chrono>
 #include <stdexcept>
 #ifdef CONTOUR_HAVE_WEBVIEW2
+#include <unknwn.h>
+#include <objbase.h>
+#include <oleauto.h>
+#include <wrl.h>
 #include <WebView2.h>
 #include <WebView2EnvironmentOptions.h>
-#include <wrl.h>
 #include <urlmon.h>
 #include <sddl.h>
-#include <objbase.h>
 #include <algorithm>
 #include <cctype>
 #include <array>
