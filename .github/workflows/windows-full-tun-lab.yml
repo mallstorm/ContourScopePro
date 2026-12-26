@@ -22,6 +22,16 @@ jobs:
           if($LASTEXITCODE){exit $LASTEXITCODE}
           cmake --build full-lab-build --config Release --parallel 2 --target contour-tun-full-test contour-tun-lab-client
           if($LASTEXITCODE){exit $LASTEXITCODE}
+      - name: Install pinned HTTP/2 fixture-only dependency
+        shell: pwsh
+        run: |
+          @'
+          h2==4.3.0 --hash=sha256:c438f029a25f7945c69e0ccf0fb951dc3f73a5f6412981daee861431b70e2bdd
+          hpack==4.1.0 --hash=sha256:157ac792668d995c657d93111f46b4535ed114f0c9c8d672271bbec7eae1b496
+          hyperframe==6.1.0 --hash=sha256:b03380493a519fce58ea5af42e4a42317bf9bd425596f7a0835ffce80f1a42e5
+          '@ | Set-Content -Encoding ascii fixture-requirements.txt
+          python -m pip install --disable-pip-version-check --only-binary=:all: --require-hashes -r fixture-requirements.txt
+          if($LASTEXITCODE){exit $LASTEXITCODE}
       - name: Disposable full route, DNS and WFP test with independent watchdog
         shell: pwsh
         run: |

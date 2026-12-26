@@ -52,25 +52,57 @@ class SocksHandler(socketserver.BaseRequestHandler):
             body=b"contour-tun-owned-fixture"
             self.request.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body)
         except OSError:pass
-class DohHandler(http.server.BaseHTTPRequestHandler):
-    def do_POST(self):
+class DohHandler(socketserver.BaseRequestHandler):
+    # Xray's DoH transport is HTTP/2, not HTTP/1.1. Negotiate h2 and use a
+    # genuine HTTP/2 implementation; no change to the production core or TLS.
+    def answer(self,headers,q):
         import struct
-        n=int(self.headers.get("Content-Length","0"));q=self.rfile.read(n)
-        if n<17 or n>512 or self.headers.get("Content-Type")!="application/dns-message":self.send_error(400);return
+        if headers.get(":method")!="POST" or headers.get(":path")!="/dns-query" or headers.get("content-type")!="application/dns-message" or not 17<=len(q)<=1024:return None
         cursor=12;labels=[]
         while cursor<len(q) and q[cursor]:
             m=q[cursor];cursor+=1
-            if m>63 or cursor+m>len(q):self.send_error(400);return
+            if m>63 or cursor+m>len(q):return None
             labels.append(q[cursor:cursor+m].lower());cursor+=m
-        if cursor+5>len(q) or not b".".join(labels).endswith(b"contour-full-fixture.test"):self.send_error(400);return
+        if cursor+5>len(q) or not b".".join(labels).endswith(b"contour-full-fixture.test"):return None
         cursor+=1;kind=int.from_bytes(q[cursor:cursor+2],"big")
-        if kind not in (1,28):self.send_error(400);return
+        if kind not in (1,28):return None
         answer=bytearray(q[:cursor+4]);answer[2:4]=b"\x81\x80";answer[6:8]=b"\x00\x01";answer[8:12]=b"\x00\x00\x00\x00"
         data=bytes([198,18,77,2]) if kind==1 else bytes.fromhex("fd89434f4e5400770000000000000002")
         answer.extend(b"\xc0\x0c"+struct.pack("!HHIH",kind,1,30,len(data))+data)
         self.server.count+=1
-        self.send_response(200);self.send_header("Content-Type","application/dns-message");self.send_header("Content-Length",str(len(answer)));self.end_headers();self.wfile.write(answer)
-    def log_message(self,*args):pass
+        return bytes(answer)
+    def handle(self):
+        from h2.connection import H2Connection
+        from h2.config import H2Configuration
+        from h2.events import RequestReceived,DataReceived,StreamEnded,ConnectionTerminated
+        if self.request.selected_alpn_protocol()!="h2":return
+        self.request.settimeout(15)
+        conn=H2Connection(config=H2Configuration(client_side=False,header_encoding="utf-8"))
+        conn.initiate_connection();self.request.sendall(conn.data_to_send())
+        streams={}
+        try:
+            while True:
+                data=self.request.recv(8192)
+                if not data:return
+                for event in conn.receive_data(data):
+                    if isinstance(event,RequestReceived):streams[event.stream_id]=[dict(event.headers),bytearray()]
+                    elif isinstance(event,DataReceived):
+                        conn.acknowledge_received_data(event.flow_controlled_length,event.stream_id)
+                        if event.stream_id in streams:
+                            streams[event.stream_id][1].extend(event.data)
+                            if len(streams[event.stream_id][1])>1024:conn.reset_stream(event.stream_id);streams.pop(event.stream_id,None)
+                    elif isinstance(event,StreamEnded):
+                        if event.stream_id not in streams:continue
+                        headers,q=streams.pop(event.stream_id)
+                        answer=self.answer(headers,q)
+                        if answer is None:conn.send_headers(event.stream_id,[(":status","400")],end_stream=True)
+                        else:
+                            conn.send_headers(event.stream_id,[(":status","200"),("content-type","application/dns-message"),("content-length",str(len(answer)))])
+                            conn.send_data(event.stream_id,answer,end_stream=True)
+                    elif isinstance(event,ConnectionTerminated):return
+                ready=conn.data_to_send()
+                if ready:self.request.sendall(ready)
+        except (OSError,ssl.SSLError):return
 with tempfile.TemporaryDirectory(prefix="contour-full-ci-") as d:
     root=pathlib.Path(d);denied=root/"DeniedClient.exe";shutil.copy2(client,denied)
     cert=root/"cert.pem";key=root/"key.pem";der=root/"cert.cer"
@@ -79,8 +111,8 @@ with tempfile.TemporaryDirectory(prefix="contour-full-ci-") as d:
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
     socks=socketserver.ThreadingTCPServer(("127.0.0.1",0),SocksHandler);socks.count=0
-    doh=http.server.ThreadingHTTPServer(("127.0.0.1",0),DohHandler);doh.count=0
-    tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key);doh.socket=tls.wrap_socket(doh.socket,server_side=True)
+    doh=socketserver.ThreadingTCPServer(("127.0.0.1",0),DohHandler);doh.daemon_threads=True;doh.count=0
+    tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);tls.load_cert_chain(cert,key);tls.set_alpn_protocols(["h2"]);doh.socket=tls.wrap_socket(doh.socket,server_side=True)
     threading.Thread(target=socks.serve_forever,daemon=True).start();threading.Thread(target=doh.serve_forever,daemon=True).start()
     proc=None;failure=None;trusted=False;before=baseline();log=root/"host.log";corelog=root/"core.log"
     try:
