@@ -38,5 +38,17 @@ int main(){int n=0;auto check=[&](bool ok,const char* why){++n;if(!ok)throw std:
     ts[10]^=1;auto corrupt=inspect_ts(ts);check(corrupt.sync&&!corrupt.pat&&!corrupt.pmt,"CRC damage does not produce fake codec");
     check(stream_sample_container(B{0,0,0,8,'m','o','o','f'})=="MP4/fMP4","Fragmented MP4 signature");
     check(stream_sample_container(B{'<','h','t','m','l','>'}).empty(),"HTML not media");
+    auto clear=fixture();check(complete_clear_ts(clear),"Complete clear MPEG-TS packets");
+    auto bad=clear;bad[3]|=0x80;check(!complete_clear_ts(bad),"Scrambled TS rejected");
+    bad=clear;bad[188+1]|=0x80;check(!complete_clear_ts(bad),"Transport error rejected");bad=clear;bad.pop_back();check(!complete_clear_ts(bad),"Truncated TS rejected");
+    bad=clear;bad[3]=0x30;bad[4]=183;check(!complete_clear_ts(bad),"Invalid adaptation field rejected");
+    auto rec=parse_hls_manifest("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-MEDIA-SEQUENCE:5\n#EXTINF:6,\na.ts\n#EXTINF:6,\na.ts\n");validate_record_manifest(rec);
+    check(first_unrecorded_segment(rec,{})==0&&first_unrecorded_segment(rec,6)==1&&first_unrecorded_segment(rec,7)==2,"Dedup by sequence, not repeated URI");
+    rejects([&]{first_unrecorded_segment(rec,4);},"Live gap");rejects([&]{first_unrecorded_segment(rec,8);},"Live sequence reset");
+    rejects([&]{validate_record_manifest(master);},"External audio forbidden");rejects([&]{validate_record_manifest(media);},"Encryption/mapping/gap forbidden");
+    for(const auto& tag:{"#EXT-X-DISCONTINUITY","#EXT-X-DISCONTINUITY-SEQUENCE:1","#EXT-X-SKIP:SKIPPED-SEGMENTS=1","#EXT-X-MAP:URI=\"init.mp4\"","#EXT-X-BYTERANGE:100@0","#EXT-X-GAP"})
+        rejects([&]{validate_record_manifest(parse_hls_manifest(std::string("#EXTM3U\n#EXT-X-TARGETDURATION:5\n")+tag+"\n#EXTINF:5,\nseg.ts\n"));},"Unsupported HLS recording tag");
+    rejects([]{validate_record_manifest(parse_hls_manifest("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-MEDIA-SEQUENCE:18446744073709551615\n#EXTINF:5,\nseg.ts\n"));},"Overflowing media sequence");
+    auto continuity=parse_hls_manifest("#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-DISCONTINUITY-SEQUENCE:0\n#EXTINF:5,\nseg.ts\n#EXT-X-ENDLIST\n");validate_record_manifest(continuity);
     std::cout<<n<<" stream HLS/TS checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

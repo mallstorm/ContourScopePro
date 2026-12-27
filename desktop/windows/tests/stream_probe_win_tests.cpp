@@ -3,7 +3,19 @@
 #include <stdexcept>
 using namespace contour;
 int main(int argc,char** argv){try{
-    if(argc!=3)throw std::runtime_error("URL and expectation required");auto url=Url::parse(argv[1]);const std::string expect=argv[2];
+    if(argc!=3&&argc!=4)throw std::runtime_error("URL and expectation required");auto url=Url::parse(argv[1]);const std::string expect=argv[2];
+    if(expect.starts_with("record-")){
+        if(argc!=4)throw std::runtime_error("Recording path required");
+        auto path=std::filesystem::path(argv[3]);std::stop_source stop;if(expect=="record-cancel")stop.request_stop();
+        auto r=record_stream(url,path,20,1024*1024,stop.get_token());
+        auto need=[&](bool ok){if(!ok)throw std::runtime_error(r.detail);};
+        if(expect=="record-ts")need(r.state==RecordingState::saved&&!r.hls&&r.bytes==564&&r.file==path);
+        else if(expect=="record-vod"||expect=="record-live")need(r.state==RecordingState::saved&&r.hls&&r.bytes==1128&&r.segments==2&&r.file==path);
+        else if(expect=="record-partial"){auto partial=path;partial.replace_extension(".partial.ts");need(r.state==RecordingState::partial&&r.bytes==564&&r.file==partial&&!std::filesystem::exists(path));}
+        else if(expect=="record-existing")need(r.state==RecordingState::failed&&r.bytes==0&&r.file.empty()&&std::filesystem::exists(path));
+        else need(r.state==RecordingState::failed&&r.bytes==0&&r.file.empty()&&!std::filesystem::exists(path));
+        std::cout<<"PASS native "<<expect<<"\n";return 0;
+    }
     auto r=probe_stream(url,"Owned current-route fixture");
     auto need=[&](bool ok){if(!ok)throw std::runtime_error(r.detail+" / "+r.container+" / "+r.video+" / "+r.audio);};
     if(expect=="hls"){need(r.state==StreamProbeState::sample&&r.container=="HLS · MPEG-TS"&&r.video=="H.264"&&r.audio=="AAC"&&r.resolution=="1920x1080"&&r.bitrate_kbps==2000&&r.segments==2&&r.variants==2&&r.live&&r.bytes==564);}

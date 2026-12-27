@@ -1,6 +1,8 @@
 #pragma once
 #include "contour/domain.hpp"
 #include <span>
+#include <filesystem>
+#include <functional>
 #include <string_view>
 #include <utility>
 namespace contour {
@@ -10,7 +12,7 @@ struct HlsSegment {std::string reference;double duration{};bool encrypted=false,
 struct HlsManifest {
     std::vector<HlsVariant> variants;
     std::vector<HlsSegment> segments;
-    bool master=false,live=true,encrypted=false,has_parts=false,external_audio=false;
+    bool master=false,live=true,encrypted=false,has_parts=false,external_audio=false,record_unsupported=false;
     std::uint64_t sequence=0;
 };
 HlsManifest parse_hls_manifest(const std::string& text);
@@ -31,7 +33,22 @@ struct StreamProbe {
     std::vector<std::string> steps;
 };
 std::string stream_probe_state_name(StreamProbeState state);
+constexpr std::size_t ts_packet_size=188;
+bool complete_clear_ts(std::span<const unsigned char> bytes);
+void validate_record_manifest(const HlsManifest& manifest);
+std::size_t first_unrecorded_segment(const HlsManifest& manifest,std::optional<std::uint64_t> next);
+enum class RecordingState { saved,stopped,partial,failed };
+struct StreamRecording {
+    RecordingState state=RecordingState::failed;
+    std::filesystem::path file;
+    std::string detail;
+    std::uint64_t bytes=0;
+    std::size_t segments=0;
+    std::int64_t elapsed_ms=0;
+    bool hls=false;
+};
 #ifdef _WIN32
+StreamRecording record_stream(const Url& url,const std::filesystem::path& target,unsigned seconds=60,std::uint64_t max_bytes=128ull*1024*1024,std::stop_token stop={});
 StreamProbe probe_stream(const Url& url,std::string route,std::stop_token stop={});
 #endif
 }

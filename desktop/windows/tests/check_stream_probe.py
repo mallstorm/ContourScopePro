@@ -1,5 +1,5 @@
 """Owned synthetic HLS and MPEG-TS sample. No public streaming content."""
-import http.server,os,sys,threading,subprocess
+import http.server,os,sys,threading,subprocess,tempfile,pathlib
 def crc(data):
     value=0xffffffff
     for b in data:
@@ -27,6 +27,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/html":("<html>not media</html>","text/html"),
             "/dash":('<MPD><Period><ContentProtection schemeIdUri="owned-test"/></Period></MPD>',"application/dash+xml")
         }
+        responses.update({
+            "/record-vod":("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\nsegment.ts\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n","application/vnd.apple.mpegurl"),
+            "/record-damaged":(ts+b"x","video/mp2t"),
+            "/record-external-audio":("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nrecord-vod\n","application/vnd.apple.mpegurl"),
+        })
+        if self.path=="/record-live":
+            seq=self.server.paths.count(self.path)+4
+            responses[self.path]=(f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:{seq}\n#EXTINF:2,\nsegment.ts\n"+("#EXT-X-ENDLIST\n" if seq>5 else ""),"application/vnd.apple.mpegurl")
         if self.path=="/cross-redirect":
             self.send_response(302);self.send_header("Location","http://127.0.0.1:9/external");self.end_headers();return
         if self.path=="/r403":self.send_error(403);return
@@ -45,6 +53,23 @@ with Server(("127.0.0.1",0),Handler) as server:
         assert server.paths==["/master.m3u8?secret=original","/high.m3u8?ticket=synthetic","/segment.ts"],server.paths
         run("/direct.ts","ts");run("/encrypted","encrypted");run("/cross-master","manifest");run("/byterange","manifest");run("/oversize","manifest");run("/html","invalid");run("/dash","encrypted");run("/r403","denied");run("/cross-redirect","denied")
         assert "/key" not in server.paths and "/locked.ts" not in server.paths and "/old.ts" not in server.paths and "/low.m3u8" not in server.paths,server.paths
+        with tempfile.TemporaryDirectory(prefix="contour-record-") as temp:
+            root=pathlib.Path(temp)
+            def record(url,expect,name):
+                p=root/name
+                subprocess.run([sys.argv[1],base+url,expect,str(p)],check=True,timeout=35)
+                return p
+            p=record("/direct.ts","record-ts","direct.ts");assert p.read_bytes()==ts
+            p=record("/record-vod","record-vod","vod.ts");assert p.read_bytes()==ts*2
+            p=record("/record-live","record-live","live.ts");assert p.read_bytes()==ts*2
+            p=record("/record-damaged","record-partial","damaged.ts");assert p.with_suffix(".partial.ts").read_bytes()==ts
+            p=record("/encrypted","record-refuse","encrypted.ts");assert not p.exists()
+            record("/record-external-audio","record-refuse","audio.ts")
+            record("/cross-master","record-refuse","cross.ts")
+            record("/direct.ts","record-cancel","cancel.ts")
+            p=record("/direct.ts","record-existing","direct.ts");assert p.read_bytes()==ts
+            assert not list(root.glob("*.recording-*"))
+        assert "/key" not in server.paths and "/locked.ts" not in server.paths and "/audio.m3u8" not in server.paths
         if os.environ.get("CONTOUR_TEST_TLS_URL"):subprocess.run([sys.argv[1],os.environ["CONTOUR_TEST_TLS_URL"],"reject-tls"],check=True,timeout=45)
         print("PASS owned HLS quality, last live segment, CRC PAT/PMT, no key or cross-origin requests, bounded sample")
     finally:server.shutdown();listener.join()

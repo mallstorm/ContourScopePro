@@ -64,7 +64,7 @@ HlsManifest parse_hls_manifest(const std::string& input){
     if(input.empty()||input.size()>stream_probe_limit||input.find('\0')!=std::string::npos)throw std::invalid_argument("HLS: предел 256 КБ");
     try{(void)Json(input).dump();}catch(...){throw std::invalid_argument("HLS должен быть UTF-8");}
     std::string_view data=input;if(data.starts_with("\xEF\xBB\xBF"))data.remove_prefix(3);
-    HlsManifest m;bool header=false,target=false,media=false,encrypted=false,map=false,range=false,gap=false;std::optional<HlsVariant> variant;std::optional<double> length;
+    HlsManifest m;bool header=false,target=false,media=false,encrypted=false,map=false,range=false,gap=false,sequence_seen=false;std::optional<HlsVariant> variant;std::optional<double> length;
     while(!data.empty()){
         auto end=data.find('\n');auto line=trim(std::string(data.substr(0,end)));data=end==std::string_view::npos?std::string_view{}:data.substr(end+1);
         if(line.empty())continue;if(!header){if(line!="#EXTM3U")throw std::invalid_argument("Не HLS манифест");header=true;continue;}
@@ -75,8 +75,9 @@ HlsManifest parse_hls_manifest(const std::string& input){
         }
         if(line.starts_with("#EXTINF:")){if(m.master||length)throw std::invalid_argument("Смешанный или неполный сегмент HLS");length=duration(std::string_view(line).substr(8));media=true;continue;}
         if(line.starts_with("#EXT-X-TARGETDURATION:")){target=number(std::string_view(line).substr(22),86400)>0;media=true;continue;}
-        if(line.starts_with("#EXT-X-MEDIA-SEQUENCE:")){m.sequence=number(std::string_view(line).substr(22),UINT64_MAX);media=true;continue;}
+        if(line.starts_with("#EXT-X-MEDIA-SEQUENCE:")){if(sequence_seen||!m.segments.empty())m.record_unsupported=true;sequence_seen=true;m.sequence=number(std::string_view(line).substr(22),UINT64_MAX);media=true;continue;}
         if(line.starts_with("#EXT-X-KEY:")||line.starts_with("#EXT-X-SESSION-KEY:")){auto a=attrs(std::string_view(line).substr(line.find(':')+1));auto method=get(a,"METHOD");if(method.empty())throw std::invalid_argument("Ключ HLS без METHOD");encrypted=method!="NONE";m.encrypted|=encrypted;continue;}
+        if(line=="#EXT-X-DISCONTINUITY"||line.starts_with("#EXT-X-SKIP:")||(line.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE:")&&trim(line.substr(30))!="0")){m.record_unsupported=true;continue;}
         if(line.starts_with("#EXT-X-MAP:")){map=true;continue;}
         if(line.starts_with("#EXT-X-BYTERANGE:")){range=true;continue;}
         if(line=="#EXT-X-GAP"){gap=true;continue;}
@@ -86,11 +87,30 @@ HlsManifest parse_hls_manifest(const std::string& input){
         if(line[0]=='#')continue;
         valid_ref(line);
         if(variant){if(m.variants.size()>=128)throw std::invalid_argument("Предел вариантов HLS");variant->reference=line;m.variants.push_back(std::move(*variant));variant.reset();}
-        else if(length){if(m.segments.size()>=4096)throw std::invalid_argument("Предел сегментов HLS");m.segments.push_back({line,*length,encrypted,range,gap,map});length.reset();range=gap=false;}
+        else if(length){if(!m.live)m.record_unsupported=true;if(m.segments.size()>=4096)throw std::invalid_argument("Предел сегментов HLS");m.segments.push_back({line,*length,encrypted,range,gap,map});length.reset();range=gap=false;}
         else throw std::invalid_argument("HLS: URI без описания");
     }
     if(!header||variant||length||(m.master&&(media||m.variants.empty()))||(!m.master&&(!target||(!media&&!m.has_parts))))throw std::invalid_argument("Неполный или не-HLS манифест");
+    if(m.sequence>UINT64_MAX-m.segments.size())m.record_unsupported=true;
     return m;
+}
+bool complete_clear_ts(std::span<const unsigned char> data){
+    if(data.empty()||data.size()%ts_packet_size)return false;
+    for(std::size_t pos=0;pos<data.size();pos+=ts_packet_size){
+        auto packet=data.subspan(pos,ts_packet_size);
+        // Transport error, scrambling, invalid adaptation control, invalid adaptation length.
+        if(packet[0]!=0x47||(packet[1]&0x80)||(packet[3]&0xc0)||!(packet[3]&0x30))return false;
+        if((packet[3]&0x20)&&(packet[4]>183||((packet[3]&0x10)&&packet[4]>=183)))return false;
+    }return true;
+}
+void validate_record_manifest(const HlsManifest& m){
+    if(m.encrypted||m.external_audio||m.record_unsupported)throw std::invalid_argument("HLS: защита, отдельный звук или разрыв временной шкалы; запись запрещена");
+    if(!m.master&&(m.segments.empty()||std::any_of(m.segments.begin(),m.segments.end(),[](const auto& s){return s.encrypted||s.has_map||s.byte_range||s.gap;})))throw std::invalid_argument("HLS: только целые незашифрованные TS-сегменты без пропусков");
+}
+std::size_t first_unrecorded_segment(const HlsManifest& m,std::optional<std::uint64_t> next){
+    if(!next)return 0;
+    if(*next<m.sequence||*next>m.sequence+m.segments.size())throw std::invalid_argument("Прямой эфир: потеря или сброс нумерации сегментов");
+    return static_cast<std::size_t>(*next-m.sequence);
 }
 std::optional<Url> same_origin_stream_ref(const Url& from,std::string_view reference){
     auto r=trim(std::string(reference));try{valid_ref(r);std::string raw;
