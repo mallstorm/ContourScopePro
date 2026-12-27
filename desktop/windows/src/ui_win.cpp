@@ -11,6 +11,7 @@
 #include "contour/seo_win.hpp"
 #include "contour/search_metrics_win.hpp"
 #include "contour/site_watch_win.hpp"
+#include "contour/speed_win.hpp"
 #include <ctime>
 #include "contour/protected_settings.hpp"
 #include "contour/dashboard_layout.hpp"
@@ -1111,6 +1112,74 @@ struct App {
         });
         root=1;show_report(id);tray();
     }
+    SpeedSettings speed_settings;std::string speed_server_id="cf",speed_custom_down,speed_custom_up;bool speed_loaded=false;
+    void load_speed_settings(){
+        if(speed_loaded)return;speed_loaded=true;if(!store)return;
+        try{auto raw=store->get("speed-settings-v1");if(raw.empty())return;auto j=Json::parse(raw);SpeedSettings s;
+            s.automatic=j.value("automatic",true);s.do_ping=j.value("ping",true);s.do_down=j.value("down",true);s.do_up=j.value("up",true);s.loaded_ping=j.value("loaded",true);
+            s.seconds=j.value("seconds",10u);s.threads=j.value("threads",4u);s.pings=j.value("pings",10u);s.cap_mib=j.value("cap",32u);s.unit=j.value("unit",std::string("mbps"));validate_speed_settings(s);
+            auto id=j.value("id",std::string("cf"));auto down=j.value("custom_down",std::string{}),up=j.value("custom_up",std::string{});
+            if(id=="custom"){(void)custom_speed_server(down,up);}else if(std::none_of(speed_servers().begin(),speed_servers().end(),[&](const SpeedServer& server){return server.id==id;}))return;
+            speed_settings=s;speed_server_id=id;speed_custom_down=std::move(down);speed_custom_up=std::move(up);
+        }catch(...){}
+    }
+    void store_speed_settings(){
+        if(!store||store->readonly())return;
+        validate_speed_settings(speed_settings);store->set("speed-settings-v1",Json({{"automatic",speed_settings.automatic},{"ping",speed_settings.do_ping},{"down",speed_settings.do_down},{"up",speed_settings.do_up},{"loaded",speed_settings.loaded_ping},{"seconds",speed_settings.seconds},{"threads",speed_settings.threads},{"pings",speed_settings.pings},{"cap",speed_settings.cap_mib},{"unit",speed_settings.unit},{"id",speed_server_id},{"custom_down",speed_custom_down},{"custom_up",speed_custom_up}}).dump());
+    }
+    std::string speed_server_label()const{
+        if(speed_settings.automatic)return "Автоподбор · 16 серверов";
+        if(speed_server_id=="custom")return "Свой HTTPS-сервер";
+        for(const auto& s:speed_servers())if(s.id==speed_server_id)return s.name+" · "+s.place;return "Не выбран";
+    }
+    void start_speed(){
+        capture();load_speed_settings();
+        if(running||watch_busy||source_running||scan_running||subscription_running||dpi_scanning||dns_running||tv_loading||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready)){MessageBoxW(hwnd,L"Дождитесь текущих сетевых задач и переключения маршрута.",L"Контур",MB_OK);return;}
+        validate_speed_settings(speed_settings);if(!speed_settings.automatic&&speed_server_id=="custom")(void)custom_speed_server(speed_custom_down,speed_custom_up);
+        store_speed_settings();if(worker.joinable())worker.join();
+        std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
+        Report initial;initial.title="Скорость сети";initial.target="speed://current-route";initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        worker=std::jthread([this,opts=speed_settings,server=speed_server_id,down=speed_custom_down,up=speed_custom_up,route=std::move(route),id](std::stop_token stop){
+            auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
+            Report result;try{result=run_speed_test(opts,server,down,up,route,stop,update);}catch(const std::exception& e){result.title="Скорость сети";result.target="speed://current-route";result.route=route;result.started=result.finished=utc_now();result.state=TaskState::failed;result.result="speed_no_data";result.facts.push_back({"Скорость","error",e.what(),0});}
+            result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });root=1;show_report(id);tray();
+    }
+    float speed_view(float w){
+        load_speed_settings();label("Скорость сети",0,8,w,36,24,true);
+        label("Настоящие HTTP-пробы, скачивание и отдача на выбранный сервер. Замер текущего маршрута Windows, не независимый обход VPN.",0,54,w,68,14,false,false,palette.muted);
+        button(speed_server_label(),0,133,w,44,[&]{push("speed-servers");},true);
+        const float half=(w-10)/2;float y=188;
+        button(speed_settings.do_ping?"Задержка · ВКЛ":"Задержка · ВЫКЛ",0,y,half,38,[&]{if(!speed_settings.do_ping||speed_settings.do_down||speed_settings.do_up)speed_settings.do_ping=!speed_settings.do_ping;store_speed_settings();build();},speed_settings.do_ping);
+        button(speed_settings.do_down?"Скачивание · ВКЛ":"Скачивание · ВЫКЛ",half+10,y,half,38,[&]{if(!speed_settings.do_down||speed_settings.do_ping||speed_settings.do_up)speed_settings.do_down=!speed_settings.do_down;store_speed_settings();build();},speed_settings.do_down);y+=48;
+        button(speed_settings.do_up?"Отдача · ВКЛ":"Отдача · ВЫКЛ",0,y,half,38,[&]{if(!speed_settings.do_up||speed_settings.do_ping||speed_settings.do_down)speed_settings.do_up=!speed_settings.do_up;store_speed_settings();build();},speed_settings.do_up);
+        button(speed_settings.loaded_ping?"Под нагрузкой · ВКЛ":"Под нагрузкой · ВЫКЛ",half+10,y,half,38,[&]{speed_settings.loaded_ping=!speed_settings.loaded_ping;store_speed_settings();build();},speed_settings.loaded_ping);y+=50;
+        auto cycle=[](unsigned n,std::initializer_list<unsigned> list){auto pos=std::find(list.begin(),list.end(),n);return pos==list.end()||++pos==list.end()?*list.begin():*pos;};
+        button("Длительность: "+std::to_string(speed_settings.seconds)+" с",0,y,half,38,[&,cycle]{speed_settings.seconds=cycle(speed_settings.seconds,{5,10,20,30});store_speed_settings();build();});
+        button("Потоки: "+std::to_string(speed_settings.threads),half+10,y,half,38,[&,cycle]{speed_settings.threads=cycle(speed_settings.threads,{1,2,4,8});store_speed_settings();build();});y+=48;
+        button("HTTP-пробы: "+std::to_string(speed_settings.pings),0,y,half,38,[&,cycle]{speed_settings.pings=cycle(speed_settings.pings,{3,5,10,15});store_speed_settings();build();});
+        button("Лимит: "+std::to_string(speed_settings.cap_mib)+" МиБ",half+10,y,half,38,[&,cycle]{speed_settings.cap_mib=cycle(speed_settings.cap_mib,{8,16,32,64,128,256,512});store_speed_settings();build();});y+=48;
+        auto unit=speed_settings.unit=="mbps"?"Мбит/с":speed_settings.unit=="mbs"?"МБ/с":"кбит/с";
+        button("Единицы: "+std::string(unit),0,y,w,37,[&]{speed_settings.unit=speed_settings.unit=="mbps"?"mbs":speed_settings.unit=="mbs"?"kbps":"mbps";store_speed_settings();build();});y+=48;
+        auto payload=speed_settings.cap_mib*(static_cast<unsigned>(speed_settings.do_down)+static_cast<unsigned>(speed_settings.do_up));
+        label("До "+std::to_string(payload)+" МиБ тестового payload + служебный трафик. Нагрузка может расходовать тариф. Неответы HTTP не равны потерям IP-пакетов.",0,y,w,68,13,false,false,palette.muted);y+=76;
+        button("Начать измерение",0,y,w,44,[&]{start_speed();},true);y+=58;
+        label("История замеров",0,y,w,28,15,true);y+=37;unsigned n=0;for(const auto& r:history)if(r.title=="Скорость сети"&&r.state!=TaskState::running){tile(r.started,task_result_title(r)+" · "+r.route,0,y,w,65,[this,id=r.id]{show_report(id);});y+=73;if(++n==5)break;}return y+12;
+    }
+    float speed_servers_view(float w){
+        label("Сервер измерения",0,8,w,34,22,true);
+        label("Список Android/LibreSpeed. Доступность подтверждается HTTP-пробами при запуске, без скрытой проверки.",0,53,w,63,14,false,false,palette.muted);
+        float y=128;tile("Автоподбор","Выбрать по фактическому HTTP-отклику",0,y,w,70,[&]{speed_settings.automatic=true;store_speed_settings();back();});y+=80;
+        for(const auto& s:speed_servers()){tile(s.name,s.place+(s.up.empty()?" · скачивание":" · скачивание / отдача"),0,y,w,64,[this,id=s.id]{speed_server_id=id;speed_settings.automatic=false;store_speed_settings();back();});y+=73;}
+        button("Свой HTTPS-сервер",0,y,w,40,[&]{roots[1].inputs["speed-custom"][target_id]=speed_custom_down;roots[1].inputs["speed-custom"][extra_id]=speed_custom_up;push("speed-custom");});return y+55;
+    }
+    float speed_custom_view(float w){
+        label("Свой измерительный сервер",0,8,w,35,22,true);label("Ссылки на разрешённые оператором HTTPS endpoints: бинарный файл и принимающий тестовый POST. Без query или логинов.",0,53,w,78,14,false,false,palette.muted);
+        label("Скачивание",0,139,w,26,14,true);edit(target_id,"https://example.com/test.bin",0,174,w,40);
+        label("Отдача (необязательно)",0,226,w,26,14,true);edit(extra_id,"https://example.com/upload",0,261,w,40);
+        button("Сохранить сервер",0,318,w,42,[&]{capture();auto server=custom_speed_server(values()[target_id],values()[extra_id]);speed_custom_down=server.down;speed_custom_up=server.up;speed_server_id="custom";speed_settings.automatic=false;store_speed_settings();state().page="tool:speed";state().back.clear();state().scroll=0;build();},true);return 380;
+    }
     float devices_view(float w){
         label("Устройства локальной сети",0,8,w,36,22,true);
         label("Соседи Windows: IPv4 ARP и IPv6 ND. Пассивное чтение таблицы не отправляет сетевые запросы.",0,53,w,62,14,false,false,palette.muted);
@@ -1124,6 +1193,7 @@ struct App {
             for(const auto& scope:scopes){auto network=lan_scan_subnet(scope);tile(scope.name,network.cidr()+" · "+scope.source,0,y,w,70,[this,scope]{start_lan_job(LanJob::discover,scope);});y+=80;}
         }catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}
         button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
+        button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -1140,6 +1210,7 @@ struct App {
     }
     float tool_view(float w,const std::string& id) {
         if(id=="channels")return channels_view(w);
+        if(id=="speed")return speed_view(w);
         if(id=="devices")return devices_view(w);
         if(id=="scanner")return port_scanner_view(w);
         if(id=="ipsearch")return ip_lookup_view(w);
@@ -2252,6 +2323,8 @@ struct App {
         else if(page=="profile-scan")end=profile_scan_view(contentw);
         else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
+        else if(page=="speed-servers")end=speed_servers_view(contentw);
+        else if(page=="speed-custom")end=speed_custom_view(contentw);
         else if(page=="site-monitor")end=site_monitor_view(contentw);
         else if(page=="watch-editor")end=watch_editor_view(contentw);
         else if(page=="watch-detail")end=watch_detail_view(contentw);

@@ -174,6 +174,9 @@ int wmain(int argc,wchar_t** argv) {
         if(!until([&]{return child(hwnd,10)&&child(hwnd,11)&&child(hwnd,12)&&child(hwnd,14);}))throw std::runtime_error("Monitor editor controls missing");
         snapshot(hwnd,evidence/L"20-site-watch.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,14);}))throw std::runtime_error("Overview did not settle after monitor");
+        invoke_id(186);invoke_name(L"Скорость сети");invoke_name(L"Автоподбор · 16 серверов");
+        snapshot(hwnd,evidence/L"21-speed-servers.png");
+        invoke_id(100);if(!until([&]{return child(hwnd,226);}))throw std::runtime_error("Overview did not settle after speed servers");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");
