@@ -2,6 +2,7 @@
 #include <shellapi.h>
 #include "contour/route_host_win.hpp"
 #include "route_pipe_win.hpp"
+#include "native_os_win.hpp"
 #include <chrono>
 #include <mutex>
 #include <thread>
@@ -57,6 +58,7 @@ void NativeRouteHost::start(Json request){
     auto& p=*p_;auto current=phase();
     if(current!=RouteHostPhase::off&&current!=RouteHostPhase::error){routepipe::wipe(request);return;}
     if(!rollback_confirmed()){routepipe::wipe(request);p.state(RouteHostPhase::error,"Previous system route rollback not confirmed");return;}
+    if(auto compatibility=native_modern_core_error(native_windows_version());!compatibility.empty()){routepipe::wipe(request);p.state(RouteHostPhase::error,std::move(compatibility));return;}
     if(p.worker.joinable())p.worker.join();
     p.state(RouteHostPhase::awaiting_admin);
     p.worker=std::jthread([&p,request=std::move(request)](std::stop_token stop)mutable{

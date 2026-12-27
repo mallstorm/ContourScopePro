@@ -11,6 +11,7 @@
 #include "contour/process_routes_win.hpp"
 #include "contour/platform.hpp"
 #include "native_integrity_win.hpp"
+#include "native_os_win.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -172,6 +173,7 @@ struct NativeTunnelRun::Impl {
     void launch(const std::filesystem::path& exe,const Json& config,const std::string& name_value,const std::string& guid_value,std::vector<Prefix> expected_routes,std::vector<Prefix> expected_addresses,bool full_mode,const std::filesystem::path& diagnostic_log={}){
         if(!stop())throw std::runtime_error("Previous tunnel baseline not restored");
         try{
+            if(auto compatibility=native_modern_core_error(native_windows_version());!compatibility.empty())throw std::runtime_error(compatibility);
             Winsock winsock;
             if(!exe.is_absolute()||!elevated()||!GetConsoleCP())throw std::runtime_error("Tunnel requires an explicitly elevated console host");
             name=std::wstring(name_value.begin(),name_value.end());guid=parse_guid(guid_value);

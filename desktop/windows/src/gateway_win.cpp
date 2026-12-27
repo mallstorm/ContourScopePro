@@ -10,6 +10,7 @@
 #include <mutex>
 #include "contour/dns_health.hpp"
 #include "native_integrity_win.hpp"
+#include "native_os_win.hpp"
 #include "contour_i2p_manifest.hpp"
 #include <objbase.h>
 #include <set>
@@ -199,6 +200,7 @@ void NativeGateway::start_dns_probe(const std::filesystem::path& exe,const Secur
 void NativeGateway::launch_core(const std::filesystem::path& actual,bool alternate,std::string config){
     auto& p=*p_;
     struct Wipe {std::string& value;~Wipe(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} wipe{config};
+        if(auto compatibility=native_modern_core_error(native_windows_version());!compatibility.empty())throw std::runtime_error(compatibility);
         Handle checked;checked.h=CreateFileW(actual.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
         if(checked.h==INVALID_HANDLE_VALUE||!(alternate?verify_native_file(checked.h,"221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"):verify_native_file(checked.h)))throw std::runtime_error(alternate?"sing-box 1.14.11 missing or SHA-256 mismatch":"Xray 26.12.22 missing or SHA-256 mismatch");
         if(config.size()>49152){SecureZeroMemory(config.data(),config.size());throw std::runtime_error("Proxy config exceeds limit");}
@@ -212,7 +214,7 @@ void NativeGateway::launch_core(const std::filesystem::path& actual,bool alterna
         if(!UpdateProcThreadAttribute(attributes.p,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,allowed,sizeof(allowed),nullptr,nullptr))throw std::runtime_error("Child handle list failed");
         STARTUPINFOEXW start{};start.StartupInfo.cb=sizeof(start);start.StartupInfo.dwFlags=STARTF_USESTDHANDLES;start.StartupInfo.hStdInput=input.h;start.StartupInfo.hStdOutput=nul.h;start.StartupInfo.hStdError=nul.h;start.lpAttributeList=attributes.p;
         PROCESS_INFORMATION proc{};std::wstring command=L"\""+actual.wstring()+L"\""+(alternate?L" run -c stdin":L" run -config stdin:");
-        if(!CreateProcessW(actual.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,actual.parent_path().c_str(),&start.StartupInfo,&proc))throw std::runtime_error("Network core process launch failed");
+        if(!CreateProcessW(actual.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,actual.parent_path().c_str(),&start.StartupInfo,&proc))throw std::runtime_error("Network core process launch failed (Windows "+std::to_string(GetLastError())+")");
         p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
         if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("Cannot supervise network core process");}
         input.close();if(ResumeThread(thread.h)==static_cast<DWORD>(-1)){SecureZeroMemory(config.data(),config.size());throw std::runtime_error("Core resume failed");}
@@ -353,7 +355,7 @@ void NativeDpi::start(const std::filesystem::path& exe,DpiStrategy strategy){
         std::wstring command=L"\""+exe.wstring()+L"\" --ip 127.0.0.1 --port "+std::to_wstring(p.port)+args;
         STARTUPINFOW start{};start.cb=sizeof(start);PROCESS_INFORMATION proc{};
         if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&start,&proc))
-            throw std::runtime_error("DPI process launch failed");
+            throw std::runtime_error("DPI process launch failed (Windows "+std::to_string(GetLastError())+")");
         p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
         if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("DPI supervision failed");}
         if(ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("DPI resume failed");

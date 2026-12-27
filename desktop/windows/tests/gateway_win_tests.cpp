@@ -1,5 +1,6 @@
 #include "loopback.hpp"
 #include "resource_memory.hpp"
+#include "../src/native_os_win.hpp"
 #include "contour/gateway_win.hpp"
 #include <iostream>
 #include <filesystem>
@@ -19,8 +20,37 @@ void check_gateway(NativeGateway& core,unsigned short target){
     send_all(s.handle,{5,1,0,1,127,0,0,1,static_cast<unsigned char>(target>>8),static_cast<unsigned char>(target&255)});auto response=receive(s.handle,4);require(response[1]==0,"SOCKS connect rejected");if(response[3]==1)receive(s.handle,6);else if(response[3]==4)receive(s.handle,18);else if(response[3]==3){auto n=receive(s.handle,1);receive(s.handle,n[0]+2);}else throw std::runtime_error("SOCKS addr type");
     std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";send_all(s.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];for(int i=0;i<8;++i){auto n=recv(s.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Actual HTTP response absent");
 }
+void check_dpi_http(unsigned short port,unsigned short target_port){
+    Sock direct;connect_local(direct,port);send_all(direct.handle,{5,1,0});
+    require(receive(direct.handle,2)==std::vector<unsigned char>({5,0}),"DPI SOCKS5 negotiation");
+    auto target=target_port;
+    send_all(direct.handle,{5,1,0,1,127,0,0,1,static_cast<unsigned char>(target>>8),static_cast<unsigned char>(target&255)});
+    auto response=receive(direct.handle,4);require(response[1]==0,"DPI connect rejected");
+    if(response[3]==1)receive(direct.handle,6);else if(response[3]==4)receive(direct.handle,18);else if(response[3]==3){auto len=receive(direct.handle,1);receive(direct.handle,len[0]+2);}else throw std::runtime_error("DPI address type");
+    std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    send_all(direct.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];
+    for(int i=0;i<8;++i){auto n=recv(direct.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}
+    require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Direct DPI actual HTTP response absent");
 }
-int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3||argc==5,"Xray path and optional native DPI path or alternate fixture");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
+}
+int wmain(int argc,wchar_t** argv){try{
+    require(native_modern_core_known_unsupported(NativeWindowsVersion{6,3,9600})&&native_modern_core_known_unsupported(NativeWindowsVersion{6,2,9200}),"Old server Go-core gate");
+    require(!native_modern_core_known_unsupported(NativeWindowsVersion{10,0,14393})&&!native_modern_core_known_unsupported(std::nullopt),"New/unknown OS must not falsely deny launch");
+    require(native_modern_core_error(NativeWindowsVersion{6,3,9600}).find("6.3")!=std::string::npos&&native_modern_core_error(NativeWindowsVersion{10,0,20348}).empty(),"Accurate compatibility detail");
+    auto host_os=native_windows_version();require(host_os.has_value(),"Hosted Windows version did not resolve");
+    if(argc==3&&std::wstring(argv[1])==L"--dpi-only"){
+        LoopbackFixture fixture;NativeDpi dpi;auto module=std::filesystem::absolute(argv[2]);
+        dpi.start(module);
+        for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());
+        const auto port=dpi.port();check_dpi_http(port,fixture.port);
+        dpi.stop();require(dpi.poll()==GatewayPhase::off,"Standalone DPI stop failed");
+        bool closed=false;try{Sock socket;connect_local(socket,port);}catch(...){closed=true;}require(closed,"Standalone DPI listener remained");
+        dpi.start(module.parent_path()/L"missing.exe");require(dpi.poll()==GatewayPhase::error,"Missing standalone DPI accepted");
+        std::cout<<"PASS standalone supervised ByeDPI owned HTTP/stop without launching Xray or sing-box\n";return 0;
+    }
+    require(host_os->major>=10,"Hosted Windows cannot run current Go-core fixtures");
+    require(argc==2||argc==3||argc==5,"Xray path and optional native DPI path or alternate fixture");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
     if(argc==5){
         require(std::wstring(argv[2])==L"--singbox","Unknown fixture mode");
         const auto remote=std::stoul(argv[3]),target=std::stoul(argv[4]);require(remote>0&&remote<=65535&&target>0&&target<=65535,"Invalid fixture port");
@@ -42,18 +72,7 @@ int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3||argc==5,"Xray p
         for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());
         auto port=dpi.port();
-        {
-            Sock direct;connect_local(direct,port);send_all(direct.handle,{5,1,0});
-            require(receive(direct.handle,2)==std::vector<unsigned char>({5,0}),"DPI SOCKS5 negotiation");
-            auto target=fixture.port;
-            send_all(direct.handle,{5,1,0,1,127,0,0,1,static_cast<unsigned char>(target>>8),static_cast<unsigned char>(target&255)});
-            auto response=receive(direct.handle,4);require(response[1]==0,"DPI connect rejected");
-            if(response[3]==1)receive(direct.handle,6);else if(response[3]==4)receive(direct.handle,18);else if(response[3]==3){auto len=receive(direct.handle,1);receive(direct.handle,len[0]+2);}else throw std::runtime_error("DPI address type");
-            std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-            send_all(direct.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];
-            for(int i=0;i<8;++i){auto n=recv(direct.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}
-            require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Direct DPI actual HTTP response absent");
-        }
+        check_dpi_http(port,fixture.port);
         std::cout<<"PASS direct supervisor HTTP, testing Xray chain\n"<<std::flush;
         b.start(path,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)));ready(b);check_gateway(b,fixture.port);
         {
