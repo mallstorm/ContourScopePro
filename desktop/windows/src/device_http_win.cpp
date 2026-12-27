@@ -23,7 +23,7 @@ std::optional<std::string> header(HINTERNET r,DWORD q){
     value.resize(n/sizeof(wchar_t));while(!value.empty()&&value.back()==0)value.pop_back();return utf8(value);
 }
 }
-DeviceHttpReply device_http(const DeviceUrl& url,std::string_view method,std::string_view action,std::string_view body,std::stop_token stop,std::string_view auth,std::size_t cap){
+DeviceHttpReply device_http(const DeviceUrl& url,std::string_view method,std::string_view action,std::string_view body,std::stop_token stop,std::string_view auth,std::size_t cap,bool soap12){
     auto checked=local_device_url(url.string());if(checked.scheme!=url.scheme||checked.host!=url.host||checked.port!=url.port||checked.target!=url.target)throw std::invalid_argument("Непроверенный URL устройства");
     if((method!="GET"&&method!="POST")||!clean_header(action)||!clean_header(auth)||body.size()>65536||cap>2*1024*1024||!cap)throw std::invalid_argument("Неверный запрос устройства");
     if(method=="GET"&&!body.empty())throw std::invalid_argument("GET без тела");
@@ -36,8 +36,8 @@ DeviceHttpReply device_http(const DeviceUrl& url,std::string_view method,std::st
     DWORD disable=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_AUTHENTICATION;
     if(!WinHttpSetOption(req.h,WINHTTP_OPTION_DISABLE_FEATURE,&disable,sizeof(disable)))failure("Устройство: политика перенаправлений");
     std::wstring headers=L"Accept-Encoding: identity\r\n";Secret scrub{headers};
-    if(method=="POST")headers+=L"Content-Type: text/xml; charset=utf-8\r\n";
-    if(!action.empty())headers+=L"SOAPACTION: \""+wide(std::string(action))+L"\"\r\n";
+    if(method=="POST"){if(soap12)headers+=L"Content-Type: application/soap+xml; charset=utf-8; action=\""+wide(std::string(action))+L"\"\r\n";else headers+=L"Content-Type: text/xml; charset=utf-8\r\n";}
+    if(!action.empty()&&!soap12)headers+=L"SOAPACTION: \""+wide(std::string(action))+L"\"\r\n";
     if(!auth.empty())headers+=L"Authorization: "+wide(std::string(auth))+L"\r\n";
     auto n=static_cast<DWORD>(body.size());
     if(!WinHttpSendRequest(req.h,headers.c_str(),static_cast<DWORD>(headers.size()),body.empty()?WINHTTP_NO_REQUEST_DATA:const_cast<char*>(body.data()),n,n,0))failure("Устройство: отправка");
@@ -47,7 +47,7 @@ DeviceHttpReply device_http(const DeviceUrl& url,std::string_view method,std::st
     reply.status=status;
     if(status>=300&&status<400)throw std::runtime_error("Устройство: перенаправление не выполняется");
     if(status==401){if(auto a=header(req.h,WINHTTP_QUERY_WWW_AUTHENTICATE))reply.authenticate=std::move(*a);return reply;}
-    if(status<200||status>=300)return reply;
+    if((status<200||status>=300)&&!(soap12&&status==500))return reply;
     if(auto enc=header(req.h,WINHTTP_QUERY_CONTENT_ENCODING);enc&&*enc!="identity")throw std::runtime_error("Устройство: сжатый ответ не поддерживается");
     std::optional<std::size_t> expected;
     if(auto length=header(req.h,WINHTTP_QUERY_CONTENT_LENGTH)){std::size_t count=0;auto [end,ec]=std::from_chars(length->data(),length->data()+length->size(),count);if(ec!=std::errc{}||end!=length->data()+length->size()||count>cap)throw std::runtime_error("Устройство: предел Content-Length");expected=count;}
