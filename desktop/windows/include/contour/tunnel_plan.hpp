@@ -9,6 +9,8 @@ struct ProcessRouteCard {
     bool tcp_only=false; // local SOCKS engines without UDP association: explicit UDP deny
     std::vector<GatewayProfile> reserves; // nonempty only when explicitly enabled; primary remains preferred
     std::string private_namespace; // verified Tor=onion, I2P=i2p; never a generic server exit
+    unsigned rotation_seconds=0; // opt-in TCP-only stable pool; bound before Xray config
+    bool score_best=false;
 };
 struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;};
 struct TunnelOptions {
@@ -30,6 +32,16 @@ std::vector<std::string> service_domains(const std::string& preset);
 // Profiles requiring alternate native transport are deduplicated by the validated configuration.
 std::vector<GatewayProfile> tunnel_bridge_profiles(const TunnelOptions& options);
 TunnelOptions tunnel_bind_bridge(const TunnelOptions& options,const std::string& executable,const std::vector<GatewayProfile>& local_exits);
+struct CardPoolPlan {
+    std::vector<GatewayProfile> profiles;
+    unsigned rotation_seconds=0;
+    bool score_best=false;
+};
+bool valid_card_rotation(unsigned seconds) noexcept;
+std::vector<CardPoolPlan> tunnel_card_pools(const TunnelOptions& options);
+// Requires one independently verified authenticated local SOCKS endpoint per pool.
+// Internal paths are canonical owned Xray/sing-box modules, not from the user request.
+TunnelOptions tunnel_bind_card_pools(const TunnelOptions& options,const std::vector<GatewayProfile>& local_exits,const std::vector<std::string>& internal_paths);
 void validate_tunnel_options(const TunnelOptions& options);
 // Pure config builder for Xray >= 26.12.22; does not install a driver or start a tunnel.
 Json tunnel_config(const TunnelOptions& options);

@@ -13,6 +13,7 @@ struct TunnelFixture {
 // The production entry consumes a validated plan, not arbitrary core JSON.
 class NativeTunnelRun {
     struct Impl;std::unique_ptr<Impl> p_;
+    void start_common(const std::filesystem::path&,const TunnelOptions&,bool,const std::filesystem::path&);
 public:
     NativeTunnelRun();~NativeTunnelRun();
     NativeTunnelRun(const NativeTunnelRun&)=delete;NativeTunnelRun& operator=(const NativeTunnelRun&)=delete;

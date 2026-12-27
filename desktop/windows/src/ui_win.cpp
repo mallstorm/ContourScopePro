@@ -3735,6 +3735,7 @@ struct App {
         std::wstring explanation=L"Контур запустит системный туннель Wintun через подтверждение администратора. ";
         explanation+=route_fallback=="block"?L"Программы без карточки будут заблокированы.":route_fallback=="server"?L"Остальные программы направятся через выбранный сервер.":L"Остальные программы пойдут напрямую.";
         if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.auto_reserve&&!c.reserve.empty();}))explanation+=L" Автозамена проверяет HTTPS-соединение через выбранные серверы; если ни один не отвечает, карточка блокирует трафик.";
+        if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&(c.rotation_seconds||c.score_best);}))explanation+=L" Для карточек с ротацией или рейтингом поддерживаются только новые TCP-соединения; UDP и QUIC блокируются. Уже открытые соединения не переносятся.";
         explanation+=L" При остановке проверяется восстановление маршрутов. Подключение может временно изменить доступ к сети. Запустить?";
         if(route_need_tor||route_need_i2p)explanation+=L" Для частных зон используется синтетический локальный DNS; обычный DNS их не получает. После отключения может понадобиться заново открыть браузер. Это не Tor Browser."; 
         if(intent.restore)explanation+=L" Состояние сохраняется до ручного отключения; после нового входа Windows потребуется UAC.";
@@ -3808,7 +3809,7 @@ struct App {
                 label(card.name,10,y+5,w-20,28,17,true,true);
                 auto detail=mode_label(card.mode);if(card.mode==CardMode::server)detail+=" · "+selected_server_label(card.profile_id);if(card.mode==CardMode::smart_dns)detail+=" · "+selected_dns_label(card.provider_id);
                 label(detail,10,y+36,w-20,30,14,false,true,palette.muted);
-                label(std::to_string(card.executables.size())+" EXE · "+std::to_string(card.domains.size())+" доменов · "+(card.enabled?"В конфигурации":"Выключена")+(card.auto_reserve?" · Авто: "+std::to_string(card.reserve.size()):""),10,y+67,w-20,24,13,false,true,palette.muted);
+                label(std::to_string(card.executables.size())+" EXE · "+std::to_string(card.domains.size())+" доменов · "+(card.enabled?"В конфигурации":"Выключена")+(card.auto_reserve?" · Авто: "+std::to_string(card.reserve.size())+(card.score_best?" · Рейтинг TCP":card.rotation_seconds?" · "+std::to_string(card.rotation_seconds/60)+" мин TCP":""):""),10,y+67,w-20,24,13,false,true,palette.muted);
                 button("Настроить",10,y+98,(w-32)*0.52f,30,[this,card]{if(!route_busy())edit_card(card);},true);
                 button("Удалить",22+(w-32)*0.52f,y+98,(w-32)*0.48f,30,[this,id=card.id]{
                     if(!route_busy()&&MessageBoxW(hwnd,L"Удалить карточку маршрута?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){delete_routing_card(*store,id);card_feedback="Карточка удалена";build();}
@@ -3832,13 +3833,22 @@ struct App {
         for(int i=0;i<6;++i){auto key=presets[i];button(key,(i%3)*(third+6),y+(i/3)*38,third,32,[this,key]{replace_card_field(marker_id,join_lines(service_domains(key)));build();});}
         y+=80;button("Вся .onion",0,y,half,32,[&]{replace_card_field(marker_id,"onion");build();});button("Вся .i2p",half+8,y,half,32,[&]{replace_card_field(marker_id,"i2p");build();});y+=42;label("Выход: "+mode_label(card_draft.mode),0,y,w,28,16,true);y+=34;
         const CardMode modes[]={CardMode::server,CardMode::direct,CardMode::smart_dns,CardMode::blocked,CardMode::dpi,CardMode::tor,CardMode::i2p};
-        for(int i=0;i<7;++i){auto mode=modes[i];button(mode_label(mode),(i%2)*(half+8),y+(i/2)*38,half,32,[this,mode]{capture();card_draft.mode=mode;card_draft.profile_id.clear();card_draft.provider_id.clear();card_draft.reserve.clear();card_draft.auto_reserve=false;build();},card_draft.mode==mode);}
+        for(int i=0;i<7;++i){auto mode=modes[i];button(mode_label(mode),(i%2)*(half+8),y+(i/2)*38,half,32,[this,mode]{capture();card_draft.mode=mode;card_draft.profile_id.clear();card_draft.provider_id.clear();card_draft.reserve.clear();card_draft.auto_reserve=false;card_draft.rotation_seconds=0;card_draft.score_best=false;build();},card_draft.mode==mode);}
         y+=154;
         if(card_draft.mode==CardMode::server){
-            button("Сервер: "+selected_server_label(card_draft.profile_id),0,y,w,38,[&]{push("card-server");},true);y+=48;
-            button("Резервные серверы · "+std::to_string(card_draft.reserve.size()),0,y,w,38,[&]{push("card-reserves");});y+=48;
-            button(card_draft.auto_reserve?"Автозамена: включена":"Автозамена: выключена",0,y,w,36,[&]{if(!card_draft.reserve.empty()){card_draft.auto_reserve=!card_draft.auto_reserve;build();}},card_draft.auto_reserve);y+=43;
-            label("Основной сохраняется, пока отвечает на проверку HTTPS. Иначе выбирается доступный резерв с наименьшей задержкой. Без резерва связь блокируется.",0,y,w,70,13,false,false,palette.muted);y+=77;
+            button("Сервер: "+selected_server_label(card_draft.profile_id),0,y,w,38,[&]{push("card-server");},true,nullptr,4958);y+=48;
+            button("Резервные серверы · "+std::to_string(card_draft.reserve.size()),0,y,w,38,[&]{push("card-reserves");},false,nullptr,4959);y+=48;
+            button(card_draft.auto_reserve?"Автозамена: включена":"Автозамена: выключена",0,y,w,36,[&]{if(!card_draft.reserve.empty()){card_draft.auto_reserve=!card_draft.auto_reserve;if(!card_draft.auto_reserve){card_draft.rotation_seconds=0;card_draft.score_best=false;}build();}},card_draft.auto_reserve,nullptr,4961);y+=43;
+            if(card_draft.auto_reserve&&!card_draft.reserve.empty()){
+                button("Основной → резервы · TCP/UDP",0,y,w,34,[this]{card_draft.rotation_seconds=0;card_draft.score_best=false;build();},!card_draft.rotation_seconds&&!card_draft.score_best);y+=40;
+                auto mode=label(card_draft.score_best?"Режим: Рейтинг TCP":card_draft.rotation_seconds?"Режим: "+std::to_string(card_draft.rotation_seconds/60)+" мин TCP":"Режим: Основной → резервы",0,y,w,30,13,true,false,palette.muted);SetWindowLongPtrW(mode,GWLP_ID,4978);y+=34;
+                label("Ротация новых TCP-соединений (UDP/QUIC блокируется)",0,y,w,45,13,true,false,palette.muted);y+=49;
+                const std::pair<unsigned,std::string> periods[]={{600,"10 мин"},{900,"15 мин"},{1800,"30 мин"},{3600,"60 мин"},{7200,"120 мин"},{10800,"180 мин"},{21600,"360 мин"}};
+                const float cell=(w-12)/3;
+                for(int n=0;n<7;++n){const auto [seconds,title]=periods[n];button(title,static_cast<float>(n%3)*(cell+6),y+static_cast<float>(n/3)*38,cell,32,[this,seconds]{card_draft.rotation_seconds=seconds;card_draft.score_best=false;build();},card_draft.rotation_seconds==seconds&&!card_draft.score_best,nullptr,4970+n);}
+                button("Рейтинг",cell+6,y+76,2*cell+6,32,[this]{card_draft.score_best=true;card_draft.rotation_seconds=0;build();},card_draft.score_best,nullptr,4977);y+=120;
+            }
+            label(card_draft.score_best?"Рейтинг 0–100 по независимым HTTPS-пробам. Новые TCP-соединения используют подтверждённый сервер, при его отказе — проверенный резерв. UDP заблокирован.":card_draft.rotation_seconds?"Новые TCP-соединения меняют предпочтительный сервер по таймеру. Резервирование без прямого выхода. Уже открытые соединения не переносятся; UDP заблокирован.":"Основной сохраняется, пока отвечает на проверку HTTPS. Иначе выбирается доступный резерв с наименьшей задержкой. Без резерва связь блокируется.",0,y,w,80,13,false,false,palette.muted);y+=87;
         }
         if(card_draft.mode==CardMode::smart_dns){button("DNS: "+selected_dns_label(card_draft.provider_id),0,y,w,38,[&]{push("card-dns");},true);y+=48;}
         label("Tor/I2P: TCP через свой локальный шлюз. Для Chrome выберите EXE и зону onion или i2p; обычные сайты останутся на других карточках. Используйте системный DNS. Без outproxy I2P не обслуживает обычные сайты. Это не гарантия анонимности.",0,y,w,92,13,false,false,palette.muted);y+=100;
@@ -3857,7 +3867,7 @@ struct App {
     }
     float card_server_view(float w){
         label("Выбор сервера",0,8,w,36,21,true);float y=58;
-        if(store)for(const auto& p:saved_profiles(*store)){tile(p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{card_draft.profile_id=id;auto& r=card_draft.reserve;r.erase(std::remove(r.begin(),r.end(),id),r.end());if(r.empty())card_draft.auto_reserve=false;back();},card_draft.profile_id==p.id);y+=70;}
+        if(store)for(const auto& p:saved_profiles(*store)){tile(p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{card_draft.profile_id=id;auto& r=card_draft.reserve;r.erase(std::remove(r.begin(),r.end(),id),r.end());if(r.empty()){card_draft.auto_reserve=false;card_draft.rotation_seconds=0;card_draft.score_best=false;}back();},card_draft.profile_id==p.id,y==58?4960:0);y+=70;}
         if(y==58){label("Сначала добавьте или импортируйте серверы.",0,y,w,52,14);y+=60;}return y+10;
     }
 
@@ -3867,15 +3877,16 @@ struct App {
         label("Выберите до 16 сохранённых серверов. Основной не входит в резерв. Автозамена использует только отмеченные серверы.",0,y,w,65,14,false,false,palette.muted);y+=74;
         const float half=(w-8)/2;
         button("Готово · "+std::to_string(card_draft.reserve.size()),0,y,half,36,[&]{back();},true);
-        button("Очистить",half+8,y,half,36,[&]{card_draft.reserve.clear();card_draft.auto_reserve=false;build();});y+=46;
+        button("Очистить",half+8,y,half,36,[&]{card_draft.reserve.clear();card_draft.auto_reserve=false;card_draft.rotation_seconds=0;card_draft.score_best=false;build();});y+=46;
+        bool first_reserve=true;
         if(store)for(const auto& p:saved_profiles(*store)){
             if(p.id==card_draft.profile_id)continue;
             const bool selected=std::find(card_draft.reserve.begin(),card_draft.reserve.end(),p.id)!=card_draft.reserve.end();
             tile((selected?"✓ ":"○ ")+p.protocol,p.host+":"+std::to_string(p.port),0,y,w,61,[this,id=p.id]{
                 auto& r=card_draft.reserve;auto it=std::find(r.begin(),r.end(),id);
                 if(it!=r.end())r.erase(it);else if(r.size()<16)r.push_back(id);
-                if(r.empty())card_draft.auto_reserve=false;build();
-            },selected);y+=70;
+                if(r.empty()){card_draft.auto_reserve=false;card_draft.rotation_seconds=0;card_draft.score_best=false;}build();
+            },selected,first_reserve?4965:0);first_reserve=false;y+=70;
         }
         return y+10;
     }

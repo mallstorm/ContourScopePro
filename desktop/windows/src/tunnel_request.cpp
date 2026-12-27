@@ -44,7 +44,7 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
     require(request.contains("cards")&&request.at("cards").is_array()&&request.at("cards").size()>0&&request.at("cards").size()<=128,"No enabled routing cards or card limit");
     std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;
     for(const auto& card:request.at("cards")){
-        only(card,{"mode","executables","domains","profile","provider","port","reserves"});
+        only(card,{"mode","executables","domains","profile","provider","port","reserves","rotation_seconds","score_best"});
         auto mode=field(card,"mode",20),uri=field(card,"profile",4096,true),provider=field(card,"provider",80,true);
         auto paths=list(card,"executables",32,1024),domains=list(card,"domains",64,253);
         for(auto& path:paths)path=verify_process(path);
@@ -53,7 +53,14 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
             else require(mode!="i2p","I2P card cannot include clearnet domains");}
         require(!paths.empty()||!domains.empty(),"Routing card requires executable or domain");
         std::optional<GatewayProfile> exit;bool tcp_only=false;std::vector<GatewayProfile> reserves;std::string private_namespace;
-        require(mode=="server"||!card.contains("reserves"),"Reserve servers require a server card");
+        require(mode=="server"||(!card.contains("reserves")&&!card.contains("rotation_seconds")&&!card.contains("score_best")),"Reserve policy requires a server card");
+        unsigned rotation=0;bool score=false;
+        if(card.contains("rotation_seconds")){
+            require(card["rotation_seconds"].is_number_unsigned(),"Invalid rotation type");
+            const auto value=card["rotation_seconds"].get<std::uint64_t>();require(value<=21600&&valid_card_rotation(static_cast<unsigned>(value)),"Invalid rotation interval");rotation=static_cast<unsigned>(value);
+        }
+        if(card.contains("score_best")){require(card["score_best"].is_boolean(),"Invalid score policy type");score=card["score_best"].get<bool>();}
+        require(!(rotation&&score)&&(!(rotation||score)||card.contains("reserves")),"Rotation requires selected reserves and exclusive policy");
         if(mode=="block"||mode=="direct"){
             require(uri.empty()&&provider.empty()&&!card.contains("port"),"Unexpected routing card endpoint");
             if(mode=="direct")exit=GatewayProfile::parse("direct");
@@ -75,8 +82,8 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
             }else require(it->second.first==port,"Conflicting module listener");
             exit=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port));tcp_only=true;if(mode=="tor")private_namespace="onion";else if(mode=="i2p")private_namespace="i2p";
         }else throw std::invalid_argument("Unsupported card mode in system tunnel");
-        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves,private_namespace});
-        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves,private_namespace});
+        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves,private_namespace,rotation,score});
+        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves,private_namespace,rotation,score});
     }
     validate_tunnel_options(result);return result;
 }

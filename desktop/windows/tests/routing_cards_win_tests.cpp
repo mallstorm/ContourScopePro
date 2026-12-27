@@ -25,7 +25,12 @@ int main(){try{
     yt.auto_reserve=true;save_routing_card(store,yt);
     auto automatic=compile_routing_cards(store,base,registry);need(automatic.cards[1].reserves.size()==1,"Persistent reserve list");
     auto semantic=make_tunnel_request(store,"block","","google",false);need(semantic["cards"][1]["reserves"].size()==1,"Semantic reserve list");
-    yt.reserve.clear();yt.auto_reserve=false;
+    yt.rotation_seconds=21600;save_routing_card(store,yt);
+    need(routing_cards(store)[1].rotation_seconds==21600&&tunnel_card_pools(compile_routing_cards(store,base,registry)).size()==1,"Persisted timed card");
+    semantic=make_tunnel_request(store,"block","","google",false);need(semantic["cards"][1]["rotation_seconds"]==21600,"Timed card pipe schema");
+    yt.rotation_seconds=0;yt.score_best=true;save_routing_card(store,yt);
+    need(routing_cards(store)[1].score_best&&make_tunnel_request(store,"block","","google",false)["cards"][1]["score_best"]==true,"Persisted score card");
+    yt.reserve.clear();yt.auto_reserve=false;yt.score_best=false;
     yt.mode=CardMode::dpi;yt.profile_id.clear();save_routing_card(store,yt);bool failed=false;try{compile_routing_cards(store,base,registry);}catch(...){failed=true;}need(failed,"Unavailable DPI silently routed direct");
     yt.enabled=false;save_routing_card(store,yt);need(compile_routing_cards(store,base,registry).cards.size()==1,"Disabled card active");
     yt.enabled=true;yt.mode=CardMode::server;yt.profile_id=id;save_routing_card(store,yt);remove_profile(store,0);

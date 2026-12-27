@@ -65,6 +65,7 @@ void NativeRouteHost::start(Json request){
             auto sent=routepipe::send_json(host.pipe.h,envelope);routepipe::wipe(envelope);
             if(sent!=routepipe::Io::ok)throw std::runtime_error("Route plan delivery failed");
             auto last_reply=std::chrono::steady_clock::now(),last_ping=last_reply-std::chrono::seconds(2);
+            bool received_initial=false;
             while(!stop.stop_requested()){
                 auto now=std::chrono::steady_clock::now();
                 if(now-last_ping>=std::chrono::seconds(1)){
@@ -73,17 +74,17 @@ void NativeRouteHost::start(Json request){
                 }
                 Json response;auto code=routepipe::receive_json(host.pipe.h,response,250);
                 if(code==routepipe::Io::ok){
-                    last_reply=std::chrono::steady_clock::now();auto status=response.value("state","");
+                    last_reply=std::chrono::steady_clock::now();received_initial=true;auto status=response.value("state","");
                     if(status=="starting")p.state(RouteHostPhase::starting);
                     else if(status=="ready"){auto it=response.find("interface_guid");p.ready(it!=response.end()&&it->is_string()?it->get<std::string>():std::string{});}
                     else if(status=="error"){if(response.value("rollback_confirmed",false))p.pending(false);p.state(RouteHostPhase::error,get_detail(response));return;}
                     else throw std::runtime_error("Unexpected route host status");
                 }else if(code==routepipe::Io::closed||code==routepipe::Io::error)throw std::runtime_error("Route host connection lost; rollback not confirmed");
-                if(std::chrono::steady_clock::now()-last_reply>std::chrono::seconds(18))throw std::runtime_error("Route host response timeout; rollback not confirmed");
+                if(std::chrono::steady_clock::now()-last_reply>std::chrono::seconds(received_initial?18:35))throw std::runtime_error("Route host response timeout; rollback not confirmed");
             }
             p.state(RouteHostPhase::stopping);
             if(routepipe::send_json(host.pipe.h,{{"op","stop"}},3000)!=routepipe::Io::ok)throw std::runtime_error("Stop request not acknowledged");
-            auto until=std::chrono::steady_clock::now()+std::chrono::seconds(22);
+            auto until=std::chrono::steady_clock::now()+std::chrono::seconds(received_initial?22:35);
             while(std::chrono::steady_clock::now()<until){
                 Json response;auto code=routepipe::receive_json(host.pipe.h,response,400);
                 if(code==routepipe::Io::ok){auto status=response.value("state","");

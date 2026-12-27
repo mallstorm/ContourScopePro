@@ -151,7 +151,7 @@ void NativeGateway::start_pool_common(const std::filesystem::path& exe,std::vect
     stop();auto& p=*p_;
     try{
         if(!exe.is_absolute()||profiles.size()<2||profiles.size()>17)throw std::runtime_error("Pool requires primary and 1–16 distinct reserves");
-        if(rotation_seconds&&(rotation_seconds<(fixture?3u:60u)||rotation_seconds>3600))throw std::runtime_error("Rotation interval outside allowed range");p.rotation_seconds=rotation_seconds;if(rotation_seconds&&score_mode)throw std::runtime_error("Score and timer modes are exclusive");p.score_mode=score_mode;
+        if(rotation_seconds&&(rotation_seconds<(fixture?3u:60u)||rotation_seconds>21600))throw std::runtime_error("Rotation interval outside allowed range");p.rotation_seconds=rotation_seconds;if(rotation_seconds&&score_mode)throw std::runtime_error("Score and timer modes are exclusive");p.score_mode=score_mode;
         std::set<std::string> seen;std::vector<GatewayProfile> alternate;
         for(const auto& profile:profiles){
             if(profile.protocol=="direct")throw std::runtime_error("Direct exit is not allowed in an automatic pool");

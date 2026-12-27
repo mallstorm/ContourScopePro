@@ -9,12 +9,15 @@
 #include "contour/tunnel_run_win.hpp"
 #include "contour/gateway_win.hpp"
 #include "contour/process_routes_win.hpp"
+#include "contour/platform.hpp"
 #include "native_integrity_win.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstring>
 #include <iterator>
+#include <future>
+#include <map>
 #include <chrono>
 #include <set>
 #include <sstream>
@@ -130,7 +133,7 @@ bool best_route(NET_LUID luid,const Prefix& target){
 }
 }
 struct NativeTunnelRun::Impl {
-    Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;
+    Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> card_pools;
     std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline;std::set<std::wstring> guard_baseline;
     bool full=false,started=false,pending_restore=false;TunnelRunPhase phase=TunnelRunPhase::off;std::string error;
     std::chrono::steady_clock::time_point deadline;
@@ -146,13 +149,13 @@ struct NativeTunnelRun::Impl {
         return default_routes()==baseline&&xray_sublayers()==guard_baseline;
     }
     bool stop() noexcept{
-        if(!started&&!pending_restore){process.close();job.close();bridge.reset();phase=TunnelRunPhase::off;return true;}
+        if(!started&&!pending_restore){process.close();job.close();bridge.reset();card_pools.clear();phase=TunnelRunPhase::off;return true;}
         bool graceful=true;
         if(process.h&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
             graceful=GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT,pid)!=FALSE&&WaitForSingleObject(process.h,10000)==WAIT_OBJECT_0;
             if(!graceful&&job.h){TerminateJobObject(job.h,1);WaitForSingleObject(process.h,1500);}
         }
-        process.close();job.close();bridge.reset();pid=0;started=false;
+        process.close();job.close();bridge.reset();card_pools.clear();pid=0;started=false;
         bool restored=false;
         try{
             auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -213,11 +216,45 @@ NativeTunnelRun::NativeTunnelRun():p_(std::make_unique<Impl>()){}
 NativeTunnelRun::~NativeTunnelRun(){stop();}
 bool NativeTunnelRun::stop()noexcept{return p_->stop();}
 std::string NativeTunnelRun::error()const{return p_->error;}
-void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan){
+void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan){start_common(exe,plan,false,{});}
+void NativeTunnelRun::start_common(const std::filesystem::path& exe,const TunnelOptions& plan,bool fixture,const std::filesystem::path& log){
     try{
         Winsock w;if(!p_->stop())throw std::runtime_error("Previous tunnel baseline not restored");
         validate_tunnel_options(plan);auto profiles=tunnel_bridge_profiles(plan);auto bound=plan;
+        auto groups=tunnel_card_pools(plan);
+        std::vector<std::unique_ptr<NativeGateway>> card_pools;
+        std::vector<GatewayProfile> resolved_local;
+        std::vector<std::string> internal_paths;
+        // Resolve selected proxy endpoints before changing the system default route.
+        // Bounded native DNS queries run concurrently once per distinct hostname.
+        if(!groups.empty()){
+            internal_paths.push_back(canonical_executable(exe));
+            bool alternate=false;
+            std::map<std::string,std::future<std::vector<std::string>>> pending;
+            auto numeric=[](const std::string& host){IN_ADDR a{};IN6_ADDR b{};return InetPtonA(AF_INET,host.c_str(),&a)==1||InetPtonA(AF_INET6,host.c_str(),&b)==1;};
+            for(const auto& group:groups)for(const auto& profile:group.profiles){
+                alternate|=profile.requires_singbox();
+                if(!numeric(profile.host)&&!pending.contains(profile.host)){
+                    auto host=profile.host;
+                    pending.emplace(host,std::async(std::launch::async,[host]{return resolve_source_host(host);}));
+                }
+            }
+            if(alternate)internal_paths.push_back(canonical_executable(exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe"));
+            std::map<std::string,std::string> addresses;
+            for(auto& [host,result]:pending){auto ips=result.get();if(ips.empty()||!numeric(ips.front()))throw std::runtime_error("Card rotation endpoint DNS lookup failed");addresses.emplace(host,ips.front());}
+            for(auto& group:groups){
+                for(auto& profile:group.profiles)if(!numeric(profile.host)){
+                    if((profile.transport=="ws"||profile.transport=="xhttp"||profile.transport=="httpupgrade"||profile.transport=="grpc")&&profile.transport_host.empty())profile.transport_host=profile.host;
+                    profile.host=addresses.at(profile.host);
+                }
+                auto pool=std::make_unique<NativeGateway>();
+                if(fixture)pool->start_pool_fixture(exe,group.profiles,group.rotation_seconds?3u:0u,group.score_best);
+                else pool->start_pool(exe,group.profiles,group.rotation_seconds,group.score_best);
+                card_pools.push_back(std::move(pool));
+            }
+        }
         std::unique_ptr<NativeGateway> bridge;
+        auto pool_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
         if(!profiles.empty()){
             auto actual=exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe";
             auto path=canonical_executable(actual);
@@ -235,17 +272,29 @@ void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions
                 freeaddrinfo(list);if(numeric.empty())throw std::runtime_error("Alternate core endpoint has no usable IP");profile.host=std::move(numeric);
             }
             bridge=std::make_unique<NativeGateway>();bridge->start_singbox(exe,profiles);
-            for(int n=0;n<100&&bridge->poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            pool_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+            while(bridge->poll()==GatewayPhase::starting&&std::chrono::steady_clock::now()<pool_deadline)std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if(bridge->poll()!=GatewayPhase::listening)throw std::runtime_error("Alternate core listener failed: "+bridge->error());
             std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(bridge->local_profile(n));
-            bound=tunnel_bind_bridge(plan,path,local);
+            bound=tunnel_bind_bridge(bound,path,local);
         }
-        auto cfg=tunnel_config(bound);p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true);
-        if(p_->phase==TunnelRunPhase::starting)p_->bridge=std::move(bridge);
+        if(!card_pools.empty()){
+            auto until=pool_deadline;
+            for(;;){
+                bool ready=true;for(auto& pool:card_pools){auto phase=pool->poll();if(phase==GatewayPhase::error||phase==GatewayPhase::off)throw std::runtime_error("Card rotation pool failed: "+pool->error());ready&=phase==GatewayPhase::listening;}
+                if(ready)break;if(std::chrono::steady_clock::now()>=until)throw std::runtime_error("Card rotation pool startup timeout");
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            for(auto& pool:card_pools){auto binding=pool->probe_binding();if(!binding||!binding->valid())throw std::runtime_error("Card rotation pool owner not confirmed");
+                resolved_local.push_back(GatewayProfile::parse("socks5://"+binding->user()+":"+binding->password()+"@127.0.0.1:"+std::to_string(binding->port())));}
+            bound=tunnel_bind_card_pools(bound,resolved_local,internal_paths);
+        }
+        auto cfg=tunnel_config(bound);if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
+        if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log){
-    try{wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);}
+    try{wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");if(!tunnel_card_pools(plan).empty()){start_common(exe,plan,true,log);return;}Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);}
     catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const TunnelFixture& f){
@@ -267,7 +316,7 @@ void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const Tunne
 }
 TunnelRunPhase NativeTunnelRun::poll(){
     auto& p=*p_;if(p.phase!=TunnelRunPhase::starting&&p.phase!=TunnelRunPhase::ready)return p.phase;
-    try{Winsock w;if(p.bridge&&p.bridge->poll()!=GatewayPhase::listening){p.fail("Owned alternate core disconnected; tunnel stopped");return p.phase;}if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){DWORD code=0;GetExitCodeProcess(p.process.h,&code);p.fail("Tunnel process exited: "+std::to_string(code));return p.phase;}
+    try{Winsock w;for(auto& pool:p.card_pools)if(pool->poll()!=GatewayPhase::listening){p.fail("Owned card rotation pool disconnected; tunnel stopped");return p.phase;}if(p.bridge&&p.bridge->poll()!=GatewayPhase::listening){p.fail("Owned alternate core disconnected; tunnel stopped");return p.phase;}if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){DWORD code=0;GetExitCodeProcess(p.process.h,&code);p.fail("Tunnel process exited: "+std::to_string(code));return p.phase;}
         if(p.readiness())p.phase=TunnelRunPhase::ready;
         else if(p.phase==TunnelRunPhase::ready||std::chrono::steady_clock::now()>p.deadline)p.fail("Tunnel interface, routes, DNS or WFP readiness not confirmed");
     }catch(const std::exception& e){p.fail(e.what());}return p.phase;

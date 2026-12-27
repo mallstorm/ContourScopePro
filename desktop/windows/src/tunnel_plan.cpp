@@ -51,12 +51,58 @@ std::vector<std::string> service_domains(const std::string& preset){
     if(preset=="YouTube")return {"youtube.com","youtu.be","googlevideo.com","ytimg.com","youtube-nocookie.com","youtubei.googleapis.com","youtube.googleapis.com"};
     return {};
 }
+bool valid_card_rotation(unsigned seconds) noexcept {
+    return seconds==0||seconds==600||seconds==900||seconds==1800||seconds==3600||seconds==7200||seconds==10800||seconds==21600;
+}
+namespace {
+bool card_pool(const ProcessRouteCard& c){return c.rotation_seconds||c.score_best;}
+std::string pool_key(const CardPoolPlan& p){
+    Json entries=Json::array();for(const auto& profile:p.profiles)entries.push_back(profile.outbound());
+    return Json{{"seconds",p.rotation_seconds},{"score",p.score_best},{"profiles",entries}}.dump();
+}
+CardPoolPlan card_pool_plan(const ProcessRouteCard& c){
+    if(!valid_card_rotation(c.rotation_seconds)||(c.rotation_seconds&&c.score_best)||!c.exit||c.exit->protocol=="direct"||c.tcp_only||!c.private_namespace.empty()||c.reserves.empty()||c.reserves.size()>16)invalid("Invalid TCP card rotation policy");
+    CardPoolPlan plan{{*c.exit},c.rotation_seconds,c.score_best};
+    std::set<std::string> seen{c.exit->outbound().dump()};
+    for(const auto& r:c.reserves){
+        if(r.protocol=="direct"||!seen.insert(r.outbound().dump()).second)invalid("Invalid or duplicate rotation server");
+        plan.profiles.push_back(r);
+    }
+    return plan;
+}
+}
+std::vector<CardPoolPlan> tunnel_card_pools(const TunnelOptions& o){
+    std::vector<CardPoolPlan> result;std::set<std::string> seen;std::size_t total=0;
+    for(const auto& c:o.cards)if(card_pool(c)){
+        auto plan=card_pool_plan(c);if(!seen.insert(pool_key(plan)).second)continue;
+        total+=plan.profiles.size();if(result.size()>=4||total>24)invalid("Card rotation pool limit (4 pools, 24 servers)");
+        result.push_back(std::move(plan));
+    }
+    return result;
+}
+TunnelOptions tunnel_bind_card_pools(const TunnelOptions& o,const std::vector<GatewayProfile>& local,const std::vector<std::string>& paths){
+    const auto groups=tunnel_card_pools(o);
+    if(groups.size()!=local.size()||(groups.empty()!=paths.empty())||paths.size()>2)invalid("Unexpected card rotation binding");
+    TunnelOptions bound=o;std::map<std::string,GatewayProfile> by_key;std::set<unsigned short> ports;
+    for(std::size_t n=0;n<local.size();++n){
+        const auto& p=local[n];if(p.protocol!="socks5"||p.host!="127.0.0.1"||p.user.empty()||p.password.size()<16||!p.port||!ports.insert(p.port).second)invalid("Rotation requires distinct authenticated loopback listeners");
+        by_key.emplace(pool_key(groups[n]),p);
+    }
+    for(auto& c:bound.cards)if(card_pool(c)){
+        c.exit=by_key.at(pool_key(card_pool_plan(c)));c.reserves.clear();c.rotation_seconds=0;c.score_best=false;c.tcp_only=true;
+    }
+    std::set<std::string> canonical;
+    for(const auto& p:bound.internal_direct)canonical.insert(lower(normalize_process_route_path(p)));
+    for(const auto& p:paths){auto path=normalize_process_route_path(p);if(canonical.insert(lower(path)).second)bound.internal_direct.push_back(path);}
+    return bound;
+}
 std::vector<GatewayProfile> tunnel_bridge_profiles(const TunnelOptions& o){
     std::vector<GatewayProfile> profiles;std::set<std::string> seen;
     auto add=[&](const GatewayProfile& p){if(p.requires_singbox()&&seen.insert(p.outbound().dump()).second)profiles.push_back(p);};
     if(o.dns_exit.singbox_tcp_only()||(o.default_exit&&o.default_exit->singbox_tcp_only()))invalid("SOCKS4/4a supports only TCP; select it for individual cards, not the default or DNS");
     add(o.dns_exit);if(o.default_exit)add(*o.default_exit);
     for(const auto& card:o.cards){
+        if(card_pool(card))continue; // handled by the separate owned stable pool
         if(card.exit){if(card.exit->singbox_tcp_only()&&!card.reserves.empty())invalid("TCP-only SOCKS4/4a cannot be combined with automatic reserves");add(*card.exit);}
         for(const auto& reserve:card.reserves){if(reserve.singbox_tcp_only())invalid("TCP-only SOCKS4/4a cannot be an automatic reserve");add(reserve);}
     }
@@ -73,15 +119,29 @@ TunnelOptions tunnel_bind_bridge(const TunnelOptions& o,const std::string& execu
     }
     auto replace=[&](GatewayProfile& p){if(p.requires_singbox())p=replacement.at(p.outbound().dump());};
     replace(bound.dns_exit);if(bound.default_exit)replace(*bound.default_exit);
-    for(auto& card:bound.cards){if(card.exit){if(card.exit->singbox_tcp_only())card.tcp_only=true;replace(*card.exit);}for(auto& reserve:card.reserves)replace(reserve);}
-    bound.internal_direct.push_back(normalize_process_route_path(executable));
+    for(auto& card:bound.cards){if(card_pool(card))continue;if(card.exit){if(card.exit->singbox_tcp_only())card.tcp_only=true;replace(*card.exit);}for(auto& reserve:card.reserves)replace(reserve);}
+    auto normalized=normalize_process_route_path(executable);
+    if(std::none_of(bound.internal_direct.begin(),bound.internal_direct.end(),[&](const auto& p){return lower(normalize_process_route_path(p))==lower(normalized);}))bound.internal_direct.push_back(normalized);
     return bound;
 }
 void validate_tunnel_options(const TunnelOptions& o){
-    auto profiles=tunnel_bridge_profiles(o);if(profiles.empty()){(void)tunnel_config(o);return;}
-    // Semantic validation only; these synthetic endpoints are never started or returned.
-    std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(GatewayProfile::parse("socks5://validation:synthetic-validation@127.0.0.1:"+std::to_string(61000+n)));
-    auto test=tunnel_bind_bridge(o,"C:/ContourValidation/Modules/sing-box/sing-box.exe",local);
+    // Semantic validation only; synthetic endpoints never leave this function.
+    auto pools=tunnel_card_pools(o);auto test=o;
+    if(!pools.empty()){
+        std::vector<GatewayProfile> local;bool alternate=false;
+        for(std::size_t n=0;n<pools.size();++n){
+            local.push_back(GatewayProfile::parse("socks5://validation:synthetic-validation@127.0.0.1:"+std::to_string(60900+n)));
+            for(const auto& p:pools[n].profiles)alternate|=p.requires_singbox();
+        }
+        std::vector<std::string> paths{"C:/ContourValidation/Modules/xray/xray.exe"};
+        if(alternate)paths.push_back("C:/ContourValidation/Modules/sing-box/sing-box.exe");
+        test=tunnel_bind_card_pools(o,local,paths);
+    }
+    auto profiles=tunnel_bridge_profiles(test);
+    if(!profiles.empty()){
+        std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(GatewayProfile::parse("socks5://validation:synthetic-validation@127.0.0.1:"+std::to_string(61000+n)));
+        test=tunnel_bind_bridge(test,"C:/ContourValidation/Modules/sing-box/sing-box.exe",local);
+    }
     (void)tunnel_config(test);
 }
 Json tunnel_config(const TunnelOptions& o){
@@ -97,7 +157,7 @@ Json tunnel_config(const TunnelOptions& o){
     Json out=Json::array({Json{{"tag","deny"},{"protocol","freedom"},{"settings",{{"firewall",Json::array({Json{{"action","block"},{"delay","0"}}})}}}},tagged(o.dns_exit,"dns-exit"),Json{{"tag","system-dns"},{"protocol","dns"}}});
     Json rules=Json::array({Json{{"type","field"},{"inboundTag",Json::array({"dns-internal"})},{"outboundTag","dns-exit"}},Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"port",53},{"outboundTag","system-dns"}}});
     std::set<std::string> internal;
-    if(o.internal_direct.size()>4)invalid("Too many internal exits");
+    if(o.internal_direct.size()>5)invalid("Too many internal exits");
     if(!o.internal_direct.empty()){
         out.push_back(tagged(GatewayProfile::parse("direct"),"internal-module-direct"));
         for(const auto& raw:o.internal_direct){auto path=normalize_process_route_path(raw);if(!internal.insert(lower(path)).second)invalid("Duplicate internal module");
@@ -124,6 +184,7 @@ Json tunnel_config(const TunnelOptions& o){
     Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::size_t observed_count=0;
     struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered,private_ordered;std::size_t index=0;
     for(const auto& card:o.cards){
+        if(card_pool(card))invalid("Card rotation requires authenticated runtime binding");
         auto path=card.executable.empty()?std::string{}:normalize_process_route_path(card.executable);
         std::vector<std::string> domains,normal_domains,special_domains;for(const auto& d:card.domains){auto value=normalize_card_domain(d);domains.push_back(value);auto ns=private_domain_namespace(value);
             if(ns.empty()){if(card.private_namespace=="i2p")invalid("I2P has no clearnet outproxy");normal_domains.push_back(value);}

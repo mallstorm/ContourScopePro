@@ -302,3 +302,6 @@ CI79 verified both Windows 109 actual passes, 2 audio skips; stable authenticate
 CI80 candidate: actual individual authenticated no-fallback probes, Android-compatible 0–100 active-session rating, verified eligible only, +15 hysteresis at 15 min and failover, current rating display, 10-minute choice, native tests pending. Country/anonymity and system-card timings still separate.
 
 CI80 stopped before rating runtime on both Windows due to a missing standard `<string>` include in the new test. CI81 fixes it and uses the native IP Helper table for the prior transient I2P ownership-check timeout; no ownership or cleanup assertions dropped. Windows CI pending.
+
+CI81 verified on Windows Server 2022 and 2025: 110 actual pass, 2 audio skips each, 0 failures; real local SOCKS rating mode, failover, no direct fallback, native UI and I2P owner/shutdown verified. 
+CI82 candidate: per-system-card timed Android interval choices and score-best, separate authenticated local pool; explicit TCP-only, UDP/QUIC denied, ordinary TCP/UDP primary-reserve retained. Protected stored policy, semantic request, bounded real supervision, owned full Wintun fixtures and native UI pending. Per-card rating telemetry, country/anonymity and hardware/user Windows remain separately unverified.

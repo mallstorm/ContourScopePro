@@ -26,15 +26,16 @@ void validate(RoutingCard& c,bool actual_path){
     std::unordered_set<std::string> seen;
     for(auto& p:c.executables){p=actual_path?canonical_executable(std::filesystem::path(wide(p))):normalize_process_route_path(p);if(!seen.insert(p).second)throw std::invalid_argument("Повтор приложения в карточке");}
     seen.clear();for(auto& d:c.domains){d=normalize_card_domain(d);if(!seen.insert(d).second)throw std::invalid_argument("Повтор домена в карточке");if(actual_path){auto ns=private_domain_namespace(d);if(!ns.empty()&&c.mode!=CardMode::blocked&&!(c.mode==CardMode::tor&&ns=="onion")&&!(c.mode==CardMode::i2p&&ns=="i2p"))throw std::invalid_argument("Для частной зоны выберите соответствующий Tor или I2P");if(ns.empty()&&c.mode==CardMode::i2p)throw std::invalid_argument("I2P без outproxy не обслуживает обычные домены");}}
+    if(!valid_card_rotation(c.rotation_seconds)||(c.rotation_seconds&&c.score_best)||((c.rotation_seconds||c.score_best)&&(c.mode!=CardMode::server||!c.auto_reserve||c.reserve.empty())))throw std::invalid_argument("Ротация TCP требует выбранных резервных серверов и одного режима");
     if(c.mode==CardMode::server){if(!profile_key(c.profile_id))throw std::invalid_argument("Выберите сохранённый сервер");seen.clear();seen.insert(c.profile_id);for(auto& id:c.reserve)if(!profile_key(id)||!seen.insert(id).second)throw std::invalid_argument("Некорректный резерв");}
     else if(!c.profile_id.empty()||!c.reserve.empty()||c.auto_reserve)throw std::invalid_argument("Серверные резервы применимы только к серверной карточке");
     if(c.mode==CardMode::smart_dns){if(!identifier(c.provider_id)||c.domains.empty())throw std::invalid_argument("Smart DNS требует провайдера и домены");}
     else if(!c.provider_id.empty())throw std::invalid_argument("Провайдер DNS указан вне Smart DNS");
 }
-Json encode(const RoutingCard& c){return {{"id",c.id},{"name",c.name},{"executables",c.executables},{"domains",c.domains},{"mode",mode_name(c.mode)},{"profile_id",c.profile_id},{"provider_id",c.provider_id},{"reserve",c.reserve},{"enabled",c.enabled},{"auto_reserve",c.auto_reserve}};}
+Json encode(const RoutingCard& c){return {{"id",c.id},{"name",c.name},{"executables",c.executables},{"domains",c.domains},{"mode",mode_name(c.mode)},{"profile_id",c.profile_id},{"provider_id",c.provider_id},{"reserve",c.reserve},{"enabled",c.enabled},{"auto_reserve",c.auto_reserve},{"rotation_seconds",c.rotation_seconds},{"score_best",c.score_best}};}
 RoutingCard decode(const Json& j){
     RoutingCard c;c.id=j.at("id");c.name=j.at("name");c.executables=j.at("executables").get<std::vector<std::string>>();c.domains=j.at("domains").get<std::vector<std::string>>();c.mode=parse_mode(j.at("mode"));
-    c.profile_id=j.value("profile_id","");c.provider_id=j.value("provider_id","");c.reserve=j.value("reserve",std::vector<std::string>{});c.enabled=j.value("enabled",true);c.auto_reserve=j.value("auto_reserve",false);validate(c,false);return c;
+    c.profile_id=j.value("profile_id","");c.provider_id=j.value("provider_id","");c.reserve=j.value("reserve",std::vector<std::string>{});c.enabled=j.value("enabled",true);c.auto_reserve=j.value("auto_reserve",false);if(j.contains("rotation_seconds")){if(!j["rotation_seconds"].is_number_unsigned()||j["rotation_seconds"].get<std::uint64_t>()>21600)throw std::invalid_argument("Invalid stored rotation");c.rotation_seconds=j["rotation_seconds"].get<unsigned>();}c.score_best=j.value("score_best",false);validate(c,false);return c;
 }
 void persist(Store& store,const std::vector<RoutingCard>& cards){
     if(cards.size()>128)throw std::invalid_argument("Не больше 128 карточек");Json out=Json::array();for(const auto& c:cards)out.push_back(encode(c));write_protected_setting(store,key,out);
@@ -63,7 +64,7 @@ Json make_tunnel_request(const Store& store,const std::string& fallback,const st
         switch(card.mode){
             case CardMode::server:
                 row["profile"]=load_profile_uri_by_id(store,card.profile_id);
-                if(card.auto_reserve&&!card.reserve.empty()){row["reserves"]=Json::array();for(const auto& id:card.reserve)row["reserves"].push_back(load_profile_uri_by_id(store,id));}break;
+                if(card.auto_reserve&&!card.reserve.empty()){row["reserves"]=Json::array();for(const auto& id:card.reserve)row["reserves"].push_back(load_profile_uri_by_id(store,id));if(card.rotation_seconds)row["rotation_seconds"]=card.rotation_seconds;if(card.score_best)row["score_best"]=true;}break;
             case CardMode::smart_dns:row["provider"]=card.provider_id;break;
             case CardMode::dpi:if(!dpi_port)throw std::runtime_error("Сначала включите локальный шлюз DPI");row["port"]=dpi_port;break;
             case CardMode::tor:if(!tor_port)throw std::runtime_error("Tor ещё не подключён к сети");row["port"]=tor_port;break;
@@ -91,8 +92,8 @@ TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const 
             }
             default:throw std::runtime_error("Запрошенный локальный движок ещё не подключён. Маршрут не изменён.");
         }
-        if(c.executables.empty())base.cards.push_back({"",exit,c.domains,false,reserves});
-        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains,false,reserves});
+        if(c.executables.empty())base.cards.push_back({"",exit,c.domains,false,reserves,{},c.rotation_seconds,c.score_best});
+        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains,false,reserves,{},c.rotation_seconds,c.score_best});
     }
     // Validate all cross-card conflicts and fail-closed defaults before any system change.
     validate_tunnel_options(base);return base;

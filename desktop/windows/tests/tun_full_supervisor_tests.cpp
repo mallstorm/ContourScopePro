@@ -7,7 +7,7 @@
 using namespace contour;
 int wmain(int argc,wchar_t** argv){try{
     wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Disposable CI full-tunnel fixture only");
-    const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";if(argc!=9&&!alternate&&!private_fixture)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
+    const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
     auto port=std::stoul(argv[6]);if(!port||port>65535)throw std::runtime_error("Invalid local SOCKS fixture port");
     TunnelOptions plan;plan.interface_name=utf8(argv[2]);plan.guid=utf8(argv[3]);
     if(!plan.interface_name.starts_with("ContourLabFull-"))throw std::runtime_error("Invalid full fixture name");
@@ -22,6 +22,10 @@ int wmain(int argc,wchar_t** argv){try{
         plan.cards={{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"onion"},true,{},"onion"},
                     {allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(i2p_port)),{"i2p"},true,{},"i2p"},
                     {denied,std::nullopt,{}}};
+    }else if(rotation||score){
+        auto secondary=std::stoul(argv[10]);if(!secondary||secondary>65535||secondary==port)throw std::runtime_error("Invalid owned reserve fixture");
+        ProcessRouteCard card{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{},false,{GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(secondary))}};
+        card.rotation_seconds=rotation?600u:0u;card.score_best=score;plan.cards={card,{denied,std::nullopt,{}}};
     }else plan.cards={{allowed,GatewayProfile::parse((alternate?"socks4://fixture-user@127.0.0.1:":"socks5://127.0.0.1:")+std::to_string(port)),{},!alternate},{denied,std::nullopt,{}}};
     NativeTunnelRun run;if(alternate)run.start(std::filesystem::absolute(argv[1]),plan);else run.start_full_fixture(std::filesystem::absolute(argv[1]),plan,std::filesystem::absolute(argv[8]));
     for(int n=0;n<400&&run.poll()==TunnelRunPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -32,6 +36,7 @@ int wmain(int argc,wchar_t** argv){try{
     bool expected=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(40);
     HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
     while(std::chrono::steady_clock::now()<until){
+        if((rotation||score)&&run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Owned tunnel lost readiness":run.error());
         DWORD available=0;if(!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr))break;
         if(available){std::string command;expected=static_cast<bool>(std::getline(std::cin,command))&&command=="STOP";break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(100));

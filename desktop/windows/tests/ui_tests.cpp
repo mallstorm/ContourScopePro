@@ -438,6 +438,14 @@ int wmain(int argc,wchar_t** argv) {
             invoke_id(182);invoke_name(L"Локальный прокси");if(!until([&]{return child(hwnd,4681)!=nullptr;}))throw std::runtime_error("Stable pool entry absent");invoke_id(4681);if(!until([&]{return child(hwnd,4682)&&child(hwnd,4700)&&child(hwnd,4703);}))throw std::runtime_error("Pool profile selection controls absent");
             auto pool_label=[&](int id,const wchar_t* expected){auto c=child(hwnd,id);if(!c)return false;wchar_t text[128]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,128,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text)==expected;};
             if(IsWindowEnabled(child(hwnd,4682)))throw std::runtime_error("Pool enabled without explicit choices");invoke_id(4700);if(!until([&]{return pool_label(4700,L"✓ Основной");}))throw std::runtime_error("Pool primary not selected");invoke_id(4703);if(!until([&]{return pool_label(4703,L"✓ Резерв")&&IsWindowEnabled(child(hwnd,4682));}))throw std::runtime_error("Pool reserve not selected");if(!pool_label(4986,L"Режим: Основной → резервы"))throw std::runtime_error("Default pool policy missing");invoke_id(4981);if(!until([&]{return pool_label(4986,L"Режим: Ротация по таймеру · 1 мин");}))throw std::runtime_error("Timed pool policy missing");invoke_id(4987);if(!until([&]{return pool_label(4986,L"Режим: Лучший по рейтингу");}))throw std::runtime_error("Score policy missing");snapshot(hwnd,evidence/L"13-pool-selection.png");
+            invoke_id(182);invoke_name(L"Добавить карточку");invoke_name(L"YouTube");invoke_name(L"Через сервер");
+            invoke_id(4958);invoke_id(4960);invoke_id(4959);invoke_id(4965);invoke_name(L"Готово · 1");invoke_id(4961);
+            if(!until([&]{return pool_label(4978,L"Режим: Основной → резервы");}))throw std::runtime_error("Card ordinary mode missing");
+            invoke_id(4976);if(!until([&]{return pool_label(4978,L"Режим: 360 мин TCP");}))throw std::runtime_error("Card timed selector missing");
+            invoke_id(4977);if(!until([&]{return pool_label(4978,L"Режим: Рейтинг TCP");}))throw std::runtime_error("Card score selector missing");
+            snapshot(hwnd,evidence/L"13-card-score-selection.png");invoke_name(L"Сохранить карточку");
+            if(!until([&]{auto control=child(hwnd,272);if(!control)return false;wchar_t buffer[512]{};DWORD_PTR count=0;return SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count)&&std::wstring(buffer)==L"Карточка сохранена";}))throw std::runtime_error("Card score policy was not saved");
+
             invoke_id(181);
             if(!until([&]{return child(hwnd,271)!=nullptr&&child(hwnd,10)!=nullptr;}))throw std::runtime_error("Distinct profile scan view missing");
             snapshot(hwnd,evidence/L"14-profile-scanner.png");

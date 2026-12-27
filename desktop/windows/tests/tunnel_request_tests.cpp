@@ -50,6 +50,25 @@ int main(int argc,char** argv){try{
     bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"socks5://127.0.0.1:1070"});rejects(bad);
     bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"direct"});rejects(bad);
     bad=req;bad["cards"][1]["reserves"]=Json::array({"socks5://127.0.0.1:1071"});rejects(bad);
+    auto timed=with_reserve;timed["cards"].back()["rotation_seconds"]=10800u;
+    auto timed_opts=parse(timed);auto groups=tunnel_card_pools(timed_opts);need(groups.size()==1&&groups[0].rotation_seconds==10800&&groups[0].profiles.size()==2,"Card timed interval and pool endpoints");
+    auto copy=timed["cards"].back();copy["domains"]=Json::array({"example.org"});timed["cards"].push_back(copy);
+    timed_opts=parse(timed);need(tunnel_card_pools(timed_opts).size()==1,"Same rotation group shared by distinct scopes");
+    bool not_bound=false;try{(void)tunnel_config(timed_opts);}catch(...){not_bound=true;}need(not_bound,"Unbound rotation must not start ordinary route");
+    const auto local=GatewayProfile::parse("socks5://contour:private-fixture-password@127.0.0.1:12080");
+    auto rotated=tunnel_bind_card_pools(timed_opts,{local},{"C:/Contour/Modules/xray/xray.exe"});
+    need(rotated.cards.back().tcp_only&&rotated.cards.back().reserves.empty()&&rotated.cards.back().rotation_seconds==0&&rotated.cards.back().exit->port==12080,"Rotation bound to verified TCP exit");
+    auto rotated_cfg=tunnel_config(rotated);unsigned udp_denies=0,tcp_routes=0;
+    for(const auto& r:rotated_cfg["routing"]["rules"]){if(r.contains("domain")&&(r["domain"]==Json::array({"domain:example.net"})||r["domain"]==Json::array({"domain:example.org"}))){udp_denies+=r.value("network","")=="udp"&&r.value("outboundTag","")=="deny";tcp_routes+=r.value("network","")=="tcp"&&r.value("outboundTag","")!="deny";}}
+    need(udp_denies==2&&tcp_routes==2,"Both rotated domains deny UDP and route TCP only");
+    bool unsafe_binding=false;try{(void)tunnel_bind_card_pools(timed_opts,{GatewayProfile::parse("socks5://127.0.0.1:12080")},{"C:/Contour/Modules/xray/xray.exe"});}catch(...){unsafe_binding=true;}need(unsafe_binding,"Unauthenticated pool binding rejected");
+    bad=with_reserve;bad["cards"].back()["score_best"]=true;need(tunnel_card_pools(parse(bad))[0].score_best,"Score policy decoded");
+    bad["cards"].back()["rotation_seconds"]=600u;rejects(bad);
+    bad=timed;bad["cards"].back()["rotation_seconds"]=599u;rejects(bad);
+    bad=timed;bad["cards"].back().erase("reserves");rejects(bad);
+    bad=timed;bad["cards"].back()["rotation_seconds"]=-1;rejects(bad);
+    bad=timed;bad["cards"][0]["score_best"]=true;rejects(bad);
+    bad=timed;bad["cards"].back()["executables"]=Json::array({"C:/ContourValidation/Modules/xray/xray.exe"});rejects(bad);
     auto alt=req;alt["cards"].push_back(Json{{"mode","server"},{"executables",Json::array()},{"domains",Json::array({"example.net"})},{"profile","socks4://fixture@127.0.0.1:11080"}});
     auto alternate=parse(alt);need(tunnel_bridge_profiles(alternate).size()==1,"Alternate core selected");
     bool unresolved=false;try{(void)tunnel_config(alternate);}catch(...){unresolved=true;}need(unresolved,"Unbound alternate core leaked into Xray config");
