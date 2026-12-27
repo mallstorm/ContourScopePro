@@ -119,7 +119,13 @@ int wmain(int argc,wchar_t** argv) {
             invoke_id(209);
             if(!until([&]{return child(hwnd,210)!=nullptr;}))throw std::runtime_error("Local player page missing");
             invoke_id(210);HWND dialog=nullptr;
-            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t name[64]{};GetClassNameW(w,name,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(name)==L"#32770"){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;}))throw std::runtime_error("Native file dialog missing");
+            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t name[64]{};GetClassNameW(w,name,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(name)==L"#32770"){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30)){
+                std::cerr<<"Native file dialog not observed: process alive="<<(WaitForSingleObject(process.hProcess,0)==WAIT_TIMEOUT)
+                    <<" owner enabled="<<IsWindowEnabled(hwnd)<<" owner visible="<<IsWindowVisible(hwnd)<<" current media button="<<(child(hwnd,210)!=nullptr)<<"\n";
+                EnumWindows([](HWND w,LPARAM p){DWORD pid=0;GetWindowThreadProcessId(w,&pid);if(pid==static_cast<DWORD>(p)){wchar_t cls[128]{};GetClassNameW(w,cls,128);std::wcerr<<L"UI process window: "<<cls<<L" visible="<<IsWindowVisible(w)<<L" enabled="<<IsWindowEnabled(w)<<L"\n";}return TRUE;},static_cast<LPARAM>(process.dwProcessId));
+                try{snapshot(hwnd,evidence/L"08-media-dialog-timeout.png");}catch(...){}
+                throw std::runtime_error("Native file dialog missing");
+            }
             // Operate the ordinary Windows open dialog; no test-only app command line.
             // CDM_SETCONTROLTEXT is a WM_USER message: cross-process pointer arguments
             // are not marshalled. Locate the actual filename edit and use WM_SETTEXT.
@@ -199,6 +205,7 @@ int wmain(int argc,wchar_t** argv) {
         if(transport_port(4571)!=L"3389")throw std::runtime_error("RDP port default");snapshot(hwnd,evidence/L"26-rdp-form.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4570);}))throw std::runtime_error("Overview did not settle after RDP");
         invoke_id(186);invoke_name(L"Общие папки · SMB3");if(!until([&]{return child(hwnd,4580)&&child(hwnd,4581)&&child(hwnd,4582)&&child(hwnd,4583)&&child(hwnd,4584);}))throw std::runtime_error("SMB3 form missing");if(!(GetWindowLongPtrW(child(hwnd,4584),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("SMB3 password not masked");snapshot(hwnd,evidence/L"27-smb3-form.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4580);}))throw std::runtime_error("Overview did not settle after SMB3");
+        invoke_id(186);invoke_name(L"Поиск сервисов · mDNS / WS-Discovery");if(!until([&]{return child(hwnd,4587);}))throw std::runtime_error("LAN service discovery form missing");snapshot(hwnd,evidence/L"28-lan-services.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4587);}))throw std::runtime_error("Overview did not settle after LAN discovery");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");

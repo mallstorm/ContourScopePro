@@ -1,0 +1,43 @@
+# Owned UDP loopback fixture; no multicast or external service.
+import socket, struct, subprocess, threading, sys
+def name(labels):
+    return b"".join(bytes([len(t)])+t for t in labels.split(b"."))+b"\x00"
+def rr(owner,typ,data):
+    return owner+struct.pack("!HHIH",typ,0x8001,120,len(data))+data
+def reply(q,kind):
+    if kind==b"_services._dns-sd._udp.local":
+        body=rr(b"\xc0\x0c",12,name(b"_contour._tcp.local"))
+        return q[:2]+struct.pack("!HHHHH",0x8400,1,1,0,0)+q[12:]+body
+    port=8080 if kind==b"_http._tcp.local" else 12345
+    instance=name(b"Fixture."+kind);target=name(b"server.local")
+    body=rr(b"\xc0\x0c",12,instance)+rr(instance,33,struct.pack("!HHH",0,0,port)+target)+rr(target,1,socket.inet_aton("127.0.0.1"))+rr(target,1,socket.inet_aton("8.8.8.8"))
+    return q[:2]+struct.pack("!HHHHH",0x8400,1,1,0,3)+q[12:]+body
+def question(q):
+    off=12;labels=[]
+    while q[off]:
+        n=q[off];off+=1;labels.append(q[off:off+n]);off+=n
+    assert q[off+1:]==b"\x00\x0c\x00\x01"
+    return b".".join(labels)
+errors=[];seen=set();stop=threading.Event()
+with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as srv,socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as wrong:
+    srv.bind(("127.0.0.1",0));wrong.bind(("127.0.0.1",0));srv.settimeout(.2)
+    def worker():
+        try:
+            while not stop.is_set():
+                try:q,addr=srv.recvfrom(65536)
+                except socket.timeout:continue
+                assert addr[0]=="127.0.0.1"
+                kind=question(q);seen.add(kind)
+                if kind in (b"_services._dns-sd._udp.local",b"_http._tcp.local",b"_contour._tcp.local"):
+                    packet=reply(q,kind)
+                    if kind==b"_http._tcp.local":
+                        bad=bytes([packet[0]^0xff])+packet[1:]
+                        srv.sendto(bad,addr);wrong.sendto(packet,addr)
+                    srv.sendto(packet,addr)
+        except Exception as e:errors.append(str(e))
+    th=threading.Thread(target=worker,daemon=True);th.start()
+    try:proc=subprocess.run([sys.argv[1],str(srv.getsockname()[1])],timeout=30)
+    finally:stop.set();th.join(2)
+    assert not errors,errors
+    assert b"_http._tcp.local" in seen and b"_contour._tcp.local" in seen,seen
+    assert proc.returncode==0

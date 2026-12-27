@@ -3,6 +3,7 @@
 #include "contour/platform.hpp"
 #include "contour/ip_lookup_win.hpp"
 #include "contour/lan_win.hpp"
+#include "contour/lan_services_win.hpp"
 #include "contour/wifi_survey.hpp"
 #include "contour/dav_win.hpp"
 #include "contour/rfb_win.hpp"
@@ -154,7 +155,7 @@ LRESULT CALLBACK skin_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
     case WM_SETFOCUS:if(s->button)automation_focus(hwnd);PostMessageW(GetParent(hwnd),focus_message,reinterpret_cast<WPARAM>(hwnd),0);[[fallthrough]];
     case WM_KILLFOCUS:case WM_ENABLE:InvalidateRect(hwnd,nullptr,FALSE);break;
     case WM_GETOBJECT:if(s->button&&static_cast<LONG>(lp)==UiaRootObjectId)return automation_object(hwnd,wp,lp);break;
-    case WM_NCDESTROY:{auto result=DefSubclassProc(hwnd,msg,wp,lp);RemoveWindowSubclass(hwnd,skin_proc,1);delete s;return result;}
+    case WM_NCDESTROY:{RemovePropW(hwnd,automation_tag_name);auto result=DefSubclassProc(hwnd,msg,wp,lp);RemoveWindowSubclass(hwnd,skin_proc,1);delete s;return result;}
     }
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
@@ -508,8 +509,11 @@ struct App {
     }
     std::filesystem::path file_dialog(bool save,const wchar_t* filter,const wchar_t* extension) {
         std::vector<wchar_t> file(32768);OPENFILENAMEW ofn{sizeof(ofn)};ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter;ofn.lpstrFile=file.data();ofn.nMaxFile=static_cast<DWORD>(file.size());
-        ofn.lpstrDefExt=extension;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
-        if(save?GetSaveFileNameW(&ofn):GetOpenFileNameW(&ofn))return file.data();return {};
+        std::error_code ec;auto initial=directory.wstring();if(!initial.empty()&&std::filesystem::is_directory(directory,ec)&&!ec)ofn.lpstrInitialDir=initial.c_str();
+        ofn.lpstrDefExt=extension;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+        if(save?GetSaveFileNameW(&ofn):GetOpenFileNameW(&ofn))return file.data();
+        if(auto error=CommDlgExtendedError())throw std::runtime_error("Ошибка системного окна выбора файла · код "+std::to_string(error));
+        return {};
     }
     void export_html() {
         auto report=selected_report();if(!report)return;
@@ -1413,7 +1417,7 @@ struct App {
         return y+12;
     }
 
-    enum class LanJob {neighbors,discover,ports};
+    enum class LanJob {neighbors,discover,ports,services};
     void start_lan_job(LanJob kind,LanScope scope={},std::string target={},std::vector<unsigned short> ports={}){
         capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
         if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
@@ -1422,20 +1426,25 @@ struct App {
             auto message=wide("Проверить собственную локальную сеть "+network.cidr()+" на интерфейсе "+scope.name+"? Отправляются только ARP-запросы в выбранной подсети.");
             if(MessageBoxW(hwnd,message.c_str(),L"Подтверждение LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         }
+        if(kind==LanJob::services){
+            const auto network=lan_scan_subnet(scope);
+            auto message=wide("Проверить объявления сервисов в собственной сети "+network.cidr()+" на интерфейсе "+scope.name+"? Только локальные UDP mDNS и WS-Discovery; никаких внешних подключений.");
+            if(MessageBoxW(hwnd,message.c_str(),L"Подтверждение LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        }
         if(kind==LanJob::ports){
             auto message=wide("Проверить "+std::to_string(ports.size())+" TCP-портов на "+target+"? Только localhost или разрешённая локальная сеть; без авторизации и прикладных команд.");
             if(MessageBoxW(hwnd,message.c_str(),L"Подтверждение TCP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         }
         if(worker.joinable())worker.join();
         std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection+" · на момент начала";}
-        Report initial;initial.title=kind==LanJob::neighbors?"Соседи LAN":kind==LanJob::discover?"Обнаружение LAN":"Проверка TCP-портов";
-        initial.target=kind==LanJob::neighbors?"local://neighbors":kind==LanJob::discover?"local://lan/"+scope.source:"local://ports/"+target;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;
-        if(kind==LanJob::discover)initial.units_total=lan_scan_targets(scope).size();else if(kind==LanJob::ports)initial.units_total=ports.size();
+        Report initial;initial.title=kind==LanJob::neighbors?"Соседи LAN":kind==LanJob::discover?"Обнаружение LAN":kind==LanJob::services?"Сервисы локальной сети":"Проверка TCP-портов";
+        initial.target=kind==LanJob::neighbors?"local://neighbors":kind==LanJob::discover?"local://lan/"+scope.source:kind==LanJob::services?"local://services/"+scope.source:"local://ports/"+target;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;
+        if(kind==LanJob::discover)initial.units_total=lan_scan_targets(scope).size();else if(kind==LanJob::ports)initial.units_total=ports.size();else if(kind==LanJob::services)initial.units_total=2;
         persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
         running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,kind,scope=std::move(scope),target=std::move(target),ports=std::move(ports),route=std::move(route),id](std::stop_token stop){
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);if(f.stage=="Port")++live.units_done;}PostMessageW(hwnd,progress_message,0,0);};
-            Report result;if(kind==LanJob::neighbors)result=diagnose_neighbors(route,stop,update);else if(kind==LanJob::discover)result=discover_lan(scope,route,stop,update);else result=diagnose_ports(target,ports,route,stop,update);
+            Report result;if(kind==LanJob::neighbors)result=diagnose_neighbors(route,stop,update);else if(kind==LanJob::discover)result=discover_lan(scope,route,stop,update);else if(kind==LanJob::services)result=diagnose_lan_services(scope,route,stop,update);else result=diagnose_ports(target,ports,route,stop,update);
             result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
         });
         root=1;show_report(id);tray();
@@ -1520,6 +1529,7 @@ struct App {
             if(scopes.empty()){label("Подходящей локальной IPv4-подсети нет.",0,y,w,48,14);y+=58;}
             for(const auto& scope:scopes){auto network=lan_scan_subnet(scope);tile(scope.name,network.cidr()+" · "+scope.source,0,y,w,70,[this,scope]{start_lan_job(LanJob::discover,scope);});y+=80;}
         }catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}
+        button("Поиск сервисов · mDNS / WS-Discovery",0,y,w,40,[&]{push("lan-services");});y+=52;
         button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
         button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=52;
         button("Удалённые файлы · WebDAV",0,y,w,40,[&]{push("webdav");});y+=52;
@@ -1534,6 +1544,15 @@ struct App {
         button("ONVIF · камеры",0,y,w,40,[&]{push("onvif");});y+=52;
         button("RDP · удалённый рабочий стол",0,y,w,40,[&]{push("rdp");});y+=52;
         return y+10;
+    }
+    float lan_services_view(float w){
+        label("Сетевые сервисы",0,8,w,36,22,true);float y=54;
+        label("mDNS / DNS-SD: веб, SSH, SMB, принтеры, медиаплееры. WS-Discovery: камеры и другие устройства. Только объявления в выбранной частной сети.",0,y,w,76,14,false,false,palette.muted);y+=84;
+        label("Без автоматического обращения к объявленным адресам. Отсутствие ответов не означает, что устройства отключены.",0,y,w,58,13,false,false,palette.muted);y+=64;
+        button("Обновить список интерфейсов",0,y,w,40,[&]{build();},true,nullptr,4587);y+=50;
+        try{auto scopes=local_lan_scopes();if(scopes.empty()){label("Нет подходящей локальной IPv4-подсети.",0,y,w,48,14);y+=58;}
+            for(const auto& scope:scopes){auto network=lan_scan_subnet(scope);tile(scope.name,network.cidr()+" · "+scope.source,0,y,w,70,[this,scope]{start_lan_job(LanJob::services,scope);});y+=80;}
+        }catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+10;
     }
     float port_scanner_view(float w){
         label("Сканер TCP-портов",0,8,w,36,22,true);
@@ -3562,6 +3581,7 @@ struct App {
         else if(page=="tv-record")end=record_view(contentw);
         else if(page=="tv-recordings")end=recordings_view(contentw);
         else if(page=="tv-multicast")end=multicast_view(contentw);
+        else if(page=="lan-services")end=lan_services_view(contentw);
         else if(page=="webdav")end=dav_view(contentw);
         else if(page=="vnc")end=vnc_view(contentw);
         else if(page=="snmp")end=snmp_view(contentw);
@@ -3744,6 +3764,17 @@ struct App {
             if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&(root==2||(root==1&&state().page=="report")))build();return 0;}
             break;
         case WM_HSCROLL:if(media&&lp){auto control=reinterpret_cast<HWND>(lp);auto id=GetDlgCtrlID(control);if(id==223){media->volume(SendMessageW(control,TBM_GETPOS,0,0)/100.0);refresh_media();return 0;}if(id==222){auto code=LOWORD(wp);seek_drag=code==TB_THUMBTRACK;if(code!=TB_THUMBTRACK&&code!=TB_ENDTRACK){media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}if(code==TB_ENDTRACK){seek_drag=false;media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}refresh_media();return 0;}}break;
+        case automation_invoke_message:{
+            auto id=static_cast<int>(wp);auto control=GetDlgItem(viewport,id);if(!control)control=GetDlgItem(hwnd,id);
+            if(!control||!IsWindowVisible(hwnd)||!IsWindowVisible(control)||!IsWindowEnabled(hwnd)||!IsWindowEnabled(control))return 0;
+            auto current=GetPropW(control,automation_tag_name);
+            // The one inert, fixed local-file command retains its meaning during a media-page redraw.
+            // Never route reused dynamic IDs to a different control/object after a rebuild.
+            bool stable_media=id==210&&state().page=="media";
+            if(!stable_media&&(!current||current!=reinterpret_cast<HANDLE>(lp)))return 0;
+            if(auto it=actions.find(id);it!=actions.end()){auto call=it->second;call();}
+            return 0;
+        }
         case WM_COMMAND:
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_route_stop){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);

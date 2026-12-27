@@ -8,9 +8,13 @@ namespace contour {
 namespace {
 class ButtonProvider final : public IRawElementProviderSimple,public IInvokeProvider {
     std::atomic<ULONG> refs_{1};
-    HWND hwnd_;
+    HWND hwnd_;HWND root_;int id_;HANDLE tag_{};
+    bool current()const{return IsWindow(hwnd_)&&GetAncestor(hwnd_,GA_ROOT)==root_&&GetDlgCtrlID(hwnd_)==id_&&tag_&&GetPropW(hwnd_,automation_tag_name)==tag_;}
 public:
-    explicit ButtonProvider(HWND hwnd):hwnd_(hwnd){}
+    explicit ButtonProvider(HWND hwnd):hwnd_(hwnd),root_(GetAncestor(hwnd,GA_ROOT)),id_(GetDlgCtrlID(hwnd)){
+        static std::atomic<ULONG_PTR> next{1};tag_=GetPropW(hwnd,automation_tag_name);
+        if(!tag_){auto value=next.fetch_add(1,std::memory_order_relaxed);if(value){auto candidate=reinterpret_cast<HANDLE>(value);if(SetPropW(hwnd,automation_tag_name,candidate))tag_=candidate;}}
+    }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
         if(!out)return E_POINTER;*out=nullptr;
         if(iid==__uuidof(IUnknown)||iid==__uuidof(IRawElementProviderSimple))*out=static_cast<IRawElementProviderSimple*>(this);
@@ -26,7 +30,7 @@ public:
         if(!out)return E_POINTER;*out=nullptr;if(id==UIA_InvokePatternId) { *out=static_cast<IInvokeProvider*>(this);AddRef();}return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID id,VARIANT* out) override {
-        if(!out)return E_POINTER;VariantInit(out);if(!IsWindow(hwnd_))return UIA_E_ELEMENTNOTAVAILABLE;
+        if(!out)return E_POINTER;VariantInit(out);if(!current())return UIA_E_ELEMENTNOTAVAILABLE;
         switch(id) {
         case UIA_ControlTypePropertyId:out->vt=VT_I4;out->lVal=UIA_ButtonControlTypeId;break;
         case UIA_NamePropertyId:{int n=GetWindowTextLengthW(hwnd_);std::wstring name(static_cast<std::size_t>(n)+1,0);GetWindowTextW(hwnd_,name.data(),n+1);
@@ -39,12 +43,14 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** out) override {
-        if(!IsWindow(hwnd_))return UIA_E_ELEMENTNOTAVAILABLE;return UiaHostProviderFromHwnd(hwnd_,out);
+        if(!current())return UIA_E_ELEMENTNOTAVAILABLE;return UiaHostProviderFromHwnd(hwnd_,out);
     }
     HRESULT STDMETHODCALLTYPE Invoke() override {
-        if(!IsWindow(hwnd_))return UIA_E_ELEMENTNOTAVAILABLE;
+        if(!current())return UIA_E_ELEMENTNOTAVAILABLE;
         if(!IsWindowEnabled(hwnd_))return UIA_E_ELEMENTNOTENABLED;
-        return PostMessageW(hwnd_,BM_CLICK,0,0)?S_OK:E_FAIL;
+        // A button HWND may be destroyed on the next resize/rebuild; queue to the stable app window.
+        // The app validates this specific control identity before processing dynamic actions.
+        return PostMessageW(root_,automation_invoke_message,static_cast<WPARAM>(id_),reinterpret_cast<LPARAM>(tag_))?S_OK:E_FAIL;
     }
 };
 }
