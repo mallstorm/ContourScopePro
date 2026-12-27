@@ -1,5 +1,5 @@
 #pragma once
-#include "contour/domain.hpp"
+#include "contour/tunnel_plan.hpp"
 #include <filesystem>
 #include <memory>
 namespace contour {
@@ -16,6 +16,7 @@ public:
     bool rollback_confirmed()const;
     RouteHostPhase phase()const;
     std::string error()const;
+    std::vector<CardPoolTelemetry> card_pool_telemetry()const; // fresh same-session private pipe observations
     std::string adapter_guid()const; // exact identity of the currently ready owned interface
 };
 // Test-only caller is built into a separate CTest executable, never used by UI.

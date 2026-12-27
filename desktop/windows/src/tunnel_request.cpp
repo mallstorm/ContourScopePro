@@ -42,10 +42,11 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
         require(fallback=="server"&&result.default_exit.has_value(),"Common DNS requires selected default server");result.dns_exit=*result.default_exit;
     }else{result.dns_exit=GatewayProfile::parse("direct");result.allow_direct_dns=true;}
     require(request.contains("cards")&&request.at("cards").is_array()&&request.at("cards").size()>0&&request.at("cards").size()<=128,"No enabled routing cards or card limit");
-    std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;
+    std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;std::set<std::string> card_ids;
     for(const auto& card:request.at("cards")){
-        only(card,{"mode","executables","domains","profile","provider","port","reserves","rotation_seconds","score_best"});
+        only(card,{"mode","executables","domains","profile","provider","port","reserves","rotation_seconds","score_best","card_id"});
         auto mode=field(card,"mode",20),uri=field(card,"profile",4096,true),provider=field(card,"provider",80,true);
+        auto card_id=field(card,"card_id",80,true);if(card.contains("card_id"))require(valid_route_card_id(card_id)&&card_ids.insert(card_id).second,"Invalid or repeated card ID");
         auto paths=list(card,"executables",32,1024),domains=list(card,"domains",64,253);
         for(auto& path:paths)path=verify_process(path);
         for(auto& domain:domains){domain=normalize_card_domain(domain);auto ns=private_domain_namespace(domain);
@@ -82,8 +83,8 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
             }else require(it->second.first==port,"Conflicting module listener");
             exit=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port));tcp_only=true;if(mode=="tor")private_namespace="onion";else if(mode=="i2p")private_namespace="i2p";
         }else throw std::invalid_argument("Unsupported card mode in system tunnel");
-        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves,private_namespace,rotation,score});
-        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves,private_namespace,rotation,score});
+        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves,private_namespace,rotation,score,card_id});
+        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves,private_namespace,rotation,score,card_id});
     }
     validate_tunnel_options(result);return result;
 }

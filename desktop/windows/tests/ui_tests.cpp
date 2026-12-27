@@ -399,7 +399,9 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{return child(hwnd,4677)!=nullptr;}))throw std::runtime_error("Routing monitor entry unavailable");invoke_id(4677);
             if(!until([&]{return child(hwnd,4670)&&child(hwnd,4672)&&child(hwnd,4675)&&child(hwnd,4676);}))throw std::runtime_error("Routing monitor controls absent");
             {wchar_t text[256]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,4672),WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text)!=L"Нет измеренных данных"||IsWindowEnabled(child(hwnd,4676)))throw std::runtime_error("Inactive routing monitor fabricated measurements or enabled report");}
-            snapshot(hwnd,evidence/L"15-routing-monitor.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,4675);}))throw std::runtime_error("Routing monitor did not return to cards");
+            snapshot(hwnd,evidence/L"15-routing-monitor.png");invoke_id(5101);
+            if(!until([&]{auto control=child(hwnd,5100);if(!control)return false;wchar_t value[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(control,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value)==L"Нет свежих данных карточек";}))throw std::runtime_error("Inactive card monitor fabricated observations");
+            snapshot(hwnd,evidence/L"15-card-pool-monitor-inactive.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,4675);}))throw std::runtime_error("Routing monitor did not return to cards");
             invoke_name(L"Добавить карточку");
             invoke_name(L"ChatGPT");
             invoke_name(L"Сохранить карточку");

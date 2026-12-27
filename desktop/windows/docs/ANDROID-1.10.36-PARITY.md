@@ -305,3 +305,6 @@ CI80 stopped before rating runtime on both Windows due to a missing standard `<s
 
 CI81 verified on Windows Server 2022 and 2025: 110 actual pass, 2 audio skips each, 0 failures; real local SOCKS rating mode, failover, no direct fallback, native UI and I2P owner/shutdown verified. 
 CI82 candidate: per-system-card timed Android interval choices and score-best, separate authenticated local pool; explicit TCP-only, UDP/QUIC denied, ordinary TCP/UDP primary-reserve retained. Protected stored policy, semantic request, bounded real supervision, owned full Wintun fixtures and native UI pending. Per-card rating telemetry, country/anonymity and hardware/user Windows remain separately unverified.
+
+CI82 verified on both hosted Windows: 111 actual passes +2 audio skips, 0 failures; real Wintun timed/rated TCP card routing, fallback and UDP/other-EXE/all-down denial, UI/DPAPI and rollback. Separate full lab passed. User Windows trial pending.
+CI83 candidate: opaque card ID, private bounded current-session pool telemetry, timer preferred ordinal vs real score/RTT/success checks and freshness. Live monitoring screen with no fabricated egress or persisted secrets; native owned status fixture and inactive GUI pending. Country/anonymity, camera/hardware and per-flow egress remain separate.

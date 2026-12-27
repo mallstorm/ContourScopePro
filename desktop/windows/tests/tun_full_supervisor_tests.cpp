@@ -25,7 +25,7 @@ int wmain(int argc,wchar_t** argv){try{
     }else if(rotation||score){
         auto secondary=std::stoul(argv[10]);if(!secondary||secondary>65535||secondary==port)throw std::runtime_error("Invalid owned reserve fixture");
         ProcessRouteCard card{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{},false,{GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(secondary))}};
-        card.rotation_seconds=rotation?600u:0u;card.score_best=score;plan.cards={card,{denied,std::nullopt,{}}};
+        card.rotation_seconds=rotation?600u:0u;card.score_best=score;card.card_id="fixture-card";plan.cards={card,{denied,std::nullopt,{}}};
     }else plan.cards={{allowed,GatewayProfile::parse((alternate?"socks4://fixture-user@127.0.0.1:":"socks5://127.0.0.1:")+std::to_string(port)),{},!alternate},{denied,std::nullopt,{}}};
     NativeTunnelRun run;if(alternate)run.start(std::filesystem::absolute(argv[1]),plan);else run.start_full_fixture(std::filesystem::absolute(argv[1]),plan,std::filesystem::absolute(argv[8]));
     for(int n=0;n<400&&run.poll()==TunnelRunPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -35,13 +35,20 @@ int wmain(int argc,wchar_t** argv){try{
     // even if parent/runner connectivity is lost or its command never arrives.
     bool expected=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(40);
     HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    std::string last_telemetry;
     while(std::chrono::steady_clock::now()<until){
-        if((rotation||score)&&run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Owned tunnel lost readiness":run.error());
+        if(rotation||score){
+            if(run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Owned tunnel lost readiness":run.error());
+            auto wire=encode_card_pool_telemetry(run.card_pool_telemetry());auto decoded=decode_card_pool_telemetry(wire);
+            if(decoded.size()!=1||decoded[0].card_ids!=std::vector<std::string>{"fixture-card"}||decoded[0].count!=2||decoded[0].score_best!=score)throw std::runtime_error("Pool telemetry mapping lost");
+            auto receipt=wire.dump();if(receipt!=last_telemetry){last_telemetry=receipt;std::cout<<"POOL "<<receipt<<std::endl;}
+        }
         DWORD available=0;if(!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr))break;
         if(available){std::string command;expected=static_cast<bool>(std::getline(std::cin,command))&&command=="STOP";break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     if(!run.stop())throw std::runtime_error(run.error());
+    if(!run.card_pool_telemetry().empty())throw std::runtime_error("Card pool telemetry survived stop");
     if(!expected)throw std::runtime_error("Full tunnel watchdog stopped fixture without parent stop");
     std::cout<<"STOPPED"<<std::endl;return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL full tunnel: "<<e.what()<<std::endl;return 1;}}

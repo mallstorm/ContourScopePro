@@ -35,9 +35,9 @@ std::string get_detail(const Json& response){
 }
 }
 struct NativeRouteHost::Impl {
-    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error,adapter;bool uncertain=false;std::jthread worker;
-    void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);if(value!=RouteHostPhase::ready)adapter.clear();}
-    void ready(std::string guid){std::lock_guard lock(mutex);phase=RouteHostPhase::ready;error.clear();adapter=std::move(guid);}
+    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error,adapter;std::vector<CardPoolTelemetry> pools;ULONGLONG pool_tick=0;bool uncertain=false;std::jthread worker;
+    void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);if(value!=RouteHostPhase::ready){adapter.clear();pools.clear();pool_tick=0;}}
+    void ready(std::string guid,std::vector<CardPoolTelemetry> telemetry){std::lock_guard lock(mutex);phase=RouteHostPhase::ready;error.clear();adapter=std::move(guid);pools=std::move(telemetry);pool_tick=GetTickCount64();}
     void pending(bool value){std::lock_guard lock(mutex);uncertain=value;}
 };
 NativeRouteHost::NativeRouteHost():p_(std::make_unique<Impl>()){}
@@ -48,6 +48,11 @@ bool NativeRouteHost::rollback_confirmed()const{std::lock_guard lock(p_->mutex);
 RouteHostPhase NativeRouteHost::phase()const{std::lock_guard lock(p_->mutex);return p_->phase;}
 std::string NativeRouteHost::error()const{std::lock_guard lock(p_->mutex);return p_->error;}
 std::string NativeRouteHost::adapter_guid()const{std::lock_guard lock(p_->mutex);return p_->phase==RouteHostPhase::ready?p_->adapter:std::string{};}
+std::vector<CardPoolTelemetry> NativeRouteHost::card_pool_telemetry()const{
+    std::lock_guard lock(p_->mutex);const auto now=GetTickCount64();
+    if(p_->phase!=RouteHostPhase::ready||!p_->pool_tick||now<p_->pool_tick||now-p_->pool_tick>3500)return {};
+    return p_->pools;
+}
 void NativeRouteHost::start(Json request){
     auto& p=*p_;auto current=phase();
     if(current!=RouteHostPhase::off&&current!=RouteHostPhase::error){routepipe::wipe(request);return;}
@@ -74,9 +79,12 @@ void NativeRouteHost::start(Json request){
                 }
                 Json response;auto code=routepipe::receive_json(host.pipe.h,response,250);
                 if(code==routepipe::Io::ok){
-                    last_reply=std::chrono::steady_clock::now();received_initial=true;auto status=response.value("state","");
-                    if(status=="starting")p.state(RouteHostPhase::starting);
-                    else if(status=="ready"){auto it=response.find("interface_guid");p.ready(it!=response.end()&&it->is_string()?it->get<std::string>():std::string{});}
+                    last_reply=std::chrono::steady_clock::now();auto status=response.value("state","");
+                    if(status=="preparing"&&!received_initial)p.state(RouteHostPhase::starting);
+                    else if(status=="starting"){received_initial=true;p.state(RouteHostPhase::starting);}
+                    else if(status=="ready"){received_initial=true;auto it=response.find("interface_guid");std::vector<CardPoolTelemetry> telemetry;
+                        if(response.contains("card_pools"))try{telemetry=decode_card_pool_telemetry(response.at("card_pools"));}catch(...){telemetry.clear();}
+                        p.ready(it!=response.end()&&it->is_string()?it->get<std::string>():std::string{},std::move(telemetry));}
                     else if(status=="error"){if(response.value("rollback_confirmed",false))p.pending(false);p.state(RouteHostPhase::error,get_detail(response));return;}
                     else throw std::runtime_error("Unexpected route host status");
                 }else if(code==routepipe::Io::closed||code==routepipe::Io::error)throw std::runtime_error("Route host connection lost; rollback not confirmed");

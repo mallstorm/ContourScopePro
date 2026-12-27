@@ -25,5 +25,6 @@ public:
     TunnelRunPhase poll();
     bool stop() noexcept; // true only if the graceful stop and baseline restoration were observed
     std::string error() const;
+    std::vector<CardPoolTelemetry> card_pool_telemetry() const;
 };
 }

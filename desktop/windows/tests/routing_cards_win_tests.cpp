@@ -27,7 +27,7 @@ int main(){try{
     auto semantic=make_tunnel_request(store,"block","","google",false);need(semantic["cards"][1]["reserves"].size()==1,"Semantic reserve list");
     yt.rotation_seconds=21600;save_routing_card(store,yt);
     need(routing_cards(store)[1].rotation_seconds==21600&&tunnel_card_pools(compile_routing_cards(store,base,registry)).size()==1,"Persisted timed card");
-    semantic=make_tunnel_request(store,"block","","google",false);need(semantic["cards"][1]["rotation_seconds"]==21600,"Timed card pipe schema");
+    semantic=make_tunnel_request(store,"block","","google",false);need(semantic["cards"][1]["rotation_seconds"]==21600&&semantic["cards"][1]["card_id"]=="yt","Timed card pipe schema with opaque ID");
     yt.rotation_seconds=0;yt.score_best=true;save_routing_card(store,yt);
     need(routing_cards(store)[1].score_best&&make_tunnel_request(store,"block","","google",false)["cards"][1]["score_best"]==true,"Persisted score card");
     yt.reserve.clear();yt.auto_reserve=false;yt.score_best=false;

@@ -3,6 +3,8 @@
 #include <cctype>
 #include <set>
 #include <map>
+#include <limits>
+#include <initializer_list>
 #include <stdexcept>
 namespace contour {
 namespace {
@@ -54,6 +56,9 @@ std::vector<std::string> service_domains(const std::string& preset){
 bool valid_card_rotation(unsigned seconds) noexcept {
     return seconds==0||seconds==600||seconds==900||seconds==1800||seconds==3600||seconds==7200||seconds==10800||seconds==21600;
 }
+bool valid_route_card_id(const std::string& id) noexcept{
+    return !id.empty()&&id.size()<=80&&std::all_of(id.begin(),id.end(),[](unsigned char c){return (c>='0'&&c<='9')||(c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='-'||c=='_';});
+}
 namespace {
 bool card_pool(const ProcessRouteCard& c){return c.rotation_seconds||c.score_best;}
 std::string pool_key(const CardPoolPlan& p){
@@ -63,6 +68,7 @@ std::string pool_key(const CardPoolPlan& p){
 CardPoolPlan card_pool_plan(const ProcessRouteCard& c){
     if(!valid_card_rotation(c.rotation_seconds)||(c.rotation_seconds&&c.score_best)||!c.exit||c.exit->protocol=="direct"||c.tcp_only||!c.private_namespace.empty()||c.reserves.empty()||c.reserves.size()>16)invalid("Invalid TCP card rotation policy");
     CardPoolPlan plan{{*c.exit},c.rotation_seconds,c.score_best};
+    if(!c.card_id.empty()){if(!valid_route_card_id(c.card_id))invalid("Invalid card ID");plan.card_ids.push_back(c.card_id);}
     std::set<std::string> seen{c.exit->outbound().dump()};
     for(const auto& r:c.reserves){
         if(r.protocol=="direct"||!seen.insert(r.outbound().dump()).second)invalid("Invalid or duplicate rotation server");
@@ -72,13 +78,68 @@ CardPoolPlan card_pool_plan(const ProcessRouteCard& c){
 }
 }
 std::vector<CardPoolPlan> tunnel_card_pools(const TunnelOptions& o){
-    std::vector<CardPoolPlan> result;std::set<std::string> seen;std::size_t total=0;
+    std::vector<CardPoolPlan> result;std::map<std::string,std::size_t> by_key,ids;std::size_t total=0;
     for(const auto& c:o.cards)if(card_pool(c)){
-        auto plan=card_pool_plan(c);if(!seen.insert(pool_key(plan)).second)continue;
-        total+=plan.profiles.size();if(result.size()>=4||total>24)invalid("Card rotation pool limit (4 pools, 24 servers)");
-        result.push_back(std::move(plan));
+        auto plan=card_pool_plan(c);auto key=pool_key(plan);auto it=by_key.find(key);
+        if(it==by_key.end()){
+            total+=plan.profiles.size();if(result.size()>=4||total>24)invalid("Card rotation pool limit (4 pools, 24 servers)");
+            it=by_key.emplace(std::move(key),result.size()).first;result.push_back(std::move(plan));
+        }
+        if(!c.card_id.empty()){
+            auto [id,inserted]=ids.emplace(c.card_id,it->second);
+            if(!inserted&&id->second!=it->second)invalid("Card ID used for distinct pools");
+            auto& members=result[it->second].card_ids;
+            if(std::find(members.begin(),members.end(),c.card_id)==members.end())members.push_back(c.card_id);
+        }
     }
     return result;
+}
+namespace {
+void pool_telemetry_fields(const Json& j,std::initializer_list<const char*> keys){
+    if(!j.is_object()||j.size()!=keys.size())invalid("Invalid card pool status object");
+    for(auto key:keys)if(!j.contains(key))invalid("Invalid card pool status field");
+}
+std::uint64_t pool_uint(const Json& j,const char* key,std::uint64_t maximum){
+    const auto& v=j.at(key);if(!v.is_number_unsigned())invalid("Invalid card pool status number");
+    auto n=v.get<std::uint64_t>();if(n>maximum)invalid("Card pool status number limit");return n;
+}
+}
+std::vector<CardPoolTelemetry> decode_card_pool_telemetry(const Json& j){
+    if(!j.is_array()||j.size()>4)invalid("Invalid card pool status list");
+    std::vector<CardPoolTelemetry> result;std::set<std::string> seen;std::size_t total=0;
+    for(const auto& row:j){
+        pool_telemetry_fields(row,{"cards","seconds","score","count","preferred","ratings"});
+        CardPoolTelemetry item;item.rotation_seconds=static_cast<unsigned>(pool_uint(row,"seconds",21600));
+        if(!row["score"].is_boolean())invalid("Invalid card score status");
+        item.score_best=row["score"].get<bool>();
+        if(!valid_card_rotation(item.rotation_seconds)||(item.score_best==(item.rotation_seconds!=0)))invalid("Invalid card pool status policy");
+        item.count=static_cast<std::size_t>(pool_uint(row,"count",17));if(item.count<2||(total+=item.count)>24)invalid("Card pool status count limit");
+        if(!row["preferred"].is_null())item.preferred=static_cast<std::size_t>(pool_uint(row,"preferred",item.count-1));
+        if(!row["cards"].is_array()||row["cards"].size()>128)invalid("Invalid card status identities");
+        for(const auto& id:row["cards"]){if(!id.is_string())invalid("Invalid card status ID");auto value=id.get<std::string>();if(!valid_route_card_id(value)||!seen.insert(value).second||seen.size()>128)invalid("Invalid or repeated card status ID");item.card_ids.push_back(std::move(value));}
+        if(!row["ratings"].is_array()||row["ratings"].size()!=(item.score_best?item.count:0))invalid("Invalid card rating status count");
+        for(const auto& rating:row["ratings"]){
+            pool_telemetry_fields(rating,{"score","median_ms","successes","checks","eligible"});
+            CardPoolRating r;r.score=static_cast<unsigned>(pool_uint(rating,"score",100));
+            r.checks=pool_uint(rating,"checks",std::numeric_limits<std::uint64_t>::max()/100);r.successes=pool_uint(rating,"successes",r.checks);
+            const auto& median=rating["median_ms"];if(!median.is_number_integer()||(median.is_number_unsigned()&&median.get<std::uint64_t>()>60000))invalid("Invalid median delay");
+            r.median_ms=median.get<long long>();if(r.median_ms < -1||r.median_ms>60000||(!r.successes)!=(r.median_ms<0))invalid("Inconsistent measured delay");
+            if(!rating["eligible"].is_boolean())invalid("Invalid card rating eligibility");r.eligible=rating["eligible"].get<bool>();
+            if((r.eligible&&!r.successes)||(!r.checks&&r.score))invalid("Inconsistent card rating observation");
+            item.ratings.push_back(r);
+        }
+        if(item.score_best&&item.preferred&&!item.ratings[*item.preferred].eligible)invalid("Selected card rating is not eligible");
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+Json encode_card_pool_telemetry(const std::vector<CardPoolTelemetry>& pools){
+    Json result=Json::array();
+    for(const auto& p:pools){
+        Json ratings=Json::array();for(const auto& r:p.ratings)ratings.push_back({{"score",r.score},{"median_ms",r.median_ms},{"successes",r.successes},{"checks",r.checks},{"eligible",r.eligible}});
+        result.push_back({{"cards",p.card_ids},{"seconds",p.rotation_seconds},{"score",p.score_best},{"count",p.count},{"preferred",p.preferred?Json(*p.preferred):Json(nullptr)},{"ratings",ratings}});
+    }
+    (void)decode_card_pool_telemetry(result);return result;
 }
 TunnelOptions tunnel_bind_card_pools(const TunnelOptions& o,const std::vector<GatewayProfile>& local,const std::vector<std::string>& paths){
     const auto groups=tunnel_card_pools(o);

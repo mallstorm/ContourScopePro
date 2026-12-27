@@ -11,6 +11,7 @@ struct ProcessRouteCard {
     std::string private_namespace; // verified Tor=onion, I2P=i2p; never a generic server exit
     unsigned rotation_seconds=0; // opt-in TCP-only stable pool; bound before Xray config
     bool score_best=false;
+    std::string card_id; // optional opaque stored routing-card ID, never a profile URI
 };
 struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;};
 struct TunnelOptions {
@@ -36,8 +37,27 @@ struct CardPoolPlan {
     std::vector<GatewayProfile> profiles;
     unsigned rotation_seconds=0;
     bool score_best=false;
+    std::vector<std::string> card_ids;
 };
 bool valid_card_rotation(unsigned seconds) noexcept;
+bool valid_route_card_id(const std::string& id) noexcept;
+struct CardPoolRating {
+    unsigned score=0;
+    long long median_ms=-1;
+    std::uint64_t successes=0,checks=0;
+    bool eligible=false;
+};
+struct CardPoolTelemetry {
+    std::vector<std::string> card_ids;
+    unsigned rotation_seconds=0;
+    bool score_best=false;
+    std::size_t count=0;
+    std::optional<std::size_t> preferred;
+    std::vector<CardPoolRating> ratings;
+};
+// Strict bounded schema, only opaque card IDs, ordinals and measured numeric facts.
+Json encode_card_pool_telemetry(const std::vector<CardPoolTelemetry>& pools);
+std::vector<CardPoolTelemetry> decode_card_pool_telemetry(const Json& json);
 std::vector<CardPoolPlan> tunnel_card_pools(const TunnelOptions& options);
 // Requires one independently verified authenticated local SOCKS endpoint per pool.
 // Internal paths are canonical owned Xray/sing-box modules, not from the user request.

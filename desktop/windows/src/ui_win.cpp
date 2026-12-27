@@ -210,6 +210,8 @@ struct App {
     std::vector<DpiResult> dpi_results;std::string dpi_feedback;
     NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
     NativeI2p i2p_core;GatewayPhase i2p_phase=GatewayPhase::off;
+    struct RoutePoolDisplay {std::string name;std::vector<std::string> labels;};
+    std::map<std::string,RoutePoolDisplay> route_pool_display;std::string route_pool_shape;
     NativeRouteHost route_host;NativeRouteMonitor route_monitor;RouteHostPhase route_phase=RouteHostPhase::off;std::string route_last_event;std::vector<std::pair<std::string,std::string>> route_events;
     bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_need_i2p=false,route_started_dpi=false,route_started_tor=false,route_started_i2p=false;
     std::string route_fallback="direct",route_default_profile,route_dns="google",route_feedback;
@@ -3658,9 +3660,56 @@ struct App {
     static std::string monitor_total(const RouteMonitorSnapshot& s){if(!s.last_ms)return "Нет измеренных данных";return "Принято: "+traffic_bytes(static_cast<double>(s.total_rx))+" · Отправлено: "+traffic_bytes(static_cast<double>(s.total_tx));}
     static std::string monitor_speed(const RouteMonitorSnapshot& s){return "↓ "+(s.rx_per_sec?traffic_bytes(*s.rx_per_sec,true):"—")+"     ↑ "+(s.tx_per_sec?traffic_bytes(*s.tx_per_sec,true):"—");}
     static std::string monitor_errors(const RouteMonitorSnapshot& s){if(!s.last_ms)return "Ошибки адаптера: нет данных";return "Ошибки адаптера RX/TX: "+std::to_string(s.errors_rx)+"/"+std::to_string(s.errors_tx)+" · сбросы счётчиков: "+std::to_string(s.reset_count);}
+    static std::string pool_shape(const std::vector<CardPoolTelemetry>& pools){
+        Json shape=Json::array();for(const auto& p:pools)shape.push_back({{"cards",p.card_ids},{"seconds",p.rotation_seconds},{"score",p.score_best},{"count",p.count}});return shape.dump();
+    }
+    const RoutePoolDisplay* pool_display(const CardPoolTelemetry& p)const{
+        for(const auto& id:p.card_ids){auto it=route_pool_display.find(id);if(it!=route_pool_display.end()&&it->second.labels.size()==p.count)return &it->second;}return nullptr;
+    }
+    static std::string pool_preference(const CardPoolTelemetry& p){
+        if(!p.preferred)return p.score_best?"Нет подтверждённого предпочтительного сервера":"Предпочтительный сервер пока не определён";
+        return "Предпочтительный для новых TCP: №"+std::to_string(*p.preferred+1);
+    }
+    static std::string pool_row_observation(const CardPoolTelemetry& p,std::size_t n){
+        const auto marker=p.preferred&&*p.preferred==n?"Предпочтительный · ":"";
+        if(!p.score_best)return marker+std::string("Проверка рейтинга не выбрана; доступность не показана");
+        const auto& r=p.ratings.at(n);
+        if(!r.checks)return marker+std::string("Пока нет замеров");
+        return marker+std::to_string(r.score)+"/100 · "+(r.median_ms<0?"—":std::to_string(r.median_ms)+" мс")+" · "+std::to_string(r.successes)+"/"+std::to_string(r.checks)+" · "+(r.eligible?"Свежая успешная":"Нет свежей успешной");
+    }
+    float route_pool_monitor_view(float w){
+        auto pools=route_host.card_pool_telemetry();route_pool_shape=pool_shape(pools);float y=8;
+        label("Серверы карточек",0,y,w,38,22,true);y+=44;
+        label("Предпочтительный сервер только для новых TCP. При отказе возможен резерв. Это не факт выхода конкретного соединения. UDP/QUIC для этих карточек блокируются.",0,y,w,86,13,false,false,palette.muted);y+=90;
+        if(pools.empty()){auto c=label("Нет свежих данных карточек",0,y,w,48,15,true);SetWindowLongPtrW(c,GWLP_ID,5100);y+=54;label("Включите системный маршрут с таймером или рейтингом. Данные только текущего сеанса.",0,y,w,64,14);return y+74;}
+        for(std::size_t i=0;i<pools.size();++i){
+            const auto& p=pools[i];const auto* display=pool_display(p);const auto name=display?display->name:"Пул "+std::to_string(i+1);
+            label(name+(p.card_ids.size()>1?" · ещё "+std::to_string(p.card_ids.size()-1):""),0,y,w,38,17,true);y+=42;
+            label(p.score_best?"Рейтинг TCP":"Таймер "+std::to_string(p.rotation_seconds/60)+" мин · TCP",0,y,w,30,14);y+=33;
+            auto pref=label(pool_preference(p),0,y,w,48,14,true);SetWindowLongPtrW(pref,GWLP_ID,5110+static_cast<int>(i)*32);y+=52;
+            for(std::size_t n=0;n<p.count;++n){
+                panel(0,y,w,80);
+                label("№"+std::to_string(n+1)+(display?" · "+display->labels[n]:""),10,y+4,w-20,32,14,true,true);
+                auto row=label(pool_row_observation(p,n),10,y+34,w-20,42,13,false,true,palette.muted);SetWindowLongPtrW(row,GWLP_ID,5111+static_cast<int>(i)*32+static_cast<int>(n));y+=88;
+            }
+            y+=8;
+        }
+        return y+10;
+    }
     void update_route_monitor_widgets(){
-        if(root!=1||state().page!="route-monitor"||!IsWindowVisible(hwnd))return;
-        auto sample=route_monitor.snapshot();auto update=[&](int id,const std::string& value){if(auto c=GetDlgItem(viewport,id)){SetWindowTextW(c,wide(value).c_str());InvalidateRect(c,nullptr,FALSE);}};
+        if(root!=1||!IsWindowVisible(hwnd))return;
+        auto update=[&](int id,const std::string& value){if(auto c=GetDlgItem(viewport,id)){SetWindowTextW(c,wide(value).c_str());InvalidateRect(c,nullptr,FALSE);}};
+        if(state().page=="route-pools"){
+            auto pools=route_host.card_pool_telemetry();
+            if(pool_shape(pools)!=route_pool_shape){build();return;}
+            for(std::size_t i=0;i<pools.size();++i){
+                const auto& p=pools[i];update(5110+static_cast<int>(i)*32,pool_preference(p));
+                for(std::size_t n=0;n<p.count;++n)update(5111+static_cast<int>(i)*32+static_cast<int>(n),pool_row_observation(p,n));
+            }
+            return;
+        }
+        if(state().page!="route-monitor")return;
+        auto sample=route_monitor.snapshot();
         update(4670,route_status_text());update(4671,monitor_status(sample));update(4672,monitor_total(sample));update(4673,monitor_speed(sample));update(4674,monitor_errors(sample));
         if(auto graph=GetDlgItem(viewport,4675))InvalidateRect(graph,nullptr,FALSE);if(auto save=GetDlgItem(viewport,4676))EnableWindow(save,sample.last_ms!=0);
     }
@@ -3695,6 +3744,7 @@ struct App {
         text_label(monitor_total(sample),4672,36,15,true);text_label(monitor_speed(sample),4673,34,16,true);
         auto graph=widget(L"STATIC","График реальных счётчиков туннеля",4675,0,y,w,170,SS_NOTIFY);SetWindowSubclass(graph,route_meter_proc,7,reinterpret_cast<DWORD_PTR>(this));y+=178;
         text_label(monitor_errors(sample),4674,46,13);label("Счётчики адаптера Контур с первого доступного замера, включая служебный трафик. Не статистика отдельных карточек или сервера. Адреса и содержимое не записываются.",0,y,w,70,12,false,false,palette.muted);y+=78;
+        button("Серверы карточек",0,y,w,36,[&]{push("route-pools");},false,nullptr,5101);y+=44;
         button("Сохранить текущий отчёт",0,y,w,36,[&]{save_route_snapshot();},false,nullptr,4676);if(auto save=GetDlgItem(viewport,4676))EnableWindow(save,sample.last_ms!=0);y+=46;
         label("Последние события сеанса",0,y,w,29,18,true);y+=35;
         if(route_events.empty()){label("Событий пока нет.",0,y,w,30,14);y+=35;}
@@ -3723,6 +3773,16 @@ struct App {
         auto module=[&](const std::string& type,unsigned short port){if(type=="dpi"&&dpi_core.poll()==GatewayPhase::listening&&dpi_core.port()==port)return canonical_executable(bundled_dpi());if(type=="tor"&&tor_core.poll()==TorPhase::ready&&tor_core.port()==port)return canonical_executable(bundled_tor());if(type=="i2p"&&i2p_core.poll()==GatewayPhase::listening&&i2p_core.port()==port)return canonical_executable(bundled_i2p());throw std::runtime_error("Локальный шлюз не подтверждён");};
         (void)parse_tunnel_request(request,read_registry(L"dns-registry.json"),"Contour-check","12345678-1234-1234-1234-123456789abc",process,module);
         store->set("system-route-pending-v1","1");route_attempted=true;route_pending=false;
+        route_pool_display.clear();const auto cards=routing_cards(*store);
+        if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&(c.rotation_seconds||c.score_best);})){
+            std::map<std::string,std::string> labels;for(const auto& p:saved_profiles(*store))labels.emplace(p.id,p.protocol+" · "+p.host+":"+std::to_string(p.port));
+            auto local_label=[&](const std::string& id){auto it=labels.find(id);return it==labels.end()?std::string("Сервер удалён"):it->second;};
+            for(const auto& card:cards)if(card.enabled&&(card.rotation_seconds||card.score_best)){
+                RoutePoolDisplay display;display.name=card.name;display.labels.push_back(local_label(card.profile_id));
+                for(const auto& id:card.reserve)display.labels.push_back(local_label(id));
+                route_pool_display.emplace(card.id,std::move(display));
+            }
+        }
         route_host.start(std::move(request));route_phase=route_host.phase();route_feedback.clear();
     }
     void start_route(bool restoring=false){
@@ -3765,9 +3825,9 @@ struct App {
             }catch(const std::exception& e){route_pending=false;route_feedback=e.what();stop_auto_modules();if(route_attempted&&route_host.rollback_confirmed())finish_route_attempt();changed=true;}
         }
         auto phase=route_host.phase();
-        if(phase!=route_phase&&!route_pending){route_phase=phase;changed=true;if(phase==RouteHostPhase::error)route_feedback=route_host.error();if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
+        if(phase!=route_phase&&!route_pending){route_phase=phase;changed=true;if(phase==RouteHostPhase::error||phase==RouteHostPhase::off)route_pool_display.clear();if(phase==RouteHostPhase::error)route_feedback=route_host.error();if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
         if(!route_pending&&(phase==RouteHostPhase::off||phase==RouteHostPhase::error)){if(route_attempted){finish_route_attempt();changed=true;}KillTimer(hwnd,route_timer);}
-        sync_route_monitor();if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"))))build();}else update_route_monitor_widgets();
+        sync_route_monitor();if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"||state().page=="route-pools"))))build();}else update_route_monitor_widgets();
     }
     float default_server_view(float w){
         label("Сервер по умолчанию",0,8,w,34,21,true);float y=54;
@@ -4405,6 +4465,7 @@ struct App {
         else if(page=="blocking-help")end=blocking_help_view(contentw);
         else if(page=="route-default-server")end=default_server_view(contentw);
         else if(page=="route-monitor")end=route_monitor_view(contentw);
+        else if(page=="route-pools")end=route_pool_monitor_view(contentw);
         else if(page=="card-dns")end=card_dns_view(contentw);
         else if(page=="routing-sources")end=routing_sources_view(contentw);
         else if(page=="profile-scan")end=profile_scan_view(contentw);

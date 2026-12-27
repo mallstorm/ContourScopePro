@@ -60,7 +60,7 @@ Json make_tunnel_request(const Store& store,const std::string& fallback,const st
     if(fallback=="server")request["fallback_profile"]=load_profile_uri_by_id(store,default_profile_id);
     for(auto card:routing_cards(store)){
         if(!card.enabled)continue;validate(card,true);
-        Json row={{"mode",card.mode==CardMode::blocked?"block":mode_name(card.mode)},{"executables",card.executables},{"domains",card.domains}};
+        Json row={{"mode",card.mode==CardMode::blocked?"block":mode_name(card.mode)},{"executables",card.executables},{"domains",card.domains},{"card_id",card.id}};
         switch(card.mode){
             case CardMode::server:
                 row["profile"]=load_profile_uri_by_id(store,card.profile_id);
@@ -92,8 +92,8 @@ TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const 
             }
             default:throw std::runtime_error("Запрошенный локальный движок ещё не подключён. Маршрут не изменён.");
         }
-        if(c.executables.empty())base.cards.push_back({"",exit,c.domains,false,reserves,{},c.rotation_seconds,c.score_best});
-        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains,false,reserves,{},c.rotation_seconds,c.score_best});
+        if(c.executables.empty())base.cards.push_back({"",exit,c.domains,false,reserves,{},c.rotation_seconds,c.score_best,c.id});
+        else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains,false,reserves,{},c.rotation_seconds,c.score_best,c.id});
     }
     // Validate all cross-card conflicts and fail-closed defaults before any system change.
     validate_tunnel_options(base);return base;

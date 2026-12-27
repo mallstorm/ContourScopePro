@@ -82,9 +82,9 @@ int wmain(int argc,wchar_t** argv){
 #ifdef CONTOUR_ROUTE_VALIDATION_TEST
         if(validate){routepipe::send_json(pipe.h,{{"state","validated"}});return 0;}
 #endif
-        if(routepipe::send_json(pipe.h,{{"state","starting"}})!=routepipe::Io::ok)return 1;
+        if(routepipe::send_json(pipe.h,{{"state","preparing"}})!=routepipe::Io::ok)return 1;
         NativeTunnelRun run;run.start(root/L"Modules"/L"xray"/L"xray.exe",plan);
-        const auto reply=[&](){auto state=run.poll();auto detail=run.error();bool restored=false;if(state==TunnelRunPhase::error)restored=run.stop();Json status={{"state",state_name(state)},{"detail",detail},{"rollback_confirmed",restored}};if(state==TunnelRunPhase::ready)status["interface_guid"]=plan.guid;return routepipe::send_json(pipe.h,status);};
+        const auto reply=[&](){auto state=run.poll();auto detail=run.error();bool restored=false;if(state==TunnelRunPhase::error)restored=run.stop();Json status={{"state",state_name(state)},{"detail",detail},{"rollback_confirmed",restored}};if(state==TunnelRunPhase::ready){status["interface_guid"]=plan.guid;try{status["card_pools"]=encode_card_pool_telemetry(run.card_pool_telemetry());}catch(...){status["card_pools"]=Json::array();}}return routepipe::send_json(pipe.h,status);};
         if(reply()!=routepipe::Io::ok)return 1;
         if(run.poll()==TunnelRunPhase::error)return 1;
         auto heartbeat=std::chrono::steady_clock::now(),last_check=heartbeat;

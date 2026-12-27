@@ -1,5 +1,5 @@
 """Full owned TUN per-card stable TCP rotation and rating. Hosted disposable CI only."""
-import ctypes,os,pathlib,queue,shutil,socket,socketserver,subprocess,sys,tempfile,threading,time,uuid
+import ctypes,json,os,pathlib,queue,shutil,socket,socketserver,subprocess,sys,tempfile,threading,time,uuid
 if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true" or os.environ.get("RUNNER_ENVIRONMENT")!="github-hosted" or not ctypes.windll.shell32.IsUserAnAdmin():
     print("Requires disposable hosted elevated Windows CI");sys.exit(77)
 core,client,supervisor=map(lambda v:pathlib.Path(v).resolve(),sys.argv[1:4])
@@ -63,6 +63,20 @@ def exercise(mode):
                 for line in proc.stdout:line=line.strip();lines.append(line);q.put(line)
             finally:q.put(None)
         reader=threading.Thread(target=read);reader.start()
+        def receipts():
+            found=[]
+            for line in list(lines):
+                if not line.startswith("POOL "):continue
+                item=json.loads(line[5:])[0]
+                assert set(item)=={"cards","seconds","score","count","preferred","ratings"} and item["cards"]==["fixture-card"] and item["count"]==2,"Unexpected telemetry shape"
+                found.append(item)
+            return found
+        def wait_receipt(test,seconds=4):
+            until=time.monotonic()+seconds
+            while time.monotonic()<until:
+                if test(receipts()):return
+                time.sleep(.1)
+            raise RuntimeError("Missing actual pool observation: "+str(receipts()))
         def query(client_path=allowed,udp=False):
             args=[str(client_path),TARGET,str(PORT)]+(["udp"] if udp else [])
             return subprocess.run(args,capture_output=True,text=True,timeout=11).returncode
@@ -81,19 +95,23 @@ def exercise(mode):
                 if line=="READY":ready=True;break
             if mode=="--rotation":
                 until(lambda:a.data>0 and b.data>0,13)
-                print("PASS timed card selects both real owned exits through Wintun",flush=True)
+                wait_receipt(lambda rows:{r["preferred"] for r in rows if r["preferred"] is not None}=={0,1} and all(not r["ratings"] for r in rows))
+                print("PASS timed card selects both real owned exits through Wintun and reports preferred ordinals",flush=True)
             else:
                 until(lambda:b.data>0 and a.probes>0 and b.probes>0,11)
                 assert a.data==0,("Faster verified preferred exit expected",a.data,b.data)
+                wait_receipt(lambda rows:any(r["preferred"]==1 and all(x["checks"]>0 for x in r["ratings"]) for r in rows))
                 b.online=False
                 until(lambda:a.data>0,9)
-                print("PASS rated card initially faster exit then real failover",flush=True)
+                wait_receipt(lambda rows:any(r["preferred"]==0 and r["ratings"][0]["eligible"] and not r["ratings"][1]["eligible"] for r in rows))
+                print("PASS rated card initially faster exit then real failover and measured telemetry",flush=True)
             count=a.data+b.data
             assert query(denied)!=0 and a.data+b.data==count,"Unselected process reached selected card"
             assert query(allowed,True)!=0 and a.data+b.data==count,"UDP reached TCP-only card"
             a.online=b.online=False
             time.sleep(2)
             assert query()!=0 and a.data+b.data==count,"All-down card delivered payload"
+            if mode=="--score":wait_receipt(lambda rows:any(r["preferred"] is None and all(not x["eligible"] and x["checks"]>0 for x in r["ratings"]) for r in rows))
         except BaseException:
             if log.exists():print(log.read_text(errors="replace")[-4500:])
             raise

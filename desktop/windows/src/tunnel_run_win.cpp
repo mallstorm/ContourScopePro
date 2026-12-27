@@ -133,7 +133,7 @@ bool best_route(NET_LUID luid,const Prefix& target){
 }
 }
 struct NativeTunnelRun::Impl {
-    Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> card_pools;
+    Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> card_pools;std::vector<CardPoolTelemetry> card_meta;
     std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline;std::set<std::wstring> guard_baseline;
     bool full=false,started=false,pending_restore=false;TunnelRunPhase phase=TunnelRunPhase::off;std::string error;
     std::chrono::steady_clock::time_point deadline;
@@ -149,13 +149,13 @@ struct NativeTunnelRun::Impl {
         return default_routes()==baseline&&xray_sublayers()==guard_baseline;
     }
     bool stop() noexcept{
-        if(!started&&!pending_restore){process.close();job.close();bridge.reset();card_pools.clear();phase=TunnelRunPhase::off;return true;}
+        if(!started&&!pending_restore){process.close();job.close();bridge.reset();card_pools.clear();card_meta.clear();phase=TunnelRunPhase::off;return true;}
         bool graceful=true;
         if(process.h&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
             graceful=GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT,pid)!=FALSE&&WaitForSingleObject(process.h,10000)==WAIT_OBJECT_0;
             if(!graceful&&job.h){TerminateJobObject(job.h,1);WaitForSingleObject(process.h,1500);}
         }
-        process.close();job.close();bridge.reset();card_pools.clear();pid=0;started=false;
+        process.close();job.close();bridge.reset();card_pools.clear();card_meta.clear();pid=0;started=false;
         bool restored=false;
         try{
             auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
@@ -216,12 +216,27 @@ NativeTunnelRun::NativeTunnelRun():p_(std::make_unique<Impl>()){}
 NativeTunnelRun::~NativeTunnelRun(){stop();}
 bool NativeTunnelRun::stop()noexcept{return p_->stop();}
 std::string NativeTunnelRun::error()const{return p_->error;}
+std::vector<CardPoolTelemetry> NativeTunnelRun::card_pool_telemetry()const{
+    const auto& p=*p_;
+    if(p.phase!=TunnelRunPhase::ready||p.card_pools.size()!=p.card_meta.size())return {};
+    auto result=p.card_meta;
+    for(std::size_t i=0;i<result.size();++i){
+        auto& item=result[i];const auto& pool=*p.card_pools[i];
+        if(!item.score_best){item.preferred=pool.rotation_slot();continue;}
+        auto snapshot=pool.rating_snapshot();if(!snapshot||snapshot->ratings.size()!=item.count)return {};
+        item.preferred=snapshot->preferred;item.ratings.clear();
+        for(const auto& r:snapshot->ratings)item.ratings.push_back({static_cast<unsigned>(r.score(snapshot->now_ms)),r.median(),r.successes,r.checks,r.eligible(snapshot->now_ms,180000)});
+        if(item.preferred&&!item.ratings[*item.preferred].eligible)item.preferred.reset();
+    }
+    return result;
+}
 void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan){start_common(exe,plan,false,{});}
 void NativeTunnelRun::start_common(const std::filesystem::path& exe,const TunnelOptions& plan,bool fixture,const std::filesystem::path& log){
     try{
         Winsock w;if(!p_->stop())throw std::runtime_error("Previous tunnel baseline not restored");
         validate_tunnel_options(plan);auto profiles=tunnel_bridge_profiles(plan);auto bound=plan;
-        auto groups=tunnel_card_pools(plan);
+        auto groups=tunnel_card_pools(plan);std::vector<CardPoolTelemetry> card_meta;
+        for(const auto& g:groups){CardPoolTelemetry row;row.card_ids=g.card_ids;row.rotation_seconds=g.rotation_seconds;row.score_best=g.score_best;row.count=g.profiles.size();card_meta.push_back(std::move(row));}
         std::vector<std::unique_ptr<NativeGateway>> card_pools;
         std::vector<GatewayProfile> resolved_local;
         std::vector<std::string> internal_paths;
@@ -290,7 +305,7 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
             bound=tunnel_bind_card_pools(bound,resolved_local,internal_paths);
         }
         auto cfg=tunnel_config(bound);if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
-        if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);}
+        if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log){
