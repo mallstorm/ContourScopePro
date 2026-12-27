@@ -161,6 +161,9 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(100);invoke_name(L"Телевидение");
         if(!until([&]{return child(hwnd,291)&&child(hwnd,292)&&child(hwnd,293)&&child(hwnd,295);}))throw std::runtime_error("IPTV and XMLTV native controls missing");
         snapshot(hwnd,evidence/L"17-iptv.png");
+        invoke_id(100);invoke_name(L"Проверить сайт");invoke_name(L"SEO и обход");
+        if(!until([&]{return child(hwnd,10)&&child(hwnd,11)&&child(hwnd,12)&&child(hwnd,14);}))throw std::runtime_error("Native SEO crawl form missing");
+        snapshot(hwnd,evidence/L"18-seo.png");
         invoke_id(100);
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);

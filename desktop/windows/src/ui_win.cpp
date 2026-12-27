@@ -8,6 +8,7 @@
 #include "contour/media_win.hpp"
 #include "contour/iptv.hpp"
 #include "contour/epg_win.hpp"
+#include "contour/seo_win.hpp"
 #include "contour/protected_settings.hpp"
 #include "contour/dashboard_layout.hpp"
 #include "contour/workflow.hpp"
@@ -826,6 +827,36 @@ struct App {
         return y+10;
     }
 
+    void start_seo(){
+        capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
+        if(!ownership_confirmed()){MessageBoxW(hwnd,L"Подтвердите, что владелец разрешил обход сайта.",L"Контур",MB_ICONINFORMATION);return;}
+        SeoCrawlOptions options;options.root=Url::parse(values()[target_id]);
+        auto parse_number=[](const std::string& value,unsigned lo,unsigned hi){auto s=trim(value);if(s.empty()||s.size()>3||!std::all_of(s.begin(),s.end(),[](char c){return c>='0'&&c<='9';}))throw std::invalid_argument("Укажите допустимое число");auto n=static_cast<unsigned>(std::stoul(s));if(n<lo||n>hi)throw std::invalid_argument("Число вне допустимого диапазона");return n;};
+        options.max_pages=parse_number(values()[code_id],1,100);options.max_depth=parse_number(values()[marker_id],0,5);
+        if(options.root.path.find('?')!=std::string::npos||options.root.path.find('%')!=std::string::npos||!same_origin_link(options.root,options.root.string()))throw std::invalid_argument("Укажите HTTP(S) без query или кодированных путей");
+        ownership_confirmed()=false;if(auto c=GetDlgItem(viewport,consent_id))SendMessageW(c,BM_SETCHECK,BST_UNCHECKED,0);
+        if(worker.joinable())worker.join();{std::lock_guard lock(connection_mutex);options.route_context=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
+        Report initial;initial.title="SEO · обход сайта";initial.target=redact_url(options.root.string());initial.route=options.route_context;initial.started=utc_now();initial.state=TaskState::running;initial.units_total=options.max_pages;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        worker=std::jthread([this,options=std::move(options),id](std::stop_token stop){
+            auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
+            auto result=crawl_site(options,stop,update);result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });root=1;show_report(id);tray();
+    }
+    float seo_view(float w){
+        label("SEO · аудит и обход",0,8,w,36,24,true);
+        label("Проверка HTML без JavaScript, robots.txt, Title, Description, canonical, H1/H2, изображения, ссылки и дубли.",0,53,w,64,14,false,false,palette.muted);
+        edit(target_id,"https://мой-сайт.ru/",0,126,w,40);
+        label("Лимит страниц (1–100)",0,176,w,26,15,true);edit(code_id,"25",0,207,w,38,false,"25");
+        label("Глубина (0–5; 0 — одна страница)",0,256,w,26,15,true);edit(marker_id,"3",0,287,w,38,false,"3");
+        auto consent=widget(L"BUTTON","Мне разрешено обходить этот сайт",consent_id,0,337,w,37,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
+        SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);
+        label("Запросы только по одному origin, учитывая robots.txt; до 90 с + тайм-аут запроса. Пути страниц сохраняются в локальном отчёте: не используйте секретные ссылки.",0,383,w,84,13,false,false,palette.muted);
+        button("Начать аудит",0,481,w,44,[&]{start_seo();},true);
+        float y=542;label("Последние проверки",0,y,w,27,16,true);y+=34;unsigned n=0;
+        for(const auto& r:history)if(r.title=="SEO · обход сайта"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,65,[this,id=r.id]{show_report(id);});y+=73;if(++n==5)break;}return y+12;
+    }
     void start_ip_lookup(bool external,LookupKind family=LookupKind::ipv4){
         capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
         if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
@@ -939,7 +970,7 @@ struct App {
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
         
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
-        if(id=="audit") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
+        if(id=="audit") {button("Доступность сайта",0,128,w,44,[&]{push("probe");},true);button("SEO и обход",0,186,w,44,[&]{push("seo");},true);return 252;}
         if(id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
         if(id=="subnets") {
             edit(target_id,"192.0.2.5/24 или 2001:db8::1/64",0,130,w,44);
@@ -2037,6 +2068,7 @@ struct App {
         else if(page=="profile-scan")end=profile_scan_view(contentw);
         else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
+        else if(page=="seo")end=seo_view(contentw);
         else if(page=="media")end=media_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
@@ -2188,7 +2220,7 @@ struct App {
         case WM_COMMAND:
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_exit){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
-            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
+            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{
             auto dc=reinterpret_cast<HDC>(wp);SetTextColor(dc,RGB((palette.text>>16)&255,(palette.text>>8)&255,palette.text&255));

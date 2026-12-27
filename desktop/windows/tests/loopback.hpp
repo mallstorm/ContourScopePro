@@ -9,7 +9,7 @@
 struct LoopbackFixture {
     SOCKET listener=INVALID_SOCKET;
     unsigned short port{};
-    std::atomic<unsigned> requests{0};
+    std::atomic<unsigned> requests{0},seo_forbidden{0};
     std::jthread thread;
     LoopbackFixture() {
         WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("fixture WSAStartup");
@@ -33,15 +33,21 @@ struct LoopbackFixture {
                 }
                 if(text.size()<=8192&&text.find("\r\n\r\n")!=std::string::npos) {
                     ++requests;
-                    int code=200;std::string body="status: ready.*",extra;
+                    int code=200;std::string body="status: ready.*",extra,type="text/plain";
                     auto first=text.find(' '),end=text.find(' ',first+1);auto path=text.substr(first+1,end-first-1);
-                    if(path=="/403")code=403;else if(path=="/451")code=451;else if(path=="/404")code=404;else if(path=="/429")code=429;else if(path=="/503")code=503;
+                    if(path=="/robots.txt")body="User-agent: *\nDisallow: /seo-forbidden\n";
+                    else if(path=="/seo"){type="text/html";body="<html lang='en'><title>Owned fixture page title for testing</title><h1>Root</h1><a href='/seo-child'>Child</a><a href='/seo-missing'>Broken</a><a href='/seo-forbidden'>Blocked</a><a href='/seo-cross'>Cross</a><a href='/secret?key=test'>Ignore query</a></html>";}
+                    else if(path=="/seo-child"){type="text/html";body="<html><title>Owned fixture page title for testing</title><h1>Child</h1><a href='/seo'>Loop</a></html>";}
+                    else if(path=="/seo-missing")code=404;
+                    else if(path=="/seo-forbidden"||path=="/secret?key=test"){++seo_forbidden;code=403;}
+                    else if(path=="/seo-cross"){code=302;extra="Location: http://localhost:"+std::to_string(port)+"/seo-forbidden\r\n";}
+                    else if(path=="/403")code=403;else if(path=="/451")code=451;else if(path=="/404")code=404;else if(path=="/429")code=429;else if(path=="/503")code=503;
                     else if(path=="/redirect"){code=302;extra="Location: /200\r\n";}
                     else if(path=="/cross"){code=302;extra="Location: http://localhost:"+std::to_string(port)+"/200\r\n";}
                     else if(path=="/loop"){code=302;extra="Location: /loop\r\n";}
                     else if(path=="/large")body=std::string(8192,'x');
                     else if(path=="/slow")for(int i=0;i<150&&!stop.stop_requested();++i)std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                    std::string response="HTTP/1.1 "+std::to_string(code)+" Fixture\r\nConnection: close\r\nContent-Type: text/plain\r\n"+extra+"Content-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
+                    std::string response="HTTP/1.1 "+std::to_string(code)+" Fixture\r\nConnection: close\r\nContent-Type: "+type+"\r\n"+extra+"Content-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
                     std::size_t offset=0;
                     while(offset<response.size()&&!stop.stop_requested()){int sent=send(client,response.data()+offset,static_cast<int>(response.size()-offset),0);if(sent<=0)break;offset+=sent;}
                 }

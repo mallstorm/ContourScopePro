@@ -1,8 +1,9 @@
 #include "contour/epg_win.hpp"
 #include "contour/platform.hpp"
 #include <windows.h>
-#include <xmllite.h>
+#include <objbase.h>
 #include <objidl.h>
+#include <xmllite.h>
 #include <algorithm>
 #include <stdexcept>
 namespace contour {

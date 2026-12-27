@@ -347,7 +347,7 @@ ImportPreview preview_android_backup(const std::string& bytes) {
 }
 const std::vector<Tool>& tools() {
     static const std::vector<Tool> t={
-        {"audit","Быстрый аудит","Сайты и SEO","Анализ","available","DNS / TCP / TLS / HTTP; без SEO-оценки"},
+        {"audit","Быстрый аудит","Сайты и SEO","Анализ","available","Проверка доступности и ограниченный SEO-обход: robots.txt, метатеги, заголовки, ссылки и дубли; метрики вебмастеров и мониторинг ещё отдельно."},
         {"crawl","Полный обход сайта","Сайты и SEO","Анализ","unavailable","Ограниченный обход ещё не перенесён"},
         {"metrics","Метрики поиска","Сайты и SEO","Анализ","unavailable","Нужны поддержанный API и авторизация"},
         {"batch","Проверка списка сайтов","Сайты и SEO","Анализ","partial","До 32 локальных URL 127.0.0.0/8 или ::1; последовательный режим"},
