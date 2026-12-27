@@ -3,6 +3,8 @@
 #include "contour/platform.hpp"
 #include "contour/ip_lookup_win.hpp"
 #include "contour/lan_win.hpp"
+#include "contour/wifi_survey.hpp"
+#include "contour/dav_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -56,7 +58,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -152,6 +154,8 @@ struct App {
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     std::vector<TvChannel> tv_channels;bool tv_loaded=false,tv_loading=false,tv_storage_failed=false,tv_guide_loading=false,guide_storage_failed=false;
     std::size_t tv_page=0,guide_channel_index=SIZE_MAX,record_page=0;std::filesystem::path record_directory;bool record_directory_loaded=false;std::string tv_udpxy;bool tv_udpxy_loaded=false;std::string tv_feedback,guide_feedback,guide_channel_id,guide_channel_name;Guide tv_guide;std::string guide_source;std::optional<GuideCache> tv_guide_ready;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title,record_source,record_title;
+    WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
+    std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
@@ -469,7 +473,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1485,7 +1489,7 @@ struct App {
         label("Устройства локальной сети",0,8,w,36,22,true);
         label("Соседи Windows: IPv4 ARP и IPv6 ND. Пассивное чтение таблицы не отправляет сетевые запросы.",0,53,w,62,14,false,false,palette.muted);
         button("Список известных соседей",0,123,w,42,[&]{start_lan_job(LanJob::neighbors);},true);
-        button("Мои адаптеры / Wi-Fi",0,177,w,38,[&]{start(true);});
+        button("Мои адаптеры",0,177,(w-10)/2,38,[&]{start(true);});button("Wi-Fi",w/2+5,177,(w-10)/2,38,[&]{push("tool:wifi");},true);
         label("Обнаружение своей сети",0,232,w,29,17,true);
         label("Только активные Ethernet/Wi-Fi, частный IPv4 и не более /24. MAC может быть получен из ARP-кэша, это не подтверждение работающих сервисов.",0,269,w,78,13,false,false,palette.muted);
         float y=355;try{
@@ -1495,6 +1499,7 @@ struct App {
         }catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}
         button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
         button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=52;
+        button("Удалённые файлы · WebDAV",0,y,w,40,[&]{push("webdav");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -1508,6 +1513,189 @@ struct App {
         float y=379;label("Последние проверки",0,y,w,30,16,true);y+=38;unsigned n=0;
         for(const auto& r:history)if(r.title=="Проверка TCP-портов"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==5)break;}
         return y+12;
+    }
+    bool wifi_idle()const{return !running&&!watch_busy&&!scan_running&&!source_running&&!subscription_running&&!dpi_scanning&&!dns_running&&!tv_loading&&!route_recovery_required&&(!route_busy()||route_phase==RouteHostPhase::ready);}
+    void start_wifi(bool active,std::string adapter={}){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(active&&MessageBoxW(hwnd,L"Запросить свежее сканирование Wi-Fi у Windows? Сеть не переподключается; при сканировании возможна краткая задержка.",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(worker.joinable())worker.join();
+        Report initial;initial.title=adapter.empty()?"Wi-Fi: локальная диагностика":"Wi-Fi: измерение сигнала";initial.target="local://wifi";initial.route="Локальный WLAN API Windows";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
+        wifi_started=true;wifi_busy=true;wifi_meter=!adapter.empty();wifi_page=0;running=true;done=false;
+        if(wifi_meter){std::lock_guard lock(wifi_mutex);wifi_samples.clear();}
+        worker=std::jthread([this,active,adapter=std::move(adapter),initial](std::stop_token stop){
+            Report r=initial;
+            try{
+                if(adapter.empty()){
+                    auto result=wifi_snapshot(active,stop);
+                    r.state=result.cancelled?TaskState::cancelled:(result.access_denied||result.adapters.empty())?TaskState::failed:TaskState::completed;
+                    r.result=result.cancelled?"wifi_cancelled":result.access_denied?"wifi_denied":result.fresh_scan?"wifi_scan":result.adapters.empty()?"wifi_unavailable":"wifi_cache";
+                    r.facts.push_back({"WLAN","observed","Интерфейсов: "+std::to_string(result.adapters.size())+"; сетей BSS: "+std::to_string(result.networks.size())+"; "+(result.fresh_scan?"новое сканирование подтверждено":"свежесть не подтверждена"),0});
+                    if(result.access_denied)r.facts.push_back({"WLAN","warning","Проверка заблокирована разрешениями Windows; список не выдумывается",0});
+                    // SSID/BSSID and AP data stay in memory, not persisted in task history.
+                    {std::lock_guard lock(wifi_mutex);wifi_data=std::move(result);}
+                }else{
+                    std::size_t measured=0,rssi_count=0;std::string last_bssid;
+                    for(unsigned n=0;n<90&&!stop.stop_requested();++n){
+                        auto sample=wifi_signal(adapter);
+                        if(sample.rssi||sample.quality){++measured;if(sample.rssi)++rssi_count;}
+                        {std::lock_guard lock(wifi_mutex);
+                            if(sample.bssid!=last_bssid){wifi_samples.clear();last_bssid=sample.bssid;}
+                            wifi_samples.push_back(std::move(sample));if(wifi_samples.size()>90)wifi_samples.erase(wifi_samples.begin());
+                        }
+                        PostMessageW(hwnd,wifi_message,0,0);
+                        if(n<89)for(unsigned wait=0;wait<12&&!stop.stop_requested();++wait)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    }
+                    r.state=stop.stop_requested()?TaskState::cancelled:measured?TaskState::completed:TaskState::failed;r.result=measured?"wifi_meter":"wifi_unavailable";
+                    r.facts.push_back({"WLAN","observed","Замеров: "+std::to_string(measured)+"; с реальным RSSI: "+std::to_string(rssi_count)+"; смена BSSID начинает новую серию",0});
+                }
+            }catch(const std::exception& e){r.state=TaskState::failed;r.result="wifi_unavailable";r.facts.push_back({"WLAN","error","Не удалось выполнить локальное измерение",0});}
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    float wifi_view(float w){
+        WifiSnapshot snapshot;std::vector<WifiSignal> samples;{std::lock_guard lock(wifi_mutex);snapshot=wifi_data;samples=wifi_samples;}
+        label("Wi-Fi",0,8,w,36,24,true);
+        label("Локальный анализ эфира Windows. SSID и BSSID остаются в оперативной памяти; к сетям автоматически не подключаемся.",0,48,w,58,14,false,false,palette.muted);
+        const auto half=(w-10)/2;
+        if(wifi_busy){button(wifi_meter?"Остановить измеритель":"Отменить сканирование",0,114,w,40,[&]{cancel();},true);}
+        else{button("Сканировать Wi-Fi",0,114,half,40,[&]{start_wifi(true);},true);button("Список Windows",half+10,114,half,40,[&]{start_wifi(false);});}
+        float y=164;
+        if(!wifi_started){label("Нажмите «Сканировать» для нового замера или «Список Windows» для просмотра кеша.",0,y,w,54);return y+66;}
+        if(wifi_busy&&!wifi_meter){label("Ожидание ответа WLAN API…",0,y,w,32,14);y+=38;}
+        if(snapshot.access_denied){label("Windows не разрешает доступ к сведениям Wi-Fi. Проверьте разрешение на местоположение в системных настройках.",0,y,w,58,14,false,false,palette.muted);y+=64;}
+        for(const auto& a:snapshot.adapters){
+            panel(0,y,w,124);
+            label(a.name,12,y+7,w-24,25,16,true,true);
+            auto connected=a.connected_ssid.empty()?a.detail:a.connected_ssid+" · "+a.security;
+            label(connected,12,y+35,w-24,27,14,false,true);
+            auto link=a.quality>=0?"Качество "+std::to_string(a.quality)+"% · "+std::to_string(a.rx_bits/1000000)+"/"+std::to_string(a.tx_bits/1000000)+" Мбит/с (согласованная скорость)":"Нет сведений о качестве текущего соединения";
+            label(link,12,y+61,w-24,25,12,false,true,palette.muted);
+            if(!a.connected_bssid.empty()&&!wifi_busy)button("Измеритель сигнала · 90 замеров",12,y+87,w-24,30,[this,id=a.id]{start_wifi(false,id);},true);
+            y+=132;
+        }
+        if(!samples.empty()){
+            panel(0,y,w,140);const auto& last=samples.back();
+            label(last.ssid.empty()?"Измеритель сигнала":last.ssid+" · "+last.bssid,12,y+6,w-24,24,14,true,true);
+            auto value=last.rssi?std::to_string(*last.rssi)+" dBm":last.quality?std::to_string(*last.quality)+"% качества":"Нет замера";
+            label(value+" · "+last.detail,12,y+30,w-24,28,14,true,true,palette.accent);
+            const bool dbm=last.rssi.has_value();const float base=y+116,bar=(w-30)/static_cast<float>(std::max<std::size_t>(samples.size(),20));
+            for(std::size_t i=0;i<samples.size();++i){auto v=dbm?samples[i].rssi:samples[i].quality;if(!v)continue;const auto fraction=dbm?std::clamp((*v+100)/70.f,0.f,1.f):std::clamp(*v/100.f,0.f,1.f);const float ht=std::max(1.f,54.f*fraction);line(15+bar*i,base-ht,std::max(1.f,bar-1),ht,palette.accent);}
+            label(dbm?"Шкала RSSI −100…−30 dBm":"Шкала качества Windows 0…100%",12,y+116,w-24,20,12,false,true,palette.muted);
+            y+=148;
+        }
+        for(const auto& note:snapshot.notes){label(note,0,y,w,44,13,false,false,palette.muted);y+=49;}
+        label(std::to_string(snapshot.networks.size())+" BSS · "+(snapshot.fresh_scan?"сканирование завершено":"кеш / свежесть не подтверждена"),0,y,w,36,16,true);y+=42;
+        const int bands[]={0,24,5,6,60};const char* titles[]={"Все","2,4","5","6","60"};
+        auto bw=(w-24)/5;for(int i=0;i<5;++i)button(titles[i],i*(bw+6),y,bw,32,[this,v=bands[i]]{capture();wifi_filter=v;wifi_page=0;build();},wifi_filter==bands[i]);y+=40;
+        edit(code_id,"Найти SSID или BSSID",0,y,w-92,36);button("Найти",w-84,y,84,36,[&]{capture();wifi_page=0;build();});y+=44;
+        auto fold=[](std::string v){auto ws=wide(v);if(!ws.empty())CharLowerBuffW(ws.data(),static_cast<DWORD>(ws.size()));return utf8(ws);};auto query=fold(values()[code_id]);
+        std::vector<const WifiNetwork*> rows;for(const auto& n:snapshot.networks)if((!wifi_filter||n.channel.band==wifi_filter)&&(query.empty()||fold(n.ssid+" "+n.bssid).find(query)!=std::string::npos))rows.push_back(&n);
+        if(rows.empty()){label("Нет подходящих сетей. Измените фильтр или повторите сканирование.",0,y,w,50,14);return y+60;}
+        const auto pages=(rows.size()+11)/12;wifi_page=std::min(wifi_page,pages-1);label(std::to_string(rows.size())+" · стр. "+std::to_string(wifi_page+1)+"/"+std::to_string(pages),0,y,w,25,13,false,false,palette.muted);y+=30;
+        for(std::size_t i=wifi_page*12;i<std::min(rows.size(),(wifi_page+1)*12);++i){
+            const auto& n=*rows[i];panel(0,y,w,106,n.connected);
+            auto signal=n.rssi?std::to_string(n.rssi)+" dBm":n.quality>=0?std::to_string(n.quality)+"%":"—";
+            label(n.ssid+(n.connected?" · подключено":""),12,y+6,w-122,26,16,true,true);
+            label(signal,w-106,y+6,94,26,16,true,true,palette.accent);
+            std::string width=n.info.intervals.empty()?"ширина неизвестна":n.info.intervals.size()>1?"80+80 МГц":std::to_string(n.info.intervals.front().width)+" МГц";
+            label(n.bssid+" · "+wifi_band_name(n.channel.band)+" · "+(n.mhz?std::to_string(n.mhz)+" МГц":"частота неизвестна")+(n.channel.channel?" · CH "+std::to_string(n.channel.channel):""),12,y+32,w-24,22,13,false,true,palette.muted);
+            label(width+" · "+n.info.security+" · "+n.phy,12,y+53,w-24,24,13,false,true,n.info.open||n.info.legacy_privacy?0xe0a86b:palette.text);
+            std::string last=n.age_seconds>=0?"Замер "+std::to_string(n.age_seconds)+" с назад":"Возраст замера неизвестен";
+            if(n.connected&&!n.info.intervals.empty()){std::size_t overlaps=0,unknown=0;for(const auto& other:snapshot.networks)if(other.adapter_id==n.adapter_id&&other.bssid!=n.bssid&&other.channel.band==n.channel.band){if(other.info.intervals.empty())++unknown;else if(wifi_overlaps(n,other))++overlaps;}last+=" · пересечение "+std::to_string(overlaps)+"; неизвестная ширина "+std::to_string(unknown);}
+            label(last,12,y+78,w-24,22,12,false,true,palette.muted);
+            y+=114;
+        }
+        if(wifi_page>0)button("Назад",0,y,half,36,[&]{--wifi_page;build();});if(wifi_page+1<pages)button("Далее",half+10,y,half,36,[&]{++wifi_page;build();});return y+52;
+    }
+    using DavOperation=std::function<DavReply(const DavClient&,std::stop_token)>;
+    void start_dav(std::shared_ptr<DavClient> client,std::string action,std::string directory,DavOperation op,bool refresh,bool opening=false){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="WebDAV · "+action;initial.target="local://webdav";initial.route="Прямой WinHTTP (без системного прокси)";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(dav_mutex);dav_note=action+"…";}
+        running=true;done=false;dav_busy=true;dav_page=0;
+        worker=std::jthread([this,client=std::move(client),directory=std::move(directory),op=std::move(op),refresh,opening,initial](std::stop_token stop){
+            Report report=initial;std::optional<DavReply> result;
+            try{
+                auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr))throw std::runtime_error("WebDAV: COM недоступен");
+                struct Uninit{~Uninit(){CoUninitialize();}} co;
+                result=op(*client,stop);report.state=TaskState::completed;report.result="dav_ok";
+                report.facts.push_back({"WebDAV","observed","HTTP "+std::to_string(result->status)+"; "+result->detail+"; байт "+std::to_string(result->bytes),0});
+                std::string note=result->detail;
+                std::optional<std::vector<DavEntry>> rows;
+                if(opening||(!refresh&&result->status==207))rows=std::move(result->entries);
+                else if(refresh){
+                    try{auto listing=client->list(directory,stop);rows=std::move(listing.entries);}
+                    catch(...){note+=". Список не обновлён, нажмите «Обновить».";}
+                }
+                {std::lock_guard lock(dav_mutex);
+                    if(opening)dav_client=client;
+                    if(rows){dav_entries=std::move(*rows);dav_directory=directory;}dav_note=std::move(note);
+                }
+            }catch(const std::exception& e){
+                report.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;report.result=stop.stop_requested()?"dav_cancelled":"dav_failed";
+                // No remote path, username, or password is persisted in history.
+                report.facts.push_back({"WebDAV","error",stop.stop_requested()?"Отменено":"Операция не подтверждена сервером",0});
+                std::lock_guard lock(dav_mutex);dav_note=e.what();
+            }
+            report.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(report);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    void connect_dav(){
+        if(!wifi_idle())return;capture();auto endpoint=trim(values()[target_id]);auto user=values()[code_id];auto password=take_gateway_input(4500);
+        // DavClient keeps password only in this session; it never enters view inputs or reports.
+        auto client=std::make_shared<DavClient>(endpoint,std::move(user),std::move(password));
+        if(!password.empty())SecureZeroMemory(password.data(),password.size());
+        if(!client->secure()&&MessageBoxW(hwnd,L"HTTP WebDAV передаёт пароль и файлы без шифрования. Продолжать только в доверенной сети?",L"Контур",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        auto root=client->root();start_dav(client,"Подключение",root,[root](const DavClient& c,std::stop_token stop){return c.list(root,stop);},false,true);
+    }
+    void dav_open(std::shared_ptr<DavClient> c,const std::string& path){start_dav(c,"Каталог",path,[path](const DavClient& client,std::stop_token stop){return client.list(path,stop);},false);}
+    float dav_view(float w){
+        std::shared_ptr<DavClient> session;std::vector<DavEntry> entries;std::string directory,note;
+        {std::lock_guard lock(dav_mutex);session=dav_client;entries=dav_entries;directory=dav_directory;note=dav_note;}
+        label("Удалённые файлы",0,8,w,36,23,true);
+        label("WebDAV · встроенный клиент",0,47,w,26,15,false,false,palette.muted);
+        if(!session){
+            label("Адрес конечного каталога (HTTPS рекомендуется)",0,82,w,33,14);
+            edit(target_id,"https://server.example/dav/",0,119,w,38);
+            edit(code_id,"Логин",0,168,w,38);
+            auto pwd=widget(L"EDIT","",4500,0,217,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
+            SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,4096,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Пароль (не сохраняется)"));
+            if(dav_busy)button("Отменить",0,267,w,42,[&]{cancel();},true);else button("Подключиться",0,267,w,42,[&]{connect_dav();},true);
+            label(note.empty()?"Сертификат проверяется Windows. Без перенаправлений и скрытых внешних приложений.":note,0,318,w,62,14,false,false,palette.muted);return 392;
+        }
+        panel(0,82,w,82);label(session->origin(),12,88,w-24,25,15,true,true);
+        label(directory,12,115,w-24,24,14,false,true,palette.muted);
+        const auto half=(w-10)/2;float y=173;
+        if(dav_busy){button("Остановить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        else{
+            button("Вверх",0,y,half,38,[this,session,directory]{dav_open(session,dav_parent(session->root(),directory));});
+            button("Обновить",half+10,y,half,38,[this,session,directory]{dav_open(session,directory);},true);y+=46;
+            button("Загрузить файл",0,y,half,38,[this,session,directory]{
+                auto local=file_dialog(false,L"Все файлы\0*.*\0\0",nullptr);if(local.empty())return;
+                auto ask=L"Отправить выбранный файл "+local.filename().wstring()+L" на сервер в текущий каталог? Перезапись запрещена.";
+                if(MessageBoxW(hwnd,ask.c_str(),L"WebDAV · Загрузка",MB_YESNO|MB_ICONQUESTION)==IDYES)start_dav(session,"Загрузка",directory,[directory,local](const DavClient& c,std::stop_token stop){return c.upload(directory,local,stop);},true);
+            },true);
+            button("Отключиться",half+10,y,half,38,[&]{std::lock_guard lock(dav_mutex);dav_client.reset();dav_entries.clear();dav_directory.clear();dav_note.clear();dav_page=0;PostMessageW(hwnd,wifi_message,0,0);});y+=46;
+            edit(extra_id,"Имя новой папки / новое имя",0,y,w-120,36);
+            button("Новая папка",w-112,y,112,36,[this,session,directory]{auto name=trim(value(extra_id));if(name.empty())return;start_dav(session,"Новая папка",directory,[directory,name](const DavClient& c,std::stop_token stop){return c.mkdir(directory,name,stop);},true);});y+=44;
+        }
+        if(!note.empty()){label(note,0,y,w,48,14,false,false,palette.muted);y+=54;}
+        auto pages=std::max<std::size_t>(1,(entries.size()+11)/12);dav_page=std::min(dav_page,pages-1);
+        label("Объектов: "+std::to_string(entries.size())+" · "+std::to_string(dav_page+1)+"/"+std::to_string(pages),0,y,w,30,15,true);y+=36;
+        for(std::size_t i=dav_page*12;i<std::min(entries.size(),(dav_page+1)*12);++i){
+            auto entry=entries[i];std::string detail=entry.directory?"Папка":entry.bytes?std::to_string(*entry.bytes/1024)+" КБ":"Размер неизвестен";
+            auto download=[this,session,directory,entry]{if(dav_busy)return;auto dest=file_dialog(true,L"Все файлы\0*.*\0\0",nullptr);if(dest.empty())return;start_dav(session,"Скачивание",directory,[entry,dest](const DavClient& c,std::stop_token stop){return c.download(entry,dest,stop);},false);};
+            tile(entry.name,detail,0,y,w-164,58,[this,session,entry,download]{if(dav_busy)return;if(entry.directory)dav_open(session,entry.path);else download();});
+            if(!dav_busy){button("Имя",w-156,y,70,58,[this,session,directory,entry]{auto name=trim(value(extra_id));if(name.empty()){MessageBoxW(hwnd,L"Введите новое имя в поле выше.",L"Контур",MB_OK);return;}if(MessageBoxW(hwnd,L"Переименовать выбранный объект без замены существующего?",L"WebDAV",MB_YESNO|MB_ICONQUESTION)==IDYES)start_dav(session,"Переименование",directory,[entry,name](const DavClient& c,std::stop_token stop){return c.rename(entry,name,stop);},true);});
+                button("Удалить",w-80,y,80,58,[this,session,directory,entry]{auto q=L"Удалить на сервере: "+wide(entry.name)+(entry.directory?L" и всё её содержимое? Это нельзя отменить.":L"? Это нельзя отменить.");
+                    if(MessageBoxW(hwnd,q.c_str(),L"WebDAV · Удаление",MB_YESNO|MB_ICONWARNING)==IDYES)start_dav(session,"Удаление",directory,[entry](const DavClient& c,std::stop_token stop){return c.remove(entry,stop);},true);});}
+            y+=66;
+        }
+        if(entries.empty()){label("Каталог пуст или ещё не получен.",0,y,w,38);y+=44;}
+        if(dav_page>0)button("Назад",0,y,half,36,[&]{--dav_page;build();});
+        if(dav_page+1<pages)button("Далее",half+10,y,half,36,[&]{++dav_page;build();});return y+54;
     }
     float tool_view(float w,const std::string& id) {
         if(id=="channels")return channels_view(w);
@@ -1527,7 +1715,7 @@ struct App {
         
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
         if(id=="audit") {button("Доступность сайта",0,128,w,44,[&]{push("probe");},true);button("SEO и обход",0,186,w,44,[&]{push("seo");},true);button("Метрики Google и Яндекс",0,244,w,44,[&]{push("search-metrics");},true);button("Наблюдение за сайтами",0,302,w,44,[&]{push("site-monitor");},true);return 368;}
-        if(id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
+        if(id=="wifi")return wifi_view(w);
         if(id=="subnets") {
             edit(target_id,"192.0.2.5/24 или 2001:db8::1/64",0,130,w,44);
             label("VLSM (IPv4, необязательно): имя=20;другое=8",0,190,w,32);
@@ -2662,6 +2850,7 @@ struct App {
         else if(page=="tv-record")end=record_view(contentw);
         else if(page=="tv-recordings")end=recordings_view(contentw);
         else if(page=="tv-multicast")end=multicast_view(contentw);
+        else if(page=="webdav")end=dav_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
@@ -2792,6 +2981,7 @@ struct App {
         case browser_message:refresh_browser();return 0;
         case subscription_message:finish_subscription();return 0;
         case tv_message:finish_tv_download();return 0;
+        case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}
             if(auto control=GetDlgItem(viewport,226);control&&root==0&&state().page.empty()){
