@@ -16,5 +16,14 @@ int main(){try{
     reject([&]{lan_scan_targets({"fixture","192.168.12.13",31,7});},"point-to-point excluded");reject([&]{lan_scan_targets({"fixture","192.168.12.13",24,0});},"interface required");
     ok(parse_port_list("443, 80,22,8000-8002,80")==std::vector<unsigned short>({22,80,443,8000,8001,8002}),"bounded sorted dedup port list");
     for(const auto& raw:{"","0","65536","443-80","1-65","1,","1,,2","1-2-3","all","22 80"})reject([&]{parse_port_list(raw);},"unsafe/invalid port list");
+    auto host=parse_exposure_target("Example.COM.");ok(host.host=="example.com"&&!host.literal,"one full DNS name");
+    auto public_ip=parse_exposure_target("8.8.8.8");ok(public_ip.literal&&!public_ip.local_control,"explicit public literal");
+    auto local=parse_exposure_target("127.0.0.1");ok(local.local_control&&exposure_addresses(local,{},2)==std::vector<std::string>{"127.0.0.1"},"explicit local control");
+    ok(exposure_addresses(host,{"8.8.8.8","8.8.8.8","1.1.1.1"},16).size()==2,"DNS results canonical dedup");
+    for(const auto* raw:{"","https://example.com","example.com:80","*.example.com","example..com","example.com..","/etc/hosts","192.168.1.1","169.254.169.254","AS123","10.0.0.1","127.0.0.2","1.2.3.4/24","localhost","abc.123"})reject([&]{parse_exposure_target(raw);},"invalid or unsafe exposure target");
+    reject([&]{exposure_addresses(host,{"8.8.8.8","127.0.0.1"},1);},"mixed DNS private rejected before sockets");
+    reject([&]{exposure_addresses(host,{"1.1.1.1","8.8.8.8"},33);},"bounded total");
+    reject([&]{exposure_addresses(host,{"1.1.1.1","8.8.8.8","9.9.9.9","4.2.2.2","208.67.222.222"},1);},"bounded distinct DNS");
+    reject([&]{exposure_addresses(public_ip,{"1.1.1.1"},1);},"literal no DNS override");
     std::cout<<"PASS private LAN scope, bounded /24 and explicit TCP port ranges\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL LAN "<<e.what()<<"\n";return 1;}}

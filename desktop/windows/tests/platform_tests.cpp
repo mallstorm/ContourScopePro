@@ -49,6 +49,10 @@ int main() {
     require(port_result.state==TaskState::completed&&port_result.units_done==2&&open_port&&closed_port,"Actual owned TCP open/refused checks");
     auto no_public=diagnose_ports("8.8.8.8",{443},"fixture");require(no_public.state==TaskState::failed&&no_public.units_done==0,"Public range rejected before connect");
     auto stopped_ports=diagnose_ports("127.0.0.1",{fixture.port},"fixture",cancelled.get_token());require(stopped_ports.state==TaskState::cancelled&&stopped_ports.units_done==0,"Port pre-cancel");
+    auto exposure=diagnose_exposure(parse_exposure_target("127.0.0.1"),{fixture.port,ntohs(local.sin_port)},"owned loopback");
+    bool exposure_open=false,exposure_closed=false,unconfirmed=false;for(const auto& f:exposure.facts){if(f.stage=="Port"&&f.state=="open")exposure_open=true;if(f.stage=="Port"&&f.state=="closed")exposure_closed=true;if(f.stage=="Итог"&&f.detail.find("Доступ из интернета не подтверждён")!=std::string::npos)unconfirmed=true;}
+    require(exposure.state==TaskState::completed&&exposure.units_done==2&&exposure_open&&exposure_closed&&unconfirmed,"Exposure local TCP evidence, no external proof");
+    auto exposure_cancel=diagnose_exposure(parse_exposure_target("127.0.0.1"),{fixture.port},"fixture",cancelled.get_token());require(exposure_cancel.state==TaskState::cancelled&&exposure_cancel.units_done==0,"Exposure cancelled before sockets");
     auto plan=BatchPlan::parse_loopback(fixture.url("/200")+"\n"+fixture.url("/403")+"\n"+fixture.url("/429"));
     auto batch=run_batch(plan,[](const Url& target,const SiteRule& rule,std::stop_token stop,int remaining){ProbeOptions p;p.target=target;p.rule=rule;p.total_timeout_ms=std::min(remaining,20000);return diagnose(p,stop);});
     require(batch.children.size()==3&&batch.aggregate.result=="partial_failure","real WinHTTP loopback batch");

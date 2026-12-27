@@ -177,6 +177,29 @@ Report diagnose_ports(const std::string& target,const std::vector<unsigned short
         append(r,progress,{"LAN","observed","Проверено TCP-портов: "+std::to_string(done.load())+"/"+std::to_string(ports.size())+" · без определения версии, паролей и прикладных команд",0});
     }catch(const std::exception& e){failure(r,progress,e);}r.finished=utc_now();return r;
 }
+Report diagnose_exposure(const ExposureTarget& target,const std::vector<unsigned short>& ports,const std::string& route,std::stop_token stop,Progress progress){
+    Report r=initial("Доступ извне · текущая сеть",target.host,route+" · внешний источник не подтверждён");
+    try{
+        if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";r.finished=utc_now();return r;}
+        auto canonical=parse_exposure_target(target.host);
+        if(canonical.literal!=target.literal||canonical.local_control!=target.local_control)throw std::invalid_argument("Некорректная цель");
+        std::set<unsigned short> unique(ports.begin(),ports.end());if(ports.empty()||ports.size()>64||unique.size()!=ports.size()||unique.contains(0))throw std::invalid_argument("Не более 64 разных TCP-портов");
+        auto ips=exposure_addresses(canonical,canonical.literal?std::vector<std::string>{}:resolve_source_host(canonical.host,stop),ports.size());
+        if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";r.finished=utc_now();return r;}
+        r.units_total=ips.size()*ports.size();
+        append(r,progress,{"Источник","observed",canonical.local_control?"Loopback · только локальный контроль":"Текущий маршрут Windows; внешний независимый источник не подтверждён",0});
+        Wsa wsa;std::atomic_size_t next{0},completed{0},open{0};std::mutex lock;std::atomic_bool error{false};
+        auto work=[&](std::stop_token child){try{while(!stop.stop_requested()&&!child.stop_requested()){
+            auto i=next.fetch_add(1);if(i>=r.units_total)break;const auto& ip=ips[i/ports.size()];auto f=tcp_probe(ip,ports[i%ports.size()],std::nullopt,stop);if(f.state=="cancelled")break;
+            f.detail=ip+" · "+f.detail;std::lock_guard guard(lock);if(f.state=="open")++open;append(r,progress,std::move(f));++completed;
+        }}catch(...){error=true;}};
+        std::vector<std::jthread> workers;for(std::size_t i=0;i<std::min<std::size_t>(4,r.units_total);++i)workers.emplace_back(work);for(auto& thread:workers)thread.join();
+        r.units_done=completed.load();r.state=stop.stop_requested()?TaskState::cancelled:error?TaskState::failed:TaskState::completed;
+        r.result=stop.stop_requested()?"Отменено":error?"network_error":"exposure_current_network";
+        append(r,progress,{"Итог","observed","TCP доступно с текущей точки: "+std::to_string(open.load())+"/"+std::to_string(r.units_done)+". Доступ из интернета не подтверждён; тайм-аут не доказывает закрытие или блокировку.",0});
+    }catch(const std::exception& e){if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";}else failure(r,progress,e);}
+    r.finished=utc_now();return r;
+}
 Report diagnose_multicast(const LanScope& scope,const std::vector<MulticastEndpoint>& groups,const std::string& route,std::stop_token stop,Progress progress){
     Report r=initial("Локальное multicast IPTV",scope.source,route);
     try{

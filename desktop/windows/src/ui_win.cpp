@@ -1922,6 +1922,64 @@ struct App {
         for(const auto& r:history)if(r.title=="Проверка TCP-портов"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==5)break;}
         return y+12;
     }
+    struct ExposureSaved {std::string host,ports;};
+    static std::string exposure_port_text(const std::vector<unsigned short>& list){std::string out;for(auto port:list){if(!out.empty())out+=",";out+=std::to_string(port);}return out;}
+    std::vector<ExposureSaved> exposure_saved(){
+        std::vector<ExposureSaved> entries;if(!store)return entries;
+        try{auto j=Json::parse(store->get("exposure-targets-v1","[]"));if(!j.is_array()||j.size()>32)return entries;
+            for(const auto& item:j)try{auto target=parse_exposure_target(item.at("host").get<std::string>());auto raw=item.at("ports").get<std::string>();auto ports=parse_port_list(raw);entries.push_back({target.host,exposure_port_text(ports)});}catch(...){}
+        }catch(...){}return entries;
+    }
+    void exposure_save(const std::vector<ExposureSaved>& entries){
+        if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно для записи");if(entries.size()>32)throw std::runtime_error("Не более 32 сохранённых целей");
+        Json j=Json::array();for(const auto& entry:entries){auto target=parse_exposure_target(entry.host);j.push_back({{"host",target.host},{"ports",exposure_port_text(parse_port_list(entry.ports))}});}
+        store->set("exposure-targets-v1",j.dump());
+    }
+    void exposure_save_current(){
+        capture();auto target=parse_exposure_target(values()[target_id]);auto ports=exposure_port_text(parse_port_list(values()[code_id]));auto entries=exposure_saved();
+        if(std::none_of(entries.begin(),entries.end(),[&](const auto& e){return e.host==target.host&&e.ports==ports;})){entries.push_back({target.host,ports});exposure_save(entries);}build();
+    }
+    void exposure_choose(const ExposureSaved& entry){
+        if(auto c=GetDlgItem(viewport,target_id))SetWindowTextW(c,wide(entry.host).c_str());
+        if(auto c=GetDlgItem(viewport,code_id))SetWindowTextW(c,wide(entry.ports).c_str());
+        ownership_confirmed()=false;if(auto c=GetDlgItem(viewport,consent_id))SendMessageW(c,BM_SETCHECK,BST_UNCHECKED,0);capture();state().scroll=0;build();
+    }
+    void exposure_remove(const ExposureSaved& entry){
+        auto entries=exposure_saved();std::erase_if(entries,[&](const auto& e){return e.host==entry.host&&e.ports==entry.ports;});exposure_save(entries);build();
+    }
+    void start_exposure(){
+        capture();if(!wifi_idle())throw std::runtime_error("Дождитесь текущей задачи.");
+        if(!ownership_confirmed())throw std::runtime_error("Подтвердите право проверки этого сервиса.");
+        auto target=parse_exposure_target(values()[target_id]);auto ports=parse_port_list(values()[code_id]);
+        ownership_confirmed()=false;if(auto c=GetDlgItem(viewport,consent_id))SendMessageW(c,BM_SETCHECK,BST_UNCHECKED,0);
+        if(worker.joinable())worker.join();std::string route;
+        {std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
+        Report initial;initial.title="Доступ извне · текущая сеть";initial.target=target.host;initial.route=route+" · внешний источник не подтверждён";initial.started=utc_now();initial.state=TaskState::running;initial.units_total=target.literal?ports.size():0;
+        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        worker=std::jthread([this,target=std::move(target),ports=std::move(ports),route=std::move(route),id](std::stop_token stop){
+            auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);if(f.stage=="Port")++live.units_done;}PostMessageW(hwnd,progress_message,0,0);};
+            auto result=diagnose_exposure(target,ports,route,stop,update);result.id=id;
+            {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });root=1;show_report(id);tray();
+    }
+    float exposure_view(float w){
+        label("Доступ извне",0,8,w,36,22,true);
+        label("Проверка собственного сервиса с текущей сети Windows. Открытый порт подтверждает доступ только с этой точки. Без независимого подключения результат не доказывает доступ из интернета.",0,54,w,102,14,false,false,palette.muted);
+        label("Публичный IP или полное DNS-имя",0,164,w,28,14,true);
+        edit(target_id,"Например my-service.example",0,199,w,39);
+        label("TCP-порты (до 64 проверок, один узел)",0,248,w,30,14,true);
+        edit(code_id,"80,443",0,285,w,39,false,"80,443");
+        auto consent=widget(L"BUTTON","Это мой сервис или у меня есть разрешение владельца",consent_id,0,335,w,48,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
+        SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);
+        button("Проверить с текущей сети",0,392,w,42,[this]{start_exposure();},true,nullptr,4950);
+        button("Сохранить цель",0,444,w,38,[this]{exposure_save_current();},false,nullptr,4951);
+        float y=495;label("Сохранённые цели",0,y,w,30,16,true);y+=38;
+        for(const auto& entry:exposure_saved()){panel(0,y,w,103);label(entry.host+" · "+entry.ports,8,y+7,w-16,43,14,true,true);
+            button("Выбрать",8,y+55,(w-24)/2,37,[this,entry]{exposure_choose(entry);});button("Убрать",w/2+4,y+55,(w-24)/2,37,[this,entry]{exposure_remove(entry);});y+=111;}
+        label("История проверок",0,y,w,30,16,true);y+=38;unsigned n=0;
+        for(const auto& r:history)if(r.title=="Доступ извне · текущая сеть"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==10)break;}
+        return y+12;
+    }
     bool wifi_idle()const{return !running&&!watch_busy&&!scan_running&&!source_running&&!subscription_running&&!dpi_scanning&&!dns_running&&!tv_loading&&!route_recovery_required&&(!route_busy()||route_phase==RouteHostPhase::ready);}
     void radio_leave(){
         if(radio_busy){radio_discard=true;if(worker.joinable())worker.request_stop();}
@@ -2955,6 +3013,7 @@ struct App {
         if(id=="devices")return devices_view(w);
         if(id=="connections")return connections_view(w);
         if(id=="scanner")return port_scanner_view(w);
+        if(id=="external")return exposure_view(w);
         if(id=="ipsearch")return ip_lookup_view(w);
         if(id=="myip")return my_ip_view(w);
         if(id=="blocking")return blocking_view(w);
@@ -4503,6 +4562,7 @@ struct App {
                 clear_mask_plan(mask_plan);ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);if(auto ctl=GetDlgItem(viewport,4931))EnableWindow(ctl,FALSE);
                 if(auto status=GetDlgItem(viewport,4932)){mask_note="Маска изменена. Подготовьте варианты заново.";SetWindowTextW(status,wide(mask_note).c_str());InvalidateRect(status,nullptr,FALSE);}
             }
+            if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="tool:external"&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id)){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo"||state().page=="watch-editor")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{

@@ -11,4 +11,6 @@ Report diagnose_neighbors(const std::string& route,std::stop_token stop={},Progr
 Report discover_lan(const LanScope& scope,const std::string& route,std::stop_token stop={},Progress progress={});
 // One explicit localhost or verified private on-link IPv4 target, at most 64 TCP ports.
 Report diagnose_ports(const std::string& target,const std::vector<unsigned short>& ports,const std::string& route,std::stop_token stop={},Progress progress={});
+// Explicit authorized public endpoint or literal loopback local control. Never confirms outside vantage.
+Report diagnose_exposure(const ExposureTarget&,const std::vector<unsigned short>& ports,const std::string& route,std::stop_token stop={},Progress progress={});
 }

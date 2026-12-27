@@ -286,3 +286,7 @@ CI75 candidate: local QR/Data Matrix/Aztec file scan (no camera), Russian catalo
 CI75 verified both Windows 102 passed +2 independent audio skips, zero failures. Actual pinned offline barcode decoder, WIC file picker, catalogue aliases and bounded same-origin media mask native fixture. Camera/torch and automatic live preview not claimed.
 
 CI76 candidate DB-IP Lite: optional City/ASN CSV/GZIP, atomic independent SQLite staging, explicit official monthly HTTPS download/update and full validation, offline IP/place/provider query + CIDR, attribution. Native controlled gzip/HTTPS/UI pending; public massive dataset and personal laptop disk performance not verified. 
+
+
+CI76 verified: both Windows 2022/2025 107 executed pass +2 audio skips of 109; real native owned HTTPS/GZIP/staging/SQLite/search and offline GUI passed. Optional DB-IP Lite local/official explicit monthly update. No public dataset or device test.
+CI77 candidate: current-network owned service TCP diagnostics, saved targets/history, separate open/refused/timeout and actual latency; strict single target and consent; no independent external vantage claim. Native CI pending. RouterOS/OpenWrt, confirmed cellular/remote point, timed/score rotation, camera/torch, user hardware acceptance remain.

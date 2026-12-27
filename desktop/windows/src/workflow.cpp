@@ -74,6 +74,7 @@ std::string task_result_title(const Report& r) {
     if(r.result=="lan_scan")return "Поиск LAN завершён";
     if(r.result=="partial_scan")return "Частичный поиск LAN";
     if(r.result=="port_scan")return "Проверка портов завершена";
+    if(r.result=="exposure_current_network")return "Текущая сеть · внешний доступ не подтверждён";
     if(r.result=="seo_crawl")return "SEO-аудит завершён";
     if(r.result=="seo_crawl_limited")return "SEO-аудит с ограничением";
     if(r.result=="metrics_observed")return "Метрики получены";

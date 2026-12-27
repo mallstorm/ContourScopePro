@@ -1,4 +1,5 @@
 #include "contour/lan_plan.hpp"
+#include "contour/ip_lookup.hpp"
 #include <algorithm>
 #include <charconv>
 #include <set>
@@ -37,5 +38,32 @@ std::vector<unsigned short> parse_port_list(const std::string& input){
         start=end+1;if(start==input.size())throw std::invalid_argument("Пустой номер порта");
     }
     return {values.begin(),values.end()};
+}
+ExposureTarget parse_exposure_target(const std::string& input){
+    auto host=trim(input);if(host.size()>253||host.empty())throw std::invalid_argument("Укажите один адрес или имя узла");
+    if(host=="127.0.0.1"||host=="::1")return {host,true,true};
+    // A string containing a colon is a literal, not a URL or port suffix.
+    bool numeric=host.find(':')!=std::string::npos||std::all_of(host.begin(),host.end(),[](unsigned char c){return (c>='0'&&c<='9')||c=='.';});
+    if(numeric){auto ip=parse_lookup_target(host);if(ip.kind==LookupKind::asn||!ip.public_scope)throw std::invalid_argument("Укажите публичный IP или localhost для локального контроля");return {ip.canonical,true,false};}
+    if(host.back()=='.')host.pop_back();
+    if(host.empty()||host.find('.')==std::string::npos)throw std::invalid_argument("Требуется полное DNS-имя, не локальное имя");
+    for(auto& c:host){if(c>='A'&&c<='Z')c=static_cast<char>(c-'A'+'a');}
+    for(std::size_t at=0;at<host.size();){auto end=host.find('.',at);if(end==std::string::npos)end=host.size();auto n=end-at;
+        if(n==0||n>63||host[at]=='-'||host[end-1]=='-')throw std::invalid_argument("Некорректное DNS-имя");
+        for(auto i=at;i<end;++i){auto c=host[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'))throw std::invalid_argument("Только DNS-имя без URL, порта и маски");}
+        if(end==host.size()){if(std::all_of(host.begin()+at,host.end(),[](char c){return c>='0'&&c<='9';}))throw std::invalid_argument("Некорректное DNS-имя");break;}at=end+1;
+        if(at==host.size())throw std::invalid_argument("Пустая метка DNS");
+    }
+    return {host,false,false};
+}
+std::vector<std::string> exposure_addresses(const ExposureTarget& raw,const std::vector<std::string>& resolved,std::size_t port_count){
+    auto target=parse_exposure_target(raw.host);
+    if(target.literal!=raw.literal||target.local_control!=raw.local_control||port_count==0||port_count>64)throw std::invalid_argument("Некорректное задание");
+    if(target.literal){if(!resolved.empty())throw std::invalid_argument("IP не требует DNS");return {target.host};}
+    if(resolved.empty()||resolved.size()>64)throw std::invalid_argument("DNS не вернул допустимый список адресов");
+    std::set<std::string> unique;
+    for(const auto& raw_ip:resolved){auto ip=parse_lookup_target(raw_ip);if(ip.kind==LookupKind::asn||!ip.public_scope)throw std::invalid_argument("DNS вернул непубличный адрес: проверка остановлена");unique.insert(ip.canonical);}
+    if(unique.size()>4||unique.size()*port_count>64)throw std::invalid_argument("Слишком много адресов/портов. Выберите конкретный публичный IP.");
+    return {unique.begin(),unique.end()};
 }
 }
