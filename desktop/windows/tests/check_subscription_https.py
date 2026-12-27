@@ -48,6 +48,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
     def do_GET(self):
+        if self.path=="/iptv":
+            body=b'#EXTM3U\n#EXTINF:-1 tvg-id="test",Local test\nhttps://example.test/live?token=test-fixture\n'
+            self.send_response(200);self.send_header("Content-Type","application/vnd.apple.mpegurl");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/lookup-redirect":
             self.send_response(302);self.send_header("Location","/lookup");self.end_headers();return
         if self.path.startswith("/lookup"):
@@ -134,6 +137,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
+        run(base+"/iptv","iptv-reject")
         dns("/dns","reject")
         lookup("/lookup","reject")
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
@@ -146,6 +150,9 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         trusted=True
         run(base+"/fixture","success")
         run(base+"/source","source")
+        run(base+"/iptv","iptv")
+        run(base+"/fixture","iptv-reject")
+        run(base+"/oversize","iptv-reject")
         if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
         lookup("/lookup","ip")

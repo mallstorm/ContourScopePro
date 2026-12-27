@@ -57,6 +57,7 @@ static std::string download_body(const std::string& url,std::stop_token stop){
     }
     throw std::runtime_error("Перенаправление подписки не завершилось");
 }
+Playlist download_iptv_playlist(const std::string& url,std::stop_token stop){ClearText body{download_body(url,stop)};return parse_m3u(body.value);}
 SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return parse_subscription(download_body(url,stop));}
 SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return parse_source_list(download_body(url,stop),protocol);}
 namespace {

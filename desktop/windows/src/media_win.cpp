@@ -1,4 +1,5 @@
 #include "contour/media_win.hpp"
+#include "contour/iptv.hpp"
 #include <ole2.h>
 #include <mfapi.h>
 #include <mfidl.h>
@@ -59,6 +60,33 @@ struct NativeMedia::Impl {
         if(!startup||!shutdown||!attributes||!create_file)return error("Media Foundation entry points",E_NOINTERFACE,true);
         auto hr=startup(MF_VERSION,MFSTARTUP_FULL);if(FAILED(hr))return error("MFStartup",hr,true);started=true;return true;
     }
+    bool create_engine(){
+        if(!runtime())return false;
+        if(!media_dll)media_dll=LoadLibraryExW(L"mfmediaengine.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if(!media_dll)return error("mfmediaengine.dll",HRESULT_FROM_WIN32(GetLastError()),true);
+        using GetClass=HRESULT(STDAPICALLTYPE*)(REFCLSID,REFIID,void**);
+        auto get_class=reinterpret_cast<GetClass>(GetProcAddress(media_dll,"DllGetClassObject"));if(!get_class)return error("Media engine factory",E_NOINTERFACE,true);
+        HMODULE pinned{};if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(get_class),&pinned))return error("Pin media engine lifetime",HRESULT_FROM_WIN32(GetLastError()));
+        IClassFactory* com_factory=nullptr;auto hr=get_class(CLSID_MFMediaEngineClassFactory,IID_PPV_ARGS(&com_factory));if(FAILED(hr))return error("Media engine class",hr,true);
+        IMFMediaEngineClassFactory* factory=nullptr;hr=com_factory->CreateInstance(nullptr,IID_PPV_ARGS(&factory));drop(com_factory);if(FAILED(hr))return error("Media engine factory",hr,true);
+        IMFAttributes* config=nullptr;hr=attributes(&config,2);
+        if(SUCCEEDED(hr)){notify=new Notify(endpoint,state.generation);hr=config->SetUnknown(MF_MEDIA_ENGINE_CALLBACK,notify);}
+        if(SUCCEEDED(hr)&&!audio_only)hr=config->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,reinterpret_cast<UINT64>(video));
+        IMFMediaEngine* base=nullptr;if(SUCCEEDED(hr))hr=factory->CreateInstance(MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS|(audio_only?MF_MEDIA_ENGINE_AUDIOONLY:0),config,&base);
+        drop(config);drop(factory);if(SUCCEEDED(hr))hr=base->QueryInterface(IID_PPV_ARGS(&engine));drop(base);
+        if(FAILED(hr)){reset();return error("Create media engine",hr);}
+        hr=engine->SetAutoPlay(FALSE);if(SUCCEEDED(hr))hr=engine->SetVolume(state.volume);
+        if(FAILED(hr)){reset();return error("Configure media engine",hr);}return true;
+    }
+    bool open_url(const std::string& raw){
+        reset();state.begin();state.remote=true;audio_only=false;deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        std::string valid;try{valid=validate_stream_url(raw);}catch(const std::exception& e){state.phase=MediaPhase::failed;state.error=e.what();return false;}
+        if(!create_engine())return false;
+        // HTTP(S) only, selected explicitly by the user. Windows Media Foundation controls
+        // network/codec handling. We never add custom headers, credentials or disable TLS validation.
+        std::wstring address(valid.begin(),valid.end());BSTR url=SysAllocString(address.c_str());auto hr=url?engine->SetSource(url):E_OUTOFMEMORY;SysFreeString(url);
+        if(FAILED(hr)){reset();return error("Open HTTP(S) media",hr);}return true;
+    }
     bool open(const std::filesystem::path& path){
         reset();state.begin();deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
         // Open only a regular local disk file. The validation handle denies write/delete
@@ -80,21 +108,7 @@ struct NativeMedia::Impl {
         auto extension=std::filesystem::path(local).extension().wstring();for(auto& c:extension)if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';
         std::string ext(extension.begin(),extension.end());audio_only=ext==".wav"||ext==".mp3";
         try{(void)media_container(ext,prefix,static_cast<std::uint64_t>(size.QuadPart));}catch(const std::exception& e){state.phase=MediaPhase::failed;state.error=e.what();return false;}
-        if(!runtime())return false;
-        if(!media_dll)media_dll=LoadLibraryExW(L"mfmediaengine.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if(!media_dll)return error("mfmediaengine.dll",HRESULT_FROM_WIN32(GetLastError()),true);
-        using GetClass=HRESULT(STDAPICALLTYPE*)(REFCLSID,REFIID,void**);
-        auto get_class=reinterpret_cast<GetClass>(GetProcAddress(media_dll,"DllGetClassObject"));if(!get_class)return error("Media engine factory",E_NOINTERFACE,true);
-        HMODULE pinned{};if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,reinterpret_cast<LPCWSTR>(get_class),&pinned))return error("Pin media engine lifetime",HRESULT_FROM_WIN32(GetLastError()));
-        IClassFactory* com_factory=nullptr;auto hr=get_class(CLSID_MFMediaEngineClassFactory,IID_PPV_ARGS(&com_factory));if(FAILED(hr))return error("Media engine class",hr,true);
-        IMFMediaEngineClassFactory* factory=nullptr;hr=com_factory->CreateInstance(nullptr,IID_PPV_ARGS(&factory));drop(com_factory);if(FAILED(hr))return error("Media engine factory",hr,true);
-        IMFAttributes* config=nullptr;hr=attributes(&config,2);
-        if(SUCCEEDED(hr)){notify=new Notify(endpoint,state.generation);hr=config->SetUnknown(MF_MEDIA_ENGINE_CALLBACK,notify);}
-        if(SUCCEEDED(hr)&&!audio_only)hr=config->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,reinterpret_cast<UINT64>(video));
-        IMFMediaEngine* base=nullptr;if(SUCCEEDED(hr))hr=factory->CreateInstance(MF_MEDIA_ENGINE_DISABLE_LOCAL_PLUGINS|(audio_only?MF_MEDIA_ENGINE_AUDIOONLY:0),config,&base);
-        drop(config);drop(factory);if(SUCCEEDED(hr))hr=base->QueryInterface(IID_PPV_ARGS(&engine));drop(base);
-        if(FAILED(hr)){reset();return error("Create media engine",hr);}
-        hr=engine->SetAutoPlay(FALSE);if(SUCCEEDED(hr))hr=engine->SetVolume(state.volume);
+        if(!create_engine())return false;auto hr=S_OK;
         if(SUCCEEDED(hr))hr=create_file(MF_ACCESSMODE_READ,MF_OPENMODE_FAIL_IF_NOT_EXIST,MF_FILEFLAGS_NONE,local.c_str(),&stream);
         auto hint=L"file:///contour-local"+extension;BSTR url=SysAllocString(hint.c_str());if(!url)hr=E_OUTOFMEMORY;
         if(SUCCEEDED(hr))hr=engine->SetSourceFromByteStream(stream,url);SysFreeString(url);
@@ -108,6 +122,7 @@ NativeMedia::NativeMedia(HWND owner,UINT message,HWND video):impl_(std::make_uni
 NativeMedia::~NativeMedia()=default;
 const MediaState& NativeMedia::state()const{return impl_->state;}
 bool NativeMedia::open(const std::filesystem::path& path){return impl_->open(path);}
+bool NativeMedia::open_url(const std::string& url){return impl_->open_url(url);}
 void NativeMedia::close(){impl_->reset();impl_->state.close();InvalidateRect(impl_->video,nullptr,FALSE);}
 bool NativeMedia::play(){auto& p=*impl_;if(!p.engine||!p.state.playable())return false;auto hr=S_OK;if(p.state.phase==MediaPhase::ended)hr=p.engine->SetCurrentTime(0);if(SUCCEEDED(hr))hr=p.engine->Play();if(FAILED(hr))return p.error("Play",hr);p.state.phase=MediaPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);return true;}
 bool NativeMedia::pause(){auto& p=*impl_;if(!p.engine||(p.state.phase!=MediaPhase::playing&&p.state.phase!=MediaPhase::starting&&p.state.phase!=MediaPhase::seeking))return false;auto hr=p.engine->Pause();if(FAILED(hr))return p.error("Pause",hr);p.pause_pending=true;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);return true;}

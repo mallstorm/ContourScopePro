@@ -45,7 +45,7 @@ int main() {
     sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     require(bind(reserved,reinterpret_cast<sockaddr*>(&local),sizeof(local))==0,"Bind non-listening port");int local_size=sizeof(local);require(getsockname(reserved,reinterpret_cast<sockaddr*>(&local),&local_size)==0,"Non-listening port number");
     auto port_result=diagnose_ports("127.0.0.1",{fixture.port,ntohs(local.sin_port)},"owned loopback");
-    bool open_port=false,closed_port=false;for(const auto& f:port_result.facts)if(f.stage=="Port"){if(f.state=="open")open_port=true;if(f.state=="closed")closed_port=true;}
+    bool open_port=false,closed_port=false;for(const auto& f:port_result.facts){std::cout<<"TCP fixture "<<f.stage<<" "<<f.state<<" "<<f.detail<<" ("<<f.elapsed_ms<<" ms)\n";if(f.stage=="Port"){if(f.state=="open"&&f.detail.starts_with("TCP "+std::to_string(fixture.port)+" "))open_port=true;if(f.state=="closed"&&f.detail.starts_with("TCP "+std::to_string(ntohs(local.sin_port))+" "))closed_port=true;}}
     require(port_result.state==TaskState::completed&&port_result.units_done==2&&open_port&&closed_port,"Actual owned TCP open/refused checks");
     auto no_public=diagnose_ports("8.8.8.8",{443},"fixture");require(no_public.state==TaskState::failed&&no_public.units_done==0,"Public range rejected before connect");
     auto stopped_ports=diagnose_ports("127.0.0.1",{fixture.port},"fixture",cancelled.get_token());require(stopped_ports.state==TaskState::cancelled&&stopped_ports.units_done==0,"Port pre-cancel");

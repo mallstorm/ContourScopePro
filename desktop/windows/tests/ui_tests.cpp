@@ -158,6 +158,10 @@ int wmain(int argc,wchar_t** argv) {
             }
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Media app did not close");DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Media app exit was not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return result;
         }
+        invoke_id(100);invoke_name(L"Телевидение");
+        if(!until([&]{return child(hwnd,291)&&child(hwnd,292)&&child(hwnd,293)&&child(hwnd,295);}))throw std::runtime_error("IPTV and XMLTV native controls missing");
+        snapshot(hwnd,evidence/L"17-iptv.png");
+        invoke_id(100);
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");

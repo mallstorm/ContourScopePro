@@ -71,14 +71,21 @@ Fact tcp_probe(const std::string& target,unsigned short port,const std::optional
         sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.S_un.S_addr=htonl(Subnet4::ip(scope->source));
         if(bind(socket.s,reinterpret_cast<sockaddr*>(&local),sizeof(local))!=0)return outcome("unavailable","не удалось выбрать исходный LAN-интерфейс");
     }
-    u_long nonblock=1;if(ioctlsocket(socket.s,FIONBIO,&nonblock))return outcome("error","неблокирующий сокет недоступен");
-    auto r=connect(socket.s,reinterpret_cast<sockaddr*>(&remote),size);if(r==0)return outcome("open","соединение установлено");
-    auto error=WSAGetLastError();if(error!=WSAEWOULDBLOCK&&error!=WSAEINPROGRESS)return outcome(error==WSAECONNREFUSED?"closed":"error","Winsock "+std::to_string(error));
-    auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(800);
+    // Windows reports asynchronous connect status directly in FD_CONNECT. Use the
+    // documented per-event error rather than relying on writable/exception fd sets.
+    struct ConnectEvent{SOCKET socket;WSAEVENT h=WSACreateEvent();~ConnectEvent(){if(h!=WSA_INVALID_EVENT){WSAEventSelect(socket,nullptr,0);WSACloseEvent(h);}}} event{socket.s};
+    if(event.h==WSA_INVALID_EVENT||WSAEventSelect(socket.s,event.h,FD_CONNECT)!=0)return outcome("error","Winsock event "+std::to_string(WSAGetLastError()));
+    auto classify=[&](int e){return e==0?outcome("open","соединение установлено"):outcome(e==WSAECONNREFUSED?"closed":e==WSAETIMEDOUT?"timeout":"error","Winsock "+std::to_string(e));};
+    auto r=connect(socket.s,reinterpret_cast<sockaddr*>(&remote),size);if(r==0)return classify(0);
+    auto error=WSAGetLastError();if(error!=WSAEWOULDBLOCK&&error!=WSAEINPROGRESS)return classify(error);
+    // A refused connection on Windows can be delivered after the initial SYN
+    // retry timer. 2.5 s still bounds a 64-port scan to about 40 seconds.
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(2500);
     while(std::chrono::steady_clock::now()<deadline&&!stop.stop_requested()){
-        fd_set write,exception;FD_ZERO(&write);FD_ZERO(&exception);FD_SET(socket.s,&write);FD_SET(socket.s,&exception);timeval wait{0,50000};
-        auto ready=select(0,nullptr,&write,&exception,&wait);if(ready<0)return outcome("error","Winsock "+std::to_string(WSAGetLastError()));
-        if(ready){int e=0,n=sizeof(e);if(getsockopt(socket.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&e),&n))return outcome("error","Winsock "+std::to_string(WSAGetLastError()));return e==0?outcome("open","соединение установлено"):outcome(e==WSAECONNREFUSED?"closed":"error","Winsock "+std::to_string(e));}
+        auto ready=WSAWaitForMultipleEvents(1,&event.h,FALSE,50,FALSE);
+        if(ready==WSA_WAIT_FAILED)return outcome("error","Winsock "+std::to_string(WSAGetLastError()));
+        if(ready==WSA_WAIT_EVENT_0){WSANETWORKEVENTS events{};if(WSAEnumNetworkEvents(socket.s,event.h,&events)!=0)return outcome("error","Winsock "+std::to_string(WSAGetLastError()));
+            if(events.lNetworkEvents&FD_CONNECT)return classify(events.iErrorCode[FD_CONNECT_BIT]);}
     }
     return stop.stop_requested()?outcome("cancelled","отменён"):outcome("timeout","ответ не получен; фильтрация не доказана");
 }

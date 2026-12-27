@@ -10,7 +10,7 @@ struct MediaState {
     std::uint64_t generation=0;
     MediaPhase phase=MediaPhase::empty;
     double position=0,duration=0,volume=0.5;
-    bool first_frame=false,has_audio=false,has_video=false;
+    bool first_frame=false,has_audio=false,has_video=false,remote=false;
     std::string error;
     void begin();
     bool event(std::uint64_t source,MediaEvent event);

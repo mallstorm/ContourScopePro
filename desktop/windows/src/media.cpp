@@ -3,8 +3,8 @@
 #include <cmath>
 #include <stdexcept>
 namespace contour {
-void MediaState::begin(){++generation;phase=MediaPhase::opening;position=duration=0;first_frame=has_audio=has_video=false;error.clear();}
-void MediaState::close(){++generation;phase=MediaPhase::closed;position=duration=0;first_frame=has_audio=has_video=false;error.clear();}
+void MediaState::begin(){++generation;phase=MediaPhase::opening;position=duration=0;first_frame=has_audio=has_video=remote=false;error.clear();}
+void MediaState::close(){++generation;phase=MediaPhase::closed;position=duration=0;first_frame=has_audio=has_video=remote=false;error.clear();}
 bool MediaState::playable()const{return phase==MediaPhase::ready||phase==MediaPhase::paused||phase==MediaPhase::playing||phase==MediaPhase::ended;}
 bool MediaState::ticking()const{return phase==MediaPhase::opening||phase==MediaPhase::playing||phase==MediaPhase::starting||phase==MediaPhase::seeking;}
 bool MediaState::event(std::uint64_t source,MediaEvent event){
@@ -22,7 +22,7 @@ bool MediaState::event(std::uint64_t source,MediaEvent event){
 }
 void MediaState::clock(double time,double length){
     duration=std::isfinite(length)&&length>0?length:0;
-    position=std::isfinite(time)?std::clamp(time,0.0,duration>0?duration:0.0):0;
+    position=std::isfinite(time)?std::clamp(time,0.0,duration>0?duration:(remote?359999999.0:0.0)):0;
 }
 std::string media_phase_name(MediaPhase p){
     switch(p){case MediaPhase::empty:return "Файл не выбран";case MediaPhase::opening:return "Открытие";case MediaPhase::ready:return "Готов к запуску";case MediaPhase::starting:return "Запуск";case MediaPhase::playing:return "Воспроизведение";case MediaPhase::paused:return "Пауза";case MediaPhase::seeking:return "Перемотка";case MediaPhase::ended:return "Завершено";case MediaPhase::failed:return "Ошибка";case MediaPhase::unavailable:return "Media Foundation недоступна";case MediaPhase::closed:return "Файл закрыт";}return "Неизвестно";

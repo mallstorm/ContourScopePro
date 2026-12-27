@@ -365,7 +365,7 @@ const std::vector<Tool>& tools() {
         {"external","Доступ извне","Моя сеть","Сеть","unavailable","Нет внешней авторизованной точки"},
         {"routers","Роутеры","Моя сеть","Сеть","unavailable","RouterOS / OpenWrt ещё не перенесены"},
         {"satellite","Спутниковая антенна","Телевидение","ТВ","available","Расчёт WGS84; без камеры и DVB-тюнера"},
-        {"channels","Каналы","Телевидение","ТВ","partial","Локальный WAV/MP3/MP4 на Media Foundation; IPTV и запись недоступны; Windows-проверка плеера ожидается"},
+        {"channels","Каналы","Телевидение","ТВ","partial","IPTV M3U, локальная программа XMLTV, WAV/MP3/MP4 и выбранные HTTP(S)-потоки; запись и LAN multicast пока недоступны."},
         {"sources","Источники","Телевидение","ТВ","unavailable","M3U / EPG ещё не перенесены"},
         {"streamcheck","Проверка потоков","Телевидение","ТВ","unavailable","HTTP-ответ не равен первому кадру"},
         {"tvlan","ТВ в локальной сети","Телевидение","ТВ","unavailable","Multicast требует разрешённого LAN-стенда"},

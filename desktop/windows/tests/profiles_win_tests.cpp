@@ -1,5 +1,6 @@
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
+#include "contour/protected_settings.hpp"
 #include <windows.h>
 #include <filesystem>
 #include <iostream>
@@ -24,6 +25,10 @@ auto blob=store.get("gateway-profiles-dpapi-v1");require(!blob.empty()&&blob.fin
 }
 {Store store(dir.path);auto profiles=saved_profiles(store);require(profiles.size()==3&&profiles[0].port==1080,"Reopen lost profiles");require(load_profile(store,0).password=="private-test-secret","DPAPI roundtrip");remove_profile(store,1);require(saved_profiles(store).size()==2,"Delete failed");auto b=store.get("gateway-profiles-dpapi-v1");b[b.size()/2]=b[b.size()/2]=='a'?'b':'a';store.set("gateway-profiles-dpapi-v1",b);bool failed=false;try{save_profile(store,"http://127.0.0.1:4444");}catch(...){failed=true;}require(failed&&store.get("gateway-profiles-dpapi-v1")==b,"Damaged vault overwritten");}
 
+{Temp tv;auto playlist=parse_m3u("#EXTM3U\n#EXTINF:-1 tvg-id=\"fixture\",Fixture\nhttps://example.test/live?token=iptv-private-test-secret\n");{
+Store store(tv.path);write_protected_setting(store,"iptv-channels-v1",channel_list_json(playlist.channels));auto raw=store.get("iptv-channels-v1");require(!raw.empty()&&raw.find("iptv-private-test-secret")==std::string::npos,"IPTV playlist must be encrypted");
+}{Store store(tv.path);auto restored=channel_list_from_json(read_protected_setting(store,"iptv-channels-v1"));require(restored.size()==1&&restored[0].url==playlist.channels[0].url,"IPTV protected reopen");
+auto before=store.get("iptv-channels-v1");bool rejected=false;try{auto invalid=playlist.channels;invalid.push_back(invalid.front());write_protected_setting(store,"iptv-channels-v1",channel_list_json(invalid));}catch(...){rejected=true;}require(rejected&&store.get("iptv-channels-v1")==before,"IPTV invalid replacement preserves old playlist");}}
 {Temp cache_dir;SourceCache cache{"2026-12-26T23:30:00Z",{}};
 for(unsigned i=0;i<2000;++i)cache.rows.push_back({"socks5://user:"+std::string(200,'x')+"@server.example.com:"+std::to_string(10000+i),"Fixture"});
 {Store store(cache_dir.path);require(load_source_cache(store).rows.empty(),"initial source cache");
