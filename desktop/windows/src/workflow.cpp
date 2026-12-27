@@ -69,6 +69,11 @@ std::string task_result_title(const Report& r) {
     case TaskState::completed:break;
     }
     if(r.result=="success")return "Проверка пройдена";
+    if(r.result=="lookup_success")return "Сведения получены";
+    if(r.result=="local_address")return "Локальный или специальный адрес";
+    if(r.result=="lan_scan")return "Поиск LAN завершён";
+    if(r.result=="partial_scan")return "Частичный поиск LAN";
+    if(r.result=="port_scan")return "Проверка портов завершена";
     if(r.result=="access_denied")return "Сайт ответил: доступ ограничен";
     if(r.result=="rate_limited")return "Сайт ответил: лимит запросов";
     if(r.result=="not_found")return "Сайт ответил: страница не найдена";
@@ -90,6 +95,22 @@ std::string fact_title(const Fact& f) {
     if(f.stage=="Body")return "Чтение ответа";
     if(f.stage=="Assessment")return "Заключение";
     if(f.stage=="DNS Reference")return "Сравнение с DoH";
+    if(f.stage=="RDAP source")return "Региональный реестр";
+    if(f.stage=="RDAP range")return "Диапазон регистрации";
+    if(f.stage=="RDAP name")return "Название регистрации";
+    if(f.stage=="RDAP country")return "Страна регистрации";
+    if(f.stage=="RDAP handle")return "Идентификатор";
+    if(f.stage=="RDAP type")return "Тип записи";
+    if(f.stage=="RDAP status")return "Статус записи";
+    if(f.stage=="BGP prefix")return "Префикс BGP";
+    if(f.stage=="BGP origin")return "Origin ASN (BGP)";
+    if(f.stage=="External IP")return "Внешний IP";
+    if(f.stage=="Lookup source")return "Источник";
+    if(f.stage=="Lookup target")return "Объект проверки";
+    if(f.stage=="Lookup")return "Запрос сведений";
+    if(f.stage=="Neighbor")return "Сосед LAN";
+    if(f.stage=="LAN")return "Локальная сеть";
+    if(f.stage=="Port")return "TCP-порт";
     if(f.stage=="HTTP")return "Ответ сайта";
     if(f.stage=="Rule")return "Условие проверки";
     if(f.stage=="Adapter")return "Сетевой интерфейс";
@@ -109,6 +130,8 @@ std::string fact_status(const Fact& f) {
     if(f.state=="incomplete")return "Не завершено";
     if(f.state=="observed")return "Наблюдение";
     if(f.state=="answered")return "Получен адрес";
+    if(f.state=="open")return "Открыт";
+    if(f.state=="closed")return "Закрыт";
     if(f.state=="cancelled")return "Остановлено";
     if(f.state=="not_applicable")return "Не применяется";
     if(f.state=="snapshot")return "Сведения получены";

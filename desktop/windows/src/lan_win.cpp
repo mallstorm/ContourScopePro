@@ -1,0 +1,171 @@
+#include "contour/lan_win.hpp"
+#include "contour/batch.hpp"
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <iphlpapi.h>
+#include <netioapi.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <iomanip>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <thread>
+namespace contour {
+namespace {
+struct Wsa{Wsa(){WSADATA d{};if(WSAStartup(MAKEWORD(2,2),&d))throw std::runtime_error("Winsock недоступен");}~Wsa(){WSACleanup();}};
+struct Socket{SOCKET s=INVALID_SOCKET;~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}};
+std::string mac_string(const unsigned char* p,std::size_t len){
+    std::ostringstream s;s<<std::uppercase<<std::hex<<std::setfill('0');
+    for(std::size_t i=0;i<len;++i){if(i)s<<':';s<<std::setw(2)<<static_cast<unsigned>(p[i]);}return s.str();
+}
+std::string address_text(const SOCKADDR_INET& addr){
+    wchar_t buffer[NI_MAXHOST]{};const int length=addr.si_family==AF_INET?sizeof(sockaddr_in):sizeof(sockaddr_in6);
+    if(GetNameInfoW(reinterpret_cast<const sockaddr*>(&addr),length,buffer,NI_MAXHOST,nullptr,0,NI_NUMERICHOST))return {};return utf8(buffer);
+}
+std::string neighbor_state(NL_NEIGHBOR_STATE state){
+    switch(state){
+    case NlnsReachable:return "достижим по данным Windows";
+    case NlnsStale:return "устаревшая запись";
+    case NlnsDelay:return "ожидает проверки";
+    case NlnsProbe:return "Windows проверяет доступность";
+    case NlnsPermanent:return "постоянная запись";
+    case NlnsUnreachable:return "недостижим по данным Windows";
+    case NlnsIncomplete:return "не завершено";
+    default:return "неизвестное состояние";
+    }
+}
+Report initial(std::string name,std::string target,const std::string& route){
+    Report r;r.title=std::move(name);r.target=std::move(target);r.route=route;r.started=utc_now();r.state=TaskState::running;return r;
+}
+void append(Report& r,const Progress& progress,Fact fact){r.facts.push_back(fact);if(progress)progress(fact);}
+void failure(Report& r,const Progress& progress,const std::exception& e){append(r,progress,{"LAN","error",e.what(),0});r.state=TaskState::failed;r.result="network_error";}
+bool physical_type(unsigned type){return type==IF_TYPE_ETHERNET_CSMACD||type==IF_TYPE_IEEE80211;}
+bool exact_scope(const LanScope& scope){
+    for(const auto& s:local_lan_scopes())if(s.interface_index==scope.interface_index&&s.source==scope.source&&s.prefix==scope.prefix)return true;return false;
+}
+bool onlink(const LanScope& scope,const std::string& ip){
+    if(!lan_scope_contains(scope,ip))return false;
+    SOCKADDR_INET source{},destination{},selected{};source.Ipv4.sin_family=destination.Ipv4.sin_family=AF_INET;
+    source.Ipv4.sin_addr.S_un.S_addr=htonl(Subnet4::ip(scope.source));destination.Ipv4.sin_addr.S_un.S_addr=htonl(Subnet4::ip(ip));
+    MIB_IPFORWARD_ROW2 route{};
+    if(GetBestRoute2(nullptr,scope.interface_index,&source,&destination,0,&route,&selected)!=NO_ERROR)return false;
+    return route.InterfaceIndex==scope.interface_index&&selected.si_family==AF_INET&&selected.Ipv4.sin_addr.S_un.S_addr==source.Ipv4.sin_addr.S_un.S_addr&&route.NextHop.si_family==AF_INET&&route.NextHop.Ipv4.sin_addr.S_un.S_addr==0;
+}
+Fact tcp_probe(const std::string& target,unsigned short port,const std::optional<LanScope>& scope,std::stop_token stop){
+    const std::string label="TCP "+std::to_string(port);auto started=std::chrono::steady_clock::now();
+    auto outcome=[&](const std::string& state,const std::string& message){return Fact{"Port",state,label+" · "+message,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()};};
+    if(stop.stop_requested())return outcome("cancelled","отменён");
+    const bool v6=target.find(':')!=std::string::npos;
+    if(scope&&!onlink(*scope,target))return outcome("unavailable","путь больше не является выбранной локальной сетью");
+    Socket socket;socket.s=::socket(v6?AF_INET6:AF_INET,SOCK_STREAM,IPPROTO_TCP);if(socket.s==INVALID_SOCKET)return outcome("error","Winsock "+std::to_string(WSAGetLastError()));
+    sockaddr_storage remote{};int size=0;auto text=wide(target);
+    if(v6){auto* a=reinterpret_cast<sockaddr_in6*>(&remote);a->sin6_family=AF_INET6;a->sin6_port=htons(port);if(InetPtonW(AF_INET6,text.c_str(),&a->sin6_addr)!=1)return outcome("error","некорректный IPv6");size=sizeof(*a);}
+    else{auto* a=reinterpret_cast<sockaddr_in*>(&remote);a->sin_family=AF_INET;a->sin_port=htons(port);if(InetPtonW(AF_INET,text.c_str(),&a->sin_addr)!=1)return outcome("error","некорректный IPv4");size=sizeof(*a);}
+    if(scope){
+        sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.S_un.S_addr=htonl(Subnet4::ip(scope->source));
+        if(bind(socket.s,reinterpret_cast<sockaddr*>(&local),sizeof(local))!=0)return outcome("unavailable","не удалось выбрать исходный LAN-интерфейс");
+    }
+    u_long nonblock=1;if(ioctlsocket(socket.s,FIONBIO,&nonblock))return outcome("error","неблокирующий сокет недоступен");
+    auto r=connect(socket.s,reinterpret_cast<sockaddr*>(&remote),size);if(r==0)return outcome("open","соединение установлено");
+    auto error=WSAGetLastError();if(error!=WSAEWOULDBLOCK&&error!=WSAEINPROGRESS)return outcome(error==WSAECONNREFUSED?"closed":"error","Winsock "+std::to_string(error));
+    auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(800);
+    while(std::chrono::steady_clock::now()<deadline&&!stop.stop_requested()){
+        fd_set write,exception;FD_ZERO(&write);FD_ZERO(&exception);FD_SET(socket.s,&write);FD_SET(socket.s,&exception);timeval wait{0,50000};
+        auto ready=select(0,nullptr,&write,&exception,&wait);if(ready<0)return outcome("error","Winsock "+std::to_string(WSAGetLastError()));
+        if(ready){int e=0,n=sizeof(e);if(getsockopt(socket.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&e),&n))return outcome("error","Winsock "+std::to_string(WSAGetLastError()));return e==0?outcome("open","соединение установлено"):outcome(e==WSAECONNREFUSED?"closed":"error","Winsock "+std::to_string(e));}
+    }
+    return stop.stop_requested()?outcome("cancelled","отменён"):outcome("timeout","ответ не получен; фильтрация не доказана");
+}
+}
+std::vector<LanScope> local_lan_scopes(){
+    std::vector<LanScope> result;std::set<std::pair<unsigned,std::string>> known;
+    for(const auto& adapter:local_adapters()){
+        if(!adapter.up||!adapter.index||!physical_type(adapter.type))continue;
+        std::istringstream addresses(adapter.addresses);std::string token;
+        while(addresses>>token){if(token.find(':')!=std::string::npos||token.find('/')==std::string::npos)continue;
+            try{auto net=Subnet4::parse(token);LanScope scope{adapter.name,Subnet4::text(net.address),net.prefix,adapter.index};(void)lan_scan_subnet(scope);
+                if(known.emplace(adapter.index,scope.source).second){result.push_back(std::move(scope));if(result.size()>=32)return result;}}
+            catch(const std::exception&){}
+        }
+    }
+    return result;
+}
+Report diagnose_neighbors(const std::string& route,std::stop_token stop,Progress progress){
+    auto r=initial("Соседи LAN","local://neighbors",route);
+    try{
+        if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";r.finished=utc_now();return r;}
+        Wsa wsa;PMIB_IPNET_TABLE2 table=nullptr;auto error=GetIpNetTable2(AF_UNSPEC,&table);
+        struct Free{void* p;~Free(){if(p)FreeMibTable(p);}} free{table};
+        if(error==ERROR_NOT_FOUND||error==ERROR_NO_DATA){append(r,progress,{"LAN","observed","В таблице ARP/ND пока нет известных соседей",0});}
+        else if(error!=NO_ERROR||!table)throw std::runtime_error("GetIpNetTable2: Windows "+std::to_string(error));
+        else{
+            std::map<unsigned,bool> eligible;std::size_t count=0;
+            const auto budget=std::min<ULONG>(table->NumEntries,4096);
+            for(ULONG i=0;i<budget&&count<256&&!stop.stop_requested();++i){
+                const auto& row=table->Table[i];auto it=eligible.find(row.InterfaceIndex);
+                if(it==eligible.end()){MIB_IF_ROW2 adapter{};adapter.InterfaceIndex=row.InterfaceIndex;bool valid=GetIfEntry2(&adapter)==NO_ERROR&&physical_type(adapter.Type)&&adapter.OperStatus==IfOperStatusUp;it=eligible.emplace(row.InterfaceIndex,valid).first;}
+                if(!it->second||!row.PhysicalAddressLength||row.PhysicalAddressLength>sizeof(row.PhysicalAddress)||(row.PhysicalAddress[0]&1))continue;
+                auto ip=address_text(row.Address);if(ip.empty())continue;
+                append(r,progress,{"Neighbor","observed",ip+" · "+mac_string(row.PhysicalAddress,row.PhysicalAddressLength)+" · интерфейс #"+std::to_string(row.InterfaceIndex)+" · "+neighbor_state(row.State),0});++count;
+            }
+            append(r,progress,{"LAN","observed","Записей: "+std::to_string(count)+(count>=256||table->NumEntries>budget?" · показана ограниченная выборка":"")+" · это кэш ARP/ND, не полный активный поиск",0});
+        }
+        r.state=stop.stop_requested()?TaskState::cancelled:TaskState::completed;r.result=stop.stop_requested()?"Отменено":"passive_snapshot";
+    }catch(const std::exception& e){failure(r,progress,e);}r.finished=utc_now();return r;
+}
+Report discover_lan(const LanScope& scope,const std::string& route,std::stop_token stop,Progress progress){
+    auto r=initial("Обнаружение LAN","local://lan/"+scope.source,route);
+    try{
+        if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";r.finished=utc_now();return r;}
+        if(!exact_scope(scope))throw std::runtime_error("Выбранный локальный интерфейс изменился");
+        auto targets=lan_scan_targets(scope);r.units_total=targets.size();
+        Wsa wsa;std::atomic_size_t next{0},done{0},found{0},skipped{0};std::mutex lock;std::atomic_bool worker_error{false};
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(90);
+        auto work=[&](std::stop_token child){
+            try{while(!stop.stop_requested()&&!child.stop_requested()&&std::chrono::steady_clock::now()<deadline){
+                auto i=next.fetch_add(1);if(i>=targets.size())break;const auto& ip=targets[i];
+                if(!onlink(scope,ip))++skipped;
+                else{
+                    ULONG physical[2]{},length=sizeof physical;
+                    auto result=SendARP(htonl(Subnet4::ip(ip)),htonl(Subnet4::ip(scope.source)),physical,&length);
+                    if(result==NO_ERROR&&length==6){
+                        auto mac=mac_string(reinterpret_cast<const unsigned char*>(physical),length);
+                        std::lock_guard guard(lock);append(r,progress,{"Neighbor","observed",ip+" · "+mac+" · ARP/кэш Windows, доступность сервисов не проверена",0});++found;
+                    }
+                }
+                auto n=done.fetch_add(1)+1;if(n%16==0||n==targets.size()){std::lock_guard guard(lock);append(r,progress,{"LAN","observed","Проверено "+std::to_string(n)+" / "+std::to_string(targets.size()),0});}
+            }}catch(...){worker_error=true;}
+        };
+        std::vector<std::jthread> workers;for(std::size_t i=0;i<std::min<std::size_t>(8,targets.size());++i)workers.emplace_back(work);for(auto& thread:workers)thread.join();
+        r.units_done=done.load();append(r,progress,{"LAN","observed","MAC получен: "+std::to_string(found.load())+" · рассмотрено "+std::to_string(done.load())+"/"+std::to_string(targets.size())+" · маршрут изменён/пропущено: "+std::to_string(skipped.load())+" · отсутствие ARP-ответа не доказывает, что устройства нет",0});
+        r.state=stop.stop_requested()?TaskState::cancelled:worker_error?TaskState::failed:TaskState::completed;
+        r.result=stop.stop_requested()?"Отменено":worker_error?"network_error":done<targets.size()?"partial_scan":"lan_scan";
+    }catch(const std::exception& e){failure(r,progress,e);}r.finished=utc_now();return r;
+}
+Report diagnose_ports(const std::string& target,const std::vector<unsigned short>& ports,const std::string& route,std::stop_token stop,Progress progress){
+    auto r=initial("Проверка TCP-портов","local://ports/"+target,route);
+    try{
+        if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";r.finished=utc_now();return r;}
+        std::set<unsigned short> unique(ports.begin(),ports.end());if(ports.empty()||ports.size()>64||unique.size()!=ports.size()||unique.contains(0))throw std::invalid_argument("Не более 64 разных TCP-портов");
+        std::optional<LanScope> scope;
+        if(!is_loopback_literal(target)){
+            for(const auto& s:local_lan_scopes())if(lan_scope_contains(s,target)&&onlink(s,target)){if(scope)throw std::runtime_error("Несколько подходящих интерфейсов. Уточните локальный маршрут");scope=s;}
+            if(!scope)throw std::runtime_error("Проверяются только localhost и адрес выбранной приватной IPv4 LAN");
+        }
+        Wsa wsa;r.units_total=ports.size();std::atomic_size_t next{0},done{0};std::mutex lock;std::atomic_bool error{false};
+        auto work=[&](std::stop_token child){try{while(!stop.stop_requested()&&!child.stop_requested()){
+            auto i=next.fetch_add(1);if(i>=ports.size())break;auto f=tcp_probe(target,ports[i],scope,stop);if(f.state=="cancelled")break;
+            std::lock_guard guard(lock);append(r,progress,std::move(f));++done;
+        }}catch(...){error=true;}};
+        std::vector<std::jthread> workers;for(std::size_t i=0;i<std::min<std::size_t>(4,ports.size());++i)workers.emplace_back(work);for(auto& thread:workers)thread.join();
+        r.units_done=done.load();r.state=stop.stop_requested()?TaskState::cancelled:error?TaskState::failed:TaskState::completed;r.result=stop.stop_requested()?"Отменено":error?"network_error":"port_scan";
+        append(r,progress,{"LAN","observed","Проверено TCP-портов: "+std::to_string(done.load())+"/"+std::to_string(ports.size())+" · без определения версии, паролей и прикладных команд",0});
+    }catch(const std::exception& e){failure(r,progress,e);}r.finished=utc_now();return r;
+}
+}

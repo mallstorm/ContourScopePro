@@ -48,6 +48,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
     def do_GET(self):
+        if self.path=="/lookup-redirect":
+            self.send_response(302);self.send_header("Location","/lookup");self.end_headers();return
+        if self.path.startswith("/lookup"):
+            import json
+            kind="application/rdap+json" if self.path=="/lookup-rdap" else "application/json"
+            body=b'{"ip":"1.1.1.1"}'
+            if self.path=="/lookup-rdap":body=json.dumps({"objectClassName":"ip network","startAddress":"1.1.1.0","endAddress":"1.1.1.255","name":"Fixture only"}).encode()
+            if self.path=="/lookup-html":kind="text/html"
+            if self.path=="/lookup-bad":body=b'not json'
+            if self.path=="/lookup-big":body=b'x'*2048
+            if self.path=="/lookup-depth":body=b'['*60+b'0'+b']'*60
+            self.send_response(200);self.send_header("Content-Type",kind);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/redirect":
             self.send_response(302);self.send_header("Location","/fixture");self.end_headers();return
         if self.path=="/cross":
@@ -117,10 +129,13 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run([str(cli),url,expect],check=True,timeout=35)
     def dns(path,expect):
         if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=30)
+    def lookup(path,expect):
+        if len(sys.argv)>=6:subprocess.run([sys.argv[5],base+path,expect],check=True,timeout=30)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
         dns("/dns","reject")
+        lookup("/lookup","reject")
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
         if os.environ.get("GITHUB_ACTIONS")!="true":
             print("Untrusted TLS rejected; positive fixture trust is CI-only")
@@ -133,6 +148,10 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/source","source")
         if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
+        lookup("/lookup","ip")
+        lookup("/lookup-rdap","rdap")
+        lookup("/lookup-redirect","redirect")
+        for path in ("/lookup-html","/lookup-bad","/lookup-big","/lookup-depth"):lookup(path,"reject")
         dns("/dns","answered")
         if len(sys.argv)>=5:
             h2server=socketserver.ThreadingTCPServer(("127.0.0.1",0),H2Handler);h2server.daemon_threads=True;h2server.probes=0

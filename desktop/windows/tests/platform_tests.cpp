@@ -1,5 +1,6 @@
 #include "loopback.hpp"
 #include "contour/platform.hpp"
+#include "contour/lan_win.hpp"
 #include "contour/batch.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -37,6 +38,17 @@ int main() {
     auto six=trace_ip("::1",2);bool ping6=false,trace6=false;for(const auto& f:six){if(f.stage=="Ping"&&f.state=="ok")ping6=true;if(f.stage=="Trace"&&f.state=="reached")trace6=true;}
     require(ping6&&trace6,"Real Windows IPv6 ICMP ping and trace");
     require(trace_ip("127.0.0.1",2,cancelled.get_token()).empty(),"Trace pre-cancel");
+
+    auto neighbors=diagnose_neighbors("owned CI runner");require(neighbors.state==TaskState::completed,"Native ARP/ND cache API");
+    SOCKET reserved=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);require(reserved!=INVALID_SOCKET,"Closed owned socket fixture");
+    struct CloseReserved{SOCKET s;~CloseReserved(){closesocket(s);}} reserved_owner{reserved};
+    sockaddr_in local{};local.sin_family=AF_INET;local.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    require(bind(reserved,reinterpret_cast<sockaddr*>(&local),sizeof(local))==0,"Bind non-listening port");int local_size=sizeof(local);require(getsockname(reserved,reinterpret_cast<sockaddr*>(&local),&local_size)==0,"Non-listening port number");
+    auto port_result=diagnose_ports("127.0.0.1",{fixture.port,ntohs(local.sin_port)},"owned loopback");
+    bool open_port=false,closed_port=false;for(const auto& f:port_result.facts)if(f.stage=="Port"){if(f.state=="open")open_port=true;if(f.state=="closed")closed_port=true;}
+    require(port_result.state==TaskState::completed&&port_result.units_done==2&&open_port&&closed_port,"Actual owned TCP open/refused checks");
+    auto no_public=diagnose_ports("8.8.8.8",{443},"fixture");require(no_public.state==TaskState::failed&&no_public.units_done==0,"Public range rejected before connect");
+    auto stopped_ports=diagnose_ports("127.0.0.1",{fixture.port},"fixture",cancelled.get_token());require(stopped_ports.state==TaskState::cancelled&&stopped_ports.units_done==0,"Port pre-cancel");
     auto plan=BatchPlan::parse_loopback(fixture.url("/200")+"\n"+fixture.url("/403")+"\n"+fixture.url("/429"));
     auto batch=run_batch(plan,[](const Url& target,const SiteRule& rule,std::stop_token stop,int remaining){ProbeOptions p;p.target=target;p.rule=rule;p.total_timeout_ms=std::min(remaining,20000);return diagnose(p,stop);});
     require(batch.children.size()==3&&batch.aggregate.result=="partial_failure","real WinHTTP loopback batch");

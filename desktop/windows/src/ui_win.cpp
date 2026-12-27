@@ -1,7 +1,9 @@
 #include "contour/ui.hpp"
 #include "contour/platform.hpp"
-#include "contour/store.hpp"
+#include "contour/ip_lookup_win.hpp"
+#include "contour/lan_win.hpp"
 #include "contour/batch.hpp"
+#include "contour/store.hpp"
 #include "contour/import.hpp"
 #include "contour/media_win.hpp"
 #include "contour/dashboard_layout.hpp"
@@ -154,6 +156,7 @@ struct App {
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::string dns_service="ChatGPT",dns_feedback;
     std::string blocking_service;bool blocking_trace_enabled=true,blocking_reference_enabled=false;
+    bool ip_bgp_enabled=false;
     std::string profile_feedback;
     RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;
     std::filesystem::path directory;
@@ -730,7 +733,109 @@ struct App {
         for(auto& [title,body]:notes){panel(0,y,w,110);label(title,12,y+7,w-24,27,17,true,true);label(body,12,y+38,w-24,67,14,false,true,palette.muted);y+=120;}
         return y+10;
     }
+
+    void start_ip_lookup(bool external,LookupKind family=LookupKind::ipv4){
+        capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
+        LookupTarget target;if(!external)target=parse_lookup_target(values()[target_id]);
+        if(worker.joinable())worker.join();
+        std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection+" · на момент начала";}
+        Report initial;initial.title=external?"Внешний IP":"Поиск IP / ASN";initial.target=external?(family==LookupKind::ipv4?"local://public-ipv4":"local://public-ipv6"):target.canonical;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
+        running=true;done=false;auto id=initial.id;auto bgp=ip_bgp_enabled;
+        worker=std::jthread([this,external,family,target=std::move(target),route=std::move(route),id,bgp](std::stop_token stop){
+            auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
+            auto result=external?diagnose_external_ip(family,route,stop,update):diagnose_ip_lookup(target,bgp,route,stop,update);result.id=id;
+            {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });
+        root=1;show_report(id);tray();
+    }
+    float ip_lookup_view(float w){
+        label("Поиск IP / ASN",0,8,w,34,22,true);label("Публичный IPv4, IPv6 или AS номер",0,53,w,30,15,true);
+        edit(target_id,"Например 1.1.1.1 или AS13335",0,88,w,40);
+        label("Авторитетный реестр выбирается по IANA. Публичный адрес или ASN передаётся соответствующему региональному реестру. Локальные диапазоны не отправляются.",0,139,w,83,13,false,false,palette.muted);
+        button(ip_bgp_enabled?"BGP: дополнительно проверять":"BGP: не запрашивать",0,230,w,38,[&]{ip_bgp_enabled=!ip_bgp_enabled;build();},ip_bgp_enabled);
+        label("BGP: отдельное наблюдение RIPE RIS / RIPEstat для IP. Не является страной геолокации или подтверждением владельца конечного устройства.",0,276,w,70,13,false,false,palette.muted);
+        button("Найти сведения",0,353,w,44,[&]{start_ip_lookup(false);},true);
+        float y=412;label("Последние запросы",0,y,w,29,16,true);y+=37;unsigned count=0;
+        for(const auto& r:history)if(r.title=="Поиск IP / ASN"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,65,[this,id=r.id]{show_report(id);});y+=73;if(++count==5)break;}
+        return y+12;
+    }
+    float my_ip_view(float w){
+        label("Мои адреса",0,8,w,34,22,true);
+        label("Локальные интерфейсы — без внешнего запроса. Внешний адрес возвращает ipify: IPv4 или IPv6 текущего маршрута запроса.",0,50,w,65,14,false,false,palette.muted);
+        button("Локальные адаптеры",0,125,w,40,[&]{start(true);});
+        const float half=(w-8)/2;button("Внешний IPv4",0,176,half,42,[&]{start_ip_lookup(true,LookupKind::ipv4);},true);
+        button("Внешний IPv6",half+8,176,half,42,[&]{start_ip_lookup(true,LookupKind::ipv6);},true);
+        label(route_phase==RouteHostPhase::ready?"Маршрутизация Контур сейчас включена":"Используется текущий маршрут Windows",0,225,w,36,14,true,false,palette.accent);
+        label("Для сравнения вручную переключите маршрут и повторите запрос. Это не независимый обход VPN. История хранится локально, внешний IP скрывается в HTML-экспорте.",0,266,w,80,13,false,false,palette.muted);
+        float y=355;label("Последние измерения",0,y,w,29,16,true);y+=38;unsigned count=0;
+        for(const auto& r:history)if(r.title=="Внешний IP"&&r.state!=TaskState::running){
+            std::string address="Нет подтверждённого адреса";for(const auto& f:r.facts)if(f.stage=="External IP")address=f.detail;
+            tile(address,r.route+" · "+r.started,0,y,w,76,[this,id=r.id]{show_report(id);});y+=84;if(++count==5)break;
+        }
+        return y+12;
+    }
+
+    enum class LanJob {neighbors,discover,ports};
+    void start_lan_job(LanJob kind,LanScope scope={},std::string target={},std::vector<unsigned short> ports={}){
+        capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
+        if(kind==LanJob::discover){
+            const auto network=lan_scan_subnet(scope);
+            auto message=wide("Проверить собственную локальную сеть "+network.cidr()+" на интерфейсе "+scope.name+"? Отправляются только ARP-запросы в выбранной подсети.");
+            if(MessageBoxW(hwnd,message.c_str(),L"Подтверждение LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        }
+        if(kind==LanJob::ports){
+            auto message=wide("Проверить "+std::to_string(ports.size())+" TCP-портов на "+target+"? Только localhost или разрешённая локальная сеть; без авторизации и прикладных команд.");
+            if(MessageBoxW(hwnd,message.c_str(),L"Подтверждение TCP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        }
+        if(worker.joinable())worker.join();
+        std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection+" · на момент начала";}
+        Report initial;initial.title=kind==LanJob::neighbors?"Соседи LAN":kind==LanJob::discover?"Обнаружение LAN":"Проверка TCP-портов";
+        initial.target=kind==LanJob::neighbors?"local://neighbors":kind==LanJob::discover?"local://lan/"+scope.source:"local://ports/"+target;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;
+        if(kind==LanJob::discover)initial.units_total=lan_scan_targets(scope).size();else if(kind==LanJob::ports)initial.units_total=ports.size();
+        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
+        running=true;done=false;auto id=initial.id;
+        worker=std::jthread([this,kind,scope=std::move(scope),target=std::move(target),ports=std::move(ports),route=std::move(route),id](std::stop_token stop){
+            auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);if(f.stage=="Port")++live.units_done;}PostMessageW(hwnd,progress_message,0,0);};
+            Report result;if(kind==LanJob::neighbors)result=diagnose_neighbors(route,stop,update);else if(kind==LanJob::discover)result=discover_lan(scope,route,stop,update);else result=diagnose_ports(target,ports,route,stop,update);
+            result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });
+        root=1;show_report(id);tray();
+    }
+    float devices_view(float w){
+        label("Устройства локальной сети",0,8,w,36,22,true);
+        label("Соседи Windows: IPv4 ARP и IPv6 ND. Пассивное чтение таблицы не отправляет сетевые запросы.",0,53,w,62,14,false,false,palette.muted);
+        button("Список известных соседей",0,123,w,42,[&]{start_lan_job(LanJob::neighbors);},true);
+        button("Мои адаптеры / Wi-Fi",0,177,w,38,[&]{start(true);});
+        label("Обнаружение своей сети",0,232,w,29,17,true);
+        label("Только активные Ethernet/Wi-Fi, частный IPv4 и не более /24. MAC может быть получен из ARP-кэша, это не подтверждение работающих сервисов.",0,269,w,78,13,false,false,palette.muted);
+        float y=355;try{
+            auto scopes=local_lan_scopes();
+            if(scopes.empty()){label("Подходящей локальной IPv4-подсети нет.",0,y,w,48,14);y+=58;}
+            for(const auto& scope:scopes){auto network=lan_scan_subnet(scope);tile(scope.name,network.cidr()+" · "+scope.source,0,y,w,70,[this,scope]{start_lan_job(LanJob::discover,scope);});y+=80;}
+        }catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}
+        button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
+        return y+10;
+    }
+    float port_scanner_view(float w){
+        label("Сканер TCP-портов",0,8,w,36,22,true);
+        label("Один локальный IPv4 или localhost",0,55,w,30,14,true);
+        edit(target_id,"Например 192.168.1.1 или 127.0.0.1",0,90,w,40);
+        label("Порты (до 64 уникальных)",0,142,w,30,14,true);
+        edit(code_id,"22,80,443,8000-8005",0,178,w,40);
+        label("Только адрес в своей активной LAN или localhost; TCP connect без подбора паролей и определения версии. Тайм-аут не доказывает блокировку.",0,229,w,82,13,false,false,palette.muted);
+        button("Проверить порты",0,321,w,42,[&]{capture();auto target=parse_lookup_target(values()[target_id]);if(target.kind==LookupKind::asn||target.public_scope)throw std::invalid_argument("Разрешён только локальный IP");auto ports=parse_port_list(values()[code_id]);start_lan_job(LanJob::ports,{},target.canonical,ports);},true);
+        float y=379;label("Последние проверки",0,y,w,30,16,true);y+=38;unsigned n=0;
+        for(const auto& r:history)if(r.title=="Проверка TCP-портов"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==5)break;}
+        return y+12;
+    }
     float tool_view(float w,const std::string& id) {
+        if(id=="devices")return devices_view(w);
+        if(id=="scanner")return port_scanner_view(w);
+        if(id=="ipsearch")return ip_lookup_view(w);
+        if(id=="myip")return my_ip_view(w);
         if(id=="blocking")return blocking_view(w);
         if(id=="keys")return routing_cards_view(w);
         if(id=="dpi")return dpi_view(w);
@@ -742,7 +847,7 @@ struct App {
         if(id=="channels"){button("Открыть локальный плеер",0,128,320,44,[&]{push("media");},true);return 216;}
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
         if(id=="audit") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
-        if(id=="devices"||id=="myip"||id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
+        if(id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
         if(id=="subnets") {
             edit(target_id,"192.0.2.5/24 или 2001:db8::1/64",0,130,w,44);
             label("VLSM (IPv4, необязательно): имя=20;другое=8",0,190,w,32);

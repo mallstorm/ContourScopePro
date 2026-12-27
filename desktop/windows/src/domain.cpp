@@ -299,11 +299,11 @@ std::string blocking_conclusion(const Report& report){
 
 std::string report_text(const Report& r,bool redact) {
     std::ostringstream s;
-    s<<r.title<<"\r\n"<<(redact?redact_url(r.target):r.target)<<"\r\n"<<r.started<<" — "<<r.finished<<"\r\n"
+    s<<r.title<<"\r\n"<<(redact?(r.title=="Поиск IP / ASN"&&!r.target.starts_with("AS")?"[IP target redacted]":redact_url(r.target)):r.target)<<"\r\n"<<r.started<<" — "<<r.finished<<"\r\n"
         <<(r.units_total?("Progress: "+std::to_string(r.units_done)+"/"+std::to_string(r.units_total)+"\r\n"):std::string{})<<"State: "<<task_state_name(r.state)<<" / "<<r.result<<"\r\nRoute: "<<r.route<<"\r\nDNS: "<<(redact?"[local context redacted]":r.dns)
         <<"\r\nInterface: "<<(redact?"[local context redacted]":r.interface_name)<<"\r\n\r\n";
     for(auto& f:r.facts) s<<f.stage<<" ["<<f.state<<"] "<<f.elapsed_ms<<" ms\r\n"
-        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"||f.stage=="Connection"||f.stage=="Ping"||f.stage=="Trace"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
+        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"||f.stage=="Connection"||f.stage=="Ping"||f.stage=="Trace"||f.stage=="External IP"||f.stage=="Neighbor"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
     s<<"A server response is not proof of login, calls, QUIC or service functionality. No attribution of blocking is inferred.\r\n"; return s.str();
 }
 std::string report_html(const Report& r) {
@@ -351,12 +351,12 @@ const std::vector<Tool>& tools() {
         {"crawl","Полный обход сайта","Сайты и SEO","Анализ","unavailable","Ограниченный обход ещё не перенесён"},
         {"metrics","Метрики поиска","Сайты и SEO","Анализ","unavailable","Нужны поддержанный API и авторизация"},
         {"batch","Проверка списка сайтов","Сайты и SEO","Анализ","partial","До 32 локальных URL 127.0.0.0/8 или ::1; последовательный режим"},
-        {"ipsearch","Поиск IP / ASN","IP и подсети","Сеть","unavailable","RDAP и ASN ещё не перенесены"},
+        {"ipsearch","Поиск IP / ASN","IP и подсети","Сеть","partial","IANA RDAP, IP и ASN по региональным реестрам; дополнительный BGP RIPEstat"},
         {"subnets","Калькулятор подсетей","IP и подсети","Сеть","available","IPv4 / IPv6, маски, VLSM"},
-        {"myip","Мой адрес","IP и подсети","Сеть","partial","Локальные адреса адаптеров; внешний IP не измеряется"},
+        {"myip","Мой адрес","IP и подсети","Сеть","partial","Локальные адреса и внешний IP текущего маршрута; без скрытого обхода VPN"},
         {"ipdb","База адресов DB-IP","IP и подсети","Анализ","unavailable","База и лицензия не включены"},
-        {"devices","Устройства","Моя сеть","Сеть","partial","Локальные адаптеры; обнаружение LAN не запускается"},
-        {"scanner","Сканер портов","Моя сеть","Сеть","unavailable","Сканер диапазонов ещё не перенесён"},
+        {"devices","Устройства","Моя сеть","Сеть","partial","ARP/ND-кэш и явное обнаружение собственной IPv4 LAN; физический стенд требуется"},
+        {"scanner","Сканер портов","Моя сеть","Сеть","partial","Один разрешённый локальный IP, до 64 TCP-портов, без внешних диапазонов"},
         {"connections","Подключения","Моя сеть","Сеть","unavailable","SSH / SFTP / RDP / VNC ждут встроенных модулей"},
         {"radio","Радиомонитор","Моя сеть","Сеть","unavailable","WWAN / GNSS не подтверждены"},
         {"survey","Карта покрытия","Моя сеть","Сеть","unavailable","Импорт полевых сессий ещё не перенесён"},
@@ -371,9 +371,9 @@ const std::vector<Tool>& tools() {
         {"tvlan","ТВ в локальной сети","Телевидение","ТВ","unavailable","Multicast требует разрешённого LAN-стенда"},
         {"tvmask","Поиск по маске","Телевидение","ТВ","unavailable","Поиск ещё не перенесён"},
         {"smartdns","Smart DNS","Защита и доступ","Защита и доступ","partial","Реестр GitHub, проверка A/AAAA, отдельный DoH на карточку; системный стенд подтверждён"},
-        {"blocking","Диагностика блокировок","Защита и доступ","Защита и доступ","partial","DNS / TCP / TLS / HTTP, ICMP-пинг, трассировка, сравнение результатов и пояснения; стенд новой трассы в проверке"},
+        {"blocking","Диагностика блокировок","Защита и доступ","Защита и доступ","available","DNS / TCP / TLS / HTTP, ICMP IPv4/IPv6, трассировка и сравнение; стенд Windows подтверждён"},
         {"dpi","Локальный шлюз DPI","Защита и доступ","Защита и доступ","partial","Нативный ByeDPI SOCKS5, 9 профилей, подбор по цели и TCP-карточки; проверка публичных сервисов нужна на вашей сети"},
-        {"anon","Веб / Tor / I2P","Защита и доступ","Защита и доступ","partial","Нативные Tor/I2P и обычный WebView2 проверены локально; приватная навигация в проверке"},
+        {"anon","Веб / Tor / I2P","Защита и доступ","Защита и доступ","partial","Нативные Tor/I2P и приватная навигация WebView2 проверены на стенде; публичные сети отдельно"},
         {"keys","Маршрутизация","Защита и доступ","Защита и доступ","partial","Wintun, EXE/доменные карточки, системный DNS и откат проверены на стенде; реальный ПК требует проверки"}
     }; return t;
 }
