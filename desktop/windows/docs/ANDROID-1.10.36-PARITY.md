@@ -313,3 +313,6 @@ CI83: Server 2022 111 actual passes + 2 audio skips, live owned card telemetry p
 
 CI84 verified: both hosted Windows 111 actual passes, 2 audio skips, live pool telemetry native full TUN and UI, zero failures.
 CI85 candidate: fix real VPS missing WLAN DLL via lazy system-only optional binding, eliminate static modern DPI API startup imports, package import gates, native absent-loader regression. User clarified Server 2012 R2; full old-OS support not established (current Go cores have later OS requirement). Actual memory observations for GUI/DPI and the real Xray→DPI owned HTTP chain pending Windows CI; no user system changes.
+
+CI85 verified: both hosted editions passed 111 actual groups +2 audio skips on exact commit after Server 2022 retry; WLAN and DPI static import gates passed. User Server 2012 R2 remains unverified. Actual memory receipts and private development archives delivered.
+CI86 candidate: exact packaged PE dependency and SHA-256 inventory; read-only x64 inbox PowerShell compatibility diagnostic and actual CI static core-import gate, no extra end-user prerequisites or package DLL execution. It is not full old-OS/runtime acceptance.

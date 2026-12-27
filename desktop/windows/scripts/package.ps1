@@ -56,6 +56,25 @@ if($LASTEXITCODE){throw "Route host PE inspection failed"}
 $hostImports | Set-Content (Join-Path $out "route-host-pe-imports.txt")
 if(($hostImports -join "`n") -match "(?i)\bwlanapi\.dll\b"){throw "Route host has mandatory WLAN dependency"}
 if(($hostImports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll"){throw "Unexpected route host dependency"}
+# Freeze exact ordinary imports for all packaged binaries. The user check needs
+# only the in-box x64 Windows PowerShell, never Python, SDK or an installer.
+$inventory = Join-Path $stage "Docs/PE-import-inventory.json"
+python (Join-Path $PSScriptRoot "pe-import-inventory.py") --self-test
+if($LASTEXITCODE){throw "PE inventory fixture failed"}
+python (Join-Path $PSScriptRoot "pe-import-inventory.py") $stage $inventory
+if($LASTEXITCODE){throw "PE inventory failed"}
+$preflight=Join-Path $stage "Check-Compatibility.ps1"
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Check-Compatibility.ps1") -Destination $preflight -Force
+$windowsPowerShell=Join-Path $env:SystemRoot "System32/WindowsPowerShell/v1.0/powershell.exe"
+$preflightOutput=& $windowsPowerShell -NoProfile -NonInteractive -File $preflight -RequireCore -SelfTest
+$preflightExit=$LASTEXITCODE
+$preflightJson=$preflightOutput -join "`n"
+$preflightResult=$preflightJson | ConvertFrom-Json
+if($preflightResult.schema -ne 1 -or !$preflightResult.binaries){throw "Invalid preflight report"}
+$preflightJson | Set-Content (Join-Path $out "compatibility-preflight.json")
+Copy-Item -LiteralPath $inventory -Destination $out
+Write-Host ("PE_COMPATIBILITY "+($preflightResult.binaries | Select-Object binary,issues,adjacent_not_loaded | ConvertTo-Json -Depth 6 -Compress))
+if($preflightExit){throw "Core static compatibility preflight failed"}
 $zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
 $hashes = @($exe,$zip) | ForEach-Object {
