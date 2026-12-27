@@ -101,7 +101,7 @@ int wmain(int argc,wchar_t** argv) {
                 if(FAILED(hr)&&hr!=stale_provider)check(hr,"named action");
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
-            throw std::runtime_error("Named button not exposed after bounded stale-provider recovery");
+            std::wcerr<<L"UIA missing named control: "<<name<<L"\n";throw std::runtime_error("Named button not exposed after bounded stale-provider recovery");
         };
         auto read_edit=[&](int id) {
             Ptr<IUIAutomationElement> control;check(automation->ElementFromHandle(child(hwnd,id),control.put()),"edit element");
@@ -109,10 +109,13 @@ int wmain(int argc,wchar_t** argv) {
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
         if(dish_only){
+            auto open_dish=[&]{std::cout<<"DVB: open Tools / Television / Satellite\n";invoke_id(101);invoke_name(L"Телевидение");invoke_name(L"Спутниковая антенна · available");};
+            auto text_is=[&](int id,const wchar_t* expected){auto c=child(hwnd,id);if(!c)return false;wchar_t text[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text)==expected;};
+            auto count_is=[&](int n){auto c=child(hwnd,4649);if(!c)return false;wchar_t text[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Записей: "+std::to_wstring(n)+L" ·")!=std::wstring::npos;};
             auto catalog=evidence/L"owned-dvb.csv";
             {std::ofstream f(catalog,std::ios::binary);f<<"Fixture satellite;36;Fixture channel;Owned;12345 H;FTA;TV\nOther satellite;19.2;Second channel;Owned;11111 V;CA;TV\n";}
             SetWindowPos(hwnd,nullptr,10,10,1200,900,SWP_NOZORDER|SWP_SHOWWINDOW);
-            invoke_id(186);invoke_name(L"Спутниковая антенна");
+            open_dish();
             if(!until([&]{return child(hwnd,4640)&&child(hwnd,4645)&&child(hwnd,4646);}))throw std::runtime_error("DVB satellite form missing");
             invoke_id(4645);HWND dialog=nullptr;
             if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("DVB native file dialog missing");
@@ -123,12 +126,15 @@ int wmain(int argc,wchar_t** argv) {
             PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
             if(!until([&]{auto status=child(hwnd,4647);if(!status)return false;wchar_t value[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value).find(L"Импорт: 2 записей")!=std::wstring::npos;},20))throw std::runtime_error("DVB imported row count absent");
 
+            std::cout<<"DVB: imported both selected catalogue rows\n";
+            invoke_id(4660);if(!until([&]{return text_is(4660,L"★");}))throw std::runtime_error("DVB favourite did not become starred");invoke_id(4653);if(!until([&]{return count_is(1);}))throw std::runtime_error("DVB starred row filter not applied");
             invoke_name(L"Fixture channel");
             if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"36.000000";}))throw std::runtime_error("DVB chosen orbital position did not populate native edit");
             auto set_edit=[&](int id,const wchar_t* text){Ptr<IUIAutomationElement> control;check(automation->ElementFromHandle(child(hwnd,id),control.put()),"DVB edit");Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"DVB edit value");auto b=SysAllocString(text);auto result=value->SetValue(b);SysFreeString(b);check(result,"DVB set coordinate");};
             set_edit(10,L"47.25");set_edit(11,L"39.72");invoke_id(4640);
             if(!until([&]{auto status=child(hwnd,4641);if(!status||!child(hwnd,4642))return false;wchar_t text[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Азимут")!=std::wstring::npos&&std::wstring(text).find(L"угол места")!=std::wstring::npos;}))throw std::runtime_error("DVB computed result missing");
             snapshot(hwnd,evidence/L"dish-geometry.png");
+            invoke_id(4654);if(!until([&]{return text_is(4654,L"Над горизонтом ✓")&&count_is(1);}))throw std::runtime_error("DVB above-horizon filter removed in-range fixture");
             invoke_id(4643);if(!until([&]{return child(hwnd,4644)!=nullptr;},30))throw std::runtime_error("DVB real sensor snapshot missing");
             snapshot(hwnd,evidence/L"dish-sensors.png");
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("DVB app did not close");
@@ -137,8 +143,9 @@ int wmain(int argc,wchar_t** argv) {
             if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("Restart DVB app");
             CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);hwnd=nullptr;
             if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("Restarted DVB app window missing");
-            invoke_id(186);invoke_name(L"Спутниковая антенна");
+            open_dish();
             if(!until([&]{auto status=child(hwnd,4647);if(!status)return false;wchar_t text[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Локальный кэш: 2 записей")!=std::wstring::npos;}))throw std::runtime_error("DVB catalogue not restored from actual local storage");
+            std::cout<<"DVB: catalogue restored; check persisted favourite\n";invoke_id(4653);if(!until([&]{return count_is(1);}))throw std::runtime_error("DVB favourite not restored after restart");invoke_name(L"Fixture channel");if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"36.000000";}))throw std::runtime_error("DVB restored favourite is not the selected row");invoke_id(4653);if(!until([&]{return count_is(2);}))throw std::runtime_error("DVB all catalogue rows not restored");
             invoke_name(L"Second channel");if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"19.200000";}))throw std::runtime_error("DVB restored channel not selectable");
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted DVB app did not close");
             CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;

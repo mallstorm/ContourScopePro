@@ -27,8 +27,36 @@ int main(int argc,char** argv){
         require(std::filesystem::file_size(out)==19,"existing output changed");
         auto fake=*file;fake.size=1;auto wrong=out;wrong+=".wrong";reject([&]{client.download("",fake,wrong);},"changed size accepted");require(!std::filesystem::exists(wrong),"wrong file published");
         reject([&]{client.list("junction");},"reparse directory traversed");
+        reject([&]{client.list("junction/child");},"intermediate reparse directory traversed");
         reject([&]{SmbClient wrong_password(endpoint,"Incorrect-CI-credential!");wrong_password.list("");},"wrong password accepted");
         std::stop_source cancelled;cancelled.request_stop();reject([&]{client.list("",cancelled.get_token());},"cancelled listing accepted");
-        std::cout<<"PASS native Windows SMB3 encrypted authentication, directory listing, nested path, reparse refusal, exact file bytes, no overwrite, incorrect credentials and cancellation\n";return 0;
+        auto new_file=out;new_file+=".input";std::string payload;payload.reserve(150003);for(unsigned i=0;i<150003;i++)payload+=static_cast<char>((i*29+17)%256);
+        {std::ofstream local(new_file,std::ios::binary);local.write(payload.data(),static_cast<std::streamsize>(payload.size()));require(local.good(),"local fixture write");}
+        auto entry_named=[&](std::string directory,std::string name){auto listing=client.list(directory);for(auto item:listing.entries)if(item.name==name)return item;throw std::runtime_error("Expected named SMB fixture object absent");};
+        require(client.upload("","uploaded.bin",new_file)==payload.size(),"upload byte count incorrect");
+        auto uploaded=entry_named("","uploaded.bin");require(uploaded.size==payload.size()&&uploaded.inode!=0,"upload identity missing");
+        auto downloaded=out;downloaded+=".roundtrip";require(client.download("",uploaded,downloaded)==payload.size(),"roundtrip count");
+        {std::ifstream roundtrip(downloaded,std::ios::binary);require(std::string((std::istreambuf_iterator<char>(roundtrip)),{})==payload,"roundtrip bytes differ");}
+        reject([&]{client.upload("","hello.txt",new_file);},"upload overwrote existing remote file");
+        require(entry_named("","hello.txt").size==19,"existing remote file changed");
+        require(client.upload("folder","inside-upload.bin",new_file)==payload.size(),"nested upload failed");
+        client.mkdir("","new-folder");reject([&]{client.mkdir("","new-folder");},"existing remote folder overwritten");
+        auto created=entry_named("","new-folder");require(created.directory&&created.inode!=0,"new directory missing");
+        require(client.upload("new-folder","to-remove.bin",new_file)==payload.size(),"upload to created folder failed");
+        reject([&]{client.remove("",entry_named("","new-folder"));},"nonempty directory deleted");
+        auto stale=entry_named("new-folder","to-remove.bin");auto fake_id=stale;fake_id.inode^=1;
+        reject([&]{client.rename("new-folder",fake_id,"bad.bin");},"stale remote ID accepted");
+        reject([&]{client.remove("new-folder",fake_id);},"stale remote ID deleted");
+        client.rename("new-folder",stale,"renamed.bin");auto renamed=entry_named("new-folder","renamed.bin");
+        require(renamed.inode==stale.inode&&renamed.size==stale.size,"rename did not preserve file identity");
+        reject([&]{client.rename("",uploaded,"hello.txt");},"rename overwrote existing remote file");
+        require(entry_named("","uploaded.bin").inode==uploaded.inode,"rename conflict changed source");
+        client.remove("new-folder",renamed);auto empty=client.list("new-folder");require(empty.entries.empty(),"removed file still listed");
+        client.remove("",entry_named("","new-folder"));reject([&]{client.list("new-folder");},"removed directory still openable");
+        reject([&]{client.upload("junction","escape.bin",new_file);},"upload followed a junction");
+        reject([&]{client.mkdir("junction","escape-folder");},"mkdir followed a junction");
+        reject([&]{client.upload("","cancelled.bin",new_file,cancelled.get_token());},"pre-cancelled upload accepted");
+        for(const auto& item:client.list("").entries)require(!item.name.starts_with("Contour-part-")&&item.name!="cancelled.bin","unexpected partial remote fixture file");
+        std::cout<<"PASS native Windows SMB3 encrypted authentication, directory listing, nested path, reparse refusal, exact file bytes, no overwrite, incorrect credentials and cancellation; atomic upload, nested creation, identity-bound rename/delete, no overwrite or escape\n";return 0;
     }catch(const std::exception& e){std::cerr<<"SMB fixture failed: "<<e.what()<<"\n";return 1;}
 }

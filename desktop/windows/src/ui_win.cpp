@@ -180,7 +180,7 @@ struct App {
     std::mutex radio_mutex;MobileRadioSnapshot radio_data;std::map<std::array<std::uint8_t,16>,std::vector<std::optional<unsigned>>> radio_series;std::string radio_note;bool radio_started=false,radio_busy=false,radio_meter=false;std::atomic_bool radio_discard=false;
     std::vector<SurveySample> survey_rows;std::vector<CellTower> survey_towers;RadioMapProjection survey_projection;std::string survey_note,survey_selection;bool survey_neighbors=false,survey_visible=false,survey_drag=false;HWND survey_surface{};float survey_y=0,survey_height=0;double survey_zoom=1,survey_pan_x=0,survey_pan_y=0;POINT survey_pointer{};bool survey_moved=false;
     std::mutex dish_mutex;DishCatalog dish_catalog;DishSensorSnapshot dish_sensor;std::string dish_note,dish_filter,dish_selected,dish_selected_tuning;bool dish_busy=false,dish_read=false,dish_show_catalog=false,dish_cache_loaded=false,dish_packages=false;std::size_t dish_page=0;std::string dish_access="Все",dish_kind="Все";std::optional<std::string> dish_cache_pending;
-    std::optional<decltype(dish_angles(0.,0.,0.))> dish_geometry;
+    std::optional<decltype(dish_angles(0.,0.,0.))> dish_geometry;std::optional<std::pair<double,double>> dish_visible_site;std::set<std::string> dish_favorites;bool dish_favorites_loaded=false,dish_favorites_only=false;
     WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
@@ -613,15 +613,27 @@ struct App {
         }
         r.facts.push_back({"Subnet","calculated",s.str(),0});persist(r);show_report(r.id);
     }
-    auto dish_input_angles(){
-        auto number=[&](int id){auto v=value(id);std::replace(v.begin(),v.end(),',','.');std::size_t n=0;double x=std::stod(v,&n);if(n!=v.size()||!std::isfinite(x))throw std::invalid_argument("Введите корректные координаты в градусах");return x;};
-        return dish_angles(number(target_id),number(code_id),number(marker_id));
+    double dish_number(int id){auto v=value(id);std::replace(v.begin(),v.end(),',','.');std::size_t n=0;double x=std::stod(v,&n);if(n!=v.size()||!std::isfinite(x))throw std::invalid_argument("Введите корректные координаты в градусах");return x;}
+    std::pair<double,double> dish_site(){auto lat=dish_number(target_id),lon=dish_number(code_id);(void)dish_angles(lat,lon,0);return {lat,lon};}
+    auto dish_input_angles(){auto [lat,lon]=dish_site();return dish_angles(lat,lon,dish_number(marker_id));}
+    static std::string dish_key(const DishEntry& row){return Json::array({row.name,row.orbital,row.channel,row.provider,row.tuning,row.access,row.kind}).dump();}
+    void load_dish_favorites(){
+        if(dish_favorites_loaded)return;dish_favorites_loaded=true;if(!store)return;
+        try{auto raw=store->get("dish-favorites-v1");if(raw.empty())return;if(raw.size()>2*1024*1024)throw std::runtime_error("Список избранного слишком большой");auto j=Json::parse(raw);if(!j.is_array()||j.size()>1000)throw std::runtime_error("Неверное избранное");std::set<std::string> next;for(const auto& item:j){if(!item.is_string())throw std::runtime_error("Неверный элемент");auto key=item.get<std::string>();if(key.size()>8192)throw std::runtime_error("Неверный ключ");next.insert(std::move(key));}dish_favorites=std::move(next);}
+        catch(...){std::lock_guard lock(dish_mutex);dish_note="Избранное недоступно; сохранённые данные не изменены.";}
     }
+    void toggle_dish_favorite(std::string key){
+        if(!store||store->readonly()){MessageBoxW(hwnd,L"Хранилище избранного недоступно.",L"Контур",MB_OK);return;}
+        auto next=dish_favorites;if(!next.erase(key)){if(next.size()>=1000)throw std::runtime_error("Предел избранного — 1000 записей");next.insert(std::move(key));}
+        auto encoded=Json(next).dump();if(encoded.size()>2*1024*1024)throw std::runtime_error("Список избранного слишком большой");
+        store->set("dish-favorites-v1",encoded);dish_favorites=std::move(next);build();
+    }
+
     static std::string dish_degrees(std::optional<double> value){
         if(!value)return "нет данных";char s[48]{};std::snprintf(s,sizeof(s),"%.2f°",*value);return s;
     }
     void calculate_dish(){
-        dish_geometry=dish_input_angles();build();
+        dish_geometry=dish_input_angles();if(dish_visible_site)dish_visible_site=dish_site();build();
     }
     void dish_report(){
         if(!dish_geometry)return;const auto& a=*dish_geometry;Report r;r.title="Спутниковая антенна";r.target="local://dish";r.started=utc_now();r.finished=r.started;r.state=TaskState::completed;r.result="calculated";
@@ -690,7 +702,7 @@ struct App {
         if(msg==WM_ERASEBKGND)return 1;if(msg==WM_NCDESTROY)RemoveWindowSubclass(hwnd,dish_diagram_proc,6);return DefSubclassProc(hwnd,msg,wp,lp);
     }
     float dish_view(float w){
-        load_dish_cache();float y=8;auto half=(w-10)/2;label("Спутниковая антенна",0,y,w,38,23,true);y+=44;
+        load_dish_cache();load_dish_favorites();float y=8;auto half=(w-10)/2;label("Спутниковая антенна",0,y,w,38,23,true);y+=44;
         label("Калькулятор направления WGS84 и справочник DVB. Координаты вводятся вручную; это не измерение уровня сигнала.",0,y,w,60,14,false,false,palette.muted);y+=66;
         label("Широта · долгота / градусы",0,y,w,25,14,true);y+=28;
         edit(target_id,"Широта −90…90",0,y,half,40);edit(code_id,"Долгота −180…180",half+10,y,half,40);y+=47;
@@ -712,18 +724,23 @@ struct App {
         if(dish_show_catalog){for(int i=0;i<3;++i){std::string mode=i==0?"Все":i==1?"FTA":"CA";button(mode,i*(third+6),y,third,32,[this,mode]{dish_access=mode;dish_page=0;build();},dish_access==mode);}y+=39;
             for(int i=0;i<3;++i){std::string mode=i==0?"Все":i==1?"ТВ":"Радио";button(mode,i*(third+6),y,third,32,[this,mode]{dish_kind=mode;dish_page=0;build();},dish_kind==mode);}y+=39;
         }
+        button(dish_favorites_only?"★ Избранные":"☆ Все записи",0,y,half,32,[&]{dish_favorites_only=!dish_favorites_only;dish_page=0;build();},dish_favorites_only,nullptr,4653);
+        button(dish_visible_site?"Над горизонтом ✓":"Все направления",half+10,y,half,32,[&]{if(dish_visible_site)dish_visible_site.reset();else dish_visible_site=dish_site();dish_page=0;build();},dish_visible_site.has_value(),nullptr,4654);y+=40;
+        if(dish_visible_site){auto [lat,lon]=*dish_visible_site;label("Горизонт для точки "+std::to_string(lat)+", "+std::to_string(lon)+" · нажмите «Рассчитать» после изменений.",0,y,w,42,12,false,false,palette.muted);y+=46;}
         edit(extra_id,"Спутник / канал / частота / провайдер",0,y,w-86,38);button("Найти",w-78,y,78,38,[&]{dish_filter=trim(value(extra_id));dish_page=0;build();},false,nullptr,4648);y+=45;
-        if(!dish_show_catalog)rows=dish_slots();else rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return (dish_access!="Все"&&v.access!=dish_access)||(dish_kind!="Все"&&v.kind!=dish_kind)||(dish_packages&&v.provider.empty());}),rows.end());
+        if(!dish_show_catalog)rows=bundled_dish_slots().rows;else rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return (dish_access!="Все"&&v.access!=dish_access)||(dish_kind!="Все"&&v.kind!=dish_kind)||(dish_packages&&v.provider.empty());}),rows.end());
         auto fold=[](std::wstring v){if(!v.empty())CharLowerBuffW(v.data(),static_cast<DWORD>(v.size()));return v;};auto q=fold(wide(dish_filter));
         if(!q.empty())rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return fold(wide(v.name+" "+orbital_label(v.orbital)+" "+v.channel+" "+v.provider+" "+v.tuning+" "+v.access+" "+v.kind)).find(q)==std::wstring::npos;}),rows.end());
         if(dish_packages){std::set<std::pair<double,std::string>> seen;std::vector<DishEntry> packages;for(const auto& v:rows)if(seen.emplace(v.orbital,v.provider).second)packages.push_back({v.provider,v.orbital,"",v.provider});rows=std::move(packages);}
+        if(dish_visible_site){auto [lat,lon]=*dish_visible_site;rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return dish_angles(lat,lon,v.orbital).elevation<=0;}),rows.end());}
+        if(dish_favorites_only)rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return !dish_favorites.contains(dish_key(v));}),rows.end());
         auto pages=std::max<std::size_t>(1,(rows.size()+9)/10);dish_page=std::min(dish_page,pages-1);
         auto count=label("Записей: "+std::to_string(rows.size())+" · страница "+std::to_string(dish_page+1)+"/"+std::to_string(pages),0,y,w,30,13,true);SetWindowLongPtrW(count,GWLP_ID,4649);y+=36;
         for(std::size_t i=dish_page*10;i<std::min(rows.size(),(dish_page+1)*10);++i){auto& row=rows[i];auto detail=orbital_label(row.orbital)+(row.provider.empty()?"":" · "+row.provider)+(row.tuning.empty()?"":" · "+row.tuning)+(row.kind.empty()?"":" · "+row.kind)+(row.access.empty()?"":" · "+row.access+" (каталог)");
-            tile(row.channel.empty()?row.name:row.channel,detail,0,y,w,78,[this,orbital=row.orbital,title=row.channel.empty()?row.name:row.channel,tuning=row.tuning]{capture();auto value=std::to_string(orbital);values()[marker_id]=value;if(auto field=GetDlgItem(viewport,marker_id))SetWindowTextW(field,wide(value).c_str());dish_selected=title;dish_selected_tuning=tuning;dish_geometry.reset();state().scroll=0;build();});y+=84;}
+            tile(row.channel.empty()?row.name:row.channel,detail,0,y,w-46,78,[this,orbital=row.orbital,title=row.channel.empty()?row.name:row.channel,tuning=row.tuning]{capture();auto value=std::to_string(orbital);values()[marker_id]=value;if(auto field=GetDlgItem(viewport,marker_id))SetWindowTextW(field,wide(value).c_str());dish_selected=title;dish_selected_tuning=tuning;dish_geometry.reset();state().scroll=0;build();});auto key=dish_key(row);button(dish_favorites.contains(key)?"★":"☆",w-40,y,40,78,[this,key]{toggle_dish_favorite(key);},dish_favorites.contains(key),nullptr,4660+static_cast<int>(i%10));y+=84;}
         if(rows.empty()){label("Нет подходящих записей. Импортируйте каталог или измените поиск.",0,y,w,44,14);y+=50;}
         if(dish_page>0)button("Назад",0,y,half,36,[&]{--dish_page;build();});if(dish_page+1<pages)button("Далее",half+10,y,half,36,[&]{++dish_page;build();});y+=44;
-        label("FTA/CA — сведения каталога, не подтверждение права доступа или приёма. Камера, RF-измерения и калибровка антенны в Windows не заявлены.",0,y,w,75,12,false,false,palette.muted);return y+84;
+        label("Имена, FTA/CA и позиции — сведения каталога, не подтверждение приёма. Камера, RF-измерения и калибровка антенны в Windows не заявлены.",0,y,w,75,12,false,false,palette.muted);return y+84;
     }
     static LRESULT CALLBACK media_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
         auto* app=reinterpret_cast<App*>(data);
@@ -2615,6 +2632,14 @@ struct App {
             {std::lock_guard lock(smb_mutex);if(!smb_discard){smb_client=client;smb_listing=std::move(listing);}}return note;
         });
     }
+    using SmbChange=std::function<std::string(const SmbClient&,std::stop_token)>;
+    void change_smb(std::shared_ptr<SmbClient> client,std::string directory,std::string title,SmbChange op){
+        launch_smb(std::move(title),[this,client,directory=std::move(directory),op=std::move(op)](std::stop_token stop){
+            auto note=op(*client,stop);
+            try{auto listing=client->list(directory,stop);auto summary=smb_summary(listing);std::lock_guard lock(smb_mutex);if(!smb_discard)smb_listing=std::move(listing);return note+" · "+summary;}
+            catch(...){return note+" · обновите список вручную";}
+        });
+    }
     void connect_smb(){
         if(!wifi_idle())return;
         auto host=trim(take_gateway_input(4580)),share=take_gateway_input(4581),domain=trim(take_gateway_input(4582)),user=take_gateway_input(4583),pass=take_gateway_input(4584);
@@ -2641,16 +2666,21 @@ struct App {
             button("Вверх",0,y,half,36,[this,client,listing]{auto parts=smb_path(listing.path);if(!parts.empty())parts.pop_back();list_smb(client,smb_join(parts));});
             button("Обновить",half+10,y,half,36,[this,client,listing]{list_smb(client,listing.path);},true);y+=44;
             button("Закрыть",0,y,w,36,[&]{smb_leave();build();});y+=44;
+            mqtt_edit(4650,L"Имя новой папки или новое имя",0,y,w,38);y+=46;
+            button("Создать папку",0,y,half,38,[this,client,listing]{auto name=smb_component(trim(take_gateway_input(4650)));auto question=L"Создать папку на сервере: "+wide(name)+L"?";if(MessageBoxW(hwnd,question.c_str(),L"SMB3",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;change_smb(client,listing.path,"Создание папки",[path=listing.path,name](const SmbClient& c,std::stop_token stop){c.mkdir(path,name,stop);return "Папка создана";});},false,nullptr,4651);
+            button("Загрузить файл",half+10,y,half,38,[this,client,listing]{auto file=file_dialog(false,L"Все файлы\0*.*\0\0",nullptr);if(file.empty())return;auto name=smb_component(utf8(file.filename().wstring()));auto question=L"Загрузить на сервер: "+wide(name)+L"? Существующий файл не будет перезаписан.";if(MessageBoxW(hwnd,question.c_str(),L"SMB3",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;change_smb(client,listing.path,"Загрузка файла",[path=listing.path,name,file](const SmbClient& c,std::stop_token stop){return "Загружено "+std::to_string(c.upload(path,name,file,stop))+" байт";});},false,nullptr,4652);y+=46;
         }
         if(!note.empty()){label(note,0,y,w,47,14,false,false,palette.muted);y+=54;}
-        label("Просмотр и скачивание до 256 МБ. Ссылки/reparse и изменение файлов на сервере не разрешены.",0,y,w,54,13,false,false,palette.muted);y+=60;
+        label("Файлы до 256 МБ, без перезаписи. Переименование/удаление только по подтверждённому ID; папки удаляются только пустые. Ссылки не используются.",0,y,w,72,13,false,false,palette.muted);y+=78;
         auto pages=std::max<std::size_t>(1,(listing.entries.size()+11)/12);smb_page=std::min(smb_page,pages-1);
         label("Объектов: "+std::to_string(listing.entries.size())+" · "+std::to_string(smb_page+1)+"/"+std::to_string(pages),0,y,w,28,15,true);y+=34;
         for(std::size_t i=smb_page*12;i<std::min(listing.entries.size(),(smb_page+1)*12);++i){
-            auto entry=listing.entries[i];auto detail=entry.directory?"Папка":std::to_string(entry.size/1024)+" КБ · скачать";
-            tile(entry.name,detail,0,y,w,58,[this,client,listing,entry]{if(smb_busy)return;if(entry.directory){auto parts=smb_path(listing.path);parts.push_back(smb_component(entry.name));list_smb(client,smb_join(parts));return;}
+            auto entry=listing.entries[i];auto detail=entry.directory?"Папка":std::to_string(entry.size/1024)+" КБ · скачать";bool can_change=entry.inode!=0&&!smb_busy;
+            tile(entry.name,detail,0,y,can_change?w-148:w,58,[this,client,listing,entry]{if(smb_busy)return;if(entry.directory){auto parts=smb_path(listing.path);parts.push_back(smb_component(entry.name));list_smb(client,smb_join(parts));return;}
                 auto dest=file_dialog(true,L"Все файлы\0*.*\0\0",nullptr);if(dest.empty())return;
-                launch_smb("Скачивание",[client,path=listing.path,entry,dest](std::stop_token stop){return "Сохранено "+std::to_string(client->download(path,entry,dest,stop))+" байт";});});y+=66;
+                launch_smb("Скачивание",[client,path=listing.path,entry,dest](std::stop_token stop){return "Сохранено "+std::to_string(client->download(path,entry,dest,stop))+" байт";});});
+            if(can_change){button("Имя",w-142,y,66,58,[this,client,listing,entry]{auto name=smb_component(trim(take_gateway_input(4650)));auto question=L"Переименовать "+wide(entry.name)+L" в "+wide(name)+L"? Перезапись запрещена.";if(MessageBoxW(hwnd,question.c_str(),L"SMB3",MB_YESNO|MB_ICONQUESTION)==IDYES)change_smb(client,listing.path,"Переименование",[path=listing.path,entry,name](const SmbClient& c,std::stop_token stop){c.rename(path,entry,name,stop);return "Переименование подтверждено";});});
+                button("Удалить",w-70,y,70,58,[this,client,listing,entry]{auto question=L"Удалить на сервере: "+wide(entry.name)+(entry.directory?L"? Только пустая папка.":L"? Отмена невозможна.");if(MessageBoxW(hwnd,question.c_str(),L"SMB3",MB_YESNO|MB_ICONWARNING)==IDYES)change_smb(client,listing.path,"Удаление",[path=listing.path,entry](const SmbClient& c,std::stop_token stop){c.remove(path,entry,stop);return "Удаление подтверждено";});});}y+=66;
         }
         if(listing.entries.empty()){label("Нет доступных файлов или папок.",0,y,w,42,14);y+=48;}
         if(smb_page>0)button("Назад",0,y,half,36,[&]{--smb_page;build();});if(smb_page+1<pages)button("Далее",half+10,y,half,36,[&]{++smb_page;build();});return y+52;
@@ -4039,7 +4069,7 @@ struct App {
             auto current=GetPropW(control,automation_tag_name);
             // Inert, fixed file-picker commands retain their meaning during same-page redraw.
             // Never route reused dynamic IDs to a different control/object after a rebuild.
-            bool stable_picker=(id==210&&state().page=="media")||((id==4592||id==4593)&&(state().page=="radio-survey"||state().page=="tool:survey"));
+            bool stable_picker=(id==210&&state().page=="media")||((id==4592||id==4593)&&(state().page=="radio-survey"||state().page=="tool:survey"))||(id==4645&&state().page=="tool:satellite");
             if(!stable_picker&&(!current||current!=reinterpret_cast<HANDLE>(lp)))return 0;
             if(auto it=actions.find(id);it!=actions.end()){auto call=it->second;call();}
             return 0;

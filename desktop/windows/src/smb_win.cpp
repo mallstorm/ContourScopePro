@@ -5,6 +5,9 @@
 #include <ctime>
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
+#include <smb2/libsmb2-raw.h>
+#include <bcrypt.h>
+#include <cstring>
 #include <algorithm>
 #include <iterator>
 #include <array>
@@ -33,7 +36,7 @@ public:
     Module(const Module&)=delete;Module& operator=(const Module&)=delete;
     template<class T>T proc(const char* name){auto p=GetProcAddress(handle_,name);if(!p)throw std::runtime_error("SMB: несовместимый модуль");return reinterpret_cast<T>(p);}
 };
-#define SMB_APIS(X) X(smb2_init_context) X(smb2_destroy_context) X(smb2_set_version) X(smb2_set_seal) X(smb2_set_sign) X(smb2_set_security_mode) X(smb2_set_authentication) X(smb2_set_timeout) X(smb2_set_user) X(smb2_set_domain) X(smb2_set_password) X(smb2_set_workstation) X(smb2_connect_share_async) X(smb2_get_dialect) X(smb2_get_fd) X(smb2_which_events) X(smb2_service) X(smb2_opendir_async) X(smb2_readdir) X(smb2_closedir) X(smb2_disconnect_share_async) X(smb2_get_libsmb2Version) X(smb2_open_async) X(smb2_fstat_async) X(smb2_pread_async) X(smb2_get_max_read_size) X(smb2_close_async)
+#define SMB_APIS(X) X(smb2_init_context) X(smb2_destroy_context) X(smb2_set_version) X(smb2_set_seal) X(smb2_set_sign) X(smb2_set_security_mode) X(smb2_set_authentication) X(smb2_set_timeout) X(smb2_set_user) X(smb2_set_domain) X(smb2_set_password) X(smb2_set_workstation) X(smb2_connect_share_async) X(smb2_get_dialect) X(smb2_get_fd) X(smb2_which_events) X(smb2_service) X(smb2_opendir_async) X(smb2_readdir) X(smb2_closedir) X(smb2_disconnect_share_async) X(smb2_get_libsmb2Version) X(smb2_open_async) X(smb2_fstat_async) X(smb2_pread_async) X(smb2_get_max_read_size) X(smb2_close_async) X(smb2_cmd_create_async) X(smb2_cmd_close_async) X(smb2_cmd_write_async) X(smb2_cmd_flush_async) X(smb2_cmd_query_info_async) X(smb2_cmd_set_info_async) X(smb2_queue_pdu) X(smb2_free_data) X(smb2_get_max_write_size)
 struct Api{
     Module lib;
 #define DECLARE(n) decltype(&::n) n=nullptr;
@@ -49,14 +52,21 @@ struct Api{
     }
 };
 #undef SMB_APIS
-struct Result{bool done=false;int status=0;void* data=nullptr;};
+struct Result{bool done=false;int status=0;void* data=nullptr;
+    std::array<std::uint8_t,SMB2_FD_SIZE> file{};std::uint32_t attrs=0,action=0,written=0;std::uint64_t size=0,inode=0;bool directory=false,delete_pending=false,received=false;std::uint64_t modified=0,modified_nsec=0;
+    decltype(&::smb2_free_data) free_data=nullptr;};
+using FileId=std::array<std::uint8_t,SMB2_FD_SIZE>;
+void created(smb2_context*,int status,void* data,void* arg){auto& r=*static_cast<Result*>(arg);if(!status&&data){auto* p=static_cast<smb2_create_reply*>(data);std::copy_n(p->file_id,SMB2_FD_SIZE,r.file.begin());r.attrs=p->file_attributes;r.action=p->create_action;r.size=p->end_of_file;r.received=true;}r.status=status;r.done=true;}
+void written(smb2_context*,int status,void* data,void* arg){auto& r=*static_cast<Result*>(arg);if(!status&&data){r.written=static_cast<smb2_write_reply*>(data)->count;r.received=true;}r.status=status;r.done=true;}
+void queried(smb2_context* context,int status,void* data,void* arg){auto& r=*static_cast<Result*>(arg);if(!status&&data){auto* q=static_cast<smb2_query_info_reply*>(data);if(q->output_buffer){auto* p=static_cast<smb2_file_all_info*>(q->output_buffer);r.attrs=p->basic.file_attributes;r.size=p->standard.end_of_file;r.inode=p->index_number;r.directory=p->standard.directory!=0;r.delete_pending=p->standard.delete_pending!=0;r.modified=p->basic.last_write_time.tv_sec;r.modified_nsec=static_cast<std::uint64_t>(p->basic.last_write_time.tv_usec)*1000;r.received=true;r.free_data(context,q->output_buffer);}}r.status=status;r.done=true;}
+
 void complete(smb2_context*,int status,void* data,void* arg){auto& r=*static_cast<Result*>(arg);r.done=true;r.status=status;r.data=data;}
 struct Session{
     Api& api;Result result{};smb2_context* ctx=nullptr;
     explicit Session(Api& a):api(a),ctx(a.smb2_init_context()){if(!ctx)throw std::runtime_error("SMB: не удалось создать защищённый контекст");}
     ~Session(){if(ctx)api.smb2_destroy_context(ctx);}
     Session(const Session&)=delete;Session& operator=(const Session&)=delete;
-    void begin(){result={};}
+    void begin(){result={};result.free_data=api.smb2_free_data;}
     int wait(int started,std::stop_token stop,Clock::time_point deadline,const char* stage,bool byte_count=false){
         if(started<0)throw std::runtime_error(std::string("SMB: не удалось начать ")+stage);
         while(!result.done){
@@ -87,6 +97,69 @@ void disconnect(Session& s,std::stop_token stop,Clock::time_point deadline){
     s.begin();s.wait(s.api.smb2_disconnect_share_async(s.ctx,complete,&s.result),stop,std::min(deadline,Clock::now()+std::chrono::seconds(3)),"закрытие ресурса");
 }
 constexpr std::uint64_t max_file=256ull*1024*1024;
+void raw_wait(Session& s,smb2_pdu* pdu,std::stop_token stop,Clock::time_point deadline,const char* label){
+    if(!pdu)throw std::runtime_error(std::string("SMB: не удалось сформировать ")+label);
+    s.api.smb2_queue_pdu(s.ctx,pdu);s.wait(0,stop,deadline,label);
+}
+Result open_raw(Session& s,const std::string& path,std::uint32_t access,std::uint32_t share,std::uint32_t disposition,bool directory,std::stop_token stop,Clock::time_point deadline){
+    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    smb2_create_request req{};req.requested_oplock_level=SMB2_OPLOCK_LEVEL_NONE;req.impersonation_level=SMB2_IMPERSONATION_IMPERSONATION;req.desired_access=access;req.share_access=share;req.create_disposition=disposition;
+    req.create_options=(directory?SMB2_FILE_DIRECTORY_FILE:SMB2_FILE_NON_DIRECTORY_FILE)|SMB2_FILE_OPEN_REPARSE_POINT;req.name=path.c_str();
+    if(disposition==SMB2_FILE_CREATE)req.file_attributes=directory?SMB2_FILE_ATTRIBUTE_DIRECTORY:SMB2_FILE_ATTRIBUTE_NORMAL;
+    s.begin();raw_wait(s,s.api.smb2_cmd_create_async(s.ctx,&req,created,&s.result),stop,deadline,"открытие объекта без перехода по ссылкам");
+    auto r=s.result;if(!r.received||std::all_of(r.file.begin(),r.file.end(),[](auto n){return n==0;})||std::all_of(r.file.begin(),r.file.end(),[](auto n){return n==255;})||(r.attrs&SMB2_FILE_ATTRIBUTE_REPARSE_POINT)||((r.attrs&SMB2_FILE_ATTRIBUTE_DIRECTORY)!=0)!=directory||
+       r.action!=(disposition==SMB2_FILE_CREATE?2u:1u))throw std::runtime_error("SMB: сервер не подтвердил обычный объект и ожидаемое действие");
+    return r;
+}
+void close_raw(Session& s,const FileId& file,std::stop_token stop,Clock::time_point deadline){
+    smb2_close_request req{};std::copy(file.begin(),file.end(),req.file_id);s.begin();raw_wait(s,s.api.smb2_cmd_close_async(s.ctx,&req,complete,&s.result),stop,deadline,"закрытие дескриптора");
+}
+Result query_raw(Session& s,const FileId& file,std::stop_token stop,Clock::time_point deadline){
+    smb2_query_info_request req{};req.info_type=SMB2_0_INFO_FILE;req.file_info_class=SMB2_FILE_ALL_INFORMATION;req.output_buffer_length=65536;
+    std::copy(file.begin(),file.end(),req.file_id);s.begin();raw_wait(s,s.api.smb2_cmd_query_info_async(s.ctx,&req,queried,&s.result),stop,deadline,"проверка идентичности объекта");
+    if(!s.result.received||s.result.delete_pending||s.result.attrs&SMB2_FILE_ATTRIBUTE_REPARSE_POINT)throw std::runtime_error("SMB: объект не подтверждён или является ссылкой");
+    return s.result;
+}
+std::vector<FileId> pin_directories(Session& s,const std::vector<std::string>& parts,std::stop_token stop,Clock::time_point deadline){
+    std::vector<FileId> pins;std::vector<std::string> prefix;
+    // Keep every ancestor open without share-write/delete. A concurrent rename or
+    // conversion into a junction must not redirect a later create/change.
+    for(const auto& part:parts){prefix.push_back(part);auto r=open_raw(s,smb_join(prefix),SMB2_FILE_READ_ATTRIBUTES|SMB2_FILE_LIST_DIRECTORY,SMB2_FILE_SHARE_READ,SMB2_FILE_OPEN,true,stop,deadline);pins.push_back(r.file);}
+    return pins;
+}
+void close_pins(Session& s,const std::vector<FileId>& pins,std::stop_token stop,Clock::time_point deadline){for(auto it=pins.rbegin();it!=pins.rend();++it)close_raw(s,*it,stop,deadline);}
+void rename_raw(Session& s,const FileId& file,std::string path,std::stop_token stop,Clock::time_point deadline){
+    std::replace(path.begin(),path.end(),'/','\\');smb2_file_rename_info name{};name.replace_if_exist=0;name.file_name=reinterpret_cast<const std::uint8_t*>(path.c_str());
+    smb2_set_info_request req{};req.info_type=SMB2_0_INFO_FILE;req.file_info_class=SMB2_FILE_RENAME_INFORMATION;req.input_data=&name;std::copy(file.begin(),file.end(),req.file_id);
+    s.begin();raw_wait(s,s.api.smb2_cmd_set_info_async(s.ctx,&req,complete,&s.result),stop,deadline,"переименование без перезаписи");
+}
+void delete_raw(Session& s,const FileId& file,std::stop_token stop,Clock::time_point deadline){
+    smb2_file_disposition_info info{};info.delete_pending=1;smb2_set_info_request req{};req.info_type=SMB2_0_INFO_FILE;req.file_info_class=SMB2_FILE_DISPOSITION_INFORMATION;req.input_data=&info;std::copy(file.begin(),file.end(),req.file_id);
+    s.begin();raw_wait(s,s.api.smb2_cmd_set_info_async(s.ctx,&req,complete,&s.result),stop,deadline,"удаление выбранного дескриптора");
+}
+void require_same(const Result& r,const SmbEntry& entry){
+    if(!entry.inode||!r.inode||r.inode!=entry.inode||r.directory!=entry.directory||r.size!=entry.size||r.modified!=entry.modified||r.modified_nsec!=entry.modified_nsec)
+        throw std::runtime_error("SMB: объект изменился или сервер не предоставил стабильный ID; обновите список");
+}
+class LocalInput{
+    HANDLE h_=INVALID_HANDLE_VALUE;std::uint64_t size_=0;BY_HANDLE_FILE_INFORMATION before_{};
+public:
+    explicit LocalInput(const std::filesystem::path& path){
+        if(path.empty())throw std::runtime_error("SMB: выберите локальный файл");
+        h_=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(h_==INVALID_HANDLE_VALUE)throw std::runtime_error("SMB: локальный файл недоступен");
+        BY_HANDLE_FILE_INFORMATION info{};if(!GetFileInformationByHandle(h_,&info)||(info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY))||GetFileType(h_)!=FILE_TYPE_DISK){CloseHandle(h_);h_=INVALID_HANDLE_VALUE;throw std::runtime_error("SMB: обычный локальный файл без ссылки обязателен");}
+        before_=info;size_=(static_cast<std::uint64_t>(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+        if(size_>max_file){CloseHandle(h_);h_=INVALID_HANDLE_VALUE;throw std::runtime_error("SMB: предел файла 256 МБ");}
+    }
+    ~LocalInput(){if(h_!=INVALID_HANDLE_VALUE)CloseHandle(h_);}
+    std::uint64_t size()const{return size_;}
+    void verify_unchanged()const{BY_HANDLE_FILE_INFORMATION after{};if(!GetFileInformationByHandle(h_,&after)||after.nFileSizeHigh!=before_.nFileSizeHigh||after.nFileSizeLow!=before_.nFileSizeLow||after.nFileIndexHigh!=before_.nFileIndexHigh||after.nFileIndexLow!=before_.nFileIndexLow||after.ftLastWriteTime.dwHighDateTime!=before_.ftLastWriteTime.dwHighDateTime||after.ftLastWriteTime.dwLowDateTime!=before_.ftLastWriteTime.dwLowDateTime)throw std::runtime_error("SMB: локальный источник изменился во время передачи");}
+    void read(std::uint8_t* data,DWORD count){DWORD n=0;if(!ReadFile(h_,data,count,&n,nullptr)||n!=count)throw std::runtime_error("SMB: локальный файл изменился либо недоступен");}
+};
+std::string temp_component(){std::array<std::uint8_t,16> b{};if(BCryptGenRandom(nullptr,b.data(),static_cast<ULONG>(b.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)throw std::runtime_error("SMB: генератор случайных чисел недоступен");
+    constexpr char hex[]="0123456789abcdef";std::string out="Contour-part-";for(auto x:b){out+=hex[x>>4];out+=hex[x&15];}return out+".tmp";}
+
 class LocalOutput{
     std::filesystem::path file_,part_;HANDLE h_=INVALID_HANDLE_VALUE;
 public:
@@ -117,6 +190,7 @@ SmbListing SmbClient::list(std::string relative,std::stop_token stop)const{
     if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
     Winsock network;Api api;Session s(api);const auto deadline=Clock::now()+std::chrono::seconds(20);
     auto d=connect(s,endpoint_,password_,stop,deadline);
+    auto ancestors=parts;if(!ancestors.empty())ancestors.pop_back();auto pins=pin_directories(s,ancestors,stop,deadline);
     SmbListing out{d,relative,{},0};
     s.begin();s.wait(api.smb2_opendir_async(s.ctx,relative.c_str(),complete,&s.result),stop,deadline,"чтение папки");
     auto* dir=static_cast<smb2dir*>(s.result.data);if(!dir)throw std::runtime_error("SMB: пустой дескриптор папки");
@@ -129,10 +203,10 @@ SmbListing SmbClient::list(std::string relative,std::stop_token stop)const{
         std::string_view name(entry->name);if(name=="."||name=="..")continue;
         if(entry->st.smb2_attributes&SMB2_FILE_ATTRIBUTE_REPARSE_POINT){++out.omitted;continue;}
         const auto type=entry->st.smb2_type;if(type!=SMB2_TYPE_FILE&&type!=SMB2_TYPE_DIRECTORY){++out.omitted;continue;}
-        try{out.entries.push_back({smb_component(name),type==SMB2_TYPE_DIRECTORY,entry->st.smb2_size});}
+        try{out.entries.push_back({smb_component(name),type==SMB2_TYPE_DIRECTORY,entry->st.smb2_size,entry->st.smb2_ino,entry->st.smb2_mtime,entry->st.smb2_mtime_nsec});}
         catch(const std::invalid_argument&){++out.omitted;}
     }
-    api.smb2_closedir(s.ctx,dir);close.dir=nullptr;
+    api.smb2_closedir(s.ctx,dir);close.dir=nullptr;close_pins(s,pins,stop,deadline);
     disconnect(s,stop,deadline);
     std::sort(out.entries.begin(),out.entries.end(),[](const auto& a,const auto& b){return a.directory!=b.directory?a.directory>b.directory:a.name<b.name;});
     return out;
@@ -140,15 +214,15 @@ SmbListing SmbClient::list(std::string relative,std::stop_token stop)const{
 std::uint64_t SmbClient::download(std::string directory,const SmbEntry& entry,const std::filesystem::path& target,std::stop_token stop)const{
     if(entry.directory||entry.size>max_file)throw std::invalid_argument("SMB: обычный файл до 256 МБ");
     if(target.empty()||std::filesystem::exists(target))throw std::runtime_error("SMB: выберите новый локальный файл");
-    auto parts=smb_path(directory);parts.push_back(smb_component(entry.name));auto path=smb_join(parts);
+    auto ancestors=smb_path(directory);auto parts=ancestors;parts.push_back(smb_component(entry.name));auto path=smb_join(parts);
     if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
     std::array<std::uint8_t,65536> buffer{};smb2_stat_64 before{},after{};
     Winsock network;Api api;Session s(api);const auto deadline=Clock::now()+std::chrono::seconds(120);
-    connect(s,endpoint_,password_,stop,deadline);
+    connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,ancestors,stop,deadline);
     s.begin();s.wait(api.smb2_open_async(s.ctx,path.c_str(),O_RDONLY,complete,&s.result),stop,deadline,"открытие файла только для чтения");
     auto* fh=static_cast<smb2fh*>(s.result.data);if(!fh)throw std::runtime_error("SMB: файл не открыт");
     s.begin();s.wait(api.smb2_fstat_async(s.ctx,fh,&before,complete,&s.result),stop,deadline,"проверка файла");
-    if(before.smb2_type!=SMB2_TYPE_FILE||before.smb2_attributes&SMB2_FILE_ATTRIBUTE_REPARSE_POINT||before.smb2_size!=entry.size||before.smb2_size>max_file)
+    if(before.smb2_type!=SMB2_TYPE_FILE||before.smb2_attributes&SMB2_FILE_ATTRIBUTE_REPARSE_POINT||before.smb2_size!=entry.size||(entry.inode&&before.smb2_ino!=entry.inode)||before.smb2_size>max_file)
         throw std::runtime_error("SMB: тип или размер файла изменился, скачивание отменено");
     const auto block=std::min<std::uint32_t>(static_cast<std::uint32_t>(buffer.size()),api.smb2_get_max_read_size(s.ctx));
     if(!block)throw std::runtime_error("SMB: сервер не предоставил размер блока");
@@ -162,7 +236,65 @@ std::uint64_t SmbClient::download(std::string directory,const SmbEntry& entry,co
     s.begin();s.wait(api.smb2_fstat_async(s.ctx,fh,&after,complete,&s.result),stop,deadline,"повторная проверка файла");
     if(after.smb2_type!=SMB2_TYPE_FILE||after.smb2_attributes&SMB2_FILE_ATTRIBUTE_REPARSE_POINT||after.smb2_size!=before.smb2_size||after.smb2_ino!=before.smb2_ino||after.smb2_mtime!=before.smb2_mtime||after.smb2_mtime_nsec!=before.smb2_mtime_nsec)
         throw std::runtime_error("SMB: файл изменился во время передачи");
-    s.begin();s.wait(api.smb2_close_async(s.ctx,fh,complete,&s.result),stop,deadline,"закрытие файла");disconnect(s,stop,deadline);
+    s.begin();s.wait(api.smb2_close_async(s.ctx,fh,complete,&s.result),stop,deadline,"закрытие файла");close_pins(s,pins,stop,deadline);disconnect(s,stop,deadline);
     if(stop.stop_requested())throw std::runtime_error("SMB: отменено");out.finish();return offset;
+}
+std::uint64_t SmbClient::upload(std::string directory,std::string name,const std::filesystem::path& local,std::stop_token stop)const{
+    auto parts=smb_path(directory);auto target=parts;target.push_back(smb_component(name));auto final_path=smb_join(target);auto temporary=parts;temporary.push_back(temp_component());auto tmp_path=smb_join(temporary);
+    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    LocalInput input(local);std::array<std::uint8_t,65536> bytes{};Winsock network;Api api;Session s(api);const auto deadline=Clock::now()+std::chrono::seconds(120);connect(s,endpoint_,password_,stop,deadline);
+    auto pins=pin_directories(s,parts,stop,deadline);FileId remote{};bool opened=false,rename_attempted=false,published=false;
+    try{
+        auto r=open_raw(s,tmp_path,SMB2_FILE_WRITE_DATA|SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_CREATE,false,stop,deadline);remote=r.file;opened=true;
+        if(r.size)throw std::runtime_error("SMB: новый временный файл не пуст");
+        auto block=std::min<std::uint32_t>(65536,api.smb2_get_max_write_size(s.ctx));if(!block)throw std::runtime_error("SMB: сервер не предоставил размер блока");
+        std::uint64_t offset=0;
+        while(offset<input.size()){
+            if(stop.stop_requested())throw std::runtime_error("SMB: отменено");auto count=static_cast<std::uint32_t>(std::min<std::uint64_t>(block,input.size()-offset));input.read(bytes.data(),count);std::uint32_t sent=0;
+            while(sent<count){smb2_write_request req{};req.length=count-sent;req.offset=offset+sent;req.buf=bytes.data()+sent;std::copy(remote.begin(),remote.end(),req.file_id);s.begin();
+                raw_wait(s,api.smb2_cmd_write_async(s.ctx,&req,0,written,&s.result),stop,deadline,"запись временного файла");
+                if(!s.result.received||!s.result.written||s.result.written>req.length)throw std::runtime_error("SMB: сервер не подтвердил блок");sent+=s.result.written;}
+            offset+=count;
+        }
+        input.verify_unchanged();smb2_flush_request flush{};std::copy(remote.begin(),remote.end(),flush.file_id);s.begin();raw_wait(s,api.smb2_cmd_flush_async(s.ctx,&flush,complete,&s.result),stop,deadline,"подтверждение записи");
+        auto info=query_raw(s,remote,stop,deadline);if(info.directory||info.size!=input.size())throw std::runtime_error("SMB: размер на сервере не совпадает");
+        if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+        rename_attempted=true;rename_raw(s,remote,final_path,{},deadline);published=true;
+        close_raw(s,remote,{},deadline);opened=false;close_pins(s,pins,{},deadline);disconnect(s,{},deadline);return offset;
+    }catch(const std::exception& e){
+        bool cleaned=false;
+        // Never delete by path. If rename was sent but its reply was lost, the
+        // final filename may already exist; do not delete that handle blindly.
+        if(opened&&s.result.done&&!published&&(!rename_attempted||s.result.status!=0)){
+            try{auto short_deadline=Clock::now()+std::chrono::seconds(5);delete_raw(s,remote,{},short_deadline);close_raw(s,remote,{},short_deadline);cleaned=true;}catch(...){}
+        }
+        if(published)throw std::runtime_error("SMB: новое имя подтверждено, но завершение сеанса не подтверждено; обновите список");
+        if(cleaned)throw std::runtime_error(std::string(e.what())+" · временный файл удалён по дескриптору");
+        if(rename_attempted)throw std::runtime_error(std::string(e.what())+" · результат публикации не подтверждён; обновите список, временное имя "+temporary.back());
+        throw std::runtime_error(std::string(e.what())+" · возможно остался временный файл "+temporary.back()+"; исходные файлы не перезаписывались");
+    }
+}
+void SmbClient::mkdir(std::string directory,std::string name,std::stop_token stop)const{
+    auto parts=smb_path(directory);auto target=parts;target.push_back(smb_component(name));auto path=smb_join(target);if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    Winsock network;Api api;Session s(api);auto deadline=Clock::now()+std::chrono::seconds(30);connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,parts,stop,deadline);
+    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    auto r=open_raw(s,path,SMB2_FILE_READ_ATTRIBUTES,0,SMB2_FILE_CREATE,true,{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
+}
+void SmbClient::rename(std::string directory,const SmbEntry& entry,std::string new_name,std::stop_token stop)const{
+    if(!entry.inode)throw std::runtime_error("SMB: для изменения необходим стабильный ID из списка");
+    auto parts=smb_path(directory),from=parts,to=parts;from.push_back(smb_component(entry.name));to.push_back(smb_component(new_name));if(from==to)throw std::invalid_argument("SMB: новое имя совпадает");
+    Winsock network;Api api;Session s(api);auto deadline=Clock::now()+std::chrono::seconds(30);connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,parts,stop,deadline);
+    auto r=open_raw(s,smb_join(from),SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_OPEN,entry.directory,stop,deadline);require_same(query_raw(s,r.file,stop,deadline),entry);
+    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    rename_raw(s,r.file,smb_join(to),{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
+}
+void SmbClient::remove(std::string directory,const SmbEntry& entry,std::stop_token stop)const{
+    if(!entry.inode)throw std::runtime_error("SMB: для изменения необходим стабильный ID из списка");
+    auto parts=smb_path(directory),from=parts;from.push_back(smb_component(entry.name));Winsock network;Api api;Session s(api);auto deadline=Clock::now()+std::chrono::seconds(30);connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,parts,stop,deadline);
+    auto r=open_raw(s,smb_join(from),SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_OPEN,entry.directory,stop,deadline);require_same(query_raw(s,r.file,stop,deadline),entry);
+    // Server enforces an empty directory for classic FILE_DISPOSITION_INFORMATION.
+    // No recursion and no deletion by path or of a replacement file.
+    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    delete_raw(s,r.file,{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
 }
 }

@@ -21,16 +21,16 @@ $createdShare = $false
 try {
     $service = Get-Service LanmanServer
     if ($service.Status -ne 'Running') { throw 'Independent native SMB server service not running on CI host' }
-    New-Item -ItemType Directory -Path $folder,$other,(Join-Path $folder 'folder') | Out-Null
+    New-Item -ItemType Directory -Path $folder,$other,(Join-Path $folder 'folder'),(Join-Path $other 'child') | Out-Null
     [IO.File]::WriteAllBytes((Join-Path $folder 'hello.txt'),[Text.Encoding]::ASCII.GetBytes('Contour SMB fixture'))
     [IO.File]::WriteAllText((Join-Path $folder 'folder\inside.txt'),'nested')
     [IO.File]::WriteAllText((Join-Path $other 'not-in-share.txt'),'never traverse')
     New-Item -ItemType Junction -Path (Join-Path $folder 'junction') -Target $other | Out-Null
     New-LocalUser -Name $user -Password (ConvertTo-SecureString $password -AsPlainText -Force) -AccountNeverExpires -PasswordNeverExpires -UserMayNotChangePassword | Out-Null
     $createdUser = $true
-    & icacls.exe $folder /grant "${account}:(OI)(CI)RX" | Out-Null
+    & icacls.exe $folder /grant "${account}:(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture share ACL creation failed' }
-    New-SmbShare -Name $share -Path $folder -ReadAccess $account -EncryptData $true -CachingMode None | Out-Null
+    New-SmbShare -Name $share -Path $folder -ChangeAccess $account -EncryptData $true -CachingMode None | Out-Null
     $createdShare = $true
     $state = Get-SmbShare -Name $share
     if (-not $state.EncryptData -or $state.Path -ne $folder) { throw 'SMB fixture encryption/path not confirmed' }
@@ -39,6 +39,17 @@ try {
     & $TestExe $share $env:COMPUTERNAME $user
     if ($LASTEXITCODE -ne 0) { throw "Native SMB test failed (exit $LASTEXITCODE)" }
     if ([IO.File]::ReadAllText($env:CONTOUR_SMB_FIXTURE_TARGET) -ne 'Contour SMB fixture') { throw 'Independent fixture output mismatch' }
+    $expected = Join-Path $parent 'result.txt.input'
+    $expectedHash=(Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash
+    foreach($remote in @('uploaded.bin','folder\inside-upload.bin')) {
+        $path=Join-Path $folder $remote
+        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $expectedHash) { throw 'Independent uploaded bytes mismatch' }
+    }
+    if ([IO.File]::ReadAllText((Join-Path $folder 'hello.txt')) -ne 'Contour SMB fixture') { throw 'Original remote file changed' }
+    if (Test-Path (Join-Path $folder 'new-folder')) { throw 'Native delete not confirmed by server' }
+    if (Test-Path (Join-Path $other 'escape.bin')) { throw 'Unexpected write through reparse path' }
+    if (Test-Path (Join-Path $other 'escape-folder')) { throw 'Unexpected directory through reparse path' }
+    if ((Get-ChildItem -LiteralPath $folder -Filter 'Contour-part-*').Count -ne 0) { throw 'Temporary upload not cleaned' }
 } finally {
     Remove-Item Env:CONTOUR_SMB_FIXTURE_PASSWORD,Env:CONTOUR_SMB_FIXTURE_TARGET -ErrorAction SilentlyContinue
     try {

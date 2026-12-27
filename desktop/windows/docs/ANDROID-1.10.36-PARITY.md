@@ -255,3 +255,10 @@ CI 68: native mDNS/WS-Discovery и UI выбора медиа прошли на 
 ### Radio/coverage and DVB — CI69 verified components, CI70 candidate
 - CI69 compiled on both hosted Windows editions; native WinRT NetworkInformation radio and native XmlLite KML/pure Android survey parser tests passed. Real UI imported 2 CSV measurements; map child PrintWindow failed on both, next test scrolls actual visible map and verifies the unchanged green/amber assertion. Browser controlled tests passed both, audio independently unavailable. Overall CI69 failed, not a release.
 - DVB geometry and local catalogue: CSV, XML, lamedb v4, orbital selection, package/channel search, filters, cached catalogue and explicit fixed HTTPS metadata source, optional Windows compass and inclinometer (hardware presence not guaranteed). Native CI pending. Android visor/camera, geolocation/geocoding, sensor calibration/offset/favorites and genuine RF/DVB reception are not yet equivalent; no mock controls supplied for unsupported functions. 
+
+
+CI70: both Windows compiled, 95 passed + two independent audio hardware skips + one failed. Radio measured map colors and UI verified both. Native DVB XML, sensor API, HTTPS and pure catalogue passed both. DVB UI invoked the wrong Tools category; corrected in CI71; no completed GUI/cache claim.
+
+### CI71 candidate
+- SMB3 adds native encrypted upload (exclusive temp+flush+same-handle rename; never overwrite), mkdir, same-identity rename/delete, empty-directory-only and intermediate reparse refusal, local file identity recheck. UI explicitly confirms writes. Independent 150003-byte encrypted SMB server fixture and malicious/stale/conflict checks pending native Windows CI.
+- Exact named Android satellite asset (209 valid rows), persisted favourites and geometry-based above-horizon filtering. Local pure regression 11 +4096 malformed passed; UI and storage checks pending. Physical direction/sensor hardware and actual RF reception remain unverified/unimplemented as applicable.
