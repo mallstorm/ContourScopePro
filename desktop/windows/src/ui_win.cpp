@@ -5,6 +5,8 @@
 #include "contour/lan_win.hpp"
 #include "contour/wifi_survey.hpp"
 #include "contour/dav_win.hpp"
+#include "contour/rfb_win.hpp"
+#include "contour/snmp.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -58,7 +60,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -151,11 +153,13 @@ struct App {
     HINSTANCE instance{};
     HWND hwnd{},viewport{},input{};
     HFONT input_font{};
+    HWND vnc_surface{};std::unique_ptr<NativeRfb> vnc;bool vnc_visible=false;float vnc_y=0,vnc_height=0;RfbPhase vnc_rendered_phase=RfbPhase::off;bool vnc_rendered_frame=false;wchar_t vnc_high=0;std::map<WPARAM,std::uint32_t> vnc_pressed_keys;
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     std::vector<TvChannel> tv_channels;bool tv_loaded=false,tv_loading=false,tv_storage_failed=false,tv_guide_loading=false,guide_storage_failed=false;
     std::size_t tv_page=0,guide_channel_index=SIZE_MAX,record_page=0;std::filesystem::path record_directory;bool record_directory_loaded=false;std::string tv_udpxy;bool tv_udpxy_loaded=false;std::string tv_feedback,guide_feedback,guide_channel_id,guide_channel_name;Guide tv_guide;std::string guide_source;std::optional<GuideCache> tv_guide_ready;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title,record_source,record_title;
     WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
-    std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;int wifi_filter=0;std::size_t wifi_page=0;
+    std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
+    std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
@@ -473,7 +477,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1500,6 +1504,8 @@ struct App {
         button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
         button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=52;
         button("Удалённые файлы · WebDAV",0,y,w,40,[&]{push("webdav");});y+=52;
+        button("Удалённый экран · VNC",0,y,w,40,[&]{push("vnc");});y+=52;
+        button("Оборудование · SNMP",0,y,w,40,[&]{push("snmp");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -1696,6 +1702,136 @@ struct App {
         if(entries.empty()){label("Каталог пуст или ещё не получен.",0,y,w,38);y+=44;}
         if(dav_page>0)button("Назад",0,y,half,36,[&]{--dav_page;build();});
         if(dav_page+1<pages)button("Далее",half+10,y,half,36,[&]{++dav_page;build();});return y+54;
+    }
+    static RECT vnc_rect(HWND window,const RfbFrame& frame){
+        RECT bounds{};GetClientRect(window,&bounds);auto w=bounds.right-bounds.left,h=bounds.bottom-bounds.top;
+        if(!w||!h||!frame.width||!frame.height)return {};
+        double scale=std::min(double(w)/frame.width,double(h)/frame.height);LONG x=static_cast<LONG>(frame.width*scale),y=static_cast<LONG>(frame.height*scale);
+        return {(w-x)/2,(h-y)/2,(w+x)/2,(h+y)/2};
+    }
+    static std::uint32_t vnc_keysym(WPARAM key){
+        switch(key){case VK_ESCAPE:return 0xff1b;case VK_TAB:return 0xff09;case VK_RETURN:return 0xff0d;
+        case VK_BACK:return 0xff08;case VK_INSERT:return 0xff63;case VK_DELETE:return 0xffff;
+        case VK_HOME:return 0xff50;case VK_END:return 0xff57;case VK_PRIOR:return 0xff55;case VK_NEXT:return 0xff56;
+        case VK_LEFT:return 0xff51;case VK_UP:return 0xff52;case VK_RIGHT:return 0xff53;case VK_DOWN:return 0xff54;
+        case VK_SHIFT:case VK_LSHIFT:return 0xffe1;case VK_RSHIFT:return 0xffe2;
+        case VK_CONTROL:case VK_LCONTROL:return 0xffe3;case VK_RCONTROL:return 0xffe4;
+        case VK_MENU:case VK_LMENU:return 0xffe9;case VK_RMENU:return 0xffea;
+        case VK_LWIN:return 0xffeb;case VK_RWIN:return 0xffec;default:if(key>=VK_F1&&key<=VK_F12)return 0xffbe+static_cast<std::uint32_t>(key-VK_F1);return 0;}
+    }
+    static std::uint32_t vnc_unicode(std::uint32_t code){return code>=32&&code<=0x10ffff&&!(code>=0xd800&&code<=0xdfff)?(code<=255?code:0x01000000|code):0;}
+    static LRESULT CALLBACK vnc_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);if(!app||!app->vnc)return DefSubclassProc(surface,msg,wp,lp);
+        auto state=app->vnc->state();auto frame=state.frame;
+        if(msg==WM_PAINT){
+            PAINTSTRUCT paint{};HDC dc=BeginPaint(surface,&paint);RECT client{};GetClientRect(surface,&client);FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            if(frame){auto r=vnc_rect(surface,*frame);BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bitmap.bmiHeader.biWidth=frame->width;bitmap.bmiHeader.biHeight=-static_cast<LONG>(frame->height);bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
+                SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,r.left,r.top,r.right-r.left,r.bottom-r.top,0,0,frame->width,frame->height,frame->bgra.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);}
+            EndPaint(surface,&paint);return 0;
+        }
+        if(msg==WM_ERASEBKGND)return 1;
+        if(msg==WM_GETDLGCODE&&state.control)return DLGC_WANTALLKEYS|DLGC_WANTCHARS;
+        if(msg==WM_KILLFOCUS||msg==WM_CAPTURECHANGED){app->vnc->release_inputs();app->vnc_high=0;app->vnc_pressed_keys.clear();}
+        if(state.control&&frame){
+            switch(msg){
+            case WM_MOUSEMOVE:case WM_LBUTTONDOWN:case WM_LBUTTONUP:case WM_RBUTTONDOWN:case WM_RBUTTONUP:case WM_MBUTTONDOWN:case WM_MBUTTONUP:case WM_MOUSEWHEEL:{
+                POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};if(msg==WM_MOUSEWHEEL)ScreenToClient(surface,&point);
+                auto r=vnc_rect(surface,*frame);bool inside=PtInRect(&r,point)!=FALSE;
+                if(!inside&&GetCapture()!=surface)return 0;
+                if(r.right<=r.left||r.bottom<=r.top)return 0;
+                auto x=static_cast<unsigned>(std::clamp<LONG>(point.x-r.left,0,r.right-r.left-1)*std::uint64_t(frame->width)/(r.right-r.left));
+                auto y=static_cast<unsigned>(std::clamp<LONG>(point.y-r.top,0,r.bottom-r.top-1)*std::uint64_t(frame->height)/(r.bottom-r.top));
+                auto mask=((wp&MK_LBUTTON)?1u:0u)|((wp&MK_MBUTTON)?2u:0u)|((wp&MK_RBUTTON)?4u:0u);
+                if(msg==WM_LBUTTONDOWN||msg==WM_RBUTTONDOWN||msg==WM_MBUTTONDOWN){SetFocus(surface);SetCapture(surface);}
+                if(msg==WM_MOUSEWHEEL){app->vnc->pointer(x,y,mask|(GET_WHEEL_DELTA_WPARAM(wp)>0?8u:16u));app->vnc->pointer(x,y,mask);}
+                else app->vnc->pointer(x,y,mask);
+                if(!mask&&GetCapture()==surface)ReleaseCapture();return 0;}
+            case WM_KEYDOWN:case WM_SYSKEYDOWN:case WM_KEYUP:case WM_SYSKEYUP:{
+                auto key=vnc_keysym(wp);bool down=msg==WM_KEYDOWN||msg==WM_SYSKEYDOWN;
+                if(!down){auto it=app->vnc_pressed_keys.find(wp);if(it!=app->vnc_pressed_keys.end()){app->vnc->key(it->second,false);app->vnc_pressed_keys.erase(it);return 0;}}
+                if(down&&!key&&(GetKeyState(VK_CONTROL)&0x8000)&&wp>='A'&&wp<='Z')key=static_cast<std::uint32_t>(wp-'A'+'a');
+                if(key){if(down)app->vnc_pressed_keys[wp]=key;app->vnc->key(key,down);return 0;}break;}
+            case WM_CHAR:{
+                auto code=static_cast<std::uint32_t>(wp);
+                if(code>=0xd800&&code<=0xdbff){app->vnc_high=static_cast<wchar_t>(code);return 0;}
+                if(code>=0xdc00&&code<=0xdfff&&app->vnc_high){code=0x10000+((app->vnc_high-0xd800)<<10)+(code-0xdc00);app->vnc_high=0;}
+                else app->vnc_high=0;
+                if(auto key=vnc_unicode(code)){app->vnc->key(key,true);app->vnc->key(key,false);}return 0;}
+            }
+        }
+        return DefSubclassProc(surface,msg,wp,lp);
+    }
+    void connect_vnc(){
+        capture();auto host=trim(values()[target_id]);if(host=="localhost")host="127.0.0.1";
+        auto raw=trim(values()[code_id]);if(raw.empty())raw="5900";unsigned port=0;auto [end,ec]=std::from_chars(raw.data(),raw.data()+raw.size(),port);if(ec!=std::errc{}||end!=raw.data()+raw.size()||!port||port>65535)throw std::invalid_argument("Порт VNC 1–65535");
+        if(MessageBoxW(hwnd,L"Обычный VNC не шифрует экран и ввод. Подключиться к вашему устройству в доверенной локальной сети или защищённом VPN?",L"Контур · VNC",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        auto password=take_gateway_input(4502);if(!vnc)vnc=std::make_unique<NativeRfb>();
+        vnc->start(host,static_cast<unsigned short>(port),std::move(password),[window=hwnd]{PostMessageW(window,vnc_message,0,0);});
+        if(!password.empty())SecureZeroMemory(password.data(),password.size());build();
+    }
+    void vnc_press(std::initializer_list<std::uint32_t> keys){
+        if(!vnc)return;for(auto key:keys)vnc->key(key,true);for(auto it=std::rbegin(keys);it!=std::rend(keys);++it)vnc->key(*it,false);
+    }
+    float vnc_view(float w){
+        if(!vnc)vnc=std::make_unique<NativeRfb>();auto state=vnc->state();vnc_rendered_phase=state.phase;vnc_rendered_frame=bool(state.frame);
+        label("Удалённый экран · VNC",0,8,w,36,23,true);
+        if(state.phase==RfbPhase::off||state.phase==RfbPhase::error){
+            label("Нативный RFB 3.3/3.7/3.8 · выбранный частный IPv4",0,50,w,32,14,false,false,palette.muted);
+            edit(target_id,"IPv4, например 192.168.1.20",0,91,w,38);
+            edit(code_id,"Порт 5900",0,139,w,38);
+            auto pwd=widget(L"EDIT","",4502,0,187,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,8,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Пароль (до 8 ASCII, не сохраняется)"));
+            button("Подключиться",0,237,w,42,[&]{connect_vnc();},true);
+            label(state.note.empty()?"Без передачи буфера обмена. Управление экраном по отдельному согласию.":state.note,0,291,w,70,14,false,false,palette.muted);return 374;
+        }
+        auto status=label(state.note,0,49,w,34,14,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,4501);
+        if(state.phase==RfbPhase::connecting){button("Отменить",0,92,w,40,[&]{vnc->stop();build();});return 150;}
+        label(state.name+" · "+std::to_string(state.width)+"×"+std::to_string(state.height),0,89,w,32,16,true);
+        if(!vnc_surface){vnc_surface=CreateWindowExW(0,L"STATIC",L"Удалённый экран VNC",WS_CHILD|WS_TABSTOP|SS_NOTIFY,0,0,1,1,viewport,reinterpret_cast<HMENU>(4504),instance,nullptr);if(!vnc_surface)throw std::runtime_error("Окно VNC недоступно");SetWindowSubclass(vnc_surface,vnc_proc,3,reinterpret_cast<DWORD_PTR>(this));}
+        vnc_visible=true;vnc_y=128;vnc_height=std::clamp(w*9/16,180.0f,360.0f);float y=vnc_y+vnc_height+12;auto half=(w-10)/2;
+        button(state.control?"Только просмотр":"Разрешить управление",0,y,half,38,[&]{
+            auto now=vnc->state();if(now.control)vnc->control(false);else if(now.frame&&MessageBoxW(hwnd,L"Разрешить ручной ввод мышью и клавиатурой на этом вашем устройстве?",L"VNC",MB_YESNO|MB_ICONQUESTION)==IDYES)vnc->control(true);
+            build();if(vnc->state().control&&vnc_surface)SetFocus(vnc_surface);
+        },state.control);
+        button("Отключиться",half+10,y,half,38,[&]{vnc->control(false);vnc->stop();build();});y+=46;
+        if(state.control){
+            auto third=(w-12)/3;button("Ctrl+Alt+Del",0,y,third,34,[&]{vnc_press({0xffe3,0xffe9,0xffff});});button("Esc",third+6,y,third,34,[&]{vnc_press({0xff1b});});button("Tab",2*(third+6),y,third,34,[&]{vnc_press({0xff09});});y+=42;
+            button("Enter",0,y,third,34,[&]{vnc_press({0xff0d});});button("Backspace",third+6,y,third,34,[&]{vnc_press({0xff08});});button("Win",2*(third+6),y,third,34,[&]{vnc_press({0xffeb});});y+=42;
+            auto input=widget(L"EDIT","",4503,0,y,w-100,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL);SendMessageW(input,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(input,EM_SETLIMITTEXT,200,0);SendMessageW(input,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Текст для удалённого ввода"));
+            button("Ввести",w-92,y,92,38,[&]{auto text=take_gateway_input(4503);auto characters=wide(text);for(std::size_t i=0;i<characters.size();++i){std::uint32_t c=characters[i];if(c>=0xd800&&c<=0xdbff&&i+1<characters.size()&&characters[i+1]>=0xdc00&&characters[i+1]<=0xdfff)c=0x10000+((c-0xd800)<<10)+(characters[++i]-0xdc00);if(auto key=vnc_unicode(c))vnc_press({key});}if(!text.empty())SecureZeroMemory(text.data(),text.size());if(!characters.empty())SecureZeroMemory(characters.data(),characters.size()*sizeof(wchar_t));});y+=46;
+        }
+        return y+18;
+    }
+    void start_snmp(bool walk){
+        if(!wifi_idle())return;capture();auto host=trim(values()[target_id]);if(host=="localhost")host="127.0.0.1";auto raw=trim(values()[marker_id]);if(raw.empty())raw="161";unsigned port=0;auto [end,ec]=std::from_chars(raw.data(),raw.data()+raw.size(),port);if(ec!=std::errc{}||end!=raw.data()+raw.size()||!port||port>65535)throw std::invalid_argument("Некорректный SNMP порт");
+        auto oid=snmp_oid(trim(values()[code_id]));auto community=take_gateway_input(4505);if(community.empty())throw std::invalid_argument("Введите community");
+        if(MessageBoxW(hwnd,L"SNMP v2c передаёт community открытым текстом. Выполнить только чтение выбранного локального устройства?",L"Контур",MB_YESNO|MB_ICONWARNING)!=IDYES){SecureZeroMemory(community.data(),community.size());return;}
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="SNMP · "+std::string(walk?"Чтение ветки":"Чтение значения");initial.target="local://snmp";initial.route="Локальный UDP";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(snmp_mutex);snmp_result={};}
+        running=true;done=false;snmp_busy=true;snmp_page=0;
+        worker=std::jthread([this,host=std::move(host),port,community=std::move(community),oid=std::move(oid),walk,initial](std::stop_token stop) mutable{
+            Report report=initial;auto r=snmp_read(host,static_cast<unsigned short>(port),std::move(community),oid,walk,stop);if(!community.empty())SecureZeroMemory(community.data(),community.size());
+            report.state=r.cancelled?TaskState::cancelled:r.complete?TaskState::completed:TaskState::failed;report.result=r.complete?"snmp_read":r.rows.empty()?"snmp_failed":"snmp_partial";report.facts.push_back({"SNMP","observed","Получено значений: "+std::to_string(r.rows.size())+"; "+r.note,0});
+            {std::lock_guard lock(snmp_mutex);snmp_result=std::move(r);}report.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(report);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    float snmp_view(float w){
+        label("Оборудование · SNMP",0,8,w,38,23,true);label("SNMP v2c, только GET/GETNEXT. Нет записи на устройство. Community не сохраняется.",0,52,w,54,14,false,false,palette.muted);
+        edit(target_id,"Локальный IPv4",0,114,w,38);edit(marker_id,"Порт UDP 161",0,160,w,38);
+        auto pwd=widget(L"EDIT","",4505,0,206,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,128,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Community (слово доступа)"));
+        edit(code_id,"1.3.6.1.2.1.1",0,252,w,38);
+        auto half=(w-10)/2;float y=298;
+        if(snmp_busy){button("Отменить",0,y,w,38,[&]{cancel();},true);y+=46;}
+        else{button("Одно значение",0,y,half,38,[&]{start_snmp(false);});button("Прочитать ветку",half+10,y,half,38,[&]{start_snmp(true);},true);y+=46;
+            auto preset=[&](const char* title,const char* oid,float x,float yy){button(title,x,yy,half,34,[this,oid]{if(auto field=GetDlgItem(viewport,code_id))SetWindowTextW(field,wide(oid).c_str());});};
+            preset("Об устройстве","1.3.6.1.2.1.1",0,y);preset("Интерфейсы","1.3.6.1.2.1.2.2.1",half+10,y);y+=42;
+            preset("IP-адреса","1.3.6.1.2.1.4.20.1.1",0,y);preset("Хранилища","1.3.6.1.2.1.25.2.3.1",half+10,y);y+=42;
+        }
+        SnmpScan result;{std::lock_guard lock(snmp_mutex);result=snmp_result;}
+        if(!result.note.empty()){label(result.note+" · значений "+std::to_string(result.rows.size()),0,y,w,44,14,false,false,palette.muted);y+=50;}
+        auto pages=std::max<std::size_t>(1,(result.rows.size()+11)/12);snmp_page=std::min(snmp_page,pages-1);
+        for(std::size_t i=snmp_page*12;i<std::min(result.rows.size(),(snmp_page+1)*12);++i){const auto& row=result.rows[i];panel(0,y,w,74);label(snmp_oid_text(row.oid)+" · "+row.type,10,y+5,w-20,23,13,true,true,palette.muted);label(row.value,10,y+28,w-20,42,14,false,true);y+=80;}
+        if(snmp_page>0)button("Назад",0,y,half,36,[&]{--snmp_page;build();});if(snmp_page+1<pages)button("Далее",half+10,y,half,36,[&]{++snmp_page;build();});return y+52;
     }
     float tool_view(float w,const std::string& id) {
         if(id=="channels")return channels_view(w);
@@ -2778,7 +2914,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;media_visible=false;browser_visible=false;seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        capture();rebuilding=true;media_visible=false;browser_visible=false;vnc_visible=false;if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -2851,6 +2987,8 @@ struct App {
         else if(page=="tv-recordings")end=recordings_view(contentw);
         else if(page=="tv-multicast")end=multicast_view(contentw);
         else if(page=="webdav")end=dav_view(contentw);
+        else if(page=="vnc")end=vnc_view(contentw);
+        else if(page=="snmp")end=snmp_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
@@ -2885,6 +3023,7 @@ struct App {
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
+        if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
         if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(contentw),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(contentw),px(browser_height));refresh_browser();}
         rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
     }
@@ -2934,7 +3073,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered)ShowWindow(hwnd,SW_HIDE);}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -2950,6 +3089,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        if(vnc)vnc->stop();
         KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
         exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
@@ -2981,6 +3121,7 @@ struct App {
         case browser_message:refresh_browser();return 0;
         case subscription_message:finish_subscription();return 0;
         case tv_message:finish_tv_download();return 0;
+        case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}
@@ -3030,7 +3171,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }

@@ -188,3 +188,11 @@ CI 55: XMLTV/EPG, HLS/TS и нативная запись прошли Windows 2
 CI 56: обе Windows — 53/53 выполненных, 2 media device skips. DoT/DoQ TLS+RCODE3 прошли обе; архив+запись и настоящий локальный TTL0 multicast на обеих Windows прошли. Нет физической проверки пользователя.
 ### WebDAV
 - Встроенный файловый менеджер на WinHTTP/XmlLite: HTTPS, явный HTTP, сессионные учётные данные только в памяти, list/navigation, download/upload, mkdir/MOVE/delete, подтверждения и ограничения. 23 pure теста путей; защищённый HTTPS сценарий CI 57 ожидается. SSH/SFTP/FTP/FTPS/RDP/VNC и прочие LAN инструменты ещё не ported.
+
+### Встроенный VNC/RFB
+- Нативный WinSock клиент RFB 3.3/3.7/3.8, частный IPv4/loopback, без внешнего приложения, None/VNC Auth (CNG DES), явное предупреждение без шифрования. Raw/CopyRect/DesktopSize, реальные пиксели, сначала только просмотр, ручное управление после кнопки, клавиши/мышь/текст, без буфера обмена; связь закрывается при уходе/сворачивании. 18 pure + синтетический TCP fixture готов; native Windows validation pending.
+
+### SNMP
+- Встроенный read-only SNMP v2c: GET/GETNEXT, числовые ветки, до 200 значений, типы BER и первая граница OID, подтверждение незашифрованного community, локальный IPv4/loopback. 18 pure +4096 malformed PASS; native fixture ожидание CI.
+
+CI 57: обе Windows, 57/57 выполненных групп, 2 отдельных MF skips. Native WLAN API и реальный собственный HTTPS WebDAV fixture прошли обе. Физический Wi-Fi/RSSI и пользовательский WebDAV не проверялись; CI58 VNC/SNMP ожидает Windows.

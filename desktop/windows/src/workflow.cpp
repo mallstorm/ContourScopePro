@@ -86,6 +86,9 @@ std::string task_result_title(const Report& r) {
     if(r.result=="unexpected_code"||r.result=="marker_not_found"||r.result=="no_content")return "Ответ есть, условие не выполнено";
     if(r.result=="passive_snapshot")return "Сведения о сети получены";
     if(r.result=="calculated")return "Расчёт готов";
+    if(r.result=="snmp_read")return "SNMP: чтение подтверждено";
+    if(r.result=="snmp_partial")return "SNMP: неполный обход";
+    if(r.result=="snmp_failed")return "SNMP: данные не получены";
     if(r.result=="dav_ok")return "WebDAV: сервер подтвердил операцию";
     if(r.result=="dav_failed")return "WebDAV: операция не подтверждена";
     if(r.result=="dav_cancelled")return "WebDAV: отменено";
