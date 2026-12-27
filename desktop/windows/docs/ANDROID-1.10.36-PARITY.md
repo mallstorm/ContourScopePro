@@ -276,3 +276,8 @@ CI72: both Windows builds stopped before testing due missing SDK network type/AP
 CI73 verified: both Windows compiled, packaged; 97 passed + 2 audio-endpoint skips, no failures. Real encrypted SMB3 upload/rename/delete, native DVB catalogue/UI/favorites/geometry, exact Wintun RX/TX and local SOCKS5 health confirmed on both hosted editions. Hardware and physical Win10/11 acceptance remain separate.
 
 CI74 candidate: stable local SOCKS5 with optional primary + up to 16 chosen healthy reserves, no direct fallback; Xray observed selection, optional native sing-box bridge; profile persistence by ID, native owned controlled testing. Timed rotation and actual selected exit display not yet implemented.
+
+
+CI74 verified on both Windows: 98 passed +2 audio skips, 0 errors; actual native stable Xray/sing-box primary/reserve failover and recovery, no direct fallback, stable auth. Physical acceptance still required. 
+
+CI75 candidate: local QR/Data Matrix/Aztec file scan (no camera), Russian catalog truthful links for implemented screens, separate same-origin bounded HTTP(S) URL media mask with preview and real sample, protected append and title glob. Pure/syntax and older independent decoder verified; pinned Windows native tests pending. DB-IP offline City/ASN dataset, external access probe/router vendor client, camera/torch, timed/score rotation and physical notebook acceptance remain specific gaps.

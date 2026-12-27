@@ -93,4 +93,6 @@ struct ImportPreview {
 ImportPreview preview_android_backup(const std::string& bytes);
 struct Tool { std::string id, title, group, category, state, reason; };
 const std::vector<Tool>& tools();
+std::string tool_page(const std::string& id);
+std::string tool_state_label(const std::string& state);
 }

@@ -46,7 +46,9 @@ int wmain(int argc,wchar_t** argv) {
     const bool media_only=argc==4&&std::wstring(argv[3])==L"--media";
     const bool radio_only=argc==4&&std::wstring(argv[3])==L"--radio";
     const bool dish_only=argc==4&&std::wstring(argv[3])==L"--dish";
-    if(argc==4&&!media_only&&!radio_only&&!dish_only)return 2;
+    const bool qr_only=argc==4&&std::wstring(argv[3])==L"--qr";
+    const bool catalog_only=argc==4&&std::wstring(argv[3])==L"--catalog";
+    if(argc==4&&!media_only&&!radio_only&&!dish_only&&!qr_only&&!catalog_only)return 2;
     PROCESS_INFORMATION process{};HWND hwnd=nullptr;
     try {
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");LoopbackFixture fixture;
@@ -56,7 +58,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("CreateProcess Contour");
         CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);
         if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("No Contour window");
-        if(!media_only&&!radio_only&&!dish_only){
+        if(!media_only&&!radio_only&&!dish_only&&!qr_only&&!catalog_only){
             RECT initial{};GetWindowRect(hwnd,&initial);auto dpi=GetDpiForWindow(hwnd);
             if(initial.right-initial.left>MulDiv(720,dpi,96)||initial.bottom-initial.top>MulDiv(580,dpi,96))
                 throw std::runtime_error("Default tray window exceeds compact bounds");
@@ -112,8 +114,51 @@ int wmain(int argc,wchar_t** argv) {
             Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"edit value");
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
+        if(catalog_only){
+            auto has_text=[&](const wchar_t* expected){struct Context{const wchar_t* expected;bool found=false;};Context context{expected};EnumChildWindows(hwnd,[](HWND w,LPARAM p){auto& c=*reinterpret_cast<Context*>(p);wchar_t value[256]{};DWORD_PTR got=0;if(SendMessageTimeoutW(w,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,200,&got)&&std::wstring(value)==c.expected){c.found=true;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&context));return context.found;};
+            auto verify_route=[&](const wchar_t* group,const wchar_t* item,const wchar_t* actual){invoke_id(101);if(!until([&]{return has_text(group);}))throw std::runtime_error("Tool catalog group absent");
+                invoke_name(group);if(!until([&]{return has_text(item);}))throw std::runtime_error("Localized implemented catalog item absent");
+                invoke_name(item);if(!until([&]{return has_text(actual);}))throw std::runtime_error("Catalog item did not open its implemented screen");
+                if(has_text(L"Недоступно в этой сборке"))throw std::runtime_error("Working tool still presents unavailable placeholder");};
+            verify_route(L"Сайты и SEO",L"Полный обход сайта · Частично",L"Начать аудит");
+            verify_route(L"Сайты и SEO",L"Метрики поиска · Частично",L"PageSpeed · смартфон");
+            verify_route(L"Моя сеть",L"Подключения · Частично",L"Сервер · SSH / SFTP");
+            verify_route(L"Телевидение",L"Источники · Доступно",L"Импорт M3U из файла");
+            verify_route(L"Телевидение",L"Проверка потоков · Доступно",L"Проверить поток");
+            auto stream=child(hwnd,10);if(!stream||!(GetWindowLongPtrW(stream,GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("Stream URL must be masked");
+            verify_route(L"Телевидение",L"ТВ в локальной сети · Частично",L"Сохранить udpxy");
+            verify_route(L"Телевидение",L"Поиск по маске · Частично",L"Подготовить варианты");
+            if(auto mask=child(hwnd,10);!mask||!(GetWindowLongPtrW(mask,GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("Mask URL must be masked");
+            auto mask=child(hwnd,10);DWORD_PTR sent=0;
+            if(!SendMessageTimeoutW(mask,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"http://127.0.0.1:12345/live/%02d{1-2}.ts"),SMTO_ABORTIFHUNG,1000,&sent)||!sent)throw std::runtime_error("Mask fixture text write failed");
+            invoke_id(4930);
+            if(!until([&]{return child(hwnd,4931)&&has_text(L"Подготовлено: 2 вариантов. Сервер: http://127.0.0.1:12345. Запросы не отправлены.");}))throw std::runtime_error("Mask offline preview not observed");
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Catalog window did not close");
+            CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();
+            std::cout<<"PASS seven localized catalog routes open actual controls; no network actions"<<std::endl;return 0;
+        }
+        if(qr_only){
+            // Exact small upstream ZXing 3.2.2 Aztec test image (same Apache-2.0 fixture as native decoder test).
+            const unsigned char png[]={137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,126,0,0,0,126,1,0,0,0,0,202,88,152,37,0,0,0,169,73,68,65,84,120,1,181,212,135,13,132,64,12,68,209,145,92,128,75,114,235,46,105,11,176,244,15,95,228,10,152,33,63,210,38,16,255,25,15,140,118,142,83,218,181,92,144,173,228,130,209,206,38,128,142,35,45,119,208,54,32,104,73,163,2,76,48,201,168,182,9,179,57,101,2,232,209,47,46,56,37,21,192,190,179,76,48,217,163,215,136,43,104,19,112,36,85,192,5,225,3,154,83,177,179,0,27,240,121,173,70,50,193,36,250,52,97,128,15,56,159,225,144,109,130,61,58,122,5,48,193,100,7,173,236,73,124,0,61,170,215,47,129,35,19,140,118,150,10,218,7,64,240,254,183,141,202,4,175,58,5,159,134,244,0,255,241,192,3,135,91,139,143,137,207,111,164,0,0,0,0,73,69,78,68,174,66,96,130};
+            auto image=evidence/L"owned-aztec.png";{std::ofstream f(image,std::ios::binary);f.write(reinterpret_cast<const char*>(png),sizeof(png));}
+            std::cout<<"QR: open Overview scanner"<<std::endl;invoke_id(4920);
+            if(!until([&]{return child(hwnd,4921);}))throw std::runtime_error("QR native view missing");
+            invoke_id(4921);HWND dialog=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("QR native file dialog missing");
+            HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
+                if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("QR file name field missing");
+            DWORD_PTR msg=0;if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(image.c_str()),SMTO_ABORTIFHUNG,3000,&msg)||!msg)throw std::runtime_error("QR filename write failed");
+            std::wstring actual(32768,0);if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&msg))throw std::runtime_error("QR filename read failed");actual.resize(msg);if(actual!=image.wstring())throw std::runtime_error("QR file name mismatch");
+            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+            auto note=[&]{auto c=child(hwnd,4922);wchar_t text[256]{};DWORD_PTR got=0;if(!c||!SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(text);};
+            if(!until([&]{return note().find(L"Найдено: 1")!=std::wstring::npos&&child(hwnd,4923);},30))throw std::runtime_error("QR asynchronous recognition not observed");
+            snapshot(hwnd,evidence/L"qr-image-recognition.png");invoke_id(4923);
+            if(!until([&]{return note()==L"Результат очищен"&&!child(hwnd,4923);}))throw std::runtime_error("QR clear not reflected");
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("QR window did not close");
+            CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;
+        }
         if(dish_only){
-            auto open_dish=[&]{std::cout<<"DVB: open Tools"<<std::endl;invoke_id(101);std::cout<<"DVB: open Television"<<std::endl;invoke_name(L"Телевидение");std::cout<<"DVB: open Satellite"<<std::endl;invoke_name(L"Спутниковая антенна · available");};
+            auto open_dish=[&]{std::cout<<"DVB: open Tools"<<std::endl;invoke_id(101);std::cout<<"DVB: open Television"<<std::endl;invoke_name(L"Телевидение");std::cout<<"DVB: open Satellite"<<std::endl;invoke_name(L"Спутниковая антенна · Доступно");};
             auto text_is=[&](int id,const wchar_t* expected){auto c=child(hwnd,id);if(!c)return false;wchar_t text[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text)==expected;};
             auto count_is=[&](int n){auto c=child(hwnd,4649);if(!c)return false;wchar_t text[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Записей: "+std::to_wstring(n)+L" ·")!=std::wstring::npos;};
             auto catalog=evidence/L"owned-dvb.csv";

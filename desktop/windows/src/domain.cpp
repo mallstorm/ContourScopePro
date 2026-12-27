@@ -345,11 +345,24 @@ ImportPreview preview_android_backup(const std::string& bytes) {
     p.warnings.push_back("Preview only. No profiles, routes or Android package mappings are activated.");
     return p;
 }
+std::string tool_page(const std::string& id){
+    if(id=="profile-scan")return id;
+    if(id=="crawl")return "seo";
+    if(id=="metrics")return "search-metrics";
+    if(id=="sources")return "tool:channels";
+    if(id=="streamcheck")return "stream-check";
+    if(id=="tvlan")return "tv-multicast";
+    if(id=="tvmask")return "media-mask";
+    return "tool:"+id;
+}
+std::string tool_state_label(const std::string& state){
+    return state=="available"?"Доступно":state=="partial"?"Частично":state=="unavailable"?"Недоступно":"Неизвестно";
+}
 const std::vector<Tool>& tools() {
     static const std::vector<Tool> t={
         {"audit","Быстрый аудит","Сайты и SEO","Анализ","available","Проверка доступности и ограниченный SEO-обход: robots.txt, метатеги, заголовки, ссылки и дубли; метрики PageSpeed, Search Console, Вебмастер и мониторинг в трее."},
-        {"crawl","Полный обход сайта","Сайты и SEO","Анализ","unavailable","Ограниченный обход ещё не перенесён"},
-        {"metrics","Метрики поиска","Сайты и SEO","Анализ","unavailable","Нужны поддержанный API и авторизация"},
+        {"crawl","Полный обход сайта","Сайты и SEO","Анализ","partial","Ограниченный статический обход до 100 страниц, robots.txt, Sitemap, ссылки и метатеги; без JavaScript."},
+        {"metrics","Метрики поиска","Сайты и SEO","Анализ","partial","Google PageSpeed, Search Console и Яндекс Вебмастер; для закрытых данных нужен ваш API-ключ или OAuth-токен."},
         {"batch","Проверка списка сайтов","Сайты и SEO","Анализ","partial","До 32 локальных URL 127.0.0.0/8 или ::1; последовательный режим"},
         {"ipsearch","Поиск IP / ASN","IP и подсети","Сеть","partial","IANA RDAP, IP и ASN по региональным реестрам; дополнительный BGP RIPEstat"},
         {"subnets","Калькулятор подсетей","IP и подсети","Сеть","available","IPv4 / IPv6, маски, VLSM"},
@@ -357,20 +370,20 @@ const std::vector<Tool>& tools() {
         {"ipdb","База адресов DB-IP","IP и подсети","Анализ","unavailable","База и лицензия не включены"},
         {"devices","Устройства","Моя сеть","Сеть","partial","ARP/ND-кэш и явное обнаружение собственной IPv4 LAN; физический стенд требуется"},
         {"scanner","Сканер портов","Моя сеть","Сеть","partial","Один разрешённый локальный IP, до 64 TCP-портов, без внешних диапазонов"},
-        {"connections","Подключения","Моя сеть","Сеть","unavailable","SSH / SFTP / RDP / VNC ждут встроенных модулей"},
+        {"connections","Подключения","Моя сеть","Сеть","partial","Встроенные SSH/SFTP, FTP/FTPS, WebDAV, SMB3, RDP, VNC, SNMP, MQTT, Telnet, DLNA и ONVIF. Реальное оборудование проверяется отдельно."},
         {"radio","Радиомонитор","Моя сеть","Сеть","available","Фактические WWAN-профили и шкала Windows; соседние соты требуют доступа оператора"},
         {"survey","Карта покрытия","Моя сеть","Сеть","available","Импорт Android CSV/KML/CLF и локальная схема измерений"},
-        {"wifi","Wi-Fi диагностика","Моя сеть","Сеть","partial","Текущее подключение WLAN без активного сканирования"},
+        {"wifi","Wi-Fi диагностика","Моя сеть","Сеть","partial","Активное WLAN-сканирование, частота, канал, RSSI, защита, история замеров. Требуется Wi-Fi адаптер."},
         {"speed","Скорость сети","Моя сеть","Сеть","available","HTTP-задержка, джиттер, скачивание и отдача, 16 серверов и свой HTTPS, ограничение payload"},
         {"external","Доступ извне","Моя сеть","Сеть","unavailable","Нет внешней авторизованной точки"},
         {"routers","Роутеры","Моя сеть","Сеть","unavailable","RouterOS / OpenWrt ещё не перенесены"},
         {"satellite","Спутниковая антенна","Телевидение","ТВ","available","WGS84, справочник DVB и датчики Windows; без RF-измерений"},
-        {"channels","Каналы","Телевидение","ТВ","partial","IPTV M3U, локальная программа XMLTV, WAV/MP3/MP4 и выбранные HTTP(S)-потоки; запись и LAN multicast пока недоступны."},
-        {"sources","Источники","Телевидение","ТВ","unavailable","M3U / EPG ещё не перенесены"},
-        {"streamcheck","Проверка потоков","Телевидение","ТВ","unavailable","HTTP-ответ не равен первому кадру"},
-        {"tvlan","ТВ в локальной сети","Телевидение","ТВ","unavailable","Multicast требует разрешённого LAN-стенда"},
-        {"tvmask","Поиск по маске","Телевидение","ТВ","unavailable","Поиск ещё не перенесён"},
-        {"smartdns","Smart DNS","Защита и доступ","Защита и доступ","partial","Реестр GitHub, проверка A/AAAA, отдельный DoH на карточку; системный стенд подтверждён"},
+        {"channels","Каналы","Телевидение","ТВ","partial","M3U, XMLTV, встроенный плеер, проверка, архив при поддержке источника и запись. Кодеки и звук зависят от Windows."},
+        {"sources","Источники","Телевидение","ТВ","available","Импорт M3U и XMLTV из файла или по HTTPS, защищённое хранение, обновление EPG."},
+        {"streamcheck","Проверка потоков","Телевидение","ТВ","available","HTTP(S), HLS и MPEG-TS: реальный ограниченный медиасэмпл; успешная проверка не гарантирует декодирование."},
+        {"tvlan","ТВ в локальной сети","Телевидение","ТВ","partial","UDP/RTP multicast на выбранном интерфейсе, udpxy для плеера; требуется собственный LAN."},
+        {"tvmask","Поиск по маске","Телевидение","ТВ","partial","Шаблоны URL (%d, варианты, channel_name) в одном разрешённом HTTP(S) origin; до 32 кандидатов и фильтр названий * / ?."},
+        {"smartdns","Smart DNS","Защита и доступ","Защита и доступ","partial","Реестр GitHub, диагностические DoH/DoT/DoQ A/AAAA, отдельные непересекающиеся доменные зоны DoH в туннеле."},
         {"blocking","Диагностика блокировок","Защита и доступ","Защита и доступ","available","DNS / TCP / TLS / HTTP, ICMP IPv4/IPv6, трассировка и сравнение; стенд Windows подтверждён"},
         {"dpi","Локальный шлюз DPI","Защита и доступ","Защита и доступ","partial","Нативный ByeDPI SOCKS5, 9 профилей, подбор по цели и TCP-карточки; проверка публичных сервисов нужна на вашей сети"},
         {"anon","Веб / Tor / I2P","Защита и доступ","Защита и доступ","partial","Нативные Tor/I2P и приватная навигация WebView2 проверены на стенде; публичные сети отдельно"},

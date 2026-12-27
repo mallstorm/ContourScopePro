@@ -28,6 +28,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             "/dash":('<MPD><Period><ContentProtection schemeIdUri="owned-test"/></Period></MPD>',"application/dash+xml")
         }
         responses.update({
+            "/channels/01.ts?ticket=owned":(ts,"video/mp2t"),
+            "/channels/02.ts?ticket=owned":("<html>not media</html>","text/html"),
+            "/channels/03.ts?ticket=owned":('#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXT-X-KEY:METHOD=AES-128,URI="/key"\n#EXTINF:5,\nlocked.ts\n',"application/vnd.apple.mpegurl"),
             "/record-vod":("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\nsegment.ts\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n","application/vnd.apple.mpegurl"),
             "/record-damaged":(ts+b"x","video/mp2t"),
             "/archive/live.ts?token=owned&utc=1799996100&duration=300":(ts,"video/mp2t"),
@@ -56,6 +59,8 @@ with Server(("127.0.0.1",0),Handler) as server:
         assert "/key" not in server.paths and "/locked.ts" not in server.paths and "/old.ts" not in server.paths and "/low.m3u8" not in server.paths,server.paths
         run("/archive/live.ts?token=owned","archive")
         assert server.paths[-1]=="/archive/live.ts?token=owned&utc=1799996100&duration=300",server.paths
+        before=len(server.paths);run("/mask-fixture","mask")
+        assert sorted(server.paths[before:])==[f"/channels/{n:02d}.ts?ticket=owned" for n in range(1,5)],server.paths[before:]
         with tempfile.TemporaryDirectory(prefix="contour-record-") as temp:
             root=pathlib.Path(temp)
             def record(url,expect,name):

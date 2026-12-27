@@ -57,6 +57,9 @@ int main() {
     require(redact_url("https://user:secret@host/token?key=secret").find("secret")==std::string::npos,"URL secret redaction");
     require(html_escape("<script>&")=="&lt;script&gt;&amp;","HTML escaping");
     require(tools().size()==28,"28 Android tool entries");
+    require(tool_page("crawl")=="seo"&&tool_page("metrics")=="search-metrics"&&tool_page("sources")=="tool:channels"&&tool_page("streamcheck")=="stream-check"&&tool_page("tvlan")=="tv-multicast"&&tool_page("tvmask")=="media-mask"&&tool_page("connections")=="tool:connections"&&tool_page("profile-scan")=="profile-scan","implemented catalog entries resolve to canonical shared screens");
+    require(tool_state_label("available")=="Доступно"&&tool_state_label("partial")=="Частично"&&tool_state_label("unavailable")=="Недоступно","localized catalog labels");
+    for(const auto& tool:tools())if(tool.id=="crawl"||tool.id=="metrics"||tool.id=="connections"||tool.id=="sources"||tool.id=="streamcheck"||tool.id=="tvlan"||tool.id=="tvmask")require(tool.state!="unavailable","implemented functions no longer claim unavailable");
     Json backup={{"format","ContourScopeProBackup"},{"schemaVersion",14},{"database",{{"projects",Json::array({{{"name","Home"}}})}}},{"secretsIncluded",false}};
     require(preview_android_backup(backup.dump()).sections.size()==1,"backup preview");
     backup["schemaVersion"]=15;rejects([&]{preview_android_backup(backup.dump());},"future backup blocked");

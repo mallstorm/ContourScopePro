@@ -1,10 +1,18 @@
 #include "contour/stream_probe.hpp"
 #include "contour/iptv.hpp"
+#include "contour/media_mask.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace contour;
 int main(int argc,char** argv){try{
     if(argc!=3&&argc!=4)throw std::runtime_error("URL and expectation required");auto url=Url::parse(argv[1]);const std::string expect=argv[2];
+    if(expect=="mask"){
+        auto plan=parse_media_mask(url.origin()+"/channels/%02d{1-4}.ts?ticket=owned");std::stop_source already;already.request_stop();auto cancelled=scan_media_mask(plan,"owned fixture",already.get_token());
+        if(!cancelled.cancelled||cancelled.checked||!cancelled.hits.empty())throw std::runtime_error("Cancelled mask requested traffic");
+        auto result=scan_media_mask(plan,"owned fixture");
+        if(result.cancelled||result.limited||result.checked!=4||result.requested!=4||result.hits.size()!=1||result.hits[0].url.path!="/channels/01.ts?ticket=owned"||result.hits[0].sample.bytes!=564||result.unavailable!=3)throw std::runtime_error("Unexpected mask scan result");
+        std::cout<<"PASS native owned URL mask: one actual TS hit; HTML, encrypted and 404 not hits; no requests when cancelled\n";return 0;
+    }
     if(expect.starts_with("record-")){
         if(argc!=4)throw std::runtime_error("Recording path required");
         auto path=std::filesystem::path(argv[3]);std::stop_source stop;if(expect=="record-cancel")stop.request_stop();

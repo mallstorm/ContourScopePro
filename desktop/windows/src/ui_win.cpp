@@ -44,6 +44,8 @@
 #include "contour/browser_win.hpp"
 #include "contour/route_host_win.hpp"
 #include "contour/route_monitor_win.hpp"
+#include "contour/qr_scan_win.hpp"
+#include "contour/media_mask.hpp"
 #include "contour/tunnel_request.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
@@ -78,7 +80,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37;
 constexpr UINT_PTR rdp_timer=49;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
@@ -195,6 +197,8 @@ struct App {
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;std::string gateway_pool_filter;
+    std::optional<MediaMaskPlan> mask_plan;MediaMaskResult mask_result,mask_pending;std::string mask_note;bool mask_busy=false,mask_discard=false;
+    QrScanResult qr_result,qr_pending_result;std::string qr_note,qr_pending_note;bool qr_busy=false,qr_discard=false;std::jthread qr_worker;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::string dpi_service="YouTube";
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
@@ -302,7 +306,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -326,7 +330,7 @@ struct App {
         if(rebuilding||!viewport)return;
         auto& rendered=roots[static_cast<std::size_t>(rendered_root)];
         for(int id:{target_id,code_id,marker_id,extra_id})if(auto edit=GetDlgItem(viewport,id)) {
-            if((rendered_page=="gateway"&&id==target_id)||rendered_page=="gateway-import"||((rendered_page=="tool:channels"||rendered_page=="media")&&id==target_id))continue;
+            if((rendered_page=="gateway"&&id==target_id)||rendered_page=="gateway-import"||rendered_page=="stream-check"||(rendered_page=="media-mask"&&id==target_id)||((rendered_page=="tool:channels"||rendered_page=="media")&&id==target_id))continue;
             int n=GetWindowTextLengthW(edit);std::wstring value(static_cast<std::size_t>(n)+1,0);GetWindowTextW(edit,value.data(),n+1);value.resize(n);
             rendered.inputs[rendered_page][id]=utf8(value);
         }
@@ -398,7 +402,7 @@ struct App {
     void push(std::string page) {capture();if(page=="probe"){auto target=values()[target_id];if(target.starts_with("http://")||target.starts_with("https://"))state().inputs[page][target_id]=target;}state().back.push_back(state().page);state().page=std::move(page);state().scroll=0;build();}
     void back(){capture();if(!state().back.empty()){state().page=state().back.back();state().back.pop_back();}else state().page.clear();state().scroll=0;build();}
     void navigate(int tab){capture();root=tab;build();}
-    void open_section(const std::string& tool){capture();root=1;state().back.clear();state().page=tool=="profile-scan"?"profile-scan":"tool:"+tool;state().scroll=0;build();}
+    void open_section(const std::string& tool){capture();root=1;state().back.clear();state().page=tool_page(tool);state().scroll=0;build();}
     std::string section_title() {if(root==1&&state().page=="profile-scan")return "Сканер серверов";if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}return std::array<std::string,4>{"Обзор","Инструменты","Задачи","Данные"}[root];}
     Report snapshot(){std::lock_guard lock(live_mutex);return live;}
     void persist(Report& r) {
@@ -509,7 +513,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
+        if(worker.joinable())worker.join();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1002,6 +1006,87 @@ struct App {
         }
         return y+16;
     }
+    static void clear_mask_plan(std::optional<MediaMaskPlan>& plan){if(plan){for(auto& u:plan->candidates)if(!u.path.empty())SecureZeroMemory(u.path.data(),u.path.size());plan.reset();}}
+    static void clear_mask_hits(MediaMaskResult& result){for(auto& hit:result.hits)if(!hit.url.path.empty())SecureZeroMemory(hit.url.path.data(),hit.url.path.size());result={};}
+    void mask_leave(){if(mask_busy){mask_discard=true;if(worker.joinable())worker.request_stop();}clear_mask_plan(mask_plan);clear_mask_hits(mask_result);mask_note.clear();}
+    std::vector<std::string> mask_values(std::string text){
+        std::vector<std::string> values;std::size_t p=0;while(p<=text.size()){auto e=text.find_first_of(",;\n",p);values.push_back(trim(text.substr(p,e==std::string::npos?std::string::npos:e-p)));if(values.size()>32)throw std::invalid_argument("До 32 вариантов");if(e==std::string::npos)break;p=e+1;}return values;
+    }
+    void make_mask(){
+        if(mask_busy)return;auto pattern=take_gateway_input(target_id);clear_mask_plan(mask_plan);clear_mask_hits(mask_result);
+        try{
+            MediaMaskOptions options;auto range=trim(value(code_id));if(!range.empty()){auto dash=range.find('-');if(dash==std::string::npos)throw std::invalid_argument("Диапазон: 1-10");
+                auto read=[](std::string text){unsigned n=0;auto [p,e]=std::from_chars(text.data(),text.data()+text.size(),n);if(e!=std::errc{}||p!=text.data()+text.size()||n>1000000)throw std::invalid_argument("Проверьте числовой диапазон");return n;};options.first=read(trim(range.substr(0,dash)));options.last=read(trim(range.substr(dash+1)));}
+            auto wild=trim(value(marker_id));if(!wild.empty())options.wildcards=mask_values(wild);
+            auto names=trim(value(extra_id));if(!names.empty())options.channel_names=mask_values(names);
+            else{load_tv();for(const auto& channel:tv_channels){if(options.channel_names.size()>=32)break;if(!channel.name.empty()&&std::find(options.channel_names.begin(),options.channel_names.end(),channel.name)==options.channel_names.end())options.channel_names.push_back(channel.name);}}
+            mask_plan=parse_media_mask(pattern,options);mask_note="Подготовлено: "+std::to_string(mask_plan->candidates.size())+" вариантов. Сервер: "+mask_plan->origin+". Запросы не отправлены.";
+        }catch(const std::exception& e){mask_note=e.what();}
+        if(!pattern.empty())SecureZeroMemory(pattern.data(),pattern.size());build();
+    }
+    void start_mask_scan(){
+        capture();if(mask_busy||!mask_plan||!ownership_confirmed())return;
+        if(running||watch_busy||source_running||scan_running||subscription_running||dpi_scanning||dns_running||tv_loading||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready)){MessageBoxW(hwnd,L"Дождитесь текущей сетевой задачи.",L"Контур",MB_OK);return;}
+        if(mask_plan->origin.starts_with("http://")&&MessageBoxW(hwnd,L"Проверить варианты по HTTP без TLS? Только один выбранный сервер.",L"Контур",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        if(worker.joinable())worker.join();clear_mask_hits(mask_result);clear_mask_hits(mask_pending);
+        auto plan=std::move(*mask_plan);mask_plan.reset();std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
+        Report initial;initial.title="Поиск потоков по маске";initial.target=plan.origin;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}mask_busy=true;mask_discard=false;running=true;done=false;mask_note="Проверяются варианты одного сервера…";
+        worker=std::jthread([this,plan=std::move(plan),route,initial](std::stop_token stop) mutable {
+            auto report=initial;try{
+                mask_pending=scan_media_mask(plan,route,stop);report.state=mask_pending.cancelled?TaskState::cancelled:TaskState::completed;report.result=mask_pending.limited?"mask_limited":mask_pending.hits.empty()?"mask_no_sample":"mask_samples";
+                report.facts.push_back({"Проверено","info",std::to_string(mask_pending.checked)+"/"+std::to_string(mask_pending.requested)});
+                report.facts.push_back({"Подтверждённая медиавыборка","info",std::to_string(mask_pending.hits.size())});
+                report.facts.push_back({"Только манифест","info",std::to_string(mask_pending.manifest_only)});
+                report.facts.push_back({"Остальные ответы","info",std::to_string(mask_pending.unavailable)});
+                if(mask_pending.limited)report.facts.push_back({"Лимит","warning","Остановлено по времени или ответу 429/503."});
+            }catch(...){report.state=TaskState::failed;report.result="mask_error";report.facts.push_back({"Поиск","error","Проверка не завершилась"});}
+            for(auto& uri:plan.candidates)if(!uri.path.empty())SecureZeroMemory(uri.path.data(),uri.path.size());
+            report.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(report);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    void finish_mask_result(){
+        if(!mask_busy)return;mask_busy=false;
+        if(mask_discard||state().page!="media-mask"||!IsWindowVisible(hwnd)){clear_mask_hits(mask_pending);mask_note.clear();}
+        else{clear_mask_hits(mask_result);mask_result=std::move(mask_pending);mask_note="Проверено: "+std::to_string(mask_result.checked)+"/"+std::to_string(mask_result.requested)+" · подтверждено: "+std::to_string(mask_result.hits.size())+" · только манифест: "+std::to_string(mask_result.manifest_only);if(mask_result.limited)mask_note+=" · лимит/429/503";if(mask_result.cancelled)mask_note+=" · отменено";}
+        mask_discard=false;
+    }
+    float media_mask_view(float w){
+        label("Поиск по маске потока",0,8,w,36,22,true);
+        label("Один разрешённый HTTP(S) сервер, до 32 вариантов пути. %d{1-10}, %02d, (live|vod), (.*), channel_name. Адрес, порт и query не перебираются.",0,50,w,96,14,false,false,palette.muted);
+        auto field=widget(L"EDIT","",target_id,0,153,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
+        SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,2048,0);
+        SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"https://мой-сервер/live/%02d{1-10}.ts"));
+        label("Диапазон %d",0,202,w,26,14,true);edit(code_id,"1-10",0,231,w,36,false,"1-10");
+        label("Варианты (.*), через запятую",0,277,w,27,14,true);edit(marker_id,"live,stream,hls",0,307,w,36);
+        label("Названия каналов (из своего списка, если пусто)",0,354,w,37,14,true);edit(extra_id,"News HD, Матч ТВ",0,395,w,36);
+        auto consent=widget(L"BUTTON","Мне разрешено проверять этот сервер",consent_id,0,442,w,34,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
+        SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);
+        if(mask_busy)button("Остановить поиск",0,485,w,40,[&]{worker.request_stop();},true);
+        else{button("Подготовить варианты",0,485,w,40,[&]{make_mask();},true,nullptr,4930);if(mask_plan)button("Проверить варианты",0,535,w,40,[&]{capture();if(!ownership_confirmed()){MessageBoxW(hwnd,L"Подтвердите право проверки сервера.",L"Контур",MB_OK);return;}start_mask_scan();},true,nullptr,4931);}
+        auto status=label(mask_note.empty()?"Подготовка маски не отправляет запросы.":mask_note,0,586,w,85,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,4932);
+        float y=682;for(std::size_t n=0;n<mask_result.hits.size();++n){const auto& hit=mask_result.hits[n];
+            label("Поток "+std::to_string(n+1)+" · "+hit.sample.container+" · "+std::to_string(hit.sample.start_ms)+" мс",0,y,w,36,15,true);y+=42;
+            button("Смотреть",0,y,(w-8)/2,38,[&,n]{if(n<mask_result.hits.size())open_tv_url(mask_result.hits[n].url.string(),"Найденный поток");});
+            button("Записать",(w+8)/2,y,(w-8)/2,38,[&,n]{if(n<mask_result.hits.size())select_record(mask_result.hits[n].url.string(),"Найденный поток");});y+=46;
+            button("Добавить в мои каналы",0,y,w,36,[&,n]{if(n>=mask_result.hits.size())return;load_tv();auto url=mask_result.hits[n].url.string();
+                if(std::any_of(tv_channels.begin(),tv_channels.end(),[&](const auto& c){return c.url==url;})){mask_note="Поток уже сохранён";build();return;}
+                if(tv_channels.size()>=4096)throw std::runtime_error("Список каналов заполнен");
+                if(MessageBoxW(hwnd,L"Добавить подтверждённый поток к вашим каналам? Ссылка сохранится защищённо.",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+                auto next=tv_channels;next.push_back({"Найденный поток "+std::to_string(n+1),"Поиск по маске","",std::move(url),"","",0});save_tv({std::move(next),0});mask_note="Поток добавлен к вашим каналам";build();
+            });y+=46;}
+        return y+12;
+    }
+    float stream_check_view(float w){
+        label("Проверка потоков",0,8,w,36,22,true);
+        label("Проверка HTTP(S), HLS и MPEG-TS: код ответа, задержка и ограниченная медиавыборка. Не гарантирует декодирование кадров или звук.",0,52,w,82,14,false,false,palette.muted);
+        auto field=widget(L"EDIT","",target_id,0,145,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
+        SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,4096,0);
+        SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"HTTP(S) или адрес локального UDP/RTP потока"));
+        button("Проверить поток",0,195,w,42,[&]{start_stream_probe(take_gateway_input());},true,nullptr,4924);
+        button("Из списка каналов",0,247,w,38,[&]{push("tool:channels");});
+        label("Адрес запрашивается только после явного действия. Секретные параметры ссылки не включаются в историю.",0,297,w,70,13,false,false,palette.muted);return 379;
+    }
     float channels_view(float w){
         load_tv();
         label("Телевидение",0,8,w,34,24,true);
@@ -1020,11 +1105,11 @@ struct App {
             button("Запись",3*(third+6),210,third,38,[&]{select_record(take_gateway_input(),"Сетевой поток");});
         }
         label(tv_feedback.empty()?"Список: "+std::to_string(tv_channels.size())+" каналов":tv_feedback,0,258,w,54,14,false,false,palette.muted);
-        edit(code_id,"Поиск по каналу или группе",0,322,dashboard::edit_width(w),38);
+        edit(code_id,"Канал, группа или маска (*, ?)",0,322,dashboard::edit_width(w),38);
         button("Найти",w-128,322,128,38,[&]{capture();tv_page=0;build();});
         auto fold=[](std::string s){auto ws=wide(s);if(!ws.empty())CharLowerBuffW(ws.data(),static_cast<DWORD>(ws.size()));return utf8(ws);};
         auto query=fold(values()[code_id]);std::vector<std::size_t> filtered;
-        for(std::size_t i=0;i<tv_channels.size();++i)if(query.empty()||fold(tv_channels[i].name+" "+tv_channels[i].group).find(query)!=std::string::npos)filtered.push_back(i);
+        for(std::size_t i=0;i<tv_channels.size();++i)if(query.empty()||(query.find_first_of("*?")!=std::string::npos?(channel_mask_matches(query,tv_channels[i].name)||channel_mask_matches(query,tv_channels[i].group)):fold(tv_channels[i].name+" "+tv_channels[i].group).find(query)!=std::string::npos))filtered.push_back(i);
         constexpr std::size_t per=12;auto pages=std::max<std::size_t>(1,(filtered.size()+per-1)/per);tv_page=std::min(tv_page,pages-1);
         button("Импорт XMLTV",0,370,half,36,[&]{import_tv_guide();},false,nullptr,295);
         button("Загрузить EPG HTTPS",half+10,370,half,36,[&]{start_guide_download();});
@@ -1149,8 +1234,15 @@ struct App {
         label(running?"В работе: 1":"Нет активных задач",tx+14,ty+29,sw-28,27,17,true,true);
         float y=cols.two?150.0f:224.0f;
         label("Быстрый запуск",0,y,w,24,15,true);y+=26;
-        edit(target_id,"Сайт, IP, сеть или ссылка",0,y,dashboard::edit_width(w),39);
-        button("Открыть",w-128,y,128,39,[&]{input_open();},true);y+=50;
+        if(w>=280){
+            edit(target_id,"Сайт, IP, сеть или ссылка",0,y,w-177,39);
+            button("QR",w-168,y,50,39,[&]{push("qr-scan");},false,nullptr,4920);
+            button("Открыть",w-110,y,110,39,[&]{input_open();},true);y+=50;
+        }else{
+            edit(target_id,"Сайт, IP, сеть или ссылка",0,y,w,39);y+=47;
+            button("QR",0,y,(w-8)/2,39,[&]{push("qr-scan");},false,nullptr,4920);
+            button("Открыть",(w+8)/2,y,(w-8)/2,39,[&]{input_open();},true);y+=50;
+        }
         label("Что проверим?",0,y,w,27,19,true);y+=31;
         struct Card {const char* title;const char* id;const char* detail;};
         const Card cards[]={{"Проверить сайт","audit","Доступность и SEO"},{"Моя сеть","devices","Wi-Fi и устройства"},{"Найти блокировку","blocking","DNS, TLS и маршрут"},{"Телевидение","channels","Плеер и спутники"}};
@@ -1158,7 +1250,7 @@ struct App {
         const float cw=dashboard::cell(w,n);
         for(int i=0;i<4;++i){
             const auto card=cards[i];const std::string id=card.id;
-            tile(card.title,card.detail,(i%n)*(cw+12),y+(i/n)*80,cw,70,[this,id]{capture();root=1;push("tool:"+id);});
+            tile(card.title,card.detail,(i%n)*(cw+12),y+(i/n)*80,cw,70,[this,id]{capture();root=1;push(tool_page(id));});
         }
         y+=n==4?80:160;
         button("Локальная диагностика",0,y,234,36,[&]{start(true);});
@@ -1186,7 +1278,7 @@ struct App {
                 const float gy=131+static_cast<float>(layout.two?group_index/2:group_index)*81;
                 tile(group,item.detail,right?layout.second_x:0,gy,right?layout.second:layout.first,70,[this,group]{state().group=group;push("group");});
                 ++group_index;y=gy+81;
-            }else for(auto* t:matches){const auto id=t->id;tile(t->title,t->state,0,y,w,62,[this,id]{push("tool:"+id);});y+=72;}
+            }else for(auto* t:matches){const auto id=t->id;tile(t->title,tool_state_label(t->state),0,y,w,62,[this,id]{push(tool_page(id));});y+=72;}
         }
         if(!any){label("По этому запросу инструментов нет.",0,y,w,48);y+=54;}
         label("Инструмент открывается в этом же окне.",0,y,w,25,13,false,false,palette.muted);
@@ -1195,8 +1287,8 @@ struct App {
     float tool_group(float w) {
         float y=8;label(state().group,0,y,w,32,22,true);y+=44;
         for(auto& t:tools())if(t.group==state().group) {
-            auto id=t.id;button(t.title+" · "+t.state,0,y,w,48,[this,id]{push("tool:"+id);});y+=52;
-            label(t.reason,12,y,w-24,44,14,false,false,palette.muted);y+=50;
+            auto id=t.id;button(t.title+" · "+tool_state_label(t.state),0,y,w,48,[this,id]{push(tool_page(id));});y+=52;
+            const float reason_height=w<330?86.f:66.f;label(t.reason,12,y,w-24,reason_height,14,false,false,palette.muted);y+=reason_height+8;
         }
         return y;
     }
@@ -1667,6 +1759,9 @@ struct App {
         button("Радиомонитор",0,y,(w-10)/2,40,[&]{push("radio");},true);button("Карта покрытия",w/2+5,y,(w-10)/2,40,[&]{push("radio-survey");});y+=52;
         button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
         button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=52;
+        return connection_buttons(w,y)+10;
+    }
+    float connection_buttons(float w,float y){
         button("Удалённые файлы · WebDAV",0,y,w,40,[&]{push("webdav");});y+=52;
         button("Удалённый экран · VNC",0,y,w,40,[&]{push("vnc");});y+=52;
         button("Оборудование · SNMP",0,y,w,40,[&]{push("snmp");});y+=52;
@@ -1678,7 +1773,12 @@ struct App {
         button("UPnP / DLNA · медиасервер",0,y,w,40,[&]{push("dlna");});y+=52;
         button("ONVIF · камеры",0,y,w,40,[&]{push("onvif");});y+=52;
         button("RDP · удалённый рабочий стол",0,y,w,40,[&]{push("rdp");});y+=52;
-        return y+10;
+        return y;
+    }
+    float connections_view(float w){
+        label("Подключения",0,8,w,36,22,true);
+        label("Встроенные сетевые клиенты. Выберите принадлежащее вам устройство или разрешённый сервер; никаких подключений автоматически.",0,53,w,75,14,false,false,palette.muted);
+        return connection_buttons(w,138)+10;
     }
     float lan_services_view(float w){
         label("Сетевые сервисы",0,8,w,36,22,true);float y=54;
@@ -2732,6 +2832,7 @@ struct App {
         if(id=="channels")return channels_view(w);
         if(id=="speed")return speed_view(w);
         if(id=="devices")return devices_view(w);
+        if(id=="connections")return connections_view(w);
         if(id=="scanner")return port_scanner_view(w);
         if(id=="ipsearch")return ip_lookup_view(w);
         if(id=="myip")return my_ip_view(w);
@@ -3119,6 +3220,53 @@ struct App {
         }catch(const std::exception& e){subscription_feedback=e.what();}
         if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
     }
+    void qr_leave(){if(qr_busy){qr_discard=true;qr_worker.request_stop();}clear_qr_result(qr_result);qr_note.clear();}
+    void start_qr(){
+        if(qr_busy)return;
+        auto path=file_dialog(false,L"Изображения PNG/JPEG/BMP\0*.png;*.jpg;*.jpeg;*.bmp\0\0",nullptr);if(path.empty())return;
+        if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_result);clear_qr_result(qr_pending_result);qr_pending_note.clear();qr_discard=false;qr_busy=true;qr_note="Распознавание изображения…";
+        auto window=hwnd;qr_worker=std::jthread([this,window,path=std::move(path)](std::stop_token stop){
+            try{qr_pending_result=scan_qr_image(path,stop);}
+            catch(const std::exception&){qr_pending_note=stop.stop_requested()?"Распознавание отменено":"Изображение не прочитано: повреждение, формат, размер или недоступность файла";}
+            PostMessageW(window,qr_message,0,0);
+        });build();
+    }
+    void finish_qr(){
+        if(qr_worker.joinable())qr_worker.join();qr_busy=false;
+        if(qr_discard||state().page!="qr-scan"||!IsWindowVisible(hwnd)){clear_qr_result(qr_pending_result);qr_note.clear();}
+        else{clear_qr_result(qr_result);qr_result=std::move(qr_pending_result);qr_note=qr_pending_note.empty()?("Найдено: "+std::to_string(qr_result.hits.size())+" · пропущено: "+std::to_string(qr_result.skipped)):qr_pending_note;}
+        qr_discard=false;qr_pending_note.clear();if(state().page=="qr-scan"&&IsWindowVisible(hwnd))build();
+    }
+    void copy_qr(std::size_t n){
+        if(n>=qr_result.hits.size())return;
+        if(MessageBoxW(hwnd,L"Код может содержать пароль или ключ. Скопировать в системный буфер обмена?",L"Контур · QR",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        auto value=wide(qr_result.hits[n].text);auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));
+        if(!memory)throw std::runtime_error("Буфер обмена недоступен");auto data=GlobalLock(memory);
+        if(!data){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);if(!value.empty())SecureZeroMemory(value.data(),value.size()*sizeof(wchar_t));
+        if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}EmptyClipboard();
+        if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
+    }
+    void import_qr(std::size_t n){
+        if(n>=qr_result.hits.size())return;
+        auto plan=parse_subscription(qr_result.hits[n].text);
+        if(plan.uris.empty()){qr_note="Код не содержит поддерживаемого серверного профиля. Ссылку подписки можно скопировать и импортировать отдельно.";build();return;}
+        if(MessageBoxW(hwnd,L"Добавить распознанные серверные профили в защищённое хранилище? Соединение и внешний запрос не запускаются.",L"Контур · импорт QR",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        apply_subscription(plan);qr_note=subscription_feedback;for(auto& uri:plan.uris)if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());build();
+    }
+    float qr_view(float w){
+        label("QR · распознавание",0,8,w,36,22,true);
+        label("QR, Data Matrix, Aztec из локального PNG/JPEG/BMP. Без отправки изображения и автоматического открытия ссылок. Содержимое может быть ключом доступа.",0,52,w,92,14,false,false,palette.muted);
+        if(qr_busy)button("Отменить",0,152,w,38,[&]{qr_discard=true;qr_worker.request_stop();});
+        else button("Выбрать изображение",0,152,w,38,[&]{start_qr();},true,nullptr,4921);
+        auto status=label(qr_note.empty()?"Выберите изображение с кодом.":qr_note,0,198,w,56,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,4922);float y=261;
+        for(std::size_t n=0;n<qr_result.hits.size();++n){
+            auto& hit=qr_result.hits[n];label(hit.format+" · "+std::to_string(hit.text.size())+" байт · скрыто",0,y,w,30,15,true);y+=35;
+            button("Копировать",0,y,(w-8)/2,36,[&,n]{copy_qr(n);});
+            button("Импорт сервера",(w+8)/2,y,(w-8)/2,36,[&,n]{import_qr(n);});y+=48;
+        }
+        if(!qr_result.hits.empty())button("Очистить результат",0,y,w,36,[&]{clear_qr_result(qr_result);qr_note="Результат очищен";build();},false,nullptr,4923);
+        return y+45;
+    }
     float subscription_view(float w){
         label("Импорт подписок",0,8,w,32,22,true);
         label("HTTPS-ссылка, список строк/Base64 или WireGuard .conf. Ключи защищаются DPAPI; повторы не добавляются.",0,50,w,68,14,false,false,palette.muted);
@@ -3136,7 +3284,8 @@ struct App {
                 catch(const std::exception& e){subscription_feedback=e.what();}
                 if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
             },true);
-            button("Импорт .conf / .txt",0,428,w,38,[&]{import_profile_file();});
+            button("Импорт .conf / .txt",0,428,(w-8)/2,38,[&]{import_profile_file();});
+            button("QR из файла",(w+8)/2,428,(w-8)/2,38,[&]{push("qr-scan");});
         }else{
             button("Отменить загрузку",0,128,w,40,[&]{subscription_worker.request_stop();subscription_feedback="Отмена загрузки…";build();});
         }
@@ -3943,7 +4092,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        capture();if(rendered_page=="qr-scan"&&(rendered_root!=root||state().page!="qr-scan"))qr_leave();if(rendered_page=="media-mask"&&(rendered_root!=root||state().page!="media-mask"))mask_leave();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -3991,7 +4140,10 @@ struct App {
         // Put detail controls in a common translated content area without losing the viewport clip.
         const auto before=widgets.size();
         float end=0;
-        if(page=="card-editor")end=card_editor_view(contentw);
+        if(page=="qr-scan")end=qr_view(contentw);
+        else if(page=="stream-check")end=stream_check_view(contentw);
+        else if(page=="media-mask")end=media_mask_view(contentw);
+        else if(page=="card-editor")end=card_editor_view(contentw);
         else if(page=="card-process")end=card_process_view(contentw);
         else if(page=="card-server")end=card_server_view(contentw);
         else if(page=="card-reserves")end=card_reserves_view(contentw);
@@ -4124,7 +4276,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -4140,6 +4292,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);
         if(rdp_client)rdp_stop();
         if(camera_player)camera_player->stop();
         clear_survey();radio_leave();smb_leave();
@@ -4150,6 +4303,7 @@ struct App {
         KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
         exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        clear_mask_hits(mask_pending);
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -4183,6 +4337,7 @@ struct App {
         case camera_video_message:{camera_video_posted=false;if(camera_player&&root==1&&state().page=="camera-video"){auto s=camera_player->state();if(auto status=GetDlgItem(viewport,4564)){SetWindowTextW(status,wide(s.note).c_str());InvalidateRect(status,nullptr,FALSE);}if(camera_surface)InvalidateRect(camera_surface,nullptr,FALSE);}return 0;}
         case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
         case gateway_health_message:finish_gateway_health();return 0;
+        case qr_message:finish_qr();return 0;
         case radio_message:if(root==1&&(state().page=="radio"||state().page=="tool:radio")&&IsWindowVisible(hwnd))build();return 0;
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{
@@ -4221,6 +4376,10 @@ struct App {
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_route_stop){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="tool:satellite"&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id)&&dish_geometry){dish_geometry.reset();if(auto c=GetDlgItem(viewport,4641)){SetWindowTextW(c,L"Координаты изменены. Рассчитайте направление заново.");InvalidateRect(c,nullptr,FALSE);}if(auto c=GetDlgItem(viewport,4642))InvalidateRect(c,nullptr,FALSE);}
+            if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="media-mask"&&!mask_busy&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id||LOWORD(wp)==extra_id)){
+                clear_mask_plan(mask_plan);ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);if(auto ctl=GetDlgItem(viewport,4931))EnableWindow(ctl,FALSE);
+                if(auto status=GetDlgItem(viewport,4932)){mask_note="Маска изменена. Подготовьте варианты заново.";SetWindowTextW(status,wide(mask_note).c_str());InvalidateRect(status,nullptr,FALSE);}
+            }
             if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo"||state().page=="watch-editor")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{
@@ -4246,7 +4405,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }
