@@ -48,7 +48,8 @@ int wmain(int argc,wchar_t** argv) {
     const bool dish_only=argc==4&&std::wstring(argv[3])==L"--dish";
     const bool qr_only=argc==4&&std::wstring(argv[3])==L"--qr";
     const bool catalog_only=argc==4&&std::wstring(argv[3])==L"--catalog";
-    if(argc==4&&!media_only&&!radio_only&&!dish_only&&!qr_only&&!catalog_only)return 2;
+    const bool dbip_only=argc==4&&std::wstring(argv[3])==L"--dbip";
+    if(argc==4&&!media_only&&!radio_only&&!dish_only&&!qr_only&&!catalog_only&&!dbip_only)return 2;
     PROCESS_INFORMATION process{};HWND hwnd=nullptr;
     try {
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");LoopbackFixture fixture;
@@ -58,7 +59,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("CreateProcess Contour");
         CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);
         if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("No Contour window");
-        if(!media_only&&!radio_only&&!dish_only&&!qr_only&&!catalog_only){
+        if(!media_only&&!radio_only&&!dish_only&&!qr_only&&!catalog_only&&!dbip_only){
             RECT initial{};GetWindowRect(hwnd,&initial);auto dpi=GetDpiForWindow(hwnd);
             if(initial.right-initial.left>MulDiv(720,dpi,96)||initial.bottom-initial.top>MulDiv(580,dpi,96))
                 throw std::runtime_error("Default tray window exceeds compact bounds");
@@ -114,6 +115,30 @@ int wmain(int argc,wchar_t** argv) {
             Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"edit value");
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
+        if(dbip_only){
+            auto fixture_csv=evidence/L"owned-asn.csv";{std::ofstream f(fixture_csv,std::ios::binary);f<<"198.51.100.0,198.51.100.255,64496,Owned UI Provider\n";}
+            auto has_text=[&](const wchar_t* expected){struct Context{const wchar_t* expected;bool found=false;};Context context{expected};EnumChildWindows(hwnd,[](HWND w,LPARAM p){auto& c=*reinterpret_cast<Context*>(p);wchar_t value[256]{};DWORD_PTR got=0;if(SendMessageTimeoutW(w,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,200,&got)&&std::wstring(value)==c.expected){c.found=true;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&context));return context.found;};
+            invoke_id(101);invoke_name(L"IP и подсети");invoke_name(L"База адресов DB-IP · Частично");
+            if(!until([&]{return child(hwnd,4941);}))throw std::runtime_error("DB-IP base screen missing");
+            invoke_id(4941);HWND dialog=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("DB-IP native file dialog missing");
+            HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
+                if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("DB-IP file name field missing");
+            DWORD_PTR msg=0;if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(fixture_csv.c_str()),SMTO_ABORTIFHUNG,3000,&msg)||!msg)throw std::runtime_error("DB-IP filename write failed");
+            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+            if(!until([&]{return has_text(L"Установлено диапазонов: 1 · Локальный файл")&&child(hwnd,4947)&&std::filesystem::is_regular_file(data/L"dbip-asn.sqlite");},30))throw std::runtime_error("DB-IP native import result missing");
+            invoke_id(4947);if(!until([&]{return child(hwnd,4942);}))throw std::runtime_error("DB-IP lookup tab missing");
+            auto edit=child(hwnd,10);if(!edit||!SendMessageTimeoutW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"198.51.100.50"),SMTO_ABORTIFHUNG,1000,&msg)||!msg)throw std::runtime_error("DB-IP query input");
+            invoke_id(4942);if(!until([&]{return has_text(L"AS64496 · Owned UI Provider")&&has_text(L"198.51.100.0 — 198.51.100.255");},30))throw std::runtime_error("DB-IP actual lookup UI missing");
+            snapshot(hwnd,evidence/L"dbip-offline-lookup.png");invoke_name(L"Копировать CIDR");
+            if(!until([&]{if(!OpenClipboard(nullptr))return false;auto mem=GetClipboardData(CF_UNICODETEXT);bool ok=false;if(mem){auto p=static_cast<const wchar_t*>(GlobalLock(mem));if(p){ok=std::wstring(p)==L"198.51.100.0/24";GlobalUnlock(mem);}}CloseClipboard();return ok;}))throw std::runtime_error("DB-IP CIDR clipboard not confirmed");
+            invoke_id(4949);if(!until([&]{return has_text(L"ASN или начало имени провайдера");}))throw std::runtime_error("DB-IP provider tab missing");
+            edit=child(hwnd,10);if(!edit||!SendMessageTimeoutW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"AS64496"),SMTO_ABORTIFHUNG,1000,&msg)||!msg)throw std::runtime_error("DB-IP provider input");
+            invoke_name(L"Найти диапазоны");if(!until([&]{return has_text(L"AS64496 · Owned UI Provider")&&has_text(L"Найдено на странице: 1 · смещение 0");},30))throw std::runtime_error("DB-IP actual provider query result missing");
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("DB-IP UI window did not close");
+            CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();
+            std::cout<<"PASS real local DB-IP file picker, ASN installation, offline IP/provider search and CIDR clipboard"<<std::endl;return 0;
+        }
         if(catalog_only){
             auto has_text=[&](const wchar_t* expected){struct Context{const wchar_t* expected;bool found=false;};Context context{expected};EnumChildWindows(hwnd,[](HWND w,LPARAM p){auto& c=*reinterpret_cast<Context*>(p);wchar_t value[256]{};DWORD_PTR got=0;if(SendMessageTimeoutW(w,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,200,&got)&&std::wstring(value)==c.expected){c.found=true;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&context));return context.found;};
             auto verify_route=[&](const wchar_t* group,const wchar_t* item,const wchar_t* actual){invoke_id(101);if(!until([&]{return has_text(group);}))throw std::runtime_error("Tool catalog group absent");

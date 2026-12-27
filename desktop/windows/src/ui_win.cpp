@@ -46,6 +46,7 @@
 #include "contour/route_monitor_win.hpp"
 #include "contour/qr_scan_win.hpp"
 #include "contour/media_mask.hpp"
+#include "contour/dbip_win.hpp"
 #include "contour/tunnel_request.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
@@ -80,7 +81,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38;
 constexpr UINT_PTR rdp_timer=49;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
@@ -197,6 +198,8 @@ struct App {
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;std::string gateway_pool_filter;
+    struct DbipUiResult {std::string note;std::vector<std::pair<DbIpKind,DbIpRow>> rows;};
+    bool dbip_busy=false;std::mutex dbip_mutex;std::string dbip_progress,dbip_note,dbip_results_page,dbip_pending_page;DbipUiResult dbip_pending;std::vector<std::pair<DbIpKind,DbIpRow>> dbip_rows;std::optional<DbIpSearch> dbip_last_search;DbIpKind dbip_last_kind=DbIpKind::city;
     std::optional<MediaMaskPlan> mask_plan;MediaMaskResult mask_result,mask_pending;std::string mask_note;bool mask_busy=false,mask_discard=false;
     QrScanResult qr_result,qr_pending_result;std::string qr_note,qr_pending_note;bool qr_busy=false,qr_discard=false;std::jthread qr_worker;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;RuntimeIntent intent;
@@ -513,7 +516,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
+        if(worker.joinable())worker.join();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1616,6 +1619,123 @@ struct App {
         });
         root=1;show_report(id);tray();
     }
+    static std::string dbip_source_label(const std::string& s){if(s.starts_with("official/"))return "DB-IP · "+s.substr(9);if(s.starts_with("local-file/"))return "Файл · "+s.substr(11)+" (по имени)";return "Локальный файл";}
+    std::string dbip_kind_label(DbIpKind kind){return kind==DbIpKind::city?"Города и страны":"ASN и провайдеры";}
+    bool dbip_exists(DbIpKind kind)const{auto path=dbip_path(directory,kind);auto a=GetFileAttributesW(path.c_str());return a!=INVALID_FILE_ATTRIBUTES&&!(a&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT));}
+    void dbip_tab(const std::string& page){if(dbip_busy)return;capture();state().page=page;state().scroll=0;build();}
+    void dbip_tabs(float w){
+        const std::vector<std::pair<std::string,std::string>> tabs={{"База","dbip"},{"IP","dbip-ip"},{"По месту","dbip-place"},{"Провайдер","dbip-provider"}};
+        const size_t cols=w<350?2:4;const float each=(w-static_cast<float>((cols-1)*8))/static_cast<float>(cols);for(size_t i=0;i<tabs.size();++i){auto page=tabs[i].second;button(tabs[i].first,static_cast<float>(i%cols)*(each+8),52+static_cast<float>(i/cols)*41,each,35,[this,page]{dbip_tab(page);},state().page==page,nullptr,4946+static_cast<int>(i));}
+    }
+    void start_dbip_work(const std::string& title,std::function<DbipUiResult(std::stop_token,DbIpProgress)> operation,bool query=false){
+        if(dbip_busy||running||watch_busy||scan_running||source_running||subscription_running||dpi_scanning||dns_running||tv_loading||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready)){MessageBoxW(hwnd,L"Дождитесь текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();dbip_pending={};dbip_pending_page=state().page;dbip_note.clear();if(query){dbip_rows.clear();dbip_results_page=dbip_pending_page;}
+        {std::lock_guard lock(dbip_mutex);dbip_progress="Подготовка DB-IP…";}
+        Report initial;initial.title=title;initial.target="local://db-ip";initial.route="DB-IP · "+std::string(query?"офлайн":"локальная установка или явно выбранная HTTPS-загрузка");initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}dbip_busy=true;running=true;done=false;
+        worker=std::jthread([this,operation=std::move(operation),initial,query](std::stop_token stop)mutable{
+            Report report=initial;ULONGLONG last=0;
+            try{
+                auto progress=[&](std::uint64_t count,const std::string& stage){auto now=GetTickCount64();if(now-last<250&&count!=0)return;last=now;{std::lock_guard lock(dbip_mutex);dbip_progress=stage+(count?" · "+std::to_string(count):"");}PostMessageW(hwnd,dbip_message,0,0);};
+                dbip_pending=operation(stop,progress);report.state=TaskState::completed;report.result="dbip_completed";report.facts.push_back({"DB-IP","info",dbip_pending.note});
+            }catch(const std::exception& e){dbip_pending.note=stop.stop_requested()?"Операция DB-IP отменена":std::string(e.what());report.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;report.result=stop.stop_requested()?"cancelled":"dbip_failed";report.facts.push_back({"DB-IP","warning",dbip_pending.note});}
+            report.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(report);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    void finish_dbip_result(){
+        if(!dbip_busy)return;dbip_busy=false;dbip_note=dbip_pending.note;if(dbip_pending_page!="dbip"){dbip_rows=std::move(dbip_pending.rows);dbip_results_page=dbip_pending_page;}else{dbip_rows.clear();dbip_results_page.clear();}
+        dbip_pending={};dbip_pending_page.clear();std::lock_guard lock(dbip_mutex);dbip_progress.clear();
+    }
+    void dbip_import(DbIpKind kind){
+        if(dbip_busy)return;if(!store||store->readonly())throw std::runtime_error("Хранилище только для чтения");auto path=file_dialog(false,L"DB-IP CSV/GZIP\0*.csv;*.csv.gz;*.gz\0\0",nullptr);if(path.empty())return;
+        if(dbip_exists(kind)&&MessageBoxW(hwnd,L"Заменить локальную базу только после успешного импорта? Предыдущая сохранится при ошибке.",L"Контур · DB-IP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        auto dir=directory;start_dbip_work("Импорт DB-IP",[dir,kind,path=std::move(path)](std::stop_token stop,DbIpProgress progress){
+            auto r=install_dbip_file(dir,kind,path,stop,progress);return DbipUiResult{"Установлено диапазонов: "+std::to_string(r.rows)+" · "+dbip_source_label(r.source),{}};
+        });
+    }
+    void dbip_download(DbIpKind kind){
+        if(dbip_busy)return;if(!store||store->readonly())throw std::runtime_error("Хранилище только для чтения");
+        const auto message=kind==DbIpKind::city?L"Скачать City Lite по HTTPS с download.db-ip.com? Большой файл и до 5 ГБ свободного места для установки. Предыдущая база сохранится при ошибке.":L"Скачать ASN Lite по HTTPS с download.db-ip.com? Для установки нужен 1 ГБ свободного места. Предыдущая база сохранится при ошибке.";
+        if(MessageBoxW(hwnd,message,L"Контур · DB-IP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        auto dir=directory;start_dbip_work("Обновление DB-IP",[dir,kind](std::stop_token stop,DbIpProgress progress){
+            auto r=download_dbip_latest(dir,kind,stop,progress);return DbipUiResult{std::string(r.changed?"Установлено диапазонов: ":"Версия актуальна. Проверено диапазонов: ")+std::to_string(r.status.rows)+" · "+dbip_source_label(r.status.source),{}};
+        });
+    }
+    void dbip_validate(DbIpKind kind){
+        if(!dbip_exists(kind)||dbip_busy)return;auto path=dbip_path(directory,kind);
+        start_dbip_work("Проверка базы DB-IP",[path,kind](std::stop_token stop,DbIpProgress progress){progress(0,"Полная проверка SQLite");auto r=dbip_status(path,kind,true,stop);return DbipUiResult{"Целостность подтверждена. Диапазонов: "+std::to_string(r.rows),{}};});
+    }
+    void dbip_clear(DbIpKind kind){
+        if(dbip_busy||running||!dbip_exists(kind))return;if(!store||store->readonly())throw std::runtime_error("Хранилище только для чтения");
+        if(MessageBoxW(hwnd,L"Удалить только выбранную локальную базу DB-IP?",L"Контур · DB-IP",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        if(!DeleteFileW(dbip_path(directory,kind).c_str()))throw std::runtime_error("Не удалось удалить базу DB-IP");
+        dbip_rows.clear();dbip_results_page.clear();dbip_note="Локальная база удалена";build();
+    }
+    void dbip_lookup_ui(){
+        auto text=trim(value(target_id));auto key=dbip_key(text);auto dir=directory;const bool city=dbip_exists(DbIpKind::city),asn=dbip_exists(DbIpKind::asn);
+        if(!city&&!asn){dbip_note="Сначала установите хотя бы одну базу DB-IP.";dbip_rows.clear();build();return;}
+        start_dbip_work("Офлайн-поиск IP",[dir,key,city,asn](std::stop_token stop,DbIpProgress){
+            DbipUiResult r;unsigned errors=0;for(auto kind:{DbIpKind::city,DbIpKind::asn}){if((kind==DbIpKind::city&&!city)||(kind==DbIpKind::asn&&!asn))continue;if(stop.stop_requested())throw std::runtime_error("Отменено");try{if(auto item=dbip_lookup(dbip_path(dir,kind),kind,key))r.rows.emplace_back(kind,std::move(*item));}catch(...){++errors;}}
+            r.note= "Найдено диапазонов: "+std::to_string(r.rows.size())+"; ошибки чтения: "+std::to_string(errors)+". Данные приблизительные, не местоположение человека.";return r;
+        },true);
+    }
+    void dbip_search_ui(DbIpKind kind,DbIpSearch q){
+        if(!dbip_exists(kind)){dbip_note="Сначала установите нужную базу во вкладке «База».";dbip_rows.clear();build();return;}
+        dbip_last_kind=kind;dbip_last_search=q;auto path=dbip_path(directory,kind);
+        start_dbip_work("Офлайн-поиск диапазонов",[path,kind,q=std::move(q)](std::stop_token stop,DbIpProgress){
+            DbipUiResult r;auto hits=dbip_search(path,kind,q,stop);r.note="Найдено на странице: "+std::to_string(hits.size())+" · смещение "+std::to_string(q.offset);for(auto& hit:hits)r.rows.emplace_back(kind,std::move(hit));return r;
+        },true);
+    }
+    void dbip_copy(const DbIpRow& row){
+        auto ranges=dbip_cidrs(row);std::string text;for(const auto& range:ranges){if(!text.empty())text+="\r\n";text+=range;}auto value=wide(text);
+        auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!memory)throw std::runtime_error("Буфер обмена недоступен");auto data=GlobalLock(memory);
+        if(!data){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
+        if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}EmptyClipboard();
+        if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
+    }
+    float dbip_view(float w){
+        label("База IP · DB-IP",0,8,w,36,22,true);dbip_tabs(w);float y=w<350?139:98;
+        label("Данные DB-IP Lite · db-ip.com · CC BY 4.0. Офлайн-поиск; данные геолокации приблизительные. База не включена в приложение.",0,y,w,82,13,false,false,palette.muted);y+=88;
+        if(dbip_busy){
+            std::string progress;{std::lock_guard lock(dbip_mutex);progress=dbip_progress;}auto ctl=label(progress,0,y,w,68,15,true,false,palette.accent);SetWindowLongPtrW(ctl,GWLP_ID,4944);y+=75;
+            button("Остановить операцию DB-IP",0,y,w,40,[&]{worker.request_stop();},true);return y+54;
+        }
+        if(!dbip_note.empty()){auto ctl=label(dbip_note,0,y,w,68,14,true,false,palette.accent);SetWindowLongPtrW(ctl,GWLP_ID,4945);y+=76;}
+        const auto half=(w-8)/2;const auto& page=state().page;
+        if(page=="dbip"){
+            for(auto kind:{DbIpKind::city,DbIpKind::asn}){
+                bool exists=dbip_exists(kind);label(dbip_kind_label(kind),0,y,w,30,18,true);y+=36;
+                std::string detail=exists?"База не прочитана":"Не установлена";if(exists)try{auto st=dbip_status(dbip_path(directory,kind),kind);detail="Диапазонов: "+std::to_string(st.rows)+" · "+dbip_source_label(st.source);}catch(...){detail="Ошибка чтения. Переустановите из файла или проверьте целостность.";}
+                label(detail,0,y,w,58,14,false,false,palette.muted);y+=65;
+                label(kind==DbIpKind::city?"Установка: от 4 ГБ свободного места; загрузка + установка: от 5 ГБ.":"Установка: от 768 МБ; загрузка + установка: от 1 ГБ.",0,y,w,58,13,false,false,palette.muted);y+=64;
+                button(exists?"Обновить":"Скачать",0,y,half,39,[this,kind]{dbip_download(kind);},true);
+                button("Из CSV / GZIP",half+8,y,half,39,[this,kind]{dbip_import(kind);},false,nullptr,kind==DbIpKind::city?4940:4941);y+=47;
+                if(exists){button("Целостность",0,y,half,38,[this,kind]{dbip_validate(kind);});button("Удалить базу",half+8,y,half,38,[this,kind]{dbip_clear(kind);});y+=48;}
+                y+=10;
+            }return y+10;
+        }
+        if(page=="dbip-ip"){
+            edit(target_id,"IPv4 или IPv6",0,y,w,40);y+=48;button("Найти офлайн",0,y,w,40,[&]{dbip_lookup_ui();},true,nullptr,4942);y+=50;
+        }else if(page=="dbip-place"){
+            label("Код страны (RU, DE, US…)",0,y,w,26,14,true);y+=30;edit(target_id,"RU",0,y,w,36);y+=44;
+            label("Регион (начало названия)",0,y,w,26,14);y+=30;edit(code_id,"Rostov",0,y,w,36);y+=44;
+            label("Город (начало названия)",0,y,w,26,14);y+=30;edit(marker_id,"Rostov",0,y,w,36);y+=44;
+            button("Найти диапазоны",0,y,w,40,[&]{DbIpSearch q;q.country=trim(value(target_id));q.region=trim(value(code_id));q.city=trim(value(marker_id));dbip_search_ui(DbIpKind::city,q);},true);y+=50;
+        }else{
+            label("ASN или начало имени провайдера",0,y,w,30,14,true);y+=34;edit(target_id,"AS64496 или Provider",0,y,w,38);y+=46;
+            button("Найти диапазоны",0,y,w,40,[&]{DbIpSearch q;auto text=trim(value(target_id));auto numeric=text;if(numeric.starts_with("AS")||numeric.starts_with("as"))numeric=numeric.substr(2);std::uint32_t n=0;auto [p,e]=std::from_chars(numeric.data(),numeric.data()+numeric.size(),n);if(!numeric.empty()&&p==numeric.data()+numeric.size()&&e==std::errc{}&&n)q.asn=n;else q.provider=text;dbip_search_ui(DbIpKind::asn,q);},true);y+=50;
+        }
+        if(dbip_results_page==page){
+            if(!dbip_rows.empty())for(std::size_t i=0;i<dbip_rows.size();++i){auto& [kind,row]=dbip_rows[i];panel(0,y,w,161);
+                auto summary=kind==DbIpKind::city?(row.country.empty()||row.country=="ZZ"?"Место неизвестно":row.country+" · "+row.region+" · "+row.city):(row.asn?"AS"+std::to_string(*row.asn)+" · "+row.provider:"Провайдер неизвестен");
+                label(summary,10,y+8,w-20,44,15,true,true);label(row.first.text()+" — "+row.last.text(),10,y+56,w-20,42,13,false,true);
+                if(row.latitude&&row.longitude)label("Прибл. "+std::to_string(*row.latitude)+", "+std::to_string(*row.longitude),10,y+100,w-20,23,12,false,true,palette.muted);
+                button("Копировать CIDR",10,y+127,w-20,30,[this,i]{if(i<dbip_rows.size())dbip_copy(dbip_rows[i].second);});y+=171;
+            }
+            if(page!="dbip-ip"&&dbip_last_search){auto query=*dbip_last_search;auto kind=dbip_last_kind;if(query.offset>0)button("Предыдущая",0,y,half,36,[this,kind,query]()mutable{query.offset=query.offset>=query.limit?query.offset-query.limit:0;dbip_search_ui(kind,query);});if(dbip_rows.size()==query.limit&&query.offset+query.limit<=10000)button("Следующая",half+8,y,half,36,[this,kind,query]()mutable{query.offset+=query.limit;dbip_search_ui(kind,query);});y+=43;}
+        }
+        return y+13;
+    }
     float ip_lookup_view(float w){
         label("Поиск IP / ASN",0,8,w,34,22,true);label("Публичный IPv4, IPv6 или AS номер",0,53,w,30,15,true);
         edit(target_id,"Например 1.1.1.1 или AS13335",0,88,w,40);
@@ -1623,7 +1743,8 @@ struct App {
         button(ip_bgp_enabled?"BGP: дополнительно проверять":"BGP: не запрашивать",0,230,w,38,[&]{ip_bgp_enabled=!ip_bgp_enabled;build();},ip_bgp_enabled);
         label("BGP: отдельное наблюдение RIPE RIS / RIPEstat для IP. Не является страной геолокации или подтверждением владельца конечного устройства.",0,276,w,70,13,false,false,palette.muted);
         button("Найти сведения",0,353,w,44,[&]{start_ip_lookup(false);},true);
-        float y=412;label("Последние запросы",0,y,w,29,16,true);y+=37;unsigned count=0;
+        button("Локальная база DB-IP",0,405,w,38,[&]{push("dbip-ip");});
+        float y=452;label("Последние запросы",0,y,w,29,16,true);y+=37;unsigned count=0;
         for(const auto& r:history)if(r.title=="Поиск IP / ASN"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,65,[this,id=r.id]{show_report(id);});y+=73;if(++count==5)break;}
         return y+12;
     }
@@ -4143,6 +4264,7 @@ struct App {
         if(page=="qr-scan")end=qr_view(contentw);
         else if(page=="stream-check")end=stream_check_view(contentw);
         else if(page=="media-mask")end=media_mask_view(contentw);
+        else if(page=="dbip"||page.starts_with("dbip-"))end=dbip_view(contentw);
         else if(page=="card-editor")end=card_editor_view(contentw);
         else if(page=="card-process")end=card_process_view(contentw);
         else if(page=="card-server")end=card_server_view(contentw);
@@ -4338,6 +4460,7 @@ struct App {
         case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
         case gateway_health_message:finish_gateway_health();return 0;
         case qr_message:finish_qr();return 0;
+        case dbip_message:if(auto ctl=GetDlgItem(viewport,4944);ctl&&(state().page=="dbip"||state().page.starts_with("dbip-"))){std::lock_guard lock(dbip_mutex);SetWindowTextW(ctl,wide(dbip_progress).c_str());InvalidateRect(ctl,nullptr,FALSE);}return 0;
         case radio_message:if(root==1&&(state().page=="radio"||state().page=="tool:radio")&&IsWindowVisible(hwnd))build();return 0;
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{

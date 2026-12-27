@@ -8,7 +8,7 @@
       "state": "bundled_alternate_native_optional_at_build",
       "source": "https://github.com/SagerNet/sing-box",
       "license": "GPL-3.0-or-later",
-      "reason": "Pinned separately supervised authenticated loopback engine for TUIC/AnyTLS/SOCKS4/4a; Wintun bridge development, full Windows CI and physical acceptance pending; no libcronet/Naive",
+      "reason": "Pinned supervised alternate native core; actual TUIC/AnyTLS/SOCKS4/4a transport and stable reserve bridge on both hosted Windows; physical device/public endpoint acceptance pending.",
       "version": "1.14.11",
       "sha256": "221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"
     },
@@ -16,7 +16,7 @@
       "id": "wintun",
       "state": "bundled_vendor_signed_optional_at_build",
       "source": "https://www.wintun.net/",
-      "reason": "Vendor-signed library only; never installs at startup. Isolated CI lab and physical Windows driver acceptance pending.",
+      "reason": "Vendor-signed library only, explicit authorized elevation. Actual disposable Windows IPv4/IPv6/TCP/UDP/WFP/rollback and owned RX/TX evidence; physical Windows acceptance pending.",
       "version": "0.14.1",
       "sha256": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
       "license": "Wintun Prebuilt Binaries License (included)"
@@ -25,7 +25,7 @@
       "id": "xray",
       "state": "bundled_local_proxy_optional_at_build",
       "source": "https://github.com/XTLS/Xray-core",
-      "reason": "Bundled authenticated local gateway; proposed TUN config and isolated CI lab, full Windows route controller not accepted",
+      "reason": "Authenticated local gateway, actual stable primary/reserve Xray+sing-box and controlled Wintun/WFP tunnel; public endpoint and physical Windows acceptance pending.",
       "version": "26.12.22",
       "sha256": "ae822a90c80378365c4656b6606b3f226d36aa7cd4c1255c37fb8f031fcab3eb"
     },
@@ -36,7 +36,7 @@
       "version": "0.17.3",
       "sha256": "eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4",
       "license": "MIT (included)",
-      "reason": "Explicit local-only SOCKS5, pinned supervised child; public-reachability, card routing and strategy UI acceptance pending"
+      "reason": "Explicit loopback-only native SOCKS5, pinned child and controlled card integration; external network strategy selection/user acceptance pending."
     },
     {
       "id": "tor",
@@ -45,36 +45,36 @@
       "version": "0.4.9.18 / expert bundle 16.0.4",
       "sha256": "67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43",
       "license": "Official signed expert bundle notices retained",
-      "reason": "Owned loopback control and SOCKS, authenticated bootstrap status; browser and public network acceptance pending"
+      "reason": "Owned loopback control/SOCKS, authenticated bootstrap status and controlled browser tests; public Tor network and anonymity acceptance pending."
     },
     {
       "id": "i2pd",
       "state": "bundled_headless_native_optional_at_build",
       "source": "https://github.com/PurpleI2P/i2pd",
       "version": "3.0.0 / Contour headless",
-      "sha256": "1b24c28c85d6155d344af80add998e1862f6f580615a68636cc807d7d1a298a4",
+      "sha256": "7f4cf2e628c45594ac12a858327dd63d6f423683977291f237a6cbba17f9b432",
       "license": "BSD-3-Clause (included)",
-      "reason": "Verified static UCRT64 headless core, no separate windows/tray; private persistent data and graceful event; public network/site acceptance pending"
+      "reason": "Verified static UCRT64 headless core; owned process and controlled browser fixtures; actual artifact receipt/generated runtime integrity is authoritative; public I2P acceptance pending."
     },
     {
       "id": "browser",
       "state": "optional_system_webview2",
-      "reason": "Native static loader uses existing system runtime; private HTTP(S) proxy challenge and domain filtering; no downloaded engine/runtime at app launch, no Tor Browser anonymity claim; runtime acceptance pending",
+      "reason": "Native static loader uses existing system WebView2 and authenticated private SOCKS broker; controlled browser navigation and refusal verified both CI. Public Tor/I2P and physical installed runtime acceptance pending.",
       "version": "SDK 1.0.3856.49",
       "source": "https://learn.microsoft.com/microsoft-edge/webview2/",
       "sha256": "bc0f76eb911b569838dc4aa8f8d325269b966bedb592863d26211aef3a099f1a"
     },
     {
       "id": "media",
-      "state": "implemented_local_runtime_unverified",
-      "reason": "Linux model/container tests and x64 cross-build pass; native decode, audio device, video first frame and Windows N acceptance pending",
+      "state": "implemented_native_partial_acceptance",
+      "reason": "Actual WinHTTP HLS/TS probe and recording, owned RTSP/H264 decode and live UI both Windows. Audio playback tests skip when independently no audio endpoint; physical codecs/audio not accepted.",
       "backend": "Windows inbox IMFMediaEngine (optional Media Foundation)",
-      "scope": "Local WAV/MP3/MP4 file, embedded HWND; no URL/playlist/recording support"
+      "scope": "Embedded local WAV/MP3/MP4/TS and selected HTTP(S), playlist/EPG, bounded recording and LAN udpxy"
     },
     {
       "id": "rdp",
-      "state": "not_bundled",
-      "reason": "ActiveX or FreeRDP embedded panel acceptance pending"
+      "state": "embedded_windows_inbox_activex",
+      "reason": "Native embedded ActiveX settings, security, start/stop and viewport verified in controlled fixture. Actual remote login to user server not tested."
     },
     {
       "id": "libcurl",
@@ -83,6 +83,48 @@
       "source": "https://curl.se/download.html",
       "reason": "Strict SOCKS5 health checks; Schannel system TLS; no external runtime; COPYING included",
       "sha256": "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174"
+    },
+    {
+      "id": "libssh2",
+      "state": "static_native",
+      "source": "https://github.com/libssh2/libssh2",
+      "git_commit": "8e93749dc25ebf3db627500078f1c735ac991b56",
+      "license": "BSD-3-Clause (included)",
+      "reason": "Native SSH/SFTP owned fixtures verified; real user server acceptance pending."
+    },
+    {
+      "id": "libsmb2",
+      "state": "bundled_native_lgpl",
+      "source": "https://github.com/sahlberg/libsmb2",
+      "version": "7.0.0",
+      "git_commit": "62a861a043fadb69ee375464efb17e94099f8f76",
+      "license": "LGPL-2.1 (included with corresponding source)",
+      "reason": "Actual encrypted SMB3 listing/read/write/rename/delete on both hosted Windows; physical LAN server acceptance pending."
+    },
+    {
+      "id": "zxing-cpp",
+      "state": "static_native",
+      "version": "3.2.2",
+      "source": "https://github.com/zxing-cpp/zxing-cpp",
+      "archive_sha256": "b862b3207e482f9259be0f9bde70c009e632969d0caf35807143c80153182dfb",
+      "license": "Apache-2.0; bundled notices included",
+      "reason": "Reader-only offline QR/Data Matrix/Aztec + native WIC and UI verified both; camera not included."
+    },
+    {
+      "id": "zlib",
+      "state": "static_native_candidate",
+      "version": "1.4",
+      "source": "https://github.com/madler/zlib",
+      "archive_sha256": "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584",
+      "license": "zlib (included)",
+      "reason": "Optional DB-IP CSV.GZIP import, no runtime DLL; native CI pending."
+    },
+    {
+      "id": "dbip",
+      "state": "optional_user_dataset_candidate",
+      "source": "https://db-ip.com/db/lite.php",
+      "license": "CC BY 4.0; attribution DB-IP.com",
+      "reason": "No dataset included; opt-in official monthly HTTPS download/local import, validated SQLite offline City/ASN, native acceptance pending."
     }
   ]
 }

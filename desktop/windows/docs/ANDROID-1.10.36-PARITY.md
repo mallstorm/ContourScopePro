@@ -281,3 +281,8 @@ CI74 candidate: stable local SOCKS5 with optional primary + up to 16 chosen heal
 CI74 verified on both Windows: 98 passed +2 audio skips, 0 errors; actual native stable Xray/sing-box primary/reserve failover and recovery, no direct fallback, stable auth. Physical acceptance still required. 
 
 CI75 candidate: local QR/Data Matrix/Aztec file scan (no camera), Russian catalog truthful links for implemented screens, separate same-origin bounded HTTP(S) URL media mask with preview and real sample, protected append and title glob. Pure/syntax and older independent decoder verified; pinned Windows native tests pending. DB-IP offline City/ASN dataset, external access probe/router vendor client, camera/torch, timed/score rotation and physical notebook acceptance remain specific gaps.
+
+
+CI75 verified both Windows 102 passed +2 independent audio skips, zero failures. Actual pinned offline barcode decoder, WIC file picker, catalogue aliases and bounded same-origin media mask native fixture. Camera/torch and automatic live preview not claimed.
+
+CI76 candidate DB-IP Lite: optional City/ASN CSV/GZIP, atomic independent SQLite staging, explicit official monthly HTTPS download/update and full validation, offline IP/place/provider query + CIDR, attribution. Native controlled gzip/HTTPS/UI pending; public massive dataset and personal laptop disk performance not verified. 

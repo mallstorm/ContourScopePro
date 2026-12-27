@@ -349,6 +349,7 @@ std::string tool_page(const std::string& id){
     if(id=="profile-scan")return id;
     if(id=="crawl")return "seo";
     if(id=="metrics")return "search-metrics";
+    if(id=="ipdb")return "dbip";
     if(id=="sources")return "tool:channels";
     if(id=="streamcheck")return "stream-check";
     if(id=="tvlan")return "tv-multicast";
@@ -367,7 +368,7 @@ const std::vector<Tool>& tools() {
         {"ipsearch","Поиск IP / ASN","IP и подсети","Сеть","partial","IANA RDAP, IP и ASN по региональным реестрам; дополнительный BGP RIPEstat"},
         {"subnets","Калькулятор подсетей","IP и подсети","Сеть","available","IPv4 / IPv6, маски, VLSM"},
         {"myip","Мой адрес","IP и подсети","Сеть","partial","Локальные адреса и внешний IP текущего маршрута; без скрытого обхода VPN"},
-        {"ipdb","База адресов DB-IP","IP и подсети","Анализ","unavailable","База и лицензия не включены"},
+        {"ipdb","База адресов DB-IP","IP и подсети","Анализ","partial","DB-IP Lite: отдельные City/ASN базы, CSV/GZIP, явное HTTPS-обновление, офлайн IP/место/провайдер; лицензия CC BY 4.0."},
         {"devices","Устройства","Моя сеть","Сеть","partial","ARP/ND-кэш и явное обнаружение собственной IPv4 LAN; физический стенд требуется"},
         {"scanner","Сканер портов","Моя сеть","Сеть","partial","Один разрешённый локальный IP, до 64 TCP-портов, без внешних диапазонов"},
         {"connections","Подключения","Моя сеть","Сеть","partial","Встроенные SSH/SFTP, FTP/FTPS, WebDAV, SMB3, RDP, VNC, SNMP, MQTT, Telnet, DLNA и ONVIF. Реальное оборудование проверяется отдельно."},
