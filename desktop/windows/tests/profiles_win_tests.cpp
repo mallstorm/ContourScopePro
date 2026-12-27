@@ -25,6 +25,10 @@ auto blob=store.get("gateway-profiles-dpapi-v1");require(!blob.empty()&&blob.fin
 }
 {Store store(dir.path);auto profiles=saved_profiles(store);require(profiles.size()==3&&profiles[0].port==1080,"Reopen lost profiles");require(load_profile(store,0).password=="private-test-secret","DPAPI roundtrip");remove_profile(store,1);require(saved_profiles(store).size()==2,"Delete failed");auto b=store.get("gateway-profiles-dpapi-v1");b[b.size()/2]=b[b.size()/2]=='a'?'b':'a';store.set("gateway-profiles-dpapi-v1",b);bool failed=false;try{save_profile(store,"http://127.0.0.1:4444");}catch(...){failed=true;}require(failed&&store.get("gateway-profiles-dpapi-v1")==b,"Damaged vault overwritten");}
 
+{Temp metrics;const std::string token="metrics-test-private-synthetic";{
+Store store(metrics.path);write_protected_setting(store,"seo-gsc-token-v1",Json(token));
+auto cipher=store.get("seo-gsc-token-v1");require(!cipher.empty()&&cipher.find(token)==std::string::npos,"Metrics token encrypted");
+}{Store store(metrics.path);require(read_protected_setting(store,"seo-gsc-token-v1")==token,"Metrics token reopens");store.set("seo-gsc-token-v1","");require(store.get("seo-gsc-token-v1").empty(),"Forget metrics credential");}}
 {Temp tv;auto playlist=parse_m3u("#EXTM3U\n#EXTINF:-1 tvg-id=\"fixture\",Fixture\nhttps://example.test/live?token=iptv-private-test-secret\n");{
 Store store(tv.path);write_protected_setting(store,"iptv-channels-v1",channel_list_json(playlist.channels));auto raw=store.get("iptv-channels-v1");require(!raw.empty()&&raw.find("iptv-private-test-secret")==std::string::npos,"IPTV playlist must be encrypted");
 }{Store store(tv.path);auto restored=channel_list_from_json(read_protected_setting(store,"iptv-channels-v1"));require(restored.size()==1&&restored[0].url==playlist.channels[0].url,"IPTV protected reopen");

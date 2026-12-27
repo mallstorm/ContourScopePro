@@ -11,6 +11,8 @@ import os
 import base64
 import socketserver
 import struct
+import json
+import urllib.parse
 
 cli=pathlib.Path(sys.argv[1]).resolve()
 openssl=shutil.which("openssl")
@@ -20,10 +22,20 @@ if not openssl:
 if not openssl:raise RuntimeError("OpenSSL fixture tool unavailable")
 BODY=base64.b64encode(b"socks5://one:two@127.0.0.1:1080\nhttp://127.0.0.1:3128\nhttp://127.0.0.1:3128#duplicate\nunsupported\n")
 class Handler(http.server.BaseHTTPRequestHandler):
+    def metrics_json(self,data,status=200):
+        body=json.dumps(data).encode();self.send_response(status);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     def do_POST(self):
         import struct
         n=int(self.headers.get("Content-Length","0"))
         q=self.rfile.read(n)
+        if urllib.parse.unquote(self.path)=="/webmasters/v3/sites/sc-domain:example.com/searchAnalytics/query":
+            if self.headers.get("Authorization")!="Bearer FixtureToken" or self.headers.get("Content-Type")!="application/json":
+                self.send_error(403);return
+            data=json.loads(q)
+            if data.get("rowLimit")!=1 or data.get("dataState")!="final" or data.get("type")!="web":
+                self.send_error(400);return
+            self.server.metric_calls+=1
+            self.metrics_json({"rows":[{"clicks":0,"impressions":20,"ctr":0,"position":10}]});return
         if n<17 or n>512 or self.headers.get("Content-Type")!="application/dns-message":
             self.send_error(400);return
         kind=int.from_bytes(q[-4:-2],"big")
@@ -48,6 +60,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
     def do_GET(self):
+        if self.path=="/fixture-leak":
+            self.server.metric_leaks+=1
+            self.send_error(500);return
+        if self.path.startswith("/pagespeedonline/v5/runPagespeed?"):
+            parsed=urllib.parse.urlsplit(self.path);params=urllib.parse.parse_qs(parsed.query)
+            if self.headers.get("x-goog-api-key")!="FixtureKey" or "key" in params or params.get("strategy")!=["mobile"]:
+                self.send_error(403);return
+            self.server.metric_calls+=1
+            url=params.get("url",[""])[0]
+            if url.startswith("https://redirect.example.com"):
+                self.send_response(302);self.send_header("Location","/fixture-leak");self.end_headers();return
+            if url.startswith("https://wrong-mime.example.com"):
+                self.send_response(200);self.send_header("Content-Type","text/html");self.end_headers();self.wfile.write(b"<html>no</html>");return
+            if url.startswith("https://malformed.example.com"):
+                self.send_response(200);self.send_header("Content-Type","application/json");self.end_headers();self.wfile.write(b"{bad-json");return
+            self.metrics_json({"lighthouseResult":{"categories":{"performance":{"score":0.91}}}});return
+        if self.path.startswith("/v4/user"):
+            if self.headers.get("Authorization")!="OAuth FixtureToken":self.send_error(403);return
+            self.server.metric_calls+=1
+            path=urllib.parse.unquote(self.path)
+            if path=="/v4/user":self.metrics_json({"user_id":42});return
+            if path=="/v4/user/42/hosts":self.metrics_json({"hosts":[{"host_id":"https:example.com:443","ascii_host_url":"https://example.com","verified":True}]});return
+            if path=="/v4/user/42/hosts/https:example.com:443/summary":self.metrics_json({"sqi":50,"searchable_pages_count":10,"excluded_pages_count":1});return
+            if path=="/v4/user/42/hosts/https:example.com:443/sqi-history":self.metrics_json({"points":[{"date":"2026-12-01T00:00:00,000+0300","value":50}]});return
+            self.send_error(404);return
         if self.path=="/iptv":
             body=b'#EXTM3U\n#EXTINF:-1 tvg-id="test",Local test\nhttps://example.test/live?token=test-fixture\n'
             self.send_response(200);self.send_header("Content-Type","application/vnd.apple.mpegurl");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
@@ -124,7 +161,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler)
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -132,11 +169,14 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run([str(cli),url,expect],check=True,timeout=35)
     def dns(path,expect):
         if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=30)
+    def metrics(expect):
+        if len(sys.argv)>=7:subprocess.run([sys.argv[6],base+"/",expect],check=True,timeout=120)
     def lookup(path,expect):
         if len(sys.argv)>=6:subprocess.run([sys.argv[5],base+path,expect],check=True,timeout=30)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
+        metrics("reject")
         run(base+"/iptv","iptv-reject")
         dns("/dns","reject")
         lookup("/lookup","reject")
@@ -150,6 +190,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         trusted=True
         run(base+"/fixture","success")
         run(base+"/source","source")
+        metrics("success")
+        if len(sys.argv)>=7:assert server.metric_calls==9 and server.metric_leaks==0,"Unexpected API request count or redirect leak"
         run(base+"/iptv","iptv")
         run(base+"/fixture","iptv-reject")
         run(base+"/oversize","iptv-reject")

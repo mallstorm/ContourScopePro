@@ -165,6 +165,11 @@ int wmain(int argc,wchar_t** argv) {
         if(!until([&]{return child(hwnd,10)&&child(hwnd,11)&&child(hwnd,12)&&child(hwnd,14);}))throw std::runtime_error("Native SEO crawl form missing");
         snapshot(hwnd,evidence/L"18-seo.png");
         invoke_id(100);
+        if(!until([&]{return child(hwnd,226)&&!child(hwnd,14);}))throw std::runtime_error("Overview did not settle after SEO");
+        invoke_name(L"Проверить сайт");invoke_name(L"Метрики Google и Яндекс");
+        if(!until([&]{return child(hwnd,296)&&child(hwnd,297);}))throw std::runtime_error("Metrics protected-key controls missing");
+        snapshot(hwnd,evidence/L"19-metrics.png");
+        invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,296);}))throw std::runtime_error("Overview did not settle after metrics");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");

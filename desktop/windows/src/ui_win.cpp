@@ -9,6 +9,7 @@
 #include "contour/iptv.hpp"
 #include "contour/epg_win.hpp"
 #include "contour/seo_win.hpp"
+#include "contour/search_metrics_win.hpp"
 #include "contour/protected_settings.hpp"
 #include "contour/dashboard_layout.hpp"
 #include "contour/workflow.hpp"
@@ -827,6 +828,67 @@ struct App {
         return y+10;
     }
 
+    SearchMetricKind metrics_kind=SearchMetricKind::pagespeed_mobile;
+    std::string metric_key()const{
+        if(metrics_kind==SearchMetricKind::search_console)return "seo-gsc-token-v1";
+        if(metrics_kind==SearchMetricKind::yandex)return "seo-yandex-token-v1";
+        return "seo-pagespeed-key-v1";
+    }
+    struct MetricSecret{std::string value;~MetricSecret(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}};
+    std::string take_metric_input(){
+        auto c=GetDlgItem(viewport,296);if(!c)return {};
+        auto n=GetWindowTextLengthW(c);std::wstring s(static_cast<std::size_t>(n)+1,0);GetWindowTextW(c,s.data(),n+1);s.resize(n);SetWindowTextW(c,L"");
+        auto out=utf8(s);if(!s.empty())SecureZeroMemory(s.data(),s.size()*sizeof(wchar_t));return out;
+    }
+    void save_metric_secret(){
+        if(!store||store->readonly())throw std::runtime_error("Защищённое хранилище недоступно");
+        MetricSecret secret{take_metric_input()};if(secret.value.empty())throw std::invalid_argument("Введите новый ключ или токен");
+        validate_metric_secret(metrics_kind,secret.value);
+        auto data=Json(secret.value);
+        try{write_protected_setting(*store,metric_key(),data);}catch(...){auto& s=data.get_ref<std::string&>();SecureZeroMemory(s.data(),s.size());throw;}
+        auto& s=data.get_ref<std::string&>();SecureZeroMemory(s.data(),s.size());build();
+    }
+    void forget_metric_secret(){if(!store||store->readonly())return;if(MessageBoxW(hwnd,L"Удалить сохранённый ключ только для выбранного сервиса?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){store->set(metric_key(),"");build();}}
+    void start_search_metrics(){
+        capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
+        const auto kind=metrics_kind;auto target=validate_metric_target(kind,values()[target_id]);MetricSecret secret{take_metric_input()};
+        if(secret.value.empty()&&store&&!store->get(metric_key()).empty()){
+            auto data=read_protected_setting(*store,metric_key());if(!data.is_string())throw std::runtime_error("Не удалось прочитать защищённый ключ");
+            auto& s=data.get_ref<std::string&>();secret.value=s;if(!s.empty())SecureZeroMemory(s.data(),s.size());
+        }
+        validate_metric_secret(kind,secret.value);
+        if(worker.joinable())worker.join();
+        std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
+        Report initial;initial.title=metric_kind_name(kind);initial.target=target.starts_with("sc-domain:")?target:redact_url(target);initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        worker=std::jthread([this,kind,target=std::move(target),key=std::move(secret.value),route=std::move(route),id](std::stop_token stop) mutable {
+            MetricSecret scoped{std::move(key)};auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
+            auto result=query_search_metrics(kind,target,scoped.value,route,native_metrics_request,stop,update);result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });root=1;show_report(id);tray();
+    }
+    float search_metrics_view(float w){
+        label("Метрики сайта",0,8,w,36,24,true);
+        const float half=(w-10)/2;
+        button("PageSpeed · смартфон",0,55,half,39,[&]{metrics_kind=SearchMetricKind::pagespeed_mobile;build();},metrics_kind==SearchMetricKind::pagespeed_mobile);
+        button("PageSpeed · ПК",half+10,55,half,39,[&]{metrics_kind=SearchMetricKind::pagespeed_desktop;build();},metrics_kind==SearchMetricKind::pagespeed_desktop);
+        button("Search Console",0,104,half,39,[&]{metrics_kind=SearchMetricKind::search_console;build();},metrics_kind==SearchMetricKind::search_console);
+        button("Вебмастер · ИКС",half+10,104,half,39,[&]{metrics_kind=SearchMetricKind::yandex;build();},metrics_kind==SearchMetricKind::yandex);
+        auto hint=metrics_kind==SearchMetricKind::search_console?"https://example.com/ или sc-domain:example.com":"https://example.com/";
+        edit(target_id,hint,0,159,w,40);
+        const bool psi=metrics_kind==SearchMetricKind::pagespeed_mobile||metrics_kind==SearchMetricKind::pagespeed_desktop;
+        label(psi?"API-ключ Google (необязательно)":"OAuth-токен с правами чтения",0,214,w,28,15,true);
+        auto field=widget(L"EDIT","",296,0,250,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,4096,0);
+        bool saved=store&&!store->get(metric_key()).empty();
+        auto key_status=label(saved?"Сохранён защищённо, не отображается":"Не сохранён · можно использовать разово",0,295,w,30,14,false,false,palette.muted);SetWindowLongPtrW(key_status,GWLP_ID,297);
+        button("Сохранить ключ",0,333,half,38,[&]{save_metric_secret();});
+        if(saved)button("Забыть ключ",half+10,333,half,38,[&]{forget_metric_secret();});
+        std::string description=psi?"По нажатию URL передаётся Google для удалённого Lighthouse-аудита. Без ключа может действовать лимит. CrUX и лабораторные данные выводятся отдельно.":metrics_kind==SearchMetricKind::search_console?"Только подтверждённое свойство Google Search Console. Итоговые метрики Web за 28 дней; доступ на чтение.":"Только указанный подтверждённый HTTP/HTTPS-сайт Яндекс Вебмастера. Значения ИКС и индексации возвращает официальный API.";
+        label(description,0,385,w,100,14,false,false,palette.muted);
+        label("Ключ отправляется только выбранному официальному HTTPS API. DPAPI CurrentUser; в отчёт не попадает.",0,489,w,66,13,false,false,palette.muted);
+        button("Запросить метрики",0,567,w,44,[&]{start_search_metrics();},true);
+        float y=626;label("Последние запросы",0,y,w,26,16,true);y+=35;unsigned n=0;for(const auto& r:history)if(r.title==metric_kind_name(metrics_kind)&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,65,[this,id=r.id]{show_report(id);});y+=73;if(++n==5)break;}return y+12;
+    }
     void start_seo(){
         capture();if(running){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
         if(route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
@@ -970,7 +1032,7 @@ struct App {
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
         
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
-        if(id=="audit") {button("Доступность сайта",0,128,w,44,[&]{push("probe");},true);button("SEO и обход",0,186,w,44,[&]{push("seo");},true);return 252;}
+        if(id=="audit") {button("Доступность сайта",0,128,w,44,[&]{push("probe");},true);button("SEO и обход",0,186,w,44,[&]{push("seo");},true);button("Метрики Google и Яндекс",0,244,w,44,[&]{push("search-metrics");},true);return 310;}
         if(id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
         if(id=="subnets") {
             edit(target_id,"192.0.2.5/24 или 2001:db8::1/64",0,130,w,44);
@@ -2068,6 +2130,7 @@ struct App {
         else if(page=="profile-scan")end=profile_scan_view(contentw);
         else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
+        else if(page=="search-metrics")end=search_metrics_view(contentw);
         else if(page=="seo")end=seo_view(contentw);
         else if(page=="media")end=media_view(contentw);
         else if(page=="browser")end=browser_view(contentw);

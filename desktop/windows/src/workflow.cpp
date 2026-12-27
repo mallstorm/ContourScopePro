@@ -76,6 +76,8 @@ std::string task_result_title(const Report& r) {
     if(r.result=="port_scan")return "Проверка портов завершена";
     if(r.result=="seo_crawl")return "SEO-аудит завершён";
     if(r.result=="seo_crawl_limited")return "SEO-аудит с ограничением";
+    if(r.result=="metrics_observed")return "Метрики получены";
+    if(r.result=="metrics_no_data")return "Нет данных за период";
     if(r.result=="access_denied")return "Сайт ответил: доступ ограничен";
     if(r.result=="rate_limited")return "Сайт ответил: лимит запросов";
     if(r.result=="not_found")return "Сайт ответил: страница не найдена";

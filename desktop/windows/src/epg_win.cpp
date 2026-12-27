@@ -30,8 +30,9 @@ Guide parse_xmltv(const std::string& xml){
                 if(reader.p->IsEmptyElement())finish();
             }else if(active&&depth==2&&local==L"title"&&item.title.empty()){title=!reader.p->IsEmptyElement();}
         }else if(type==XmlNodeType_EndElement){
-            if(depth==2&&name(reader.p)==L"title")title=false;
-            if(depth==1&&name(reader.p)==L"programme")finish();
+            // XmlLite reports EndElement depth BEFORE consuming the end tag.
+            if(depth==3&&name(reader.p)==L"title")title=false;
+            if(depth==2&&name(reader.p)==L"programme")finish();
         }else if(active&&title&&depth==3&&(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace)){
             auto s=value(reader.p,512);if(item.title.size()+s.size()>512)valid=false;else item.title+=s;
         }
