@@ -9,6 +9,8 @@
 #include "contour/snmp.hpp"
 #include "contour/ssh_win.hpp"
 #include "contour/ftp_win.hpp"
+#include "contour/mqtt_win.hpp"
+#include "contour/telnet_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -62,7 +64,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -155,6 +157,8 @@ struct App {
     HINSTANCE instance{};
     HWND hwnd{},viewport{},input{};
     HFONT input_font{};
+    std::unique_ptr<NativeConsole> console;std::atomic<bool> console_posted=false;bool console_tls=true;ConsoleKind console_kind=ConsoleKind::telnet;ConsoleState::Phase console_rendered=ConsoleState::Phase::off;
+    std::unique_ptr<NativeMqtt> mqtt;std::atomic<bool> mqtt_posted=false;bool mqtt_tls=true;MqttState::Phase mqtt_rendered=MqttState::Phase::off;
     HWND vnc_surface{};std::unique_ptr<NativeRfb> vnc;bool vnc_visible=false;float vnc_y=0,vnc_height=0;RfbPhase vnc_rendered_phase=RfbPhase::off;bool vnc_rendered_frame=false;wchar_t vnc_high=0;std::map<WPARAM,std::uint32_t> vnc_pressed_keys;
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     std::vector<TvChannel> tv_channels;bool tv_loaded=false,tv_loading=false,tv_storage_failed=false,tv_guide_loading=false,guide_storage_failed=false;
@@ -1512,6 +1516,8 @@ struct App {
         button("Оборудование · SNMP",0,y,w,40,[&]{push("snmp");});y+=52;
         button("Сервер · SSH / SFTP",0,y,w,40,[&]{push("ssh");});y+=52;
         button("Файловый сервер · FTP / FTPS",0,y,w,40,[&]{push("ftp");});y+=52;
+        button("MQTT · сообщения устройств",0,y,w,40,[&]{push("mqtt");});y+=52;
+        button("Telnet / TCP · консоль",0,y,w,40,[&]{push("console");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -1999,6 +2005,76 @@ struct App {
     void change_ftp(std::shared_ptr<FtpClient> client,std::string directory,std::string title,FtpChange change){
         launch_ftp(std::move(title),[this,client,directory=std::move(directory),change=std::move(change)](std::stop_token stop){auto note=change(*client,stop);
             try{auto listing=client->list(directory,stop);std::lock_guard lock(ftp_mutex);ftp_listing=std::move(listing);}catch(...){note+="; список не обновлён";}return note;});
+    }
+    HWND mqtt_edit(int id,const wchar_t* cue,float x,float y,float w,float h,bool password=false,bool multi=false,const std::string& initial={}){
+        auto field=widget(L"EDIT",initial,id,x,y,w,h,WS_TABSTOP|WS_BORDER|(password?ES_PASSWORD:0)|(multi?ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL:ES_AUTOHSCROLL));
+        SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,multi?32768:4096,0);
+        if(!multi)SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(cue));return field;
+    }
+    static std::string mqtt_log(const MqttState& s){std::string out;for(const auto& line:s.lines)out+=line+"\r\n";return out.empty()?"Сообщений пока нет":out;}
+    void mqtt_start(){
+        if(!mqtt)mqtt=std::make_unique<NativeMqtt>();
+        auto host=trim(take_gateway_input(4530)),port_text=trim(take_gateway_input(4531)),client=trim(take_gateway_input(4532)),user=take_gateway_input(4533),pass=take_gateway_input(4534);
+        struct Secret{std::string& a;std::string& b;~Secret(){if(!a.empty())SecureZeroMemory(a.data(),a.size());if(!b.empty())SecureZeroMemory(b.data(),b.size());}} secret{user,pass};
+        if(host.empty()||client.empty())throw std::runtime_error("Укажите брокер и идентификатор клиента");
+        unsigned port=mqtt_tls?8883:1883;
+        if(!port_text.empty()){auto [end,ec]=std::from_chars(port_text.data(),port_text.data()+port_text.size(),port);if(ec!=std::errc{}||end!=port_text.data()+port_text.size()||!port||port>65535)throw std::runtime_error("Некорректный порт");}
+        if(!mqtt_tls&&MessageBoxW(hwnd,L"Обычный MQTT отправляет логин, пароль и сообщения без шифрования. Только ваше доверенное локальное устройство. Подключить?",L"MQTT",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        mqtt->start(std::move(host),static_cast<unsigned short>(port),mqtt_tls,std::move(client),std::move(user),std::move(pass),[this,window=hwnd]{if(!mqtt_posted.exchange(true))PostMessageW(window,mqtt_message,0,0);});build();
+    }
+    float mqtt_view(float w){
+        if(!mqtt)mqtt=std::make_unique<NativeMqtt>();auto s=mqtt->state();mqtt_rendered=s.phase;float y=8;auto half=(w-10)/2;
+        label("MQTT · устройства",0,y,w,38,23,true);y+=44;
+        label(s.note,0,y,w,42,14,false,false,s.phase==MqttState::Phase::connected?palette.accent:palette.muted);y+=46;
+        if(s.phase==MqttState::Phase::connecting){button("Отменить",0,y,w,38,[&]{mqtt->stop();build();},true);return y+46;}
+        if(s.phase!=MqttState::Phase::connected){
+            label("Встроенный клиент MQTT 3.1.1. TLS проверяет сертификат, пароль не сохраняется. Только явно указанный брокер.",0,y,w,55,14,false,false,palette.muted);y+=60;
+            button("TLS / 8883",0,y,half,38,[&]{mqtt_tls=true;build();},mqtt_tls);button("MQTT / 1883",half+10,y,half,38,[&]{mqtt_tls=false;build();},!mqtt_tls);y+=46;
+            mqtt_edit(4530,L"Брокер: имя или IPv4",0,y,w-110,38);mqtt_edit(4531,L"Порт",w-102,y,102,38,false,false,mqtt_tls?"8883":"1883");y+=46;
+            mqtt_edit(4532,L"Уникальный ID клиента",0,y,w,38,false,false,"contour-"+std::to_string(GetCurrentProcessId()));y+=46;
+            mqtt_edit(4533,L"Логин (необязательно)",0,y,w,38);y+=46;mqtt_edit(4534,L"Пароль (необязательно)",0,y,w,38,true);y+=46;
+            button("Подключить",0,y,w,40,[&]{mqtt_start();},true);return y+50;
+        }
+        button("Отключить",0,y,w,38,[&]{mqtt->stop();build();});y+=46;
+        mqtt_edit(4535,L"Фильтр: home/+/status",0,y,w,38);y+=46;
+        button("Подписаться",0,y,half,38,[&]{auto t=take_gateway_input(4535);if(!mqtt->subscribe(std::move(t)))throw std::runtime_error("Неверный фильтр или очередь занята");},true);
+        button("Отписаться",half+10,y,half,38,[&]{auto t=take_gateway_input(4535);if(!mqtt->unsubscribe(std::move(t)))throw std::runtime_error("Неверный фильтр или очередь занята");});y+=46;
+        mqtt_edit(4536,L"Тема публикации (без + и #)",0,y,w,38);y+=46;mqtt_edit(4537,L"",0,y,w,82,false,true);y+=90;
+        auto r=widget(L"BUTTON","Retain · оставить сообщение на брокере",4538,0,y,w,26,WS_TABSTOP|BS_AUTOCHECKBOX);SendMessageW(r,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);y+=32;
+        button("Отправить QoS 0",0,y,w,40,[&]{bool retain=SendMessageW(GetDlgItem(viewport,4538),BM_GETCHECK,0,0)==BST_CHECKED;
+            if(MessageBoxW(hwnd,retain?L"Отправить введённое сообщение и сохранить его на брокере? Оно может влиять на подключенные устройства.":L"Отправить введённое сообщение в эту тему? Оно может влиять на подключенные устройства. QoS 0 не подтверждает доставку.",L"MQTT",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            auto t=take_gateway_input(4536),body=take_gateway_input(4537);if(!mqtt->publish(std::move(t),std::move(body),retain))throw std::runtime_error("Неверная тема, размер или очередь занята");},true);y+=48;
+        label("Журнал сеанса · последние 60 событий",0,y,w,28,14,true);y+=32;report_box(mqtt_log(s),0,y,w,176);return y+188;
+    }
+    static std::string console_log(const ConsoleState& s){if(s.text.empty())return "Ожидание текста от устройства";std::string out;out.reserve(s.text.size()+256);for(char c:s.text){if(c=='\n')out+='\r';out+=c;}return out;}
+    void console_start(){
+        if(!console)console=std::make_unique<NativeConsole>();
+        auto host=trim(take_gateway_input(4540)),port_text=trim(take_gateway_input(4541));
+        if(host.empty())throw std::runtime_error("Укажите сервер или IP");
+        unsigned port=console_kind==ConsoleKind::telnet?(console_tls?992:23):(console_tls?443:8080);
+        if(!port_text.empty()){auto [end,ec]=std::from_chars(port_text.data(),port_text.data()+port_text.size(),port);if(ec!=std::errc{}||end!=port_text.data()+port_text.size()||!port||port>65535)throw std::runtime_error("Некорректный порт");}
+        if(!console_tls&&MessageBoxW(hwnd,L"Текст, команды и пароль передаются открытым текстом. Используйте только своё доверенное локальное устройство. Продолжить?",L"Консоль",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        console->start(std::move(host),static_cast<unsigned short>(port),console_tls,console_kind,[this,window=hwnd]{if(!console_posted.exchange(true))PostMessageW(window,console_message,0,0);});build();
+    }
+    float console_view(float w){
+        if(!console)console=std::make_unique<NativeConsole>();auto s=console->state();console_rendered=s.phase;float y=8;auto half=(w-10)/2;
+        label("Telnet / TCP · консоль",0,y,w,38,23,true);y+=44;
+        label(s.note,0,y,w,42,14,false,false,s.phase==ConsoleState::Phase::connected?palette.accent:palette.muted);y+=46;
+        if(s.phase==ConsoleState::Phase::connecting){button("Отменить",0,y,w,38,[&]{console->stop();build();},true);return y+46;}
+        if(s.phase!=ConsoleState::Phase::connected){
+            label("Текстовый сеанс без внешней программы. TLS проверяет сертификат. Telnet согласует опции отказом; Raw TCP передаёт только текст.",0,y,w,60,14,false,false,palette.muted);y+=66;
+            button("Telnet",0,y,half,38,[&]{console_kind=ConsoleKind::telnet;build();},console_kind==ConsoleKind::telnet);button("Raw TCP",half+10,y,half,38,[&]{console_kind=ConsoleKind::raw;build();},console_kind==ConsoleKind::raw);y+=46;
+            button("TLS",0,y,half,38,[&]{console_tls=true;build();},console_tls);button("Без TLS · LAN",half+10,y,half,38,[&]{console_tls=false;build();},!console_tls);y+=46;
+            mqtt_edit(4540,L"Адрес вашего устройства",0,y,w-110,38);
+            mqtt_edit(4541,L"Порт",w-102,y,102,38,false,false,std::to_string(console_kind==ConsoleKind::telnet?(console_tls?992:23):(console_tls?443:8080)));y+=46;
+            button("Подключить",0,y,w,40,[&]{console_start();},true);return y+50;
+        }
+        button("Отключить",0,y,w,38,[&]{console->stop();build();});y+=46;
+        report_box(console_log(s),0,y,w,214);y+=222;
+        mqtt_edit(4542,L"Одна строка (CRLF)",0,y,w-96,38);
+        button("Скрыть",w-88,y,88,38,[&]{auto f=GetDlgItem(viewport,4542);if(f){auto old=SendMessageW(f,EM_GETPASSWORDCHAR,0,0);SendMessageW(f,EM_SETPASSWORDCHAR,old?0:L'●',0);InvalidateRect(f,nullptr,TRUE);}});y+=46;
+        button("Отправить строку",0,y,w,40,[&]{if(MessageBoxW(hwnd,L"Передать указанную строку удалённому устройству? Она может выполнить действие на нём.",L"Консоль",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;auto line=take_gateway_input(4542);if(!console->send(std::move(line)))throw std::runtime_error("Строка не принята в очередь или сеанс закрыт");},true);y+=48;
+        label("Локальный ввод не сохраняется и не выводится здесь; удалённый сервер может повторить его в ответе.",0,y,w,45,13,false,false,palette.muted);return y+50;
     }
     float ftp_view(float w){
         std::shared_ptr<FtpClient> client;FtpListing listing;std::string note;{std::lock_guard lock(ftp_mutex);client=ftp_client;listing=ftp_listing;note=ftp_note;}
@@ -3197,6 +3273,8 @@ struct App {
         else if(page=="snmp")end=snmp_view(contentw);
         else if(page=="ssh")end=ssh_view(contentw);
         else if(page=="ftp")end=ftp_view(contentw);
+        else if(page=="mqtt")end=mqtt_view(contentw);
+        else if(page=="console")end=console_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
@@ -3231,6 +3309,8 @@ struct App {
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
+        if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
+        if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
         if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
         if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(contentw),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(contentw),px(browser_height));refresh_browser();}
         rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
@@ -3281,7 +3361,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -3297,6 +3377,8 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        if(console)console->stop();
+        if(mqtt)mqtt->stop();
         if(vnc)vnc->stop();
         KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
@@ -3329,6 +3411,8 @@ struct App {
         case browser_message:refresh_browser();return 0;
         case subscription_message:finish_subscription();return 0;
         case tv_message:finish_tv_download();return 0;
+        case console_message:{console_posted=false;if(root==1&&state().page=="console"&&console){auto s=console->state();if(s.phase!=console_rendered)build();else if(auto view=GetDlgItem(viewport,400)){auto text=wide(console_log(s));SetWindowTextW(view,text.c_str());SendMessageW(view,EM_SETSEL,-1,-1);SendMessageW(view,EM_SCROLLCARET,0,0);}}return 0;}
+        case mqtt_message:{mqtt_posted=false;if(root==1&&state().page=="mqtt"&&mqtt){auto s=mqtt->state();if(s.phase!=mqtt_rendered)build();else if(auto view=GetDlgItem(viewport,400)){auto text=wide(mqtt_log(s));SetWindowTextW(view,text.c_str());SendMessageW(view,EM_SETSEL,-1,-1);SendMessageW(view,EM_SCROLLCARET,0,0);}}return 0;}
         case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{
@@ -3379,7 +3463,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }

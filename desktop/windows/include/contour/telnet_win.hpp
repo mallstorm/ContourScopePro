@@ -1,0 +1,35 @@
+#pragma once
+#include "contour/raw_stream_win.hpp"
+#include "contour/telnet_wire.hpp"
+#include <atomic>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <thread>
+namespace contour {
+enum class ConsoleKind {telnet,raw};
+class ConsoleClient {
+    RawStream stream_;ConsoleKind kind_;telnet::Decoder decoder_;telnet::TerminalText display_;
+    std::uint64_t received_=0;
+public:
+    ConsoleClient(std::string host,unsigned short port,bool tls,ConsoleKind,std::stop_token);
+    std::string receive(std::stop_token,std::chrono::milliseconds timeout);
+    void send_line(std::string_view line,std::stop_token);
+};
+struct ConsoleState{
+    enum class Phase{off,connecting,connected,failed};
+    Phase phase=Phase::off;std::string note="Отключено";std::string text;
+};
+class NativeConsole{
+    mutable std::mutex mutex_;std::jthread worker_;ConsoleState state_;
+    std::deque<std::string> queue_;std::function<void()> notify_;
+    void phase(ConsoleState::Phase,std::string);
+    void append(std::string);
+public:
+    ~NativeConsole();
+    ConsoleState state()const;
+    void start(std::string host,unsigned short port,bool tls,ConsoleKind kind,std::function<void()> notify);
+    bool send(std::string line);
+    void stop();
+};
+}

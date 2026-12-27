@@ -178,6 +178,18 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);invoke_name(L"Скорость сети");invoke_name(L"Автоподбор · 16 серверов");
         snapshot(hwnd,evidence/L"21-speed-servers.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226);}))throw std::runtime_error("Overview did not settle after speed servers");
+        auto transport_port=[&](int id){auto w=child(hwnd,id);if(!w)return std::wstring{};wchar_t b[64]{};DWORD_PTR n=0;if(!SendMessageTimeoutW(w,WM_GETTEXT,64,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&n))return std::wstring{};return std::wstring(b);};
+        invoke_id(186);invoke_name(L"MQTT · сообщения устройств");
+        if(!until([&]{return child(hwnd,4530)&&child(hwnd,4531)&&child(hwnd,4532)&&child(hwnd,4533)&&child(hwnd,4534);}))throw std::runtime_error("MQTT native form missing");
+        if(transport_port(4531)!=L"8883"||!(GetWindowLongPtrW(child(hwnd,4534),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("MQTT TLS default or private password field missing");
+        snapshot(hwnd,evidence/L"22-mqtt-form.png");
+        invoke_name(L"MQTT / 1883");if(!until([&]{return child(hwnd,4531)&&transport_port(4531)==L"1883";}))throw std::runtime_error("MQTT plain selection not applied");
+        invoke_name(L"Назад");invoke_name(L"Telnet / TCP · консоль");
+        if(!until([&]{return child(hwnd,4540)&&child(hwnd,4541);}))throw std::runtime_error("Console native form missing");
+        if(transport_port(4541)!=L"992")throw std::runtime_error("Console TLS default not applied");
+        snapshot(hwnd,evidence/L"23-console-form.png");
+        invoke_name(L"Raw TCP");if(!until([&]{return child(hwnd,4541)&&transport_port(4541)==L"443";}))throw std::runtime_error("Raw TLS selection missing");
+        invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4541);}))throw std::runtime_error("Overview did not settle after console");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");
