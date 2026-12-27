@@ -15,7 +15,7 @@ struct Internet { HINTERNET h{};explicit Internet(HINTERNET x):h(x){}~Internet()
 struct ClearText {std::string value;~ClearText(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}};
 [[noreturn]] void fail(const char* stage){auto code=GetLastError();throw std::runtime_error(std::string(stage)+" (Windows "+std::to_string(code)+")");}
 }
-static std::string download_body(const std::string& url,std::stop_token stop){
+static std::string download_body(const std::string& url,std::stop_token stop,std::size_t max_bytes=1024*1024){
     Url target;try{target=Url::parse(url);if(!target.secure()||url.find('#')!=std::string::npos)throw std::invalid_argument("https");}catch(...){throw std::invalid_argument("Нужна корректная ссылка HTTPS на подписку без фрагмента или логина в адресе");}
     const auto begin=std::chrono::steady_clock::now();
     auto check=[&]{if(stop.stop_requested())throw std::runtime_error("Загрузка отменена");if(std::chrono::steady_clock::now()-begin>std::chrono::seconds(30))throw std::runtime_error("Истекло время загрузки подписки");};
@@ -50,13 +50,14 @@ static std::string download_body(const std::string& url,std::stop_token stop){
         ClearText body;std::array<char,16384> chunk{};
         while(true){
             check();DWORD got=0;if(!WinHttpReadData(request.h,chunk.data(),static_cast<DWORD>(chunk.size()),&got))fail("Чтение подписки");
-            if(!got)break;if(body.value.size()+got>1024*1024)throw std::runtime_error("Подписка превышает 1 МБ");
+            if(!got)break;if(body.value.size()+got>max_bytes)throw std::runtime_error("Загрузка превышает "+std::to_string(max_bytes/(1024*1024))+" МБ");
             body.value.append(chunk.data(),got);SecureZeroMemory(chunk.data(),got);
         }
         check();return std::move(body.value);
     }
     throw std::runtime_error("Перенаправление подписки не завершилось");
 }
+std::string download_xmltv_body(const std::string& url,std::stop_token stop){return download_body(url,stop,4*1024*1024);}
 Playlist download_iptv_playlist(const std::string& url,std::stop_token stop){ClearText body{download_body(url,stop)};return parse_m3u(body.value);}
 SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return parse_subscription(download_body(url,stop));}
 SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return parse_source_list(download_body(url,stop),protocol);}
@@ -99,6 +100,41 @@ void save_source_cache(Store& store,const SourceCache& cache){
     flush();store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()}}).dump());
     // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.
     for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}
+}
+
+namespace {
+constexpr auto guide_manifest_key="iptv-epg-manifest-v1";
+constexpr std::size_t guide_chunk_budget=400*1024,guide_chunk_limit=40,guide_row_limit=15000;
+struct GuideManifest {std::string slot="b";std::size_t chunks=0,rows=0;bool present=false;};
+GuideManifest guide_manifest(const Store& store){
+    auto raw=store.get(guide_manifest_key);if(raw.empty())return {};
+    auto j=Json::parse(raw);if(!j.is_object()||j.value("v",0)!=1)throw std::runtime_error("Кэш EPG повреждён");
+    GuideManifest m{j.at("slot").get<std::string>(),j.at("chunks").get<std::size_t>(),j.at("rows").get<std::size_t>(),true};
+    if((m.slot!="a"&&m.slot!="b")||m.chunks>guide_chunk_limit||m.rows>guide_row_limit||(!m.chunks&&m.rows))throw std::runtime_error("Кэш EPG повреждён");
+    return m;
+}
+std::string guide_chunk_key(const std::string& slot,std::size_t index){return "iptv-epg-dpapi-v1-"+slot+"-"+std::to_string(index);}
+std::string guide_meta_key(const std::string& slot){return "iptv-epg-meta-dpapi-v1-"+slot;}
+void validate_guide_metadata(const GuideCache& cache){
+    if(cache.updated_at.empty()||cache.updated_at.size()>40||cache.source_url.size()>4096||cache.guide.skipped>1000000)throw std::runtime_error("Некорректные метаданные EPG");
+    if(!cache.source_url.empty()&&(!Url::parse(cache.source_url).secure()||cache.source_url.find('#')!=std::string::npos))throw std::runtime_error("EPG требует HTTPS");
+}
+}
+GuideCache load_guide_cache(const Store& store){
+    auto m=guide_manifest(store);if(!m.present)return {};
+    auto meta=read_protected_setting(store,guide_meta_key(m.slot));if(!meta.is_object())throw std::runtime_error("Кэш EPG повреждён");
+    GuideCache cache;cache.source_url=meta.at("source").get<std::string>();cache.updated_at=meta.at("updated").get<std::string>();cache.guide.skipped=meta.at("skipped").get<std::size_t>();validate_guide_metadata(cache);cache.guide.programs.reserve(m.rows);
+    for(std::size_t i=0;i<m.chunks;++i){auto chunk=read_protected_setting(store,guide_chunk_key(m.slot,i));if(!chunk.is_array()||chunk.empty()||cache.guide.programs.size()+chunk.size()>m.rows)throw std::runtime_error("Кэш EPG повреждён");for(const auto& row:chunk)cache.guide.programs.push_back(tv_program_from_json(row));}
+    if(cache.guide.programs.size()!=m.rows)throw std::runtime_error("Неполный кэш EPG");return cache;
+}
+void save_guide_cache(Store& store,const GuideCache& cache){
+    if(store.readonly()||cache.guide.programs.size()>guide_row_limit)throw std::runtime_error("Недопустимый кэш EPG");validate_guide_metadata(cache);
+    auto previous=guide_manifest(store);auto slot=previous.slot=="a"?"b":"a";Json chunk=Json::array();std::size_t bytes=2,index=0;
+    auto flush=[&]{if(chunk.empty())return;if(index>=guide_chunk_limit)throw std::runtime_error("EPG превышает лимит хранилища");write_protected_setting(store,guide_chunk_key(slot,index++),chunk);chunk=Json::array();bytes=2;};
+    for(const auto& row:cache.guide.programs){auto j=tv_program_json(row);auto size=j.dump().size()+1;if(bytes+size>guide_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));}
+    flush();write_protected_setting(store,guide_meta_key(slot),Json({{"source",cache.source_url},{"updated",cache.updated_at},{"skipped",cache.guide.skipped}}));
+    store.set(guide_manifest_key,Json({{"v",1},{"slot",slot},{"rows",cache.guide.programs.size()},{"chunks",index}}).dump());
+    if(previous.present){try{store.set(guide_meta_key(previous.slot),"");for(std::size_t i=0;i<previous.chunks;++i)store.set(guide_chunk_key(previous.slot,i),"");}catch(...){}}
 }
 
 Json install_dns_registry(const std::filesystem::path& target,const std::string& body,std::stop_token stop){

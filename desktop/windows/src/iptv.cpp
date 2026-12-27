@@ -38,6 +38,17 @@ std::int64_t xmltv_time(std::string_view input){
     if(y<1900||y>2200||!date.ok()||h>23||min>59||s>59||oh>14||om>59||(oh==14&&om))throw std::invalid_argument("XMLTV: неверная дата");
     return duration_cast<seconds>(sys_days(date).time_since_epoch()).count()+h*3600+min*60+s-(input[15]=='+'?1:-1)*(oh*3600+om*60);
 }
+Json tv_program_json(const TvProgram& p){
+    auto channel=metadata(p.channel),title=metadata(p.title,512);
+    constexpr std::int64_t first=-2208988800LL,last=7318114560LL;
+    if(channel.empty()||title.empty()||p.start<first||p.end>last||p.end<=p.start||p.end-p.start>7*86400)throw std::invalid_argument("Некорректная передача EPG");
+    return {{"channel",channel},{"title",title},{"start",p.start},{"end",p.end}};
+}
+TvProgram tv_program_from_json(const Json& v){
+    if(!v.is_object())throw std::invalid_argument("Некорректная запись EPG");
+    TvProgram p{v.at("channel").get<std::string>(),v.at("title").get<std::string>(),v.at("start").get<std::int64_t>(),v.at("end").get<std::int64_t>()};
+    auto checked=tv_program_json(p);p.channel=checked.at("channel").get<std::string>();p.title=checked.at("title").get<std::string>();return p;
+}
 const TvProgram* current_program(const std::vector<TvProgram>& programs,std::string_view channel,std::int64_t now){
     if(channel.empty())return nullptr;
     const TvProgram* best=nullptr;for(const auto& p:programs)if(p.channel==channel&&p.start<=now&&now<p.end&&(!best||p.start>best->start))best=&p;

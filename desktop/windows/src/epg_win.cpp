@@ -19,7 +19,7 @@ Guide parse_xmltv(const std::string& xml){
     Com<IStream> stream;checked(CreateStreamOnHGlobal(nullptr,TRUE,&stream.p));ULONG written=0;checked(stream.p->Write(xml.data(),static_cast<ULONG>(xml.size()),&written));if(written!=xml.size())throw std::runtime_error("XMLTV: чтение не завершено");LARGE_INTEGER zero{};checked(stream.p->Seek(zero,STREAM_SEEK_SET,nullptr));
     Com<IXmlReader> reader;checked(CreateXmlReader(__uuidof(IXmlReader),reinterpret_cast<void**>(&reader.p),nullptr));checked(reader.p->SetProperty(XmlReaderProperty_DtdProcessing,DtdProcessing_Prohibit));checked(reader.p->SetProperty(XmlReaderProperty_MaxElementDepth,16));checked(reader.p->SetInput(stream.p));
     Guide guide;XmlNodeType type{};HRESULT hr=S_OK;bool root=false,active=false,valid=false,title=false;TvProgram item;
-    auto finish=[&]{if(!active)return;active=false;title=false;item.title=trim(item.title);if(valid&&!item.title.empty()){if(guide.programs.size()>=15000)throw std::runtime_error("XMLTV: предел 15000 передач");guide.programs.push_back(std::move(item));}else ++guide.skipped;item={};};
+    auto finish=[&]{if(!active)return;active=false;title=false;for(auto& ch:item.title)if(ch=='\r'||ch=='\n'||ch=='\t')ch=' ';item.title=trim(item.title);if(valid){try{item=tv_program_from_json(tv_program_json(item));}catch(...){valid=false;}}if(valid&&!item.title.empty()){if(guide.programs.size()>=15000)throw std::runtime_error("XMLTV: предел 15000 передач");guide.programs.push_back(std::move(item));}else ++guide.skipped;item={};};
     while((hr=reader.p->Read(&type))==S_OK){
         UINT depth=0;checked(reader.p->GetDepth(&depth));if(type==XmlNodeType_Element){
             auto local=name(reader.p);

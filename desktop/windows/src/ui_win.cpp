@@ -148,8 +148,8 @@ struct App {
     HWND hwnd{},viewport{},input{};
     HFONT input_font{};
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
-    std::vector<TvChannel> tv_channels;bool tv_loaded=false,tv_loading=false,tv_storage_failed=false;
-    std::size_t tv_page=0;std::string tv_feedback,guide_feedback;Guide tv_guide;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title;
+    std::vector<TvChannel> tv_channels;bool tv_loaded=false,tv_loading=false,tv_storage_failed=false,tv_guide_loading=false,guide_storage_failed=false;
+    std::size_t tv_page=0;std::string tv_feedback,guide_feedback,guide_channel_id,guide_channel_name;Guide tv_guide;std::string guide_source;std::optional<GuideCache> tv_guide_ready;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
@@ -492,7 +492,7 @@ struct App {
         MessageBoxW(hwnd,L"HTML сохранён без активного кода. Путь и параметры URL, контекст адаптера/DNS скрыты. Origin цели сохраняется.",L"Экспорт",MB_OK);
     }
     void choose_directory() {
-        if(running||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
+        if(running||tv_loading||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
         IFileOpenDialog* dialog=nullptr;
         if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))))throw std::runtime_error("Folder dialog unavailable");
         dialog->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM);
@@ -500,7 +500,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);open_store();load_runtime_intent();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);open_store();load_runtime_intent();tv_loaded=false;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -631,6 +631,8 @@ struct App {
         if(tv_loaded)return;tv_loaded=true;
         try{if(!store)throw std::runtime_error("Хранилище недоступно");tv_channels=channel_list_from_json(read_protected_setting(*store,"iptv-channels-v1"));}
         catch(...){tv_storage_failed=true;tv_feedback="Не удалось открыть защищённый список; данные не изменены.";}
+        try{if(!store)throw std::runtime_error("Хранилище недоступно");auto guide=load_guide_cache(*store);guide_source=std::move(guide.source_url);tv_guide=std::move(guide.guide);if(!guide.updated_at.empty())guide_feedback="EPG: "+std::to_string(tv_guide.programs.size())+" передач · "+guide.updated_at;}
+        catch(...){guide_storage_failed=true;guide_feedback="Не удалось открыть защищённую программу; данные сохранены без изменений.";}
     }
     bool confirm_tv_replace(){
         if(tv_loading||tv_storage_failed||!store||store->readonly())return false;
@@ -646,18 +648,43 @@ struct App {
             body.resize(static_cast<std::size_t>(n));save_tv(parse_m3u(body));
         }catch(const std::exception& e){tv_feedback=e.what();}build();
     }
+    bool confirm_guide_replace(){
+        if(tv_loading||guide_storage_failed||!store||store->readonly())return false;
+        return tv_guide.programs.empty()||MessageBoxW(hwnd,L"Обновить программу передач? Предыдущая останется до успешного чтения и сохранения.",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES;
+    }
+    void save_tv_guide(GuideCache next){
+        if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
+        save_guide_cache(*store,next);
+        if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());
+        guide_source=std::move(next.source_url);tv_guide=std::move(next.guide);
+        guide_feedback="EPG: "+std::to_string(tv_guide.programs.size())+" передач · "+next.updated_at+" · пропущено: "+std::to_string(tv_guide.skipped);
+    }
     void import_tv_guide(){
+        if(!confirm_guide_replace())return;
         auto path=file_dialog(false,L"Программа XMLTV\0*.xml;*.xmltv\0\0",nullptr);if(path.empty())return;
         try{std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("Не удалось открыть XMLTV");
             std::string body(4*1024*1024+1,'\0');in.read(body.data(),static_cast<std::streamsize>(body.size()));auto n=in.gcount();
             if(in.bad()||n<0||n>4*1024*1024)throw std::runtime_error("XMLTV: не более 4 МБ");body.resize(static_cast<std::size_t>(n));
-            auto guide=parse_xmltv(body);guide_feedback="Передачи: "+std::to_string(guide.programs.size())+" · пропущено: "+std::to_string(guide.skipped);tv_guide=std::move(guide);
+            save_tv_guide({parse_xmltv(body),{},utc_now()});
         }catch(const std::exception& e){guide_feedback=e.what();}build();
+    }
+    void start_guide_download(bool repeat=false){
+        if(!confirm_guide_replace())return;
+        auto raw=repeat?guide_source:take_gateway_input();
+        try{if(raw.empty()||!Url::parse(raw).secure()||raw.find('#')!=std::string::npos)throw std::invalid_argument("HTTPS");}
+        catch(...){guide_feedback="Введите конечную HTTPS-ссылку XMLTV";build();return;}
+        if(tv_worker.joinable())tv_worker.join();tv_loading=tv_guide_loading=true;tv_guide_ready.reset();tv_error.clear();guide_feedback="Загрузка и проверка XMLTV…";
+        tv_worker=std::jthread([this,raw=std::move(raw),window=hwnd](std::stop_token stop) mutable {
+            try{auto init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(init))throw std::runtime_error("COM XMLTV недоступен");struct ComScope{~ComScope(){CoUninitialize();}} com;
+                auto body=download_xmltv_body(raw,stop);if(stop.stop_requested())throw std::runtime_error("Загрузка отменена");tv_guide_ready=GuideCache{parse_xmltv(body),raw,utc_now()};}
+            catch(const std::exception& e){tv_error=e.what();}
+            if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());PostMessageW(window,tv_message,0,0);
+        });build();
     }
     void start_tv_download(){
         if(!confirm_tv_replace())return;
         auto raw=take_gateway_input();try{if(!Url::parse(raw).secure()||raw.find('#')!=std::string::npos)throw std::invalid_argument("HTTPS");}catch(...){tv_feedback="Введите конечную HTTPS-ссылку списка";build();return;}
-        if(tv_worker.joinable())tv_worker.join();tv_loading=true;tv_ready.reset();tv_error.clear();tv_feedback="Загрузка списка…";
+        if(tv_worker.joinable())tv_worker.join();tv_loading=true;tv_guide_loading=false;tv_ready.reset();tv_error.clear();tv_feedback="Загрузка списка…";
         tv_worker=std::jthread([this,raw=std::move(raw),window=hwnd](std::stop_token stop) mutable {
             try{tv_ready=download_iptv_playlist(raw,stop);}catch(const std::exception& e){tv_error=e.what();}
             if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());PostMessageW(window,tv_message,0,0);
@@ -665,9 +692,10 @@ struct App {
     }
     void finish_tv_download(){
         if(tv_worker.joinable())tv_worker.join();tv_loading=false;
-        try{if(tv_worker.get_stop_token().stop_requested())tv_feedback="Загрузка отменена";else if(tv_ready)save_tv(std::move(*tv_ready));else tv_feedback=tv_error.empty()?"Список не загружен":tv_error;}
-        catch(const std::exception& e){tv_feedback=e.what();}
-        tv_ready.reset();tv_error.clear();if(root==1&&state().page=="tool:channels")build();
+        auto& feedback=tv_guide_loading?guide_feedback:tv_feedback;
+        try{if(tv_worker.get_stop_token().stop_requested())feedback="Загрузка отменена";else if(tv_guide_loading&&tv_guide_ready)save_tv_guide(std::move(*tv_guide_ready));else if(!tv_guide_loading&&tv_ready)save_tv(std::move(*tv_ready));else feedback=tv_error.empty()?"Загрузка не завершена":tv_error;}
+        catch(const std::exception& e){feedback=e.what();}
+        tv_guide_loading=false;tv_guide_ready.reset();tv_ready.reset();tv_error.clear();if(root==1&&state().page=="tool:channels")build();
     }
     void open_tv_url(std::string source,std::string title){
         auto uri=validate_stream_url(source);
@@ -684,7 +712,7 @@ struct App {
         button("Импорт M3U из файла",half+10,112,half,40,[&]{import_tv_file();},false,nullptr,291);
         auto field=widget(L"EDIT","",target_id,0,164,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
         SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,4096,0);
-        SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"HTTPS списка или HTTP(S) потока"));
+        SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"HTTPS списка / XMLTV, HTTP(S) потока"));
         if(tv_loading)button("Отменить загрузку",0,210,w,38,[&]{tv_worker.request_stop();},true);
         else{
             button("Загрузить список",0,210,half,38,[&]{start_tv_download();},false,nullptr,292);
@@ -697,16 +725,32 @@ struct App {
         auto query=fold(values()[code_id]);std::vector<std::size_t> filtered;
         for(std::size_t i=0;i<tv_channels.size();++i)if(query.empty()||fold(tv_channels[i].name+" "+tv_channels[i].group).find(query)!=std::string::npos)filtered.push_back(i);
         constexpr std::size_t per=12;auto pages=std::max<std::size_t>(1,(filtered.size()+per-1)/per);tv_page=std::min(tv_page,pages-1);
-        button("Импорт программы XMLTV",0,370,w,36,[&]{import_tv_guide();},false,nullptr,295);
-        label(guide_feedback.empty()?"EPG: текущие передачи по tvg-id, до закрытия приложения":guide_feedback,0,416,w,45,13,false,false,palette.muted);
-        label("Каналы: "+std::to_string(filtered.size())+" · "+std::to_string(tv_page+1)+"/"+std::to_string(pages),0,469,w,26,15,true);
-        float y=501;const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        for(std::size_t i=tv_page*per;i<std::min(filtered.size(),(tv_page+1)*per);++i){auto index=filtered[i];const auto& c=tv_channels[index];auto current=current_program(tv_guide.programs,c.id,now);auto detail=c.group+(current?" · Сейчас: "+current->title:"");tile(c.name,detail,0,y,w,60,[this,index]{if(index<tv_channels.size())open_tv_url(tv_channels[index].url,tv_channels[index].name);});y+=68;}
+        button("Импорт XMLTV",0,370,half,36,[&]{import_tv_guide();},false,nullptr,295);
+        button("Загрузить EPG HTTPS",half+10,370,half,36,[&]{start_guide_download();});
+        float epg_y=414;if(!tv_guide.programs.empty()&&!guide_storage_failed){if(!guide_source.empty())button("Обновить EPG",0,epg_y,half,36,[&]{start_guide_download(true);});button("Очистить EPG",guide_source.empty()?0:half+10,epg_y,guide_source.empty()?w:half,36,[&]{if(!tv_loading&&MessageBoxW(hwnd,L"Удалить сохранённую программу передач и ссылку EPG?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){save_tv_guide({Guide{},std::string{},utc_now()});build();}});epg_y+=42;}
+        label(guide_feedback.empty()?"EPG: текущие передачи по tvg-id, сохраняется на диске":guide_feedback,0,epg_y,w,49,13,false,false,palette.muted);epg_y+=56;
+        label("Каналы: "+std::to_string(filtered.size())+" · "+std::to_string(tv_page+1)+"/"+std::to_string(pages),0,epg_y,w,26,15,true);
+        float y=epg_y+32;const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        for(std::size_t i=tv_page*per;i<std::min(filtered.size(),(tv_page+1)*per);++i){auto index=filtered[i];const auto& c=tv_channels[index];auto current=current_program(tv_guide.programs,c.id,now);auto detail=c.group+(current?" · Сейчас: "+current->title:"");const bool has_guide=!c.id.empty()&&!tv_guide.programs.empty();tile(c.name,detail,0,y,has_guide?w-86:w,60,[this,index]{if(index<tv_channels.size())open_tv_url(tv_channels[index].url,tv_channels[index].name);});if(has_guide)button("EPG",w-78,y,78,60,[this,index]{if(index<tv_channels.size()){guide_channel_id=tv_channels[index].id;guide_channel_name=tv_channels[index].name;push("tv-guide");}});y+=68;}
         if(filtered.empty()){label("Нет каналов. Добавьте свой M3U-список.",0,y,w,42);y+=48;}
         if(tv_page>0)button("Назад",0,y,half,36,[&]{--tv_page;build();});
         if(tv_page+1<pages)button("Далее",half+10,y,half,36,[&]{++tv_page;build();});y+=46;
         if(!tv_channels.empty()&&!tv_loading&&!tv_storage_failed)button("Очистить список",0,y,w,36,[&]{if(MessageBoxW(hwnd,L"Удалить сохранённый список IPTV?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){save_tv(Playlist{});build();}});
         return y+56;
+    }
+    float channel_guide_view(float w){
+        label("Программа · "+guide_channel_name,0,8,w,40,21,true);
+        label("Сохранённая XMLTV · местное время Windows",0,52,w,38,13,false,false,palette.muted);
+        auto stamp=[](std::int64_t value){std::time_t t=static_cast<std::time_t>(value);std::tm local{};char buffer[32]{};if(localtime_s(&local,&t)!=0||!std::strftime(buffer,sizeof(buffer),"%d.%m %H:%M",&local))return std::string("—");return std::string(buffer);};
+        const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        std::vector<const TvProgram*> rows;for(const auto& p:tv_guide.programs)if(p.channel==guide_channel_id)rows.push_back(&p);
+        std::stable_sort(rows.begin(),rows.end(),[](const auto* a,const auto* b){return a->start<b->start;});
+        float y=100;auto next=std::find_if(rows.begin(),rows.end(),[&](const auto* p){return p->end>now;});
+        if(next==rows.end()&&!rows.empty()){label("Актуальных передач нет. Обновите EPG; показаны последние сохранённые.",0,y,w,52,14,false,false,palette.muted);y+=60;next=rows.size()>20?rows.end()-20:rows.begin();}
+        std::size_t count=0;for(;next!=rows.end()&&count<50;++next,++count){auto* p=*next;bool live=p->start<=now&&now<p->end;panel(0,y,w,64);
+            label((live?"Сейчас · ":"")+stamp(p->start)+" – "+stamp(p->end),10,y+5,w-20,23,13,true,true,live?palette.accent:palette.muted);label(p->title,10,y+28,w-20,30,16,true,true);y+=70;}
+        if(rows.empty()){label("В программе нет записей с идентификатором этого канала.",0,y,w,56,14);y+=64;}
+        return y+12;
     }
     float overview(float w) {
         const auto cols=dashboard::split(w,0.65f);
@@ -2402,6 +2446,7 @@ struct App {
         else if(page=="search-metrics")end=search_metrics_view(contentw);
         else if(page=="seo")end=seo_view(contentw);
         else if(page=="media")end=media_view(contentw);
+        else if(page=="tv-guide")end=channel_guide_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);

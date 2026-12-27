@@ -15,7 +15,7 @@ template<class F>void rejected(F f){bool bad=false;try{f();}catch(...){bad=true;
 int main(int argc,char** argv){try{
     auto q=dns_wire_query("ChatGPT.com",1);
     auto a=response(q,1);rr(a,ptr,1,ipv4);
-    require(dns_wire_answer(q,a).addresses==1,"A answer");
+    require(dns_wire_answer(q,a).addresses==1&&dns_wire_answer(q,a).values==std::vector<std::string>{"1.2.3.4"},"A answer and exact IP");
     auto q6=dns_wire_query("chatgpt.com",28),a6=response(q6,1);rr(a6,ptr,28,std::string(16,'a'));
     require(dns_wire_answer(q6,a6).addresses==1,"AAAA answer");
     auto nx=response(q,0,0x8183);require(dns_wire_answer(q,nx).rcode==3,"NXDOMAIN");

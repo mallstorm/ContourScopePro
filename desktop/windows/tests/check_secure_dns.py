@@ -1,5 +1,5 @@
 """Owned Windows DoT and DoQ fixtures with a temporary trusted root; no public DNS."""
-import asyncio,ctypes,hashlib,os,pathlib,shutil,socket,socketserver,ssl,struct,subprocess,sys,tempfile,threading
+import asyncio,ctypes,hashlib,os,pathlib,shutil,socket,socketserver,ssl,struct,subprocess,sys,tempfile,threading,time
 if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true" or not ctypes.windll.shell32.IsUserAnAdmin():
     print("Requires disposable elevated Windows CI");sys.exit(77)
 from aioquic.asyncio import serve
@@ -18,7 +18,7 @@ def exact(sock,n):
         data+=chunk
     return data
 class Answers:
-    def __init__(self):self.count=0;self.mode="answered";self.lock=threading.Lock()
+    def __init__(self):self.count=0;self.seen=[];self.mode="answered";self.lock=threading.Lock()
     def reply(self,q):
         assert len(q)>=17
         qid,flags,qd,an,ns,ar=struct.unpack_from("!6H",q);assert qd==1 and an==0 and ns==0 and not flags&0x8000
@@ -26,8 +26,8 @@ class Answers:
         while q[off]:
             length=q[off];assert length<=63;off+=1;labels.append(q[off:off+length]);off+=length
         off+=1;typ,cls=struct.unpack_from("!HH",q,off);end=off+4
-        assert b".".join(labels).lower()==b"chatgpt.com" and cls==1 and typ in (1,28)
-        with self.lock:self.count+=1;mode=self.mode
+        assert b".".join(labels).lower()==b"contour-owned-dns.test" and cls==1 and typ in (1,28)
+        with self.lock:self.count+=1;self.seen.append(typ);mode=self.mode
         if mode=="dns_error":return struct.pack("!6H",qid,0x8183,1,0,0,0)+q[12:end]
         payload=socket.inet_pton(socket.AF_INET if typ==1 else socket.AF_INET6,"203.0.113.9" if typ==1 else "2001:db8::42")
         return struct.pack("!6H",qid,0x8180,1,1,0,0)+q[12:end]+b"\xc0\x0c"+struct.pack("!HHIH",typ,1,30,len(payload))+payload
@@ -36,8 +36,9 @@ class Handler(socketserver.BaseRequestHandler):
         self.request.settimeout(5)
         try:
             with self.server.context.wrap_socket(self.request,server_side=True) as tls:
-                n=int.from_bytes(exact(tls,2),"big");assert n>=12
-                reply=self.server.answers.reply(exact(tls,n));tls.sendall(len(reply).to_bytes(2,"big")+reply)
+                while True:
+                    n=int.from_bytes(exact(tls,2),"big");assert n>=12
+                    reply=self.server.answers.reply(exact(tls,n));tls.sendall(len(reply).to_bytes(2,"big")+reply)
         except (OSError,EOFError,ssl.SSLError):return
 class DotServer(socketserver.ThreadingTCPServer):daemon_threads=False;allow_reuse_address=True;block_on_close=True
 class QuicFixture:
@@ -85,12 +86,27 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
         quic.start()
         endpoints=[("dot",dot.server_address[1],dot.answers),("doq",quic.port,quic.answers)]
         for kind,p,answers in endpoints:
-            subprocess.run([str(test),kind,f"127.0.0.1:{p}","reject"],check=True,timeout=65);assert answers.count==0,"Untrusted certificate reached DNS query"
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","reject"],check=True,timeout=65);assert answers.count==0,f"Untrusted certificate reached DNS query: {kind} {answers.seen}"
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15);trusted=True
+        def verify_queries(kind,answers,offset):
+            # sing-box 1.14.11 TLS queryMultiplexer enables probeReuse. Each
+            # fresh process may additionally issue A and AAAA for the SAME
+            # question name to test connection reuse. See upstream
+            # dns/transport/multiplexer.go executeReuseProbe, tls.go probeReuse.
+            # The main A/AAAA results are checked byte-for-byte by the native
+            # test; only these bounded additional same-name probes are allowed.
+            time.sleep(.2)
+            with answers.lock:seen=answers.seen[offset:].copy()
+            maximum=3 if kind=="dot" else 1
+            assert all(x in (1,28) for x in seen) and 1<=seen.count(1)<=maximum and 1<=seen.count(28)<=maximum,(kind,seen)
+            print(f"Observed owned {kind} qtypes: {seen}",flush=True)
+            return offset+len(seen)
         for kind,p,answers in endpoints:
-            subprocess.run([str(test),kind,f"127.0.0.1:{p}","answered"],check=True,timeout=50);assert answers.count==2,"Wrong actual A/AAAA count"
-            answers.mode="dns_error"
-            subprocess.run([str(test),kind,f"127.0.0.1:{p}","dns_error"],check=True,timeout=50);assert answers.count==4,"NXDOMAIN query count"
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","answered"],check=True,timeout=50)
+            offset=verify_queries(kind,answers,0)
+            with answers.lock:answers.mode="dns_error"
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","dns_error"],check=True,timeout=50)
+            verify_queries(kind,answers,offset)
         print("PASS owned DoT/TLS and DoQ/QUIC A/AAAA, certificate rejection, NXDOMAIN, no fallback")
     finally:
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)

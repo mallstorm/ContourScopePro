@@ -30,7 +30,7 @@ std::string name(const std::string& msg,std::size_t& cursor){
     }
     throw std::invalid_argument("DNS: compression limit");
 }
-struct Record{std::string owner,alias;unsigned type=0,klass=0,length=0;};
+struct Record{std::string owner,alias;unsigned type=0,klass=0,length=0;std::size_t offset=0;};
 }
 std::string dns_wire_query(std::string domain,std::uint16_t type){
     if(type!=1&&type!=28)throw std::invalid_argument("DNS: unsupported query type");
@@ -60,7 +60,7 @@ DnsWireAnswer dns_wire_answer(const std::string& q,const std::string& reply){
         Record r;r.owner=name(reply,rpos);r.type=word(reply,rpos);r.klass=word(reply,rpos+2);
         (void)word(reply,rpos+6);r.length=word(reply,rpos+8);
         if(i>=answers&&r.type==41)report.rcode|=byte(reply,rpos+4)<<4;
-        rpos+=10;
+        rpos+=10;r.offset=rpos;
         if(rpos+r.length>reply.size())throw std::invalid_argument("DNS: invalid resource length");
         if(i<answers&&r.klass==1&&r.type==5){auto npos=rpos;r.alias=name(reply,npos);if(npos!=rpos+r.length||r.alias.empty())throw std::invalid_argument("DNS: invalid CNAME");}
         const auto length=r.length;
@@ -79,6 +79,8 @@ DnsWireAnswer dns_wire_answer(const std::string& q,const std::string& reply){
     }
     for(const auto& r:records)if(r.klass==1&&r.type==type&&reachable.contains(r.owner)){
         if(r.length!=(type==1?4u:16u))throw std::invalid_argument("DNS: invalid address record");
+        if(type==1){std::uint32_t ip=0;for(unsigned i=0;i<4;++i)ip=(ip<<8)|byte(reply,r.offset+i);report.values.push_back(Subnet4::text(ip));}
+        else{std::array<unsigned char,16> ip{};for(unsigned i=0;i<16;++i)ip[i]=static_cast<unsigned char>(byte(reply,r.offset+i));report.values.push_back(Subnet6::text(ip));}
         ++report.addresses;
     }
     return report;

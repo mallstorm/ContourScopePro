@@ -126,7 +126,7 @@ DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t 
         std::string body;std::array<char,4096> chunk{};
         for(;;){check();DWORD got=0;if(!WinHttpReadData(request.h,chunk.data(),static_cast<DWORD>(chunk.size()),&got)){check();fail("DoH: чтение ответа");}
             if(!got)break;if(body.size()+got>body_limit)throw std::runtime_error("Ответ DoH превышает лимит");body.append(chunk.data(),got);}
-        check();auto response=dns_wire_answer(packet,body);result.rcode=response.rcode;result.addresses=response.addresses;
+        check();auto response=dns_wire_answer(packet,body);result.rcode=response.rcode;result.addresses=response.addresses;result.values=std::move(response.values);
         if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"DNS ответ усечён":"DNS RCODE "+std::to_string(response.rcode);}
         else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
         else {result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}
@@ -160,7 +160,7 @@ DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& 
         const auto length=receive(2);auto bytes=(static_cast<unsigned char>(length[0])<<8)|static_cast<unsigned char>(length[1]);
         if(bytes<12)throw std::runtime_error("Неверный размер DNS ответа");auto reply=receive(static_cast<std::size_t>(bytes));check();
         if(gateway.poll()!=GatewayPhase::listening)throw std::runtime_error("Владелец локального DNS шлюза потерян");
-        auto response=dns_wire_answer(packet,reply);result.rcode=response.rcode;result.addresses=response.addresses;
+        auto response=dns_wire_answer(packet,reply);result.rcode=response.rcode;result.addresses=response.addresses;result.values=std::move(response.values);
         if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"Ответ DNS усечён":"DNS RCODE "+std::to_string(response.rcode);if(response.rcode==2)result.detail+=" (сервер или защищённый транспорт не ответил)";}
         else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
         else{result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}

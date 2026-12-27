@@ -60,6 +60,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
     def do_GET(self):
+        if self.path=="/epg" or self.path=="/epg-invalid" or self.path=="/epg-oversize":
+            body=(b'<tv><programme start="20261227120000 +0300" stop="20261227123000 +0300" channel="first"><title>Owned EPG</title></programme></tv>' if self.path=="/epg" else b"<!DOCTYPE tv><tv/>" if self.path=="/epg-invalid" else b"x"*(4*1024*1024+1))
+            self.send_response(200);self.send_header("Content-Type","application/xml");self.send_header("Content-Length",str(len(body)));self.end_headers()
+            try:self.wfile.write(body)
+            except (OSError,ssl.SSLError):pass
+            return
         if self.path=="/fixture-leak":
             self.server.metric_leaks+=1
             self.send_error(500);return
@@ -175,12 +181,15 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=7:subprocess.run([sys.argv[6],base+"/",expect],check=True,timeout=120)
     def lookup(path,expect):
         if len(sys.argv)>=6:subprocess.run([sys.argv[5],base+path,expect],check=True,timeout=30)
+    def epg(path,expect):
+        if len(sys.argv)>=9:subprocess.run([sys.argv[8],"--https",base+path,expect],check=True,timeout=35)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
         metrics("reject")
         watch("reject")
         run(base+"/iptv","iptv-reject")
+        epg("/epg","reject")
         dns("/dns","reject")
         lookup("/lookup","reject")
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
@@ -197,6 +206,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         watch("success")
         if len(sys.argv)>=7:assert server.metric_calls==9 and server.metric_leaks==0,"Unexpected API request count or redirect leak"
         run(base+"/iptv","iptv")
+        epg("/epg","success");epg("/epg-invalid","reject");epg("/epg-oversize","reject");epg("/cross","reject")
         run(base+"/fixture","iptv-reject")
         run(base+"/oversize","iptv-reject")
         if len(sys.argv)>=4:

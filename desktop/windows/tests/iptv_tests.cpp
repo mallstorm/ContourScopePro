@@ -22,5 +22,7 @@ reject([]{xmltv_time("20261227120000");},"ambiguous timezone");
 reject([]{xmltv_time("20260230010000 +0000");},"calendar validation");
 std::vector<TvProgram> guide{{"test","Program",100,200},{"test","Next",200,300}};
 check(current_program(guide,"test",200)==&guide[1]&&!current_program(guide,"unknown",200),"schedule boundary and channel binding");
+auto program=tv_program_from_json(tv_program_json(guide[0]));check(program.title=="Program"&&program.start==100&&program.end==200,"EPG serialization");
+reject([]{tv_program_json({"x","bad",100,99});},"EPG reversed range");reject([]{tv_program_json({"x","bad",0,8*86400});},"EPG duration bound");
 std::cout<<n<<" IPTV parser checks passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
