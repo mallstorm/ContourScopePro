@@ -1,4 +1,5 @@
 #include <winsock2.h>
+#include <ws2tcpip.h> // Required before iphlpapi.h for NETIOAPI interface declarations.
 #include <windows.h>
 #include <iphlpapi.h>
 #include <objbase.h>

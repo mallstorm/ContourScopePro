@@ -269,3 +269,5 @@ CI71: both Windows compiled, 94 passed +2 no-audio skips +2 failed. SMB rename r
 ### CI72 candidate
 - Real aggregate Wintun RX/TX through GetIfEntry2 exact owned interface GUID (read-only ordinary worker), chart based on measured deltas, no app-level approximation; no private traffic data recorded. Native controlled TUN traffic test demands observed counter change.
 - Current SOCKS5 health, authenticated exact local process/port, actual HTTP(S) via that listener without fallback, explicit optional autoprobes (off initially). Native test stale owned binding refused. Local proxy automatic reserve group / timed rotation still not implemented. 
+
+CI72: both Windows builds stopped before testing due missing SDK network type/API declarations in route monitor. CI73 restores ws2tcpip.h before iphlpapi.h, matching existing native tunnel implementation; no test weakening.
