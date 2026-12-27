@@ -95,3 +95,4 @@ std::vector<SsdpAnnouncement> discover_dlna(const LanScope& scope,std::stop_toke
     (void)lan_scan_subnet(scope);return ssdp(scope.source,"239.255.255.250",1900,scope,stop);
 }
 std::vector<SsdpAnnouncement> ssdp_loopback_fixture(unsigned short port,std::stop_token stop){if(!port)throw std::invalid_argument("SSDP fixture port");return ssdp("127.0.0.1","127.0.0.1",port,{},stop);}
+}
