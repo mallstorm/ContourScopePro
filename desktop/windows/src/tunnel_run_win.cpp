@@ -328,7 +328,7 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
     }catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log){
-    try{wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");if(!tunnel_card_pools(plan).empty()){start_common(exe,plan,true,log);return;}Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);}
+    try{wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()){start_common(exe,plan,true,log);return;}Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);}
     catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const TunnelFixture& f){
