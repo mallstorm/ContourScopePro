@@ -68,6 +68,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path.startswith("/control-"):
+            self.server.control_calls+=1
+            status=204 if self.path=="/control-204" else 429 if self.path=="/control-429" else 302
+            self.send_response(status)
+            if status==302:self.send_header("Location","/fixture-leak")
+            self.send_header("Content-Length","0");self.end_headers();return
         if self.path.startswith("/identity-"):
             self.server.identity_calls+=1
             body={"ip":"8.8.4.4","country":"us"}
@@ -284,7 +290,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -354,6 +360,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         lookup("/lookup","reject")
         classic("http",False);classic("https",False)
         identity("country","--classic-exit-bad")
+        if len(sys.argv)>=4:subprocess.run([sys.argv[2],"--scan-controls",base,"reject"],check=True,timeout=25)
+        assert server.control_calls==0,"Untrusted TLS reached control endpoint"
         assert server.identity_calls==0,"Untrusted exit endpoint received an HTTP request"
         assert server.classic_get_calls==0,"Untrusted TLS reached application endpoint"
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
@@ -377,6 +385,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
         if len(sys.argv)>=4:
+            subprocess.run([sys.argv[2],"--scan-controls",base,"success"],check=True,timeout=30)
+            assert server.control_calls==6,"Direct control count/redirect/cancellation mismatch"
             for mode in ("http","https","socks4","socks4a","socks5"):
                 prior=proxies[mode].accepted if mode in proxies else 0
                 classic(mode,True)

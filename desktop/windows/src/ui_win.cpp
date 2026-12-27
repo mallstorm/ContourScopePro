@@ -244,7 +244,7 @@ struct App {
     std::mutex source_mutex; std::vector<SourceRow> source_rows; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;
     std::atomic<bool> source_done=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false; std::string source_feedback,source_filter="Все",source_country;int source_anonymity=-1; std::size_t source_page=0;
     struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;};
-    std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false,scan_exit_running=false;std::string scan_feedback,scan_country;int scan_anonymity=-1;
+    std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false,scan_exit_running=false;std::string scan_feedback,scan_country,scan_control_note;int scan_anonymity=-1;
     bool subscription_running=false;
     std::optional<SubscriptionPlan> subscription_ready;
     std::string subscription_error,subscription_feedback;
@@ -3618,15 +3618,19 @@ struct App {
         auto saved=saved_profiles(*store);if(saved.empty()){scan_feedback="Сначала импортируйте или добавьте серверы";build();return;}
         std::vector<ScanRow> rows;rows.reserve(saved.size());
         for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});
-        {std::lock_guard lock(scan_mutex);scan_rows=std::move(rows);}
+        {std::lock_guard lock(scan_mutex);scan_rows=std::move(rows);scan_control_note="Контроль Google/Cloudflare…";}
         scan_country.clear();scan_anonymity=-1;state().inputs[state().page][marker_id].clear();scan_done=false;scan_running=true;scan_feedback=std::string(target.secure()?"HTTPS · ":"HTTP без TLS · ")+target.host+" · "+std::to_string(*rule.expected_code);
         const auto window=hwnd;const auto code=*rule.expected_code;auto exe=bundled_xray();
         scan_worker=std::jthread([this,window,target,code,exe](std::stop_token stop){
+            ScanFailureGuard guard([&]{return probe_scan_controls(stop);},8);
+            guard.prepare();
+            {std::lock_guard lock(scan_mutex);scan_control_note=guard.summary();}
+            PostMessageW(window,scan_message,0,0);
             for(std::size_t i=0;;++i){
                 GatewayProfile p;
                 {std::lock_guard lock(scan_mutex);if(i>=scan_rows.size()||stop.stop_requested())break;p=scan_rows[i].profile;}
-                auto health=scan_profile(exe,p,target,code,{},stop);
-                {std::lock_guard lock(scan_mutex);scan_rows[i].health=std::move(health);}
+                auto health=guard.filter(scan_profile(exe,p,target,code,{},stop));
+                {std::lock_guard lock(scan_mutex);scan_rows[i].health=std::move(health);scan_control_note=guard.summary();}
                 PostMessageW(window,scan_message,0,0);
                 if(stop.stop_requested())break;
             }
@@ -3639,21 +3643,21 @@ struct App {
     }
     float profile_scan_view(float w){
         label("Проверка сохранённых серверов",0,8,w,36,21,true);
-        label("HTTP(S)/SOCKS проверяются нативно, остальные — через ядро. Активный маршрут не меняется. Время HTTP(S) — не ICMP-пинг.",0,50,w,64,14,false,false,palette.muted);
+        label("HTTP(S)/SOCKS нативно, остальные — через ядро. Контроль Google/Cloudflare без HTTP-прокси на текущем маршруте. Время — не ICMP.",0,50,w,64,14,false,false,palette.muted);
         auto target_field=edit(target_id,"https://www.gstatic.com/generate_204",0,126,w,36,false,"https://www.gstatic.com/generate_204");EnableWindow(target_field,!scan_running);
         label("Ожидаемый HTTP-код",0,172,w*0.55f,32,14);
         auto code_field=edit(code_id,"204",w*0.6f,172,w*0.4f,36,false,"204");EnableWindow(code_field,!scan_running);
         if(scan_running)button("Остановить проверку",0,220,w,40,[&]{scan_worker.request_stop();scan_feedback="Отмена…";build();},true);
         else button("Проверить сохранённые",0,220,w,40,[&]{start_profile_scan();},true);
-        std::vector<ScanRow> rows;{std::lock_guard lock(scan_mutex);rows=scan_rows;}
-        std::size_t completed=0,good=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;}
-        auto status=label(scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good),0,276,w,52,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
+        std::vector<ScanRow> rows;std::string control;{std::lock_guard lock(scan_mutex);rows=scan_rows;control=scan_control_note;}
+        std::size_t completed=0,good=0,unknown=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;else if(row.health->state==ProfileHealthState::inconclusive)++unknown;}
+        auto status=label(scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown)+"\n"+control,0,276,w,62,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
         // Stable sorting puts successful profiles first, fastest first. Each explicit connect validates that the saved entry still matches.
         std::stable_sort(rows.begin(),rows.end(),[](const ScanRow& a,const ScanRow& b){
             const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;
             if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;
         });
-        float y=342;
+        float y=350;
         if(rows.empty()){label("Результаты появятся после проверки. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
         y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);
         for(const auto& row:rows){
@@ -4318,7 +4322,11 @@ struct App {
         if(source_worker.joinable())source_worker.join();
         source_running=true;source_done=false;{std::lock_guard lock(source_mutex);source_feedback="Нативные прокси / изолированные ядра · 0 / "+std::to_string(indexes.size());}
         auto exe=bundled_xray();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd](std::stop_token stop){
-            std::atomic_size_t next{0},done{0};
+            std::atomic_size_t next{0},done{0},unknown{0};
+            ScanFailureGuard guard([&]{return probe_scan_controls(stop);},40);
+            guard.prepare();
+            {std::lock_guard lock(source_mutex);source_feedback=guard.summary()+" · Проверка кандидатов";}
+            PostMessageW(window,source_message,0,0);
             auto work=[&]{
                 while(!stop.stop_requested()){
                     auto position=next.fetch_add(1);if(position>=indexes.size())break;
@@ -4331,19 +4339,20 @@ struct App {
                         else if(public_source_hostname(p.host))literal=choose_public_source_address(resolve_source_host(p.host,stop));
                         else throw std::invalid_argument("Исключён непубличный или специальный адрес");
                         pinned=pinned_source_uri(p,literal);auto checked=GatewayProfile::parse(pinned);
-                        h=scan_profile(exe,checked,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
+                        h=guard.filter(scan_profile(exe,checked,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop));
                         if(h.state==ProfileHealthState::reachable)h.detail+=" · IP закреплён: "+literal;
                         else pinned.clear();
                     }catch(const std::exception& e){h.detail=e.what();pinned.clear();}
-                    std::size_t count=0;
-                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_rows[i].exit.reset();source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · до 3 параллельно";}
+                    std::size_t count=0;if(h.state==ProfileHealthState::inconclusive)unknown.fetch_add(1);
+                    const auto control=guard.summary();
+                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_rows[i].exit.reset();source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+control;}
                     if(count%5==0||count==indexes.size())PostMessageW(window,source_message,0,0);
                 }
             };
             std::vector<std::jthread> workers;
             for(std::size_t n=0;n<std::min<std::size_t>(3,indexes.size());++n)workers.emplace_back(work);
             for(auto& worker:workers)worker.join();
-            {std::lock_guard lock(source_mutex);source_feedback=(stop.stop_requested()?"Проверка остановлена · ":"Проверка завершена · ")+std::to_string(done.load())+" / "+std::to_string(indexes.size());}
+            {std::lock_guard lock(source_mutex);source_feedback=(stop.stop_requested()?"Проверка остановлена · ":"Проверка завершена · ")+std::to_string(done.load())+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+guard.summary();}
             source_done=true;PostMessageW(window,source_message,0,0);
         });build();
     }
@@ -4387,8 +4396,8 @@ struct App {
              if(observed_country_matches(r.exit,source_country)&&anonymity_matches(r.exit,source_anonymity)&&(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol))rows.emplace_back(i,r);
          }}
         if(source_filter=="Рабочие")std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.second.health->latency_ms<b.second.health->latency_ms;});
-        auto info=label(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback,0,154,w,36,14,true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);
-        float y=200;
+        auto info=label(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback,0,154,w,60,14,true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);
+        float y=224;
         if(total){
             label("Кандидаты: "+std::to_string(total)+" · Рабочие: "+std::to_string(worked),0,y,w,29,16,true);y+=33;
             const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","wireguard","tuic","anytls","socks4","socks4a","Рабочие"};
@@ -4403,7 +4412,7 @@ struct App {
                 float half=(w-8)/2;
                 if(!checks.empty())button("Проверить страницу",0,y,half,34,[this,checks]{check_source(checks);});
                 button("Проверить всё ("+std::to_string(all_checks.size())+")",half+8,y,half,34,[this,all_checks]{check_source(all_checks);},true);
-            }else label("Проверка публичных IPv4/IPv6 и DNS с закреплением адреса.",0,y,w,34,13,false,false,palette.muted);
+            }else label("Контроль Google/Cloudflare и закрепление публичного IP.",0,y,w,34,13,false,false,palette.muted);
             y+=40;
             if(!source_running&&!route_busy()){
                 std::vector<std::size_t> exits;for(auto i=first;i<last;++i){const auto& r=rows[i].second;if(r.health&&r.health->state==ProfileHealthState::reachable&&classic_proxy_protocol(r.profile)&&!r.pinned_uri.empty())exits.push_back(rows[i].first);}

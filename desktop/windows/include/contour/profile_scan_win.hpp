@@ -1,9 +1,32 @@
 #pragma once
 #include "gateway_win.hpp"
 #include <stop_token>
+#include <functional>
+#include <mutex>
+#include <chrono>
 namespace contour {
-enum class ProfileHealthState { reachable, unexpected_http, unavailable, cancelled };
+enum class ProfileHealthState { reachable, unexpected_http, unavailable, cancelled, inconclusive };
 struct ProfileHealth {ProfileHealthState state=ProfileHealthState::unavailable;int http_code=0;long long latency_ms=0;std::string detail;};
+// Independent control endpoints are contacted directly on the current Windows route,
+// without system HTTP proxy, redirects, or TLS bypass; not proof of a physical route.
+struct ScanControl {int first=0,second=0;bool dns_error=false;bool cancelled=false;};
+ScanControl probe_scan_controls(std::stop_token stop={});
+ScanControl probe_scan_controls_fixture(const Url& first,const Url& second,std::stop_token stop={});
+std::string scan_control_label(const ScanControl& control);
+class ScanFailureGuard {
+    std::mutex mutex_;
+    std::function<ScanControl()> probe_;
+    ScanControl control_{};
+    std::size_t streak_=0,threshold_;
+    bool checked_=false,threshold_checked_=false;
+    std::chrono::steady_clock::time_point checked_at_{};
+    void refresh();
+public:
+    explicit ScanFailureGuard(std::function<ScanControl()> probe,std::size_t threshold=8);
+    void prepare();
+    ProfileHealth filter(ProfileHealth result);
+    std::string summary();
+};
 // Uses a dedicated authenticated loopback HTTP ingress on a child Xray, never the active system route.
 // Verify an exact owned local SOCKS5 listener (authenticated Xray or native ByeDPI), never direct fallback.
 ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});

@@ -5,6 +5,29 @@
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
+    if(argc==4&&std::wstring(argv[1])==L"--scan-controls"){
+        auto base=std::string(utf8(argv[2]));auto mode=std::wstring(argv[3]);
+        auto url=[&](const std::string& path){return Url::parse(base+path);};
+        auto good=probe_scan_controls_fixture(url("/control-204"),url("/control-204"));
+        if(mode==L"reject"){need(good.first==0&&good.second==0,"Untrusted control accepted");return 0;}
+        need(good.first==204&&good.second==204,"Trusted controls not observed");
+        auto limited=probe_scan_controls_fixture(url("/control-204"),url("/control-429"));
+        need(limited.first==204&&limited.second==429,"Control rate limit not observed");
+        auto redirect=probe_scan_controls_fixture(url("/control-redirect"),url("/control-204"));
+        need(redirect.first==302&&redirect.second==204,"Control redirect followed");
+        std::stop_source cancelled;cancelled.request_stop();
+        need(probe_scan_controls_fixture(url("/control-204"),url("/control-204"),cancelled.get_token()).cancelled,"Control cancellation not observed");
+        int calls=0;ScanFailureGuard guard([&]{++calls;return calls==1?good:limited;},2);guard.prepare();
+        ProfileHealth failed;failed.state=ProfileHealthState::unavailable;failed.detail="Owned failure";
+        need(guard.filter(failed).state==ProfileHealthState::unavailable,"Confirmed control incorrectly withheld first result");
+        need(guard.filter(failed).state==ProfileHealthState::inconclusive&&calls==2,"Mass failure not withheld after refresh");
+        need(guard.filter(failed).state==ProfileHealthState::inconclusive&&calls==2,"Unbounded repeat control");
+        ProfileHealth success;success.state=ProfileHealthState::reachable;
+        need(guard.filter(success).state==ProfileHealthState::reachable,"Real successful proxy suppressed");
+        ScanFailureGuard rate([&]{return good;});rate.prepare();failed.http_code=429;
+        need(rate.filter(failed).state==ProfileHealthState::inconclusive,"Target rate limit counted as proxy failure");
+        std::cout<<"PASS real controls, rate limit, strict TLS, no redirect, guarded mass failures\n";return 0;
+    }
     if(argc==7&&std::wstring(argv[1])==L"--classic-identity"){
         auto profile=GatewayProfile::parse(utf8(argv[2]));
         auto reference=observe_reference_ip_fixture(Url::parse(utf8(argv[5])));

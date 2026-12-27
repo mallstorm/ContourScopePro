@@ -56,6 +56,73 @@ curl_socket_t open_socket(void* context,curlsocktype purpose,struct curl_sockadd
 template<class T>void set(CURL* h,CURLoption key,T value){if(curl_easy_setopt(h,key,value)!=CURLE_OK)throw std::runtime_error("Не удалось задать параметры проверки");}
 struct Cancelled{};
 }
+namespace {
+struct ControlStatus {int code=0;bool dns_error=false;bool cancelled=false;};
+ControlStatus direct_control(const Url& target,std::stop_token stop){
+    ControlStatus result;
+    try{
+        if(stop.stop_requested())throw Cancelled{};
+        if(!target.secure()||curl_runtime().result!=CURLE_OK)throw std::runtime_error("Control transport unavailable");
+        Easy request;if(!request.h)throw std::runtime_error("Control request unavailable");
+        RequestContext context{stop};const auto url=target.string();
+        set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,"");set(request.h,CURLOPT_NOPROXY,"*");
+        set(request.h,CURLOPT_PROTOCOLS_STR,"https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);
+        set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
+        set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
+        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,3500L);set(request.h,CURLOPT_TIMEOUT_MS,5000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_WRITEFUNCTION,write_body);set(request.h,CURLOPT_WRITEDATA,&context);
+        set(request.h,CURLOPT_XFERINFOFUNCTION,progress);set(request.h,CURLOPT_XFERINFODATA,&context);set(request.h,CURLOPT_NOPROGRESS,0L);
+        auto code=curl_easy_perform(request.h);
+        if(stop.stop_requested())throw Cancelled{};
+        result.dns_error=code==CURLE_COULDNT_RESOLVE_HOST;
+        if(code==CURLE_OK&&!context.overflow){long status=0;if(curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status)==CURLE_OK&&status>=100&&status<=599)result.code=static_cast<int>(status);}
+    }catch(const Cancelled&){result.cancelled=true;}
+    catch(...){result.cancelled=stop.stop_requested();}
+    return result;
+}
+ScanControl controls(const Url& first,const Url& second,std::stop_token stop){
+    auto a=direct_control(first,stop),b=direct_control(second,stop);
+    return {a.code,b.code,a.dns_error||b.dns_error,a.cancelled||b.cancelled||stop.stop_requested()};
+}
+bool controls_ok(const ScanControl& c){return !c.cancelled&&c.first==204&&c.second==204;}
+}
+ScanControl probe_scan_controls(std::stop_token stop){
+    return controls(Url::parse("https://www.gstatic.com/generate_204"),Url::parse("https://cp.cloudflare.com/generate_204"),stop);
+}
+ScanControl probe_scan_controls_fixture(const Url& first,const Url& second,std::stop_token stop){
+    if(first.host!="127.0.0.1"||second.host!="127.0.0.1"||!first.secure()||!second.secure())return {};
+    return controls(first,second,stop);
+}
+std::string scan_control_label(const ScanControl& c){
+    if(c.cancelled)return "Контроль отменён";
+    if(controls_ok(c))return "Контроль: оба HTTPS 204";
+    if(c.first==429||c.second==429)return "Контроль: HTTP 429, ограничение частоты";
+    if(c.dns_error)return "Контроль: ошибка DNS";
+    if(c.first||c.second)return "Контроль: HTTP "+std::to_string(c.first)+"/"+std::to_string(c.second)+" вместо 204 (0 — нет ответа)";
+    return "Контроль: DNS/маршрут/TLS не подтверждены";
+}
+ScanFailureGuard::ScanFailureGuard(std::function<ScanControl()> probe,std::size_t threshold):probe_(std::move(probe)),threshold_(std::max<std::size_t>(1,threshold)){}
+void ScanFailureGuard::refresh(){
+    try{control_=probe_();}catch(...){control_={};}
+    checked_=true;checked_at_=std::chrono::steady_clock::now();
+}
+void ScanFailureGuard::prepare(){std::lock_guard lock(mutex_);if(!checked_)refresh();}
+ProfileHealth ScanFailureGuard::filter(ProfileHealth result){
+    std::lock_guard lock(mutex_);
+    if(result.state==ProfileHealthState::cancelled)return result;
+    if(result.state==ProfileHealthState::reachable){streak_=0;threshold_checked_=false;return result;}
+    if(result.state!=ProfileHealthState::unavailable&&result.state!=ProfileHealthState::unexpected_http)return result;
+    ++streak_;
+    if(!checked_||std::chrono::steady_clock::now()-checked_at_>=std::chrono::seconds(60)||(streak_>=threshold_&&!threshold_checked_)){
+        refresh();if(streak_>=threshold_)threshold_checked_=true;
+    }
+    if(!controls_ok(control_)||result.http_code==429){
+        result.state=ProfileHealthState::inconclusive;
+        result.detail="Неопределённо: "+(result.http_code==429?std::string("цель ответила HTTP 429"):scan_control_label(control_))+" · "+result.detail;
+    }
+    return result;
+}
+std::string ScanFailureGuard::summary(){std::lock_guard lock(mutex_);return scan_control_label(control_);}
 static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,bool head){
     ProfileHealth result;
     try{
