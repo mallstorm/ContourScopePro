@@ -76,6 +76,6 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
         if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves});
         else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves});
     }
-    (void)tunnel_config(result);return result;
+    validate_tunnel_options(result);return result;
 }
 }

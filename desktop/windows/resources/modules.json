@@ -5,10 +5,12 @@
   "modules": [
     {
       "id": "sing-box",
-      "state": "not_bundled",
+      "state": "bundled_alternate_native_optional_at_build",
       "source": "https://github.com/SagerNet/sing-box",
       "license": "GPL-3.0-or-later",
-      "reason": "Windows integration, routing rollback and scenario acceptance pending"
+      "reason": "Pinned separately supervised authenticated loopback engine for TUIC/AnyTLS/SOCKS4/4a; Wintun bridge development, full Windows CI and physical acceptance pending; no libcronet/Naive",
+      "version": "1.14.11",
+      "sha256": "221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"
     },
     {
       "id": "wintun",

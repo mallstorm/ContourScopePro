@@ -38,21 +38,34 @@ struct Attributes {
 }
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
+    std::vector<SingBoxEndpoint> endpoints;
     GatewayPhase phase=GatewayPhase::off;std::chrono::steady_clock::time_point deadline;
-    void stop() noexcept {if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();phase=GatewayPhase::off;error.clear();}
+    void stop() noexcept {if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
     void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
 };
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
 NativeGateway::~NativeGateway(){stop();}
 void NativeGateway::stop() noexcept {p_->stop();}
 void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress){
+    start_core(exe,{profile},ingress);
+}
+void NativeGateway::start_singbox(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles){
+    if(profiles.empty()||profiles.size()>32||std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return !profile.requires_singbox();})){p_->fail("Invalid native bridge profiles");return;}
+    start_core(exe,profiles,GatewayIngress::socks5);
+}
+void NativeGateway::start_core(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles,GatewayIngress ingress){
     stop();auto& p=*p_;
     try{
-        if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
-        Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(checked.h==INVALID_HANDLE_VALUE||!verify_native_file(checked.h))throw std::runtime_error("Xray 26.12.22 missing or SHA-256 mismatch");
-        p.port=free_port();p.user="contour";p.pass=random_password();auto config=gateway_config(profile,p.port,p.user,p.pass,ingress).dump();
-        if(config.size()>16384)throw std::runtime_error("Proxy config exceeds limit");
+        if(!exe.is_absolute()||profiles.empty())throw std::runtime_error("Bundled core path invalid");
+        const bool alternate=profiles.front().requires_singbox();
+        const auto actual=alternate?exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe":exe;
+        Handle checked;checked.h=CreateFileW(actual.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(checked.h==INVALID_HANDLE_VALUE||!(alternate?verify_native_file(checked.h,"221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"):verify_native_file(checked.h)))throw std::runtime_error(alternate?"sing-box 1.14.11 missing or SHA-256 mismatch":"Xray 26.12.22 missing or SHA-256 mismatch");
+        std::string config;
+        if(alternate){std::set<unsigned short> used;for(const auto& profile:profiles){auto port=free_port();while(!used.insert(port).second)port=free_port();p.endpoints.push_back({profile,port,"contour",random_password(),ingress});}
+            p.port=p.endpoints.front().port;p.user=p.endpoints.front().user;p.pass=p.endpoints.front().password;config=singbox_config(p.endpoints).dump();
+        }else{if(profiles.size()!=1)throw std::runtime_error("Xray gateway requires one profile");p.port=free_port();p.user="contour";p.pass=random_password();config=gateway_config(profiles.front(),p.port,p.user,p.pass,ingress).dump();}
+        if(config.size()>49152){SecureZeroMemory(config.data(),config.size());throw std::runtime_error("Proxy config exceeds limit");}
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;
         if(!CreatePipe(&input.h,&writer.h,&security,65536)||!SetHandleInformation(writer.h,HANDLE_FLAG_INHERIT,0))throw std::runtime_error("Config pipe failed");
         nul.h=CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,nullptr);if(nul.h==INVALID_HANDLE_VALUE)throw std::runtime_error("Core output handle failed");
@@ -62,20 +75,24 @@ void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile&
         Attributes attributes;HANDLE allowed[]={input.h,nul.h};
         if(!UpdateProcThreadAttribute(attributes.p,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,allowed,sizeof(allowed),nullptr,nullptr))throw std::runtime_error("Child handle list failed");
         STARTUPINFOEXW start{};start.StartupInfo.cb=sizeof(start);start.StartupInfo.dwFlags=STARTF_USESTDHANDLES;start.StartupInfo.hStdInput=input.h;start.StartupInfo.hStdOutput=nul.h;start.StartupInfo.hStdError=nul.h;start.lpAttributeList=attributes.p;
-        PROCESS_INFORMATION proc{};std::wstring command=L"\""+exe.wstring()+L"\" run -config stdin:";
-        if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,exe.parent_path().c_str(),&start.StartupInfo,&proc))throw std::runtime_error("Xray process launch failed");
+        PROCESS_INFORMATION proc{};std::wstring command=L"\""+actual.wstring()+L"\""+(alternate?L" run -c stdin":L" run -config stdin:");
+        if(!CreateProcessW(actual.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,actual.parent_path().c_str(),&start.StartupInfo,&proc))throw std::runtime_error("Network core process launch failed");
         p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
-        if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("Cannot supervise Xray process");}
+        if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("Cannot supervise network core process");}
         input.close();DWORD written=0;const BOOL sent=WriteFile(writer.h,config.data(),static_cast<DWORD>(config.size()),&written,nullptr);SecureZeroMemory(config.data(),config.size());writer.close();
         if(!sent||written!=config.size()||ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("Core config delivery failed");
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
     }catch(const std::exception& e){p.fail(e.what());}
 }
 GatewayPhase NativeGateway::poll(){auto& p=*p_;if(p.phase==GatewayPhase::starting||p.phase==GatewayPhase::listening){
-    if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("Xray process exited");return p.phase;}
-    if(listener_owned(p.port,p.pid))p.phase=GatewayPhase::listening;
-    else if(p.phase==GatewayPhase::listening||std::chrono::steady_clock::now()>p.deadline)p.fail("Xray loopback listener not confirmed");
+    if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("Network core process exited");return p.phase;}
+    if(listener_owned(p.port,p.pid)&&std::all_of(p.endpoints.begin(),p.endpoints.end(),[&](const auto& e){return listener_owned(e.port,p.pid);}))p.phase=GatewayPhase::listening;
+    else if(p.phase==GatewayPhase::listening||std::chrono::steady_clock::now()>p.deadline)p.fail("Network core loopback listener not confirmed");
     }return p.phase;}
+GatewayProfile NativeGateway::local_profile(std::size_t index)const{
+    const auto& p=*p_;if(p.phase!=GatewayPhase::listening||index>=p.endpoints.size()||p.endpoints[index].ingress!=GatewayIngress::socks5)throw std::runtime_error("Native bridge listener not ready");
+    const auto& e=p.endpoints[index];return GatewayProfile::parse("socks5://"+e.user+":"+e.password+"@127.0.0.1:"+std::to_string(e.port));
+}
 unsigned short NativeGateway::port()const{return p_->port;}
 std::string NativeGateway::user()const{return p_->user;}
 std::string NativeGateway::password()const{return p_->pass;}

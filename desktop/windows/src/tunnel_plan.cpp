@@ -9,7 +9,7 @@ namespace {
 [[noreturn]] void invalid(const char* what){throw std::invalid_argument(what);}
 std::string lower(std::string value){for(auto& c:value)if(static_cast<unsigned char>(c)<128)c=static_cast<char>(std::tolower(static_cast<unsigned char>(c)));return value;}
 bool uuid(const std::string& s){if(s.size()!=36)return false;for(std::size_t i=0;i<s.size();++i){if(i==8||i==13||i==18||i==23){if(s[i]!='-')return false;}else if(!std::isxdigit(static_cast<unsigned char>(s[i])))return false;}return true;}
-Json tagged(const GatewayProfile& p,const std::string& tag){auto out=p.outbound();out["tag"]=tag;return out;}
+Json tagged(const GatewayProfile& p,const std::string& tag){if(p.requires_singbox())invalid("Alternate core must be bound to a verified local gateway");auto out=p.outbound();out["tag"]=tag;return out;}
 std::string addr4(const std::string& value){const auto slash=value.find('/');if(slash==std::string::npos)invalid("IPv4 gateway prefix required");auto subnet=Subnet4::parse(value);if(subnet.prefix!=30||subnet.address==subnet.network()||subnet.address==subnet.network()+3)invalid("IPv4 gateway must be usable /30");return Subnet4::text(subnet.network()+(subnet.address==subnet.network()+1?2:1));}
 std::string addr6(const std::string& value){const auto slash=value.find('/');if(slash==std::string::npos)invalid("IPv6 gateway prefix required");auto subnet=Subnet6::parse(value);if(subnet.prefix!=126)invalid("IPv6 gateway /126 required");auto peer=subnet.network;peer[15]=static_cast<unsigned char>(peer[15]+(subnet.address[15]==peer[15]+1?2:1));return Subnet6::text(peer);}
 }
@@ -40,6 +40,39 @@ std::vector<std::string> service_domains(const std::string& preset){
     if(preset=="Copilot")return {"copilot.microsoft.com","githubcopilot.com"};
     if(preset=="YouTube")return {"youtube.com","youtu.be","googlevideo.com","ytimg.com","youtube-nocookie.com","youtubei.googleapis.com","youtube.googleapis.com"};
     return {};
+}
+std::vector<GatewayProfile> tunnel_bridge_profiles(const TunnelOptions& o){
+    std::vector<GatewayProfile> profiles;std::set<std::string> seen;
+    auto add=[&](const GatewayProfile& p){if(p.requires_singbox()&&seen.insert(p.outbound().dump()).second)profiles.push_back(p);};
+    if(o.dns_exit.singbox_tcp_only()||(o.default_exit&&o.default_exit->singbox_tcp_only()))invalid("SOCKS4/4a supports only TCP; select it for individual cards, not the default or DNS");
+    add(o.dns_exit);if(o.default_exit)add(*o.default_exit);
+    for(const auto& card:o.cards){
+        if(card.exit){if(card.exit->singbox_tcp_only()&&!card.reserves.empty())invalid("TCP-only SOCKS4/4a cannot be combined with automatic reserves");add(*card.exit);}
+        for(const auto& reserve:card.reserves){if(reserve.singbox_tcp_only())invalid("TCP-only SOCKS4/4a cannot be an automatic reserve");add(reserve);}
+    }
+    if(profiles.size()>32)invalid("Too many alternate core profiles (max 32)");
+    return profiles;
+}
+TunnelOptions tunnel_bind_bridge(const TunnelOptions& o,const std::string& executable,const std::vector<GatewayProfile>& local){
+    auto originals=tunnel_bridge_profiles(o);if(originals.size()!=local.size())invalid("Missing or unexpected alternate core endpoints");
+    TunnelOptions bound=o;if(originals.empty())return bound;
+    std::map<std::string,GatewayProfile> replacement;std::set<unsigned short> ports;
+    for(std::size_t n=0;n<local.size();++n){
+        const auto& p=local[n];if(p.protocol!="socks5"||p.host!="127.0.0.1"||p.user.empty()||p.password.size()<16||!ports.insert(p.port).second)invalid("Alternate core requires distinct authenticated loopback listeners");
+        replacement.emplace(originals[n].outbound().dump(),p);
+    }
+    auto replace=[&](GatewayProfile& p){if(p.requires_singbox())p=replacement.at(p.outbound().dump());};
+    replace(bound.dns_exit);if(bound.default_exit)replace(*bound.default_exit);
+    for(auto& card:bound.cards){if(card.exit){if(card.exit->singbox_tcp_only())card.tcp_only=true;replace(*card.exit);}for(auto& reserve:card.reserves)replace(reserve);}
+    bound.internal_direct.push_back(normalize_process_route_path(executable));
+    return bound;
+}
+void validate_tunnel_options(const TunnelOptions& o){
+    auto profiles=tunnel_bridge_profiles(o);if(profiles.empty()){(void)tunnel_config(o);return;}
+    // Semantic validation only; these synthetic endpoints are never started or returned.
+    std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(GatewayProfile::parse("socks5://validation:synthetic-validation@127.0.0.1:"+std::to_string(61000+n)));
+    auto test=tunnel_bind_bridge(o,"C:/ContourValidation/Modules/sing-box/sing-box.exe",local);
+    (void)tunnel_config(test);
 }
 Json tunnel_config(const TunnelOptions& o){
     if(o.interface_name.empty()||o.interface_name.size()>32||!std::all_of(o.interface_name.begin(),o.interface_name.end(),[](unsigned char c){return std::isalnum(c)||c=='-'||c=='_';})||!uuid(o.guid))invalid("Invalid tunnel identity");

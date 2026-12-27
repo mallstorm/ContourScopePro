@@ -1,5 +1,6 @@
 #pragma once
 #include "gateway.hpp"
+#include <functional>
 namespace contour {
 struct ProcessRouteCard {
     std::string executable; // Canonical absolute DOS path supplied by the Windows selector.
@@ -23,6 +24,10 @@ struct TunnelOptions {
 std::string normalize_process_route_path(std::string path);
 std::string normalize_route_domain(std::string domain);
 std::vector<std::string> service_domains(const std::string& preset);
+// Profiles requiring alternate native transport are deduplicated by the validated configuration.
+std::vector<GatewayProfile> tunnel_bridge_profiles(const TunnelOptions& options);
+TunnelOptions tunnel_bind_bridge(const TunnelOptions& options,const std::string& executable,const std::vector<GatewayProfile>& local_exits);
+void validate_tunnel_options(const TunnelOptions& options);
 // Pure config builder for Xray >= 26.12.22; does not install a driver or start a tunnel.
 Json tunnel_config(const TunnelOptions& options);
 }

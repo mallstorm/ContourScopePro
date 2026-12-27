@@ -19,7 +19,15 @@ void check_gateway(NativeGateway& core,unsigned short target){
     std::string request="GET /200 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";send_all(s.handle,std::vector<unsigned char>(request.begin(),request.end()));std::string reply;char buffer[2048];for(int i=0;i<8;++i){auto n=recv(s.handle,buffer,sizeof(buffer),0);if(n<=0)break;reply.append(buffer,n);}require(reply.find("HTTP/1.1 200")!=std::string::npos&&reply.find("status: ready.*")!=std::string::npos,"Actual HTTP response absent");
 }
 }
-int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3,"Xray path and optional native DPI path");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
+int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3||argc==5,"Xray path and optional native DPI path or alternate fixture");LoopbackFixture fixture;NativeGateway a,b;auto path=std::filesystem::absolute(argv[1]);
+    if(argc==5){
+        require(std::wstring(argv[2])==L"--singbox","Unknown fixture mode");
+        const auto remote=std::stoul(argv[3]),target=std::stoul(argv[4]);require(remote>0&&remote<=65535&&target>0&&target<=65535,"Invalid fixture port");
+        a.start(path,GatewayProfile::parse("socks4://fixture-user@127.0.0.1:"+std::to_string(remote)));ready(a);check_gateway(a,static_cast<unsigned short>(target));
+        auto old=a.port();a.stop();require(a.poll()==GatewayPhase::off,"Alternate stop failed");
+        bool stopped=false;try{Sock s;connect_local(s,old);}catch(...){stopped=true;}require(stopped,"Alternate listener remains after stop");
+        std::cout<<"PASS supervised native sing-box, authenticated real SOCKS4 TCP and stop\n";return 0;
+    }
     a.start(path,GatewayProfile::parse("direct"));ready(a);check_gateway(a,fixture.port);
     b.start(path,GatewayProfile::parse("socks5://"+a.user()+":"+a.password()+"@127.0.0.1:"+std::to_string(a.port())));ready(b);check_gateway(b,fixture.port);
     a.stop();require(a.poll()==GatewayPhase::off,"Stop failed");

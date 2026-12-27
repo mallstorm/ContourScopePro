@@ -43,6 +43,14 @@ int main(int argc,char** argv){try{
     bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"socks5://127.0.0.1:1070"});rejects(bad);
     bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"direct"});rejects(bad);
     bad=req;bad["cards"][1]["reserves"]=Json::array({"socks5://127.0.0.1:1071"});rejects(bad);
+    auto alt=req;alt["cards"].push_back(Json{{"mode","server"},{"executables",Json::array()},{"domains",Json::array({"example.net"})},{"profile","socks4://fixture@127.0.0.1:11080"}});
+    auto alternate=parse(alt);need(tunnel_bridge_profiles(alternate).size()==1,"Alternate core selected");
+    bool unresolved=false;try{(void)tunnel_config(alternate);}catch(...){unresolved=true;}need(unresolved,"Unbound alternate core leaked into Xray config");
+    auto bound=tunnel_bind_bridge(alternate,"C:/Contour/Modules/sing-box/sing-box.exe",{GatewayProfile::parse("socks5://bridge:safe-fixture-password@127.0.0.1:11081")});
+    need(bound.cards.back().tcp_only&&bound.internal_direct.size()==3,"TCP-only alternate policy and owned process");
+    auto bridge_cfg=tunnel_config(bound);bool blocked=false;for(const auto& rule:bridge_cfg["routing"]["rules"])if(rule.value("network","")=="udp"&&rule.value("outboundTag","")=="deny"&&rule.contains("domain")&&rule["domain"]==Json::array({"domain:example.net"}))blocked=true;need(blocked,"Alternate TCP-only UDP denied");
+    bad=alt;bad["fallback"]="server";bad["fallback_profile"]="socks4://127.0.0.1:11080";rejects(bad);
+    bad=alt;bad["cards"].back()["reserves"]=Json::array({"socks5://127.0.0.1:11083"});rejects(bad);
     if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream f(argv[2],std::ios::binary);f<<cfg.dump(2);need(bool(f),"Config fixture write");}
     std::cout<<"PASS semantic tunnel plan, verified modules, TCP-only deny, private DNS and fail-closed validation\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL tunnel request: "<<e.what()<<"\n";return 1;}}

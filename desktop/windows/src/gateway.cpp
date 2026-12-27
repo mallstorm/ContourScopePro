@@ -141,7 +141,7 @@ GatewayProfile GatewayProfile::parse(std::string input){
         auto p=GatewayProfile::parse(uri);p.protocol="vmess";p.password=cipher;return p;
     }
     if(!bounded(input,4096))invalid();const auto split=input.find("://");if(split==std::string::npos)invalid();
-    GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol=="socks5h"||p.protocol=="socks")p.protocol="socks5";if(p.protocol=="hy2")p.protocol="hysteria2";if(p.protocol=="wg")p.protocol="wireguard";if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="https"&&p.protocol!="vless"&&p.protocol!="trojan"&&p.protocol!="ss"&&p.protocol!="hysteria2"&&p.protocol!="wireguard")invalid();
+    GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol=="socks5h"||p.protocol=="socks")p.protocol="socks5";if(p.protocol=="hy2")p.protocol="hysteria2";if(p.protocol=="wg")p.protocol="wireguard";if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="https"&&p.protocol!="vless"&&p.protocol!="trojan"&&p.protocol!="ss"&&p.protocol!="hysteria2"&&p.protocol!="wireguard"&&p.protocol!="tuic"&&p.protocol!="anytls"&&p.protocol!="socks4"&&p.protocol!="socks4a")invalid();
     auto authority=input.substr(split+3);auto hash=authority.find('#');if(hash!=std::string::npos)authority.resize(hash);
     std::map<std::string,std::string> opts;auto q=authority.find('?');
     if(q!=std::string::npos){auto tail=authority.substr(q+1);authority.resize(q);while(!tail.empty()){auto amp=tail.find('&');auto e=tail.substr(0,amp);auto eq=e.find('=');if(eq==std::string::npos||!opts.emplace(decode(e.substr(0,eq)),decode(e.substr(eq+1))).second)invalid();if(amp==std::string::npos)break;tail.erase(0,amp+1);}}
@@ -151,10 +151,12 @@ GatewayProfile GatewayProfile::parse(std::string input){
         for(auto& [k,v]:opts){auto name=wg_lower(k);if(name=="persistentkeepalive")name="keepalive";if(!normalized.emplace(std::move(name),v).second)invalid();}
         return wg_profile(std::move(endpoint),std::move(key),std::move(normalized));
     }
-    if((p.protocol=="ss"||p.protocol=="hysteria2")&&authority.find('@')!=std::string::npos&&authority.ends_with("/"))authority.pop_back();
+    if((p.protocol=="ss"||p.protocol=="hysteria2"||p.requires_singbox())&&authority.find('@')!=std::string::npos&&authority.ends_with("/"))authority.pop_back();
     const bool legacy_ss=p.protocol=="ss"&&authority.find('@')==std::string::npos;if(legacy_ss)authority=decode_b64(authority);
     if(p.protocol!="ss"&&authority.find('/')!=std::string::npos)invalid();
-    auto at=authority.rfind('@');if(at!=std::string::npos){auto auth=authority.substr(0,at);authority.erase(0,at+1);if(p.protocol=="vless")p.user=decode(auth);else if(p.protocol=="trojan"||p.protocol=="hysteria2"){p.password=decode(auth);if(!bounded(p.password,255))invalid();}else {const bool encoded=p.protocol=="ss"&&auth.find(':')==std::string::npos;if(encoded)auth=decode_b64(decode(auth));auto colon=auth.find(':');if(colon==std::string::npos)invalid();p.user=(encoded||legacy_ss)?auth.substr(0,colon):decode(auth.substr(0,colon));p.password=(encoded||legacy_ss)?auth.substr(colon+1):decode(auth.substr(colon+1));if(!bounded(p.user,255)||!bounded(p.password,255))invalid();}}
+    auto at=authority.rfind('@');if(at!=std::string::npos){auto auth=authority.substr(0,at);authority.erase(0,at+1);if(p.protocol=="vless")p.user=decode(auth);else if(p.protocol=="trojan"||p.protocol=="hysteria2"||p.protocol=="anytls"){p.password=decode(auth);if(!bounded(p.password,255))invalid();}else if(p.protocol=="socks4"||p.protocol=="socks4a"){
+        auto colon=auth.find(':');p.user=decode(auth.substr(0,colon));if(!p.user.empty()&&!bounded(p.user,255))invalid();if(colon!=std::string::npos&&colon+1<auth.size())invalid();
+    }else {const bool encoded=p.protocol=="ss"&&auth.find(':')==std::string::npos;if(encoded)auth=decode_b64(decode(auth));auto colon=auth.find(':');if(colon==std::string::npos)invalid();p.user=(encoded||legacy_ss)?auth.substr(0,colon):decode(auth.substr(0,colon));p.password=(encoded||legacy_ss)?auth.substr(colon+1):decode(auth.substr(colon+1));if(!bounded(p.user,255)||!bounded(p.password,255))invalid();}}
     auto colon=authority.rfind(':');if(p.protocol=="hysteria2"&&(colon==std::string::npos||(authority.starts_with("[")&&authority.ends_with("]")))){authority+=":443";colon=authority.rfind(':');}if(colon==std::string::npos)invalid();
     p.host=authority.substr(0,colon);if(p.host.starts_with("[")&&p.host.ends_with("]"))p.host=p.host.substr(1,p.host.size()-2);else if(p.host.find(':')!=std::string::npos)invalid();
     if(!host_ok(p.host))invalid();p.port=port_of(authority.substr(colon+1));
@@ -197,6 +199,27 @@ GatewayProfile GatewayProfile::parse(std::string input){
             if(p.transport=="xhttp"){p.mode=take("mode","auto");if(p.mode!="auto"&&p.mode!="packet-up"&&p.mode!="stream-up"&&p.mode!="stream-one")invalid();}
         }
         if(!opts.empty())invalid();
+    }else if(p.protocol=="tuic"||p.protocol=="anytls"){
+        if(!bounded(p.password,255)||(p.protocol=="tuic"&&!uuid_ok(p.user)))invalid();p.transport="singbox";p.security="tls";
+        std::map<std::string,std::string> normalized;for(const auto& [k,v]:opts){auto key=wg_lower(k);std::replace(key.begin(),key.end(),'-','_');if(key=="allowinsecure"||key=="allow_insecure")key="insecure";if(!normalized.emplace(std::move(key),v).second)invalid();}
+        auto take=[&](const std::string& key,const std::string& fallback=std::string{}){return wg_take(normalized,key,fallback);};
+        p.sni=take("sni",p.host);if(!host_ok(p.sni)||p.sni.find(':')!=std::string::npos)invalid();
+        auto insecure=take("insecure","0");if(insecure!="0"&&insecure!="false")invalid();
+        Json tls={{"enabled",true},{"insecure",false},{"server_name",p.sni}};
+        auto alpn=take("alpn",p.protocol=="tuic"?"h3":"");if(!alpn.empty()){
+            auto items=wg_list(alpn,3);for(auto& token:items){if(token!="h3"&&token!="h2"&&token!="http/1.1")invalid();if(std::find(p.alpn.begin(),p.alpn.end(),token)!=p.alpn.end())invalid();p.alpn.push_back(token);}tls["alpn"]=p.alpn;
+        }
+        auto fp=take("fp");if(!fp.empty()){if(p.protocol!="anytls"||(fp!="chrome"&&fp!="firefox"&&fp!="edge"&&fp!="safari"&&fp!="ios"&&fp!="android"))invalid();p.fingerprint=fp;tls["utls"]={{"enabled",true},{"fingerprint",fp}};}
+        p.singbox={{"type",p.protocol},{"password",p.password},{"tls",tls}};
+        if(p.protocol=="tuic"){
+            auto congestion=take("congestion_control","cubic"),relay=take("udp_relay_mode","native"),zero=take("zero_rtt_handshake","0");
+            if((congestion!="bbr"&&congestion!="cubic"&&congestion!="new_reno")||(relay!="native"&&relay!="quic")||(zero!="0"&&zero!="false"))invalid();
+            p.singbox["uuid"]=p.user;p.singbox["congestion_control"]=congestion;p.singbox["udp_relay_mode"]=relay;p.singbox["zero_rtt_handshake"]=false;
+        }
+        if(!normalized.empty())invalid();
+    }else if(p.protocol=="socks4"||p.protocol=="socks4a"){
+        if(!opts.empty()||!p.password.empty())invalid();p.transport="singbox";p.security="none";p.singbox={{"type","socks"},{"version",p.protocol=="socks4"?"4":"4a"},{"network","tcp"}};
+        if(!p.user.empty())p.singbox["username"]=p.user;
     }else if(p.protocol=="hysteria2"){
         auto take=[&](const std::string& key,const std::string& fallback=std::string{}){auto it=opts.find(key);if(it==opts.end())return fallback;auto value=std::move(it->second);opts.erase(it);return value;};
         if(!bounded(p.password,255))invalid();p.security="tls";p.transport="hysteria";p.sni=take("sni",p.host);
@@ -215,7 +238,11 @@ GatewayProfile GatewayProfile::parse(std::string input){
     }else if(!opts.empty())invalid();
     return p;
 }
+bool GatewayProfile::requires_singbox()const{return protocol=="tuic"||protocol=="anytls"||protocol=="socks4"||protocol=="socks4a";}
+bool GatewayProfile::singbox_tcp_only()const{return protocol=="socks4"||protocol=="socks4a";}
+Json GatewayProfile::singbox_outbound(const std::string& tag)const{if(!requires_singbox()||!port||!host_ok(host)||!singbox.is_object())invalid();auto out=singbox;out["tag"]=tag;out["server"]=host;out["server_port"]=port;return out;}
 Json GatewayProfile::outbound()const{
+    if(requires_singbox())return {{"tag","selected"},{"protocol","sing-box-bridge-required"},{"settings",singbox_outbound("selected")}};
     if(protocol=="direct")return {{"tag","selected"},{"protocol","freedom"},{"settings",Json::object()}};
     if(protocol=="socks5"||protocol=="http"||protocol=="https"){Json server={{"address",host},{"port",port}};if(!user.empty()){server["user"]=user;server["pass"]=password;}Json out={{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",server}};if(protocol=="https")out["streamSettings"]={{"security","tls"},{"tlsSettings",{{"serverName",sni},{"alpn",Json::array({"http/1.1"})}}}};return out;}
     if(protocol=="wireguard"){auto settings=wireguard;settings["peers"][0]["endpoint"]=(host.find(':')!=std::string::npos?"["+host+"]":host)+":"+std::to_string(port);return {{"tag","selected"},{"protocol","wireguard"},{"settings",settings}};}
@@ -245,10 +272,24 @@ Json GatewayProfile::outbound()const{
 }
 std::string wireguard_ini_uri(std::string input){(void)wg_ini(input);return "wireguard://profile/"+wg_b64(input);}
 Json gateway_config(const GatewayProfile& p,unsigned short port,const std::string& u,const std::string& pass,GatewayIngress ingress){
+    if(p.requires_singbox())invalid();
     if(!port||!bounded(u,255)||!bounded(pass,255)||pass.size()<16)invalid();
     Json inbound={{"tag","local"},{"listen","127.0.0.1"},{"port",port},{"protocol","socks"},{"settings",{{"auth","password"},{"accounts",Json::array({Json{{"user",u},{"pass",pass}}})},{"udp",false}}}};
     if(ingress==GatewayIngress::http){inbound["protocol"]="http";inbound["settings"]={{"users",Json::array({Json{{"user",u},{"pass",pass}}})},{"allowTransparent",false}};}
     // An unmatched request is never sent directly. Only the explicitly chosen exit is selected.
     return {{"log",{{"loglevel","none"}}},{"inbounds",Json::array({inbound})},{"outbounds",Json::array({Json{{"tag","deny"},{"protocol","blackhole"}},p.outbound()})},{"routing",{{"domainStrategy","AsIs"},{"rules",Json::array({Json{{"type","field"},{"inboundTag",Json::array({"local"})},{"outboundTag","selected"}}})}}}};
 }
+Json singbox_config(const std::vector<SingBoxEndpoint>& endpoints){
+    if(endpoints.empty()||endpoints.size()>32)invalid();
+    Json in=Json::array(),out=Json::array({Json{{"type","block"},{"tag","deny"}}}),rules=Json::array();std::set<unsigned short> used;
+    for(std::size_t n=0;n<endpoints.size();++n){const auto& e=endpoints[n];if(!e.profile.requires_singbox()||!e.port||!used.insert(e.port).second||!bounded(e.user,255)||!bounded(e.password,255)||e.password.size()<16)invalid();
+        auto incoming="local-"+std::to_string(n),outgoing="selected-"+std::to_string(n);
+        in.push_back({{"type",e.ingress==GatewayIngress::http?"http":"socks"},{"tag",incoming},{"listen","127.0.0.1"},{"listen_port",e.port},{"users",Json::array({Json{{"username",e.user},{"password",e.password}}})}});
+        out.push_back(e.profile.singbox_outbound(outgoing));
+        if(e.profile.singbox_tcp_only())rules.push_back({{"inbound",Json::array({incoming})},{"network","udp"},{"action","reject"}});
+        rules.push_back({{"inbound",Json::array({incoming})},{"action","route"},{"outbound",outgoing}});
+    }
+    return {{"log",{{"disabled",true}}},{"dns",{{"servers",Json::array({Json{{"type","local"},{"tag","local"}}})},{"final","local"}}},{"inbounds",in},{"outbounds",out},{"route",{{"rules",rules},{"final","deny"},{"default_domain_resolver","local"}}}};
+}
+
 }
