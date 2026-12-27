@@ -183,11 +183,14 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=6:subprocess.run([sys.argv[5],base+path,expect],check=True,timeout=30)
     def epg(path,expect):
         if len(sys.argv)>=9:subprocess.run([sys.argv[8],"--https",base+path,expect],check=True,timeout=35)
+    def dpi_tls(expect):
+        if len(sys.argv)>=11:subprocess.run([sys.argv[9],"--dpi-https",sys.argv[10],base+"/fixture",expect],check=True,timeout=30)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
         metrics("reject")
         watch("reject")
+        dpi_tls("reject")
         run(base+"/iptv","iptv-reject")
         epg("/epg","reject")
         dns("/dns","reject")
@@ -204,6 +207,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/source","source")
         metrics("success")
         watch("success")
+        dpi_tls("success")
         if len(sys.argv)>=7:assert server.metric_calls==9 and server.metric_leaks==0,"Unexpected API request count or redirect leak"
         run(base+"/iptv","iptv")
         epg("/epg","success");epg("/epg-invalid","reject");epg("/epg-oversize","reject");epg("/cross","reject")

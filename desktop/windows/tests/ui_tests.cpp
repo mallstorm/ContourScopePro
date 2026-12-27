@@ -389,6 +389,7 @@ int wmain(int argc,wchar_t** argv) {
             invoke_name(L"Запустить локальный шлюз");
             auto dpi_status=[&]{auto control=child(hwnd,274);if(!control)return std::wstring{};wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
             if(!until([&]{return dpi_status().find(L"Слушатель подтверждён")!=std::wstring::npos;},20))throw std::runtime_error("Native DPI UI did not observe verified listener");
+            if(!until([&]{auto button=child(hwnd,5112);return button&&IsWindowEnabled(button);}))throw std::runtime_error("Direct active DPI check button unavailable");
             snapshot(hwnd,evidence/L"16-dpi-listener.png");
             {
                 auto child=memory_owned_child(process.dwProcessId,std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe");

@@ -324,3 +324,5 @@ CI88 candidate: explicit known pre-Windows-10/Server-2016 modern-core rejection 
 
 CI88 verified both hosted editions: 112 actual passes +2 audio skips, standalone native DPI owned HTTP and stop independent of Go cores, old-OS policy tests; actual Server 2012 R2 remains unverified.
 CI89 candidate: disposable test-only Authenticode proof of both Windows EXEs, post-sign inventory ordering, tamper rejection and unsigned-stage preservation; no trust store changes, Android key, external timestamp or signed publication. Native CI pending.
+
+CI89 verified both hosted Windows: 112 actual groups +2 audio skips, disposable dual-EXE signature-digest proof and inventory ordering passed; original unsigned archives preserved. User confirmed real Server 2012 R2 shell/diagnostic and native ByeDPI listener; no actual traffic claim. CI90 candidate direct own-DPI HTTP(S) measurement for active listener and strategy scan without Xray, explicit lease/PID binding, native owned HTTP/TLS/cancellation fixtures and UI check pending.

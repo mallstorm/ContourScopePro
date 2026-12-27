@@ -12,8 +12,9 @@ struct SecureDnsEndpoint;
 enum class GatewayPhase { off, starting, listening, error };
 class GatewayProbeBinding {
     friend class NativeGateway;
-    unsigned short port_=0;std::uint32_t pid_=0;std::string user_,password_;std::shared_ptr<void> process_;std::shared_ptr<std::atomic_bool> lease_;
-    GatewayProbeBinding(unsigned short,std::uint32_t,std::string,std::string,std::shared_ptr<void>,std::shared_ptr<std::atomic_bool> lease={});
+    friend class NativeDpi;
+    unsigned short port_=0;std::uint32_t pid_=0;std::string user_,password_;std::shared_ptr<void> process_;std::shared_ptr<std::atomic_bool> lease_;bool requires_auth_=true;
+    GatewayProbeBinding(unsigned short,std::uint32_t,std::string,std::string,std::shared_ptr<void>,std::shared_ptr<std::atomic_bool> lease={},bool requires_authentication=true);
 public:
     GatewayProbeBinding(GatewayProbeBinding&&)noexcept;GatewayProbeBinding& operator=(GatewayProbeBinding&&)noexcept;
     GatewayProbeBinding(const GatewayProbeBinding&)=delete;GatewayProbeBinding& operator=(const GatewayProbeBinding&)=delete;
@@ -21,6 +22,7 @@ public:
     unsigned short port()const noexcept{return port_;}
     const std::string& user()const noexcept{return user_;}
     const std::string& password()const noexcept{return password_;}
+    bool requires_authentication()const noexcept{return requires_auth_;}
     bool valid()const noexcept;
 };
 class NativeGateway {
@@ -64,6 +66,8 @@ public:
     GatewayPhase poll();
     unsigned short port() const;
     std::string error() const;
+    // Capability for the exact supervisor-owned unauthenticated loopback listener.
+    std::optional<GatewayProbeBinding> probe_binding()const;
 };
 enum class TorPhase { off, starting, bootstrapping, ready, offline_test, error };
 class NativeTor {

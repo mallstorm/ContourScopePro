@@ -35,7 +35,7 @@ size_t write_body(char* ptr,size_t size,size_t count,void* context){
 }
 int progress(void* context,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<RequestContext*>(context)->stop.stop_requested()?1:0;}
 // The networking library is incapable of opening a socket to any destination other than
-// this exact private, PID-checked Xray ingress. This is enforced before connect(), not after HTTP.
+// this exact local, PID-checked Xray or ByeDPI ingress. Enforced before connect(), not after HTTP.
 curl_socket_t open_socket(void* context,curlsocktype purpose,struct curl_sockaddr* address){
     auto& c=*static_cast<RequestContext*>(context);
     if(!c.binding||!c.binding->valid()||purpose!=CURLSOCKTYPE_IPCXN||!address||address->family!=AF_INET||address->socktype!=SOCK_STREAM||address->addrlen<sizeof(sockaddr_in)){
@@ -59,8 +59,13 @@ ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url
         const auto proxy="socks5h://127.0.0.1:"+std::to_string(binding.port()),url=target.string();
         Secret user{binding.user()},pass{binding.password()};
         set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,proxy.c_str());set(request.h,CURLOPT_PROXYTYPE,static_cast<long>(CURLPROXY_SOCKS5_HOSTNAME));
-        set(request.h,CURLOPT_NOPROXY,"");set(request.h,CURLOPT_PROXYUSERNAME,user.s.c_str());set(request.h,CURLOPT_PROXYPASSWORD,pass.s.c_str());
-        set(request.h,CURLOPT_SOCKS5_AUTH,static_cast<long>(CURLAUTH_BASIC));
+        set(request.h,CURLOPT_NOPROXY,"");
+        if(binding.requires_authentication()){
+            set(request.h,CURLOPT_PROXYUSERNAME,user.s.c_str());set(request.h,CURLOPT_PROXYPASSWORD,pass.s.c_str());
+            set(request.h,CURLOPT_SOCKS5_AUTH,static_cast<long>(CURLAUTH_BASIC));
+        }
+        // Native ByeDPI binding has no credentials and explicitly uses the
+        // default SOCKS5 no-auth handshake, not Xray or a system proxy.
         set(request.h,CURLOPT_OPENSOCKETFUNCTION,open_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&context);
         set(request.h,CURLOPT_PROTOCOLS_STR,"http,https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
         set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);

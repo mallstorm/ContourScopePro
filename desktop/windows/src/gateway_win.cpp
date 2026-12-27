@@ -117,13 +117,13 @@ struct Attributes {
     ~Attributes(){if(p){if(ready)DeleteProcThreadAttributeList(p);HeapFree(GetProcessHeap(),0,p);}}
 };
 }
-GatewayProbeBinding::GatewayProbeBinding(unsigned short port,std::uint32_t pid,std::string user,std::string password,std::shared_ptr<void> process,std::shared_ptr<std::atomic_bool> lease):port_(port),pid_(pid),user_(std::move(user)),password_(std::move(password)),process_(std::move(process)),lease_(std::move(lease)){}
-GatewayProbeBinding::GatewayProbeBinding(GatewayProbeBinding&& other)noexcept:port_(std::exchange(other.port_,0)),pid_(std::exchange(other.pid_,0)),user_(std::move(other.user_)),password_(std::move(other.password_)),process_(std::move(other.process_)),lease_(std::move(other.lease_)){if(!other.password_.empty())SecureZeroMemory(other.password_.data(),other.password_.size());other.password_.clear();}
+GatewayProbeBinding::GatewayProbeBinding(unsigned short port,std::uint32_t pid,std::string user,std::string password,std::shared_ptr<void> process,std::shared_ptr<std::atomic_bool> lease,bool requires_authentication):port_(port),pid_(pid),user_(std::move(user)),password_(std::move(password)),process_(std::move(process)),lease_(std::move(lease)),requires_auth_(requires_authentication){}
+GatewayProbeBinding::GatewayProbeBinding(GatewayProbeBinding&& other)noexcept:port_(std::exchange(other.port_,0)),pid_(std::exchange(other.pid_,0)),user_(std::move(other.user_)),password_(std::move(other.password_)),process_(std::move(other.process_)),lease_(std::move(other.lease_)),requires_auth_(other.requires_auth_){if(!other.password_.empty())SecureZeroMemory(other.password_.data(),other.password_.size());other.password_.clear();}
 GatewayProbeBinding& GatewayProbeBinding::operator=(GatewayProbeBinding&& other)noexcept{
-    if(this!=&other){if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());port_=std::exchange(other.port_,0);pid_=std::exchange(other.pid_,0);user_=std::move(other.user_);password_=std::move(other.password_);process_=std::move(other.process_);lease_=std::move(other.lease_);if(!other.password_.empty())SecureZeroMemory(other.password_.data(),other.password_.size());other.password_.clear();}return *this;
+    if(this!=&other){if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());port_=std::exchange(other.port_,0);pid_=std::exchange(other.pid_,0);user_=std::move(other.user_);password_=std::move(other.password_);process_=std::move(other.process_);lease_=std::move(other.lease_);requires_auth_=other.requires_auth_;if(!other.password_.empty())SecureZeroMemory(other.password_.data(),other.password_.size());other.password_.clear();}return *this;
 }
 GatewayProbeBinding::~GatewayProbeBinding(){if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());}
-bool GatewayProbeBinding::valid()const noexcept{try{return (!lease_||lease_->load())&&port_&&pid_&&process_&&WaitForSingleObject(process_.get(),0)==WAIT_TIMEOUT&&GetProcessId(process_.get())==pid_&&listener_owned(port_,pid_);}catch(...){return false;}}
+bool GatewayProbeBinding::valid()const noexcept{try{return (requires_auth_?(!user_.empty()&&!password_.empty()):(user_.empty()&&password_.empty()))&&(!lease_||lease_->load())&&port_&&pid_&&process_&&WaitForSingleObject(process_.get(),0)==WAIT_TIMEOUT&&GetProcessId(process_.get())==pid_&&listener_owned(port_,pid_);}catch(...){return false;}}
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
     std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;bool score_mode=false;std::vector<unsigned short> rating_ports;std::jthread rating_worker;
@@ -309,9 +309,10 @@ bool socks_ready(unsigned short port,DWORD pid){
 }
 }
 struct NativeDpi::Impl {
-    Handle process,job;DWORD pid=0;unsigned short port=0;
+    Handle process,job;DWORD pid=0;unsigned short port=0;std::shared_ptr<std::atomic_bool> lease;
     GatewayPhase phase=GatewayPhase::off;std::string error;std::chrono::steady_clock::time_point deadline;
     void stop() noexcept {
+        if(lease)lease->store(false);lease.reset();
         if(job.h)TerminateJobObject(job.h,0);
         if(process.h)WaitForSingleObject(process.h,1500);
         process.close();job.close();pid=0;port=0;phase=GatewayPhase::off;error.clear();
@@ -359,6 +360,7 @@ void NativeDpi::start(const std::filesystem::path& exe,DpiStrategy strategy){
         p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
         if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("DPI supervision failed");}
         if(ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("DPI resume failed");
+        p.lease=std::make_shared<std::atomic_bool>(true);
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
     }catch(const std::exception& e){p.fail(e.what());}
 }
@@ -375,6 +377,12 @@ GatewayPhase NativeDpi::poll(){
 }
 unsigned short NativeDpi::port()const{return p_->port;}
 std::string NativeDpi::error()const{return p_->error;}
+std::optional<GatewayProbeBinding> NativeDpi::probe_binding()const{
+    const auto& p=*p_;if(p.phase!=GatewayPhase::listening||!p.process.h||!p.lease||!p.lease->load()||!listener_owned(p.port,p.pid))return {};
+    HANDLE duplicate=nullptr;if(!DuplicateHandle(GetCurrentProcess(),p.process.h,GetCurrentProcess(),&duplicate,0,FALSE,DUPLICATE_SAME_ACCESS))return {};
+    std::shared_ptr<void> process(duplicate,[](void* h){if(h)CloseHandle(h);});
+    GatewayProbeBinding binding(p.port,p.pid,{}, {},std::move(process),p.lease,false);if(!binding.valid())return {};return std::optional<GatewayProbeBinding>(std::move(binding));
+}
 
 namespace {
 struct LocalMemory {HLOCAL value=nullptr;~LocalMemory(){if(value)LocalFree(value);}};

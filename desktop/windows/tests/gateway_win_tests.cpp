@@ -2,6 +2,8 @@
 #include "resource_memory.hpp"
 #include "../src/native_os_win.hpp"
 #include "contour/gateway_win.hpp"
+#include "contour/profile_scan_win.hpp"
+#include "contour/platform.hpp"
 #include <iostream>
 #include <filesystem>
 #include <vector>
@@ -38,13 +40,35 @@ int wmain(int argc,wchar_t** argv){try{
     require(!native_modern_core_known_unsupported(NativeWindowsVersion{10,0,14393})&&!native_modern_core_known_unsupported(std::nullopt),"New/unknown OS must not falsely deny launch");
     require(native_modern_core_error(NativeWindowsVersion{6,3,9600}).find("6.3")!=std::string::npos&&native_modern_core_error(NativeWindowsVersion{10,0,20348}).empty(),"Accurate compatibility detail");
     auto host_os=native_windows_version();require(host_os.has_value(),"Hosted Windows version did not resolve");
+    if(argc==5&&std::wstring(argv[1])==L"--dpi-https"){
+        NativeDpi dpi;auto module=std::filesystem::absolute(argv[2]);auto target=Url::parse(utf8(argv[3]));
+        require(target.secure(),"Standalone DPI TLS fixture requires HTTPS");
+        dpi.start(module);for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());
+        auto binding=dpi.probe_binding();require(binding&&binding->valid()&&!binding->requires_authentication(),"Native DPI owned binding unavailable");
+        auto result=probe_gateway_binding(*binding,target,200,"c29ja3M1");
+        const auto expected=std::wstring(argv[4]);
+        if(expected==L"reject")require(result.state!=ProfileHealthState::reachable&&result.http_code==0,"Untrusted DPI TLS accepted");
+        else {require(expected==L"success","Invalid TLS fixture mode");require(result.state==ProfileHealthState::reachable&&result.http_code==200,result.detail.c_str());}
+        dpi.stop();require(!binding->valid(),"Stopped DPI TLS binding still valid");
+        std::cout<<"PASS direct native DPI TLS "<<(expected==L"success"?"trusted":"untrusted rejected")<<"\n";return 0;
+    }
     if(argc==3&&std::wstring(argv[1])==L"--dpi-only"){
         LoopbackFixture fixture;NativeDpi dpi;auto module=std::filesystem::absolute(argv[2]);
         dpi.start(module);
         for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());
         const auto port=dpi.port();check_dpi_http(port,fixture.port);
+        auto binding=dpi.probe_binding();require(binding&&binding->valid()&&!binding->requires_authentication(),"Direct owned DPI binding unavailable");
+        const auto target=Url::parse(fixture.url());auto before=fixture.requests.load();
+        auto measured=probe_gateway_binding(*binding,target,200,"status: ready.*");
+        require(measured.state==ProfileHealthState::reachable&&fixture.requests.load()==before+1,"Native curl through independent DPI failed");
+        require(probe_gateway_binding(*binding,Url::parse(fixture.url("/403")),200).state==ProfileHealthState::unexpected_http,"Direct DPI HTTP error falsely passed");
+        require(probe_gateway_binding(*binding,target,200,"missing-marker").state==ProfileHealthState::unexpected_http,"Direct DPI marker mismatch falsely passed");
+        std::stop_source cancelled;cancelled.request_stop();before=fixture.requests.load();
+        require(probe_gateway_binding(*binding,target,200,{},cancelled.get_token()).state==ProfileHealthState::cancelled&&fixture.requests==before,"Direct DPI cancellation contacted target");
         dpi.stop();require(dpi.poll()==GatewayPhase::off,"Standalone DPI stop failed");
+        before=fixture.requests.load();require(!binding->valid()&&probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::reachable&&fixture.requests==before,"Stopped DPI binding allowed direct fallback");
         bool closed=false;try{Sock socket;connect_local(socket,port);}catch(...){closed=true;}require(closed,"Standalone DPI listener remained");
         dpi.start(module.parent_path()/L"missing.exe");require(dpi.poll()==GatewayPhase::error,"Missing standalone DPI accepted");
         std::cout<<"PASS standalone supervised ByeDPI owned HTTP/stop without launching Xray or sing-box\n";return 0;

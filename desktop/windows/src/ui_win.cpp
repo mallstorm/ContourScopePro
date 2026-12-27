@@ -3185,16 +3185,43 @@ struct App {
         if(dpi_done&&dpi_scanning){if(dpi_worker.joinable())dpi_worker.join();dpi_scanning=false;}
         if(root==1&&state().page=="tool:dpi"&&IsWindowVisible(hwnd))build();
     }
+    DpiResult measure_dpi(const GatewayProbeBinding& binding,const std::string& service,DpiStrategy strategy,std::stop_token stop){
+        const auto target=service=="YouTube"?"https://www.youtube.com/generate_204":service=="Telegram"?"https://telegram.org/":"https://discord.com/api/v10/gateway";
+        const int expected=service=="YouTube"?204:200;
+        const std::string marker=service=="Telegram"?"Telegram":service=="Discord"?"url":"";
+        DpiResult row{strategy,false,0,{}};
+        auto measured=probe_gateway_binding(binding,Url::parse(target),expected,marker,stop);
+        auto control=probe_gateway_binding(binding,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
+        row.passed=measured.state==ProfileHealthState::reachable&&control.state==ProfileHealthState::reachable;
+        row.latency=measured.latency_ms;
+        row.description=row.passed?"Цель и контроль подтверждены · "+std::to_string(row.latency)+" мс":"Цель: "+measured.detail+" · Контроль: "+control.detail;
+        return row;
+    }
+    void check_active_dpi(){
+        if(dpi_scanning||dpi_phase!=GatewayPhase::listening)return;
+        auto binding=dpi_core.probe_binding();
+        if(!binding){std::lock_guard lock(dpi_mutex);dpi_feedback="Собственный активный слушатель не подтверждён";PostMessageW(hwnd,dpi_scan_message,0,0);return;}
+        if(dpi_worker.joinable())dpi_worker.join();
+        auto service=dpi_service;auto strategy=dpi_strategy;auto window=hwnd;
+        {std::lock_guard lock(dpi_mutex);dpi_feedback="Проверка действующего локального шлюза…";}
+        dpi_scanning=true;dpi_done=false;
+        try{dpi_worker=std::jthread([this,service,strategy,window,binding=std::move(*binding)](std::stop_token stop){
+            try{
+                auto result=measure_dpi(binding,service,strategy,stop);
+                std::lock_guard lock(dpi_mutex);
+                dpi_feedback=stop.stop_requested()?"Проверка остановлена":"Активный шлюз · "+service+": "+result.description;
+            }catch(const std::exception& e){std::lock_guard lock(dpi_mutex);dpi_feedback=e.what();}
+            dpi_done=true;PostMessageW(window,dpi_scan_message,0,0);
+        });}catch(...){dpi_scanning=false;std::lock_guard lock(dpi_mutex);dpi_feedback="Не удалось запустить проверку";}
+        build();
+    }
     void find_dpi_strategy(){
         if(dpi_scanning)return;
         if(dpi_worker.joinable())dpi_worker.join();
-        auto service=dpi_service;auto module=bundled_dpi();auto core=bundled_xray();
+        auto service=dpi_service;auto module=bundled_dpi();
         {std::lock_guard lock(dpi_mutex);dpi_results.clear();dpi_feedback="Проверка независимых локальных шлюзов…";}
         dpi_scanning=true;dpi_done=false;
-        dpi_worker=std::jthread([this,service,module,core,window=hwnd](std::stop_token stop){
-            const auto target=service=="YouTube"?"https://www.youtube.com/generate_204":service=="Telegram"?"https://telegram.org/":"https://discord.com/api/v10/gateway";
-            const int expected=service=="YouTube"?204:200;
-            const std::string marker=service=="Telegram"?"Telegram":service=="Discord"?"url":"";
+        dpi_worker=std::jthread([this,service,module,window=hwnd](std::stop_token stop){
             try{
                 for(const auto& [strategy,name]:dpi_strategies()){
                     if(stop.stop_requested())break;
@@ -3202,14 +3229,8 @@ struct App {
                     while(!stop.stop_requested()&&instance.poll()==GatewayPhase::starting)std::this_thread::sleep_for(std::chrono::milliseconds(60));
                     if(stop.stop_requested())break;
                     if(instance.poll()!=GatewayPhase::listening)row.description="Ядро: "+instance.error();
-                    else{
-                        auto profile=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(instance.port()));
-                        auto measured=probe_profile(core,profile,Url::parse(target),expected,marker,stop);
-                        auto control=probe_profile(core,profile,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
-                        row.passed=measured.state==ProfileHealthState::reachable&&control.state==ProfileHealthState::reachable;
-                        row.latency=measured.latency_ms;
-                        row.description=row.passed?"Цель и контроль подтверждены · "+std::to_string(row.latency)+" мс":"Цель: "+measured.detail+" · Контроль: "+control.detail;
-                    }
+                    else if(auto binding=instance.probe_binding())row=measure_dpi(*binding,service,strategy,stop);
+                    else row.description="Собственный слушатель не подтверждён";
                     instance.stop();
                     {std::lock_guard lock(dpi_mutex);dpi_results.push_back(std::move(row));dpi_feedback="Проверено "+std::to_string(dpi_results.size())+" / "+std::to_string(dpi_strategies().size());}
                     PostMessageW(window,dpi_scan_message,0,0);
@@ -3233,8 +3254,9 @@ struct App {
         for(std::string service:{"YouTube","Telegram","Discord"}){
             button(service,pos*(bw+6),404,bw,37,[this,service]{if(dpi_scanning)return;dpi_service=service;{std::lock_guard lock(dpi_mutex);dpi_results.clear();dpi_feedback.clear();}build();},service==dpi_service);++pos;
         }
-        if(dpi_scanning)button("Остановить подбор",0,451,w,40,[&]{dpi_worker.request_stop();},true);
-        else button("Подобрать стратегию",0,427,w,40,[&]{find_dpi_strategy();},true);
+        if(dpi_scanning)button("Остановить проверку",0,451,w,40,[&]{dpi_worker.request_stop();},true);
+        else if(dpi_phase==GatewayPhase::listening){button("Проверить шлюз",0,451,(w-8)/2,40,[&]{check_active_dpi();},true,nullptr,5112);button("Подобрать стратегию",(w-8)/2+8,451,(w-8)/2,40,[&]{find_dpi_strategy();});}
+        else button("Подобрать стратегию",0,451,w,40,[&]{find_dpi_strategy();},true);
         std::vector<DpiResult> results;std::string feedback;
         {std::lock_guard lock(dpi_mutex);results=dpi_results;feedback=dpi_feedback;}
         label(feedback.empty()?"Проверяется выбранная цель и контрольный HTTPS, не только соединение.":feedback,0,500,w,48,14,true,false,palette.accent);
