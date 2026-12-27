@@ -137,4 +137,38 @@ DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t 
     return result;
 }
 
+DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
+    DnsHealth result;auto begun=std::chrono::steady_clock::now(),query_start=begun;bool measured=false;
+    const auto kind=endpoint.transport==SecureDnsTransport::dot?"DoT":"DoQ";
+    try{
+        auto check=[&]{if(stop.stop_requested())throw Cancelled{};if(std::chrono::steady_clock::now()-begun>std::chrono::seconds(22))throw std::runtime_error("Истекло время защищённого DNS");};check();
+        auto packet=dns_wire_query(domain,type);
+        NativeGateway gateway;gateway.start_dns_probe(bundled_xray(),endpoint,domain);
+        for(;;){check();auto phase=gateway.poll();if(phase==GatewayPhase::listening)break;if(phase==GatewayPhase::error||phase==GatewayPhase::off)throw std::runtime_error(gateway.error().empty()?"Защищённый DNS шлюз не запущен":gateway.error());std::this_thread::sleep_for(std::chrono::milliseconds(40));}
+        struct Wsa{Wsa(){WSADATA d{};if(WSAStartup(MAKEWORD(2,2),&d)!=0)throw std::runtime_error("Winsock недоступен");}~Wsa(){WSACleanup();}} wsa;
+        struct Socket{SOCKET h=INVALID_SOCKET;~Socket(){if(h!=INVALID_SOCKET)closesocket(h);}} s;
+        s.h=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(s.h==INVALID_SOCKET)throw std::runtime_error("Не удалось открыть локальное DNS соединение");
+        u_long nonblock=1;if(ioctlsocket(s.h,FIONBIO,&nonblock))throw std::runtime_error("Локальный DNS socket");
+        auto wait=[&](bool wr){for(;;){check();fd_set f,err;FD_ZERO(&f);FD_ZERO(&err);FD_SET(s.h,&f);FD_SET(s.h,&err);timeval tv{0,100000};auto n=select(0,wr?nullptr:&f,wr?&f:nullptr,&err,&tv);if(n<0||FD_ISSET(s.h,&err))throw std::runtime_error("Ошибка локального DNS соединения");if(n>0&&FD_ISSET(s.h,&f))return;}};
+        sockaddr_in target{};target.sin_family=AF_INET;target.sin_addr.s_addr=htonl(INADDR_LOOPBACK);target.sin_port=htons(gateway.port());
+        if(connect(s.h,reinterpret_cast<const sockaddr*>(&target),sizeof(target))==SOCKET_ERROR){if(WSAGetLastError()!=WSAEWOULDBLOCK)throw std::runtime_error("Локальный DNS шлюз недоступен");wait(true);int error=0,size=sizeof(error);if(getsockopt(s.h,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&size)||error)throw std::runtime_error("Отказ локального DNS шлюза");}
+        if(gateway.poll()!=GatewayPhase::listening)throw std::runtime_error("Владелец локального DNS шлюза потерян");
+        std::string framed;framed.push_back(static_cast<char>(packet.size()>>8));framed.push_back(static_cast<char>(packet.size()&255));framed+=packet;
+        query_start=std::chrono::steady_clock::now();measured=true;
+        std::size_t offset=0;while(offset<framed.size()){wait(true);auto n=send(s.h,framed.data()+offset,static_cast<int>(framed.size()-offset),0);if(n==SOCKET_ERROR&&WSAGetLastError()==WSAEWOULDBLOCK)continue;if(n<=0)throw std::runtime_error("Не удалось отправить DNS пакет");offset+=n;}
+        auto receive=[&](std::size_t size){std::string out(size,'\0');std::size_t received=0;while(received<size){wait(false);auto n=recv(s.h,out.data()+received,static_cast<int>(size-received),0);if(n==SOCKET_ERROR&&WSAGetLastError()==WSAEWOULDBLOCK)continue;if(n<=0)throw std::runtime_error("Защищённый DNS не ответил");received+=n;}return out;};
+        const auto length=receive(2);auto bytes=(static_cast<unsigned char>(length[0])<<8)|static_cast<unsigned char>(length[1]);
+        if(bytes<12)throw std::runtime_error("Неверный размер DNS ответа");auto reply=receive(static_cast<std::size_t>(bytes));check();
+        if(gateway.poll()!=GatewayPhase::listening)throw std::runtime_error("Владелец локального DNS шлюза потерян");
+        auto response=dns_wire_answer(packet,reply);result.rcode=response.rcode;result.addresses=response.addresses;
+        if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"Ответ DNS усечён":"DNS RCODE "+std::to_string(response.rcode);if(response.rcode==2)result.detail+=" (сервер или защищённый транспорт не ответил)";}
+        else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
+        else{result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}
+        if(result.state==DnsHealthState::answered||result.state==DnsHealthState::no_address)result.http_protocol=endpoint.transport==SecureDnsTransport::dot?"TLS/TCP":"QUIC/TLS";
+    }catch(const Cancelled&){result.state=DnsHealthState::cancelled;result.detail="Отменено";}
+    catch(const std::exception& e){result.state=stop.stop_requested()?DnsHealthState::cancelled:DnsHealthState::transport_error;result.detail=stop.stop_requested()?"Отменено":e.what();}
+    result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-(measured?query_start:begun)).count();
+    result.detail=std::string(kind)+" · "+result.detail;return result;
+}
+
 }

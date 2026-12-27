@@ -6,6 +6,7 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include "contour/gateway_win.hpp"
+#include "contour/dns_health.hpp"
 #include "native_integrity_win.hpp"
 #include "contour_i2p_manifest.hpp"
 #include <objbase.h>
@@ -61,12 +62,27 @@ void NativeGateway::start_core(const std::filesystem::path& exe,const std::vecto
         if(!exe.is_absolute()||profiles.empty())throw std::runtime_error("Bundled core path invalid");
         const bool alternate=profiles.front().requires_singbox();
         const auto actual=alternate?exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe":exe;
-        Handle checked;checked.h=CreateFileW(actual.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
-        if(checked.h==INVALID_HANDLE_VALUE||!(alternate?verify_native_file(checked.h,"221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"):verify_native_file(checked.h)))throw std::runtime_error(alternate?"sing-box 1.14.11 missing or SHA-256 mismatch":"Xray 26.12.22 missing or SHA-256 mismatch");
         std::string config;
         if(alternate){std::set<unsigned short> used;for(const auto& profile:profiles){auto port=free_port();while(!used.insert(port).second)port=free_port();p.endpoints.push_back({profile,port,"contour",random_password(),ingress});}
             p.port=p.endpoints.front().port;p.user=p.endpoints.front().user;p.pass=p.endpoints.front().password;config=singbox_config(p.endpoints).dump();
         }else{if(profiles.size()!=1)throw std::runtime_error("Xray gateway requires one profile");p.port=free_port();p.user="contour";p.pass=random_password();config=gateway_config(profiles.front(),p.port,p.user,p.pass,ingress).dump();}
+        launch_core(actual,alternate,std::move(config));
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+void NativeGateway::start_dns_probe(const std::filesystem::path& exe,const SecureDnsEndpoint& endpoint,const std::string& domain){
+    stop();auto& p=*p_;
+    try{
+        if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
+        p.port=free_port();auto config=secure_dns_probe_config(endpoint,domain,p.port).dump();
+        const auto actual=exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe";
+        launch_core(actual,true,std::move(config));
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+void NativeGateway::launch_core(const std::filesystem::path& actual,bool alternate,std::string config){
+    auto& p=*p_;
+    struct Wipe {std::string& value;~Wipe(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} wipe{config};
+        Handle checked;checked.h=CreateFileW(actual.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(checked.h==INVALID_HANDLE_VALUE||!(alternate?verify_native_file(checked.h,"221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"):verify_native_file(checked.h)))throw std::runtime_error(alternate?"sing-box 1.14.11 missing or SHA-256 mismatch":"Xray 26.12.22 missing or SHA-256 mismatch");
         if(config.size()>49152){SecureZeroMemory(config.data(),config.size());throw std::runtime_error("Proxy config exceeds limit");}
         SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;
         if(!CreatePipe(&input.h,&writer.h,&security,65536)||!SetHandleInformation(writer.h,HANDLE_FLAG_INHERIT,0))throw std::runtime_error("Config pipe failed");
@@ -90,7 +106,6 @@ void NativeGateway::start_core(const std::filesystem::path& exe,const std::vecto
         transfer.join();SecureZeroMemory(config.data(),config.size());writer.close();
         if(!sent||written!=config.size())throw std::runtime_error("Core config delivery failed");
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
-    }catch(const std::exception& e){p.fail(e.what());}
 }
 GatewayPhase NativeGateway::poll(){auto& p=*p_;if(p.phase==GatewayPhase::starting||p.phase==GatewayPhase::listening){
     if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("Network core process exited");return p.phase;}

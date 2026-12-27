@@ -34,7 +34,7 @@ struct Record{std::string owner,alias;unsigned type=0,klass=0,length=0;};
 }
 std::string dns_wire_query(std::string domain,std::uint16_t type){
     if(type!=1&&type!=28)throw std::invalid_argument("DNS: unsupported query type");
-    domain=normalize_route_domain(std::move(domain));if(domain.empty()||domain.find('*')!=std::string::npos)throw std::invalid_argument("DNS: concrete domain required");
+    domain=normalize_route_domain(std::move(domain));if(!private_domain_namespace(domain).empty()||domain.empty()||domain.find('*')!=std::string::npos)throw std::invalid_argument("DNS: concrete domain required");
     std::string q;emit(q,0);emit(q,0x0100);emit(q,1);emit(q,0);emit(q,0);emit(q,0);
     std::size_t start=0;
     while(start<domain.size()){
@@ -83,6 +83,34 @@ DnsWireAnswer dns_wire_answer(const std::string& q,const std::string& reply){
     }
     return report;
 }
+SecureDnsEndpoint parse_secure_dns_endpoint(std::string input,SecureDnsTransport transport,bool public_only){
+    input=trim(std::move(input));if(input.empty()||input.size()>300)throw std::invalid_argument("Некорректный адрес DoT/DoQ");
+    const std::string prefix=transport==SecureDnsTransport::dot?"tls://":"quic://";
+    if(input.starts_with(prefix))input.erase(0,prefix.size());
+    if(input.empty()||input.find_first_of("/?#@\\")!=std::string::npos)throw std::invalid_argument("DoT/DoQ: только адрес и порт");
+    bool explicit_port=false;
+    if(input.front()=='['){auto end=input.find(']');if(end==std::string::npos)throw std::invalid_argument("DoT/DoQ: IPv6 требует скобки");explicit_port=end+1<input.size();}
+    else{auto colons=std::count(input.begin(),input.end(),':');if(colons>1)input="["+input+"]";else explicit_port=colons==1;}
+    auto url=Url::parse("https://"+input+"/");
+    if(public_only&&(!private_domain_namespace(url.host).empty()||!(public_source_hostname(url.host)||public_source_ipv4(url.host)||public_source_ipv6(url.host))))throw std::invalid_argument("DoT/DoQ: ожидается публичный адрес");
+    return {transport,url.host,explicit_port?url.port:static_cast<unsigned short>(853)};
+}
+Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port){
+    if(!port||!endpoint.port||endpoint.host.empty())throw std::invalid_argument("DoT/DoQ: недопустимый порт или адрес");
+    auto address=(endpoint.host.find(':')!=std::string::npos?"["+endpoint.host+"]":endpoint.host)+":"+std::to_string(endpoint.port);
+    auto valid=parse_secure_dns_endpoint(address,endpoint.transport,false);if(valid.host!=endpoint.host||valid.port!=endpoint.port)throw std::invalid_argument("DoT/DoQ: некорректный адрес");
+    auto target=normalize_route_domain(domain);if(target.ends_with(".onion")||target.ends_with(".i2p"))throw std::invalid_argument("Частное имя не отправляется внешнему DNS");
+    Json secure={{"type",endpoint.transport==SecureDnsTransport::dot?"tls":"quic"},{"tag","selected"},{"server",endpoint.host},{"server_port",endpoint.port},
+                 {"tls",{{"enabled",true},{"server_name",endpoint.host},{"insecure",false}}}};
+    // Local name resolution is used only to bootstrap the named resolver itself.
+    // User queries can match exactly one owned diagnostic domain and its A/AAAA.
+    secure["domain_resolver"]="bootstrap";
+    Json dns={{"servers",Json::array({Json{{"type","local"},{"tag","bootstrap"}},secure})},
+              {"rules",Json::array({Json{{"domain",Json::array({target})},{"query_type",Json::array({"A","AAAA"})},{"action","route"},{"server","selected"},{"remove_client_subnet",true}},Json{{"action","reject"},{"method","default"}}})},
+              {"final","selected"},{"disable_cache",true}};
+    return {{"log",{{"disabled",true}}},{"dns",dns},{"inbounds",Json::array({Json{{"type","direct"},{"tag","dns-probe"},{"listen","127.0.0.1"},{"listen_port",port},{"network","tcp"},{"override_address","127.0.0.1"},{"override_port",53}}})},
+            {"outbounds",Json::array({Json{{"type","block"},{"tag","deny"}}})},{"route",{{"rules",Json::array({Json{{"inbound",Json::array({"dns-probe"})},{"action","hijack-dns"}}})},{"final","deny"},{"default_domain_resolver","bootstrap"}}}};
+}
 void validate_dns_registry(const Json& registry){
     if(!registry.is_object()||registry.value("version",0)!=1)throw std::invalid_argument("Неподдерживаемая версия реестра DNS");
     auto updated=registry.at("updated").get<std::string>();
@@ -95,6 +123,7 @@ void validate_dns_registry(const Json& registry){
         for(unsigned char ch:name)if(ch<32||ch==127)throw std::invalid_argument("Некорректное название DNS");
         const auto& protocols=row.at("protocols");auto endpoint=protocols.at("doh").get<std::string>();auto url=Url::parse(endpoint);
         if(!url.secure()||endpoint.find('#')!=std::string::npos||!(public_source_hostname(url.host)||public_source_ipv4(url.host)||public_source_ipv6(url.host)))throw std::invalid_argument("В реестре DNS ожидается публичный HTTPS DoH");
+        for(const auto& [key,transport]:std::vector<std::pair<std::string,SecureDnsTransport>>{{"dot",SecureDnsTransport::dot},{"doq",SecureDnsTransport::doq}})if(protocols.contains(key)){if(!protocols.at(key).is_string())throw std::invalid_argument("Некорректная запись транспoрта DNS");(void)parse_secure_dns_endpoint(protocols.at(key).get<std::string>(),transport);}
         if(auto jt=row.find("domains");jt!=row.end()&&(!jt->is_array()||jt->size()>512||!std::all_of(jt->begin(),jt->end(),[](const Json& v){return v.is_string()&&v.get<std::string>().size()<=253;})))throw std::invalid_argument("Некорректные домены DNS");
     }
 }

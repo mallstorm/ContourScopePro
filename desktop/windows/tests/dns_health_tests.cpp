@@ -1,5 +1,7 @@
 #include "contour/dns_health.hpp"
 #include <iostream>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 using namespace contour;
 namespace {
@@ -10,7 +12,7 @@ void rr(std::string& s,const std::string& owner,unsigned type,const std::string&
 const std::string ptr("\xc0\x0c",2),ipv4("\x01\x02\x03\x04",4),alias("\x05""alias""\x07""example""\x03""com""\x00",19);
 template<class F>void rejected(F f){bool bad=false;try{f();}catch(...){bad=true;}require(bad,"malformed or mismatched DNS accepted");}
 }
-int main(){try{
+int main(int argc,char** argv){try{
     auto q=dns_wire_query("ChatGPT.com",1);
     auto a=response(q,1);rr(a,ptr,1,ipv4);
     require(dns_wire_answer(q,a).addresses==1,"A answer");
@@ -35,5 +37,20 @@ int main(){try{
         rejected([&]{auto bad=reg;bad["providers"][0]["protocols"]["doh"]=endpoint;validate_dns_registry(bad);});
     rejected([&]{auto bad=reg;bad["providers"].push_back(bad["providers"][0]);validate_dns_registry(bad);});
     rejected([&]{auto bad=reg;bad["version"]=2;validate_dns_registry(bad);});
+    auto dot=parse_secure_dns_endpoint("tls://dns.example.com:8853",SecureDnsTransport::dot),doq=parse_secure_dns_endpoint("quic://[2606:4700:4700::1111]",SecureDnsTransport::doq);
+    require(dot.host=="dns.example.com"&&dot.port==8853&&doq.port==853&&doq.host=="2606:4700:4700::1111","Secure DNS endpoint parsing");
+    require(parse_secure_dns_endpoint("dns.example.com",SecureDnsTransport::doq).port==853,"Default DoQ port");
+    for(auto raw:{"https://dns.example.com","dns.example.com/path","user@dns.example.com","127.0.0.1","[::1]","hidden.onion","dns.example.com:0","dns.example.com?x=y"})
+        rejected([&]{parse_secure_dns_endpoint(raw,SecureDnsTransport::dot);});
+    rejected([&]{dns_wire_query("private.onion",1);});
+    reg["providers"][0]["protocols"]["dot"]="dns.example.com";reg["providers"][0]["protocols"]["doq"]="quic://dns.example.com:853";validate_dns_registry(reg);
+    rejected([&]{auto bad=reg;bad["providers"][0]["protocols"]["dot"]="192.168.1.1";validate_dns_registry(bad);});
+    const auto cfg=secure_dns_probe_config(dot,"chatgpt.com",18530);
+    require(cfg["inbounds"][0]["listen"]=="127.0.0.1"&&cfg["dns"]["servers"][1]["type"]=="tls"&&cfg["dns"]["servers"][1]["tls"]["insecure"]==false,"Strict TLS probe config");
+    require(cfg["dns"]["rules"][0]["domain"][0]=="chatgpt.com"&&cfg["dns"]["rules"][1]["action"]=="reject"&&cfg["route"]["final"]=="deny","Scoped no fallback DNS probe");
+    rejected([&]{secure_dns_probe_config(dot,"private.i2p",18530);});
+    if(argc==3&&std::string(argv[1])=="--emit-secure"){auto dir=std::filesystem::path(argv[2]);std::filesystem::create_directories(dir);for(auto transport:{SecureDnsTransport::dot,SecureDnsTransport::doq}){
+        auto endpoint=parse_secure_dns_endpoint("127.0.0.1:1853",transport,false);std::ofstream out(dir/(transport==SecureDnsTransport::dot?"dot.json":"doq.json"));out<<secure_dns_probe_config(endpoint,"chatgpt.com",18530).dump();require(bool(out),"Fixture write");}}
+    if(argc==3&&std::string(argv[1])=="--registry"){std::ifstream in(argv[2]);Json registry;in>>registry;validate_dns_registry(registry);}
     std::cout<<"PASS DNS wire A/AAAA, matching question, CNAME, NODATA, NXDOMAIN, truncation, malformed, unrelated answers\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

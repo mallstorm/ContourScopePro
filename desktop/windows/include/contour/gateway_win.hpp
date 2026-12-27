@@ -4,15 +4,18 @@
 #include <memory>
 #include <utility>
 namespace contour {
+struct SecureDnsEndpoint;
 enum class GatewayPhase { off, starting, listening, error };
 class NativeGateway {
     struct Impl;std::unique_ptr<Impl> p_;
     void start_core(const std::filesystem::path&,const std::vector<GatewayProfile>&,GatewayIngress);
+    void launch_core(const std::filesystem::path&,bool,std::string);
 public:
     NativeGateway();~NativeGateway();
     NativeGateway(const NativeGateway&)=delete;NativeGateway& operator=(const NativeGateway&)=delete;
     void start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress=GatewayIngress::socks5);
     void start_singbox(const std::filesystem::path& xray,const std::vector<GatewayProfile>& profiles);
+    void start_dns_probe(const std::filesystem::path& xray,const SecureDnsEndpoint& endpoint,const std::string& domain);
     GatewayProfile local_profile(std::size_t index) const;
     void stop() noexcept;
     GatewayPhase poll();
