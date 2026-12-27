@@ -139,11 +139,12 @@ std::string pinned_source_uri(GatewayProfile p,const std::string& literal){
     }else{
         uri=p.protocol+"://";
         if(p.protocol=="vless")uri+=esc(p.user)+"@";
-        else if(p.protocol=="trojan")uri+=esc(p.password)+"@";
+        else if(p.protocol=="trojan"||p.protocol=="hysteria2")uri+=esc(p.password)+"@";
         else if(!p.user.empty())uri+=esc(p.user)+":"+esc(p.password)+"@";
         uri+=(p.host.find(':')!=std::string::npos?"["+p.host+"]":p.host)+":"+std::to_string(p.port);
         bool first=true;auto add=[&](const char* key,const std::string& value){uri+=first?"?":"&";first=false;uri+=std::string(key)+"="+esc(value);};
         if(p.protocol=="https")add("sni",p.sni);
+        if(p.protocol=="hysteria2"){add("sni",p.sni);if(!p.obfs_password.empty()){add("obfs","salamander");add("obfs-password",p.obfs_password);}}
         if(p.protocol=="vless"||p.protocol=="trojan"){
             add("security",p.security);add("type",p.transport);add("sni",p.sni);
             if(!p.flow.empty())add("flow",p.flow);if(!p.fingerprint.empty())add("fp",p.fingerprint);

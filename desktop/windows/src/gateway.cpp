@@ -47,15 +47,15 @@ GatewayProfile GatewayProfile::parse(std::string input){
         auto p=GatewayProfile::parse(uri);p.protocol="vmess";p.password=cipher;return p;
     }
     if(!bounded(input,4096))invalid();const auto split=input.find("://");if(split==std::string::npos)invalid();
-    GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol=="socks5h"||p.protocol=="socks")p.protocol="socks5";if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="https"&&p.protocol!="vless"&&p.protocol!="trojan"&&p.protocol!="ss")invalid();
+    GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol=="socks5h"||p.protocol=="socks")p.protocol="socks5";if(p.protocol=="hy2")p.protocol="hysteria2";if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="https"&&p.protocol!="vless"&&p.protocol!="trojan"&&p.protocol!="ss"&&p.protocol!="hysteria2")invalid();
     auto authority=input.substr(split+3);auto hash=authority.find('#');if(hash!=std::string::npos)authority.resize(hash);
     std::map<std::string,std::string> opts;auto q=authority.find('?');
     if(q!=std::string::npos){auto tail=authority.substr(q+1);authority.resize(q);while(!tail.empty()){auto amp=tail.find('&');auto e=tail.substr(0,amp);auto eq=e.find('=');if(eq==std::string::npos||!opts.emplace(decode(e.substr(0,eq)),decode(e.substr(eq+1))).second)invalid();if(amp==std::string::npos)break;tail.erase(0,amp+1);}}
-    if(p.protocol=="ss"&&authority.find('@')!=std::string::npos&&authority.ends_with("/"))authority.pop_back();
+    if((p.protocol=="ss"||p.protocol=="hysteria2")&&authority.find('@')!=std::string::npos&&authority.ends_with("/"))authority.pop_back();
     const bool legacy_ss=p.protocol=="ss"&&authority.find('@')==std::string::npos;if(legacy_ss)authority=decode_b64(authority);
     if(p.protocol!="ss"&&authority.find('/')!=std::string::npos)invalid();
-    auto at=authority.rfind('@');if(at!=std::string::npos){auto auth=authority.substr(0,at);authority.erase(0,at+1);if(p.protocol=="vless")p.user=decode(auth);else if(p.protocol=="trojan"){p.password=decode(auth);if(!bounded(p.password,255))invalid();}else {const bool encoded=p.protocol=="ss"&&auth.find(':')==std::string::npos;if(encoded)auth=decode_b64(decode(auth));auto colon=auth.find(':');if(colon==std::string::npos)invalid();p.user=(encoded||legacy_ss)?auth.substr(0,colon):decode(auth.substr(0,colon));p.password=(encoded||legacy_ss)?auth.substr(colon+1):decode(auth.substr(colon+1));if(!bounded(p.user,255)||!bounded(p.password,255))invalid();}}
-    auto colon=authority.rfind(':');if(colon==std::string::npos)invalid();
+    auto at=authority.rfind('@');if(at!=std::string::npos){auto auth=authority.substr(0,at);authority.erase(0,at+1);if(p.protocol=="vless")p.user=decode(auth);else if(p.protocol=="trojan"||p.protocol=="hysteria2"){p.password=decode(auth);if(!bounded(p.password,255))invalid();}else {const bool encoded=p.protocol=="ss"&&auth.find(':')==std::string::npos;if(encoded)auth=decode_b64(decode(auth));auto colon=auth.find(':');if(colon==std::string::npos)invalid();p.user=(encoded||legacy_ss)?auth.substr(0,colon):decode(auth.substr(0,colon));p.password=(encoded||legacy_ss)?auth.substr(colon+1):decode(auth.substr(colon+1));if(!bounded(p.user,255)||!bounded(p.password,255))invalid();}}
+    auto colon=authority.rfind(':');if(p.protocol=="hysteria2"&&(colon==std::string::npos||(authority.starts_with("[")&&authority.ends_with("]")))){authority+=":443";colon=authority.rfind(':');}if(colon==std::string::npos)invalid();
     p.host=authority.substr(0,colon);if(p.host.starts_with("[")&&p.host.ends_with("]"))p.host=p.host.substr(1,p.host.size()-2);else if(p.host.find(':')!=std::string::npos)invalid();
     if(!host_ok(p.host))invalid();p.port=port_of(authority.substr(colon+1));
     if(p.protocol=="vless"||p.protocol=="trojan"){
@@ -97,6 +97,14 @@ GatewayProfile GatewayProfile::parse(std::string input){
             if(p.transport=="xhttp"){p.mode=take("mode","auto");if(p.mode!="auto"&&p.mode!="packet-up"&&p.mode!="stream-up"&&p.mode!="stream-one")invalid();}
         }
         if(!opts.empty())invalid();
+    }else if(p.protocol=="hysteria2"){
+        auto take=[&](const std::string& key,const std::string& fallback=std::string{}){auto it=opts.find(key);if(it==opts.end())return fallback;auto value=std::move(it->second);opts.erase(it);return value;};
+        if(!bounded(p.password,255))invalid();p.security="tls";p.transport="hysteria";p.sni=take("sni",p.host);
+        if(!host_ok(p.sni)||p.sni.find(':')!=std::string::npos)invalid();
+        auto insecure=take("insecure","0");if(insecure!="0"&&insecure!="false")invalid();
+        auto alpn=take("alpn","h3");if(alpn!="h3")invalid();p.alpn={"h3"};
+        auto obfs=take("obfs"),secret=take("obfs-password");if(obfs=="salamander"){if(!bounded(secret,255))invalid();p.obfs_password=secret;}else if(!obfs.empty()||!secret.empty())invalid();
+        if(!opts.empty())invalid();
     }else if(p.protocol=="https"){
         p.sni=p.host;
         if(auto it=opts.find("sni");it!=opts.end()){p.sni=it->second;opts.erase(it);}
@@ -110,6 +118,11 @@ GatewayProfile GatewayProfile::parse(std::string input){
 Json GatewayProfile::outbound()const{
     if(protocol=="direct")return {{"tag","selected"},{"protocol","freedom"},{"settings",Json::object()}};
     if(protocol=="socks5"||protocol=="http"||protocol=="https"){Json server={{"address",host},{"port",port}};if(!user.empty()){server["user"]=user;server["pass"]=password;}Json out={{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",server}};if(protocol=="https")out["streamSettings"]={{"security","tls"},{"tlsSettings",{{"serverName",sni},{"alpn",Json::array({"http/1.1"})}}}};return out;}
+    if(protocol=="hysteria2"){
+        Json stream={{"network","hysteria"},{"security","tls"},{"tlsSettings",{{"serverName",sni},{"alpn",Json::array({"h3"})}}},{"hysteriaSettings",{{"version",2},{"auth",password},{"udpIdleTimeout",60}}}};
+        if(!obfs_password.empty())stream["finalmask"]={{"udp",Json::array({Json{{"type","salamander"},{"settings",{{"password",obfs_password}}}}})}};
+        return {{"tag","selected"},{"protocol","hysteria"},{"settings",{{"version",2},{"address",host},{"port",port}}},{"streamSettings",stream}};
+    }
     if(protocol=="ss")return {{"tag","selected"},{"protocol","shadowsocks"},{"settings",{{"address",host},{"port",port},{"method",user},{"password",password}}}};
     if(protocol=="vless"||protocol=="trojan"||protocol=="vmess"){Json u={{"address",host},{"port",port}};if(protocol=="vless"){u["id"]=user;u["encryption"]="none";if(!flow.empty())u["flow"]=flow;}else if(protocol=="vmess"){u["id"]=user;u["security"]=password;}else u["password"]=password;
         Json stream={{"network",transport},{"security",security}};

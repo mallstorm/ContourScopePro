@@ -3,7 +3,7 @@
 namespace contour {
 struct GatewayProfile {
     std::string protocol,host,user,password,sni,flow;
-    std::string transport="tcp",security="tls",fingerprint,server_key,short_id,spider_path,transport_host,transport_path,service,mode;
+    std::string transport="tcp",security="tls",fingerprint,server_key,short_id,spider_path,transport_host,transport_path,service,mode,obfs_password;
     std::vector<std::string> alpn;
     unsigned short port=0;
     static GatewayProfile parse(std::string input);

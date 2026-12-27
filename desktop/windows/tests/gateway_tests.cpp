@@ -35,6 +35,8 @@ int main(int argc,char** argv){try{
     }
     const std::vector<std::pair<std::string,std::string>> extra{
        {"https-proxy","https://user:pass@example.com:443"},
+       {"hy2-basic","hy2://fixture-secret@example.com:443/?sni=example.com&insecure=0"},
+       {"hy2-salamander","hysteria2://fixture-secret@example.com:443?obfs=salamander&obfs-password=fixture-mask&sni=example.com"},
        {"trojan-tls","trojan://fixture-secret@example.com:443?security=tls"},
        {"ss-aead","ss://YWVzLTEyOC1nY206Zml4dHVyZS1zZWNyZXQ=@example.com:443"},
        {"vmess-tls","vmess://eyJ2IjoiMiIsInBzIjoiRml4dHVyZSIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsImlkIjoiMTIzNDU2NzgtMTIzNC0xMjM0LTEyMzQtMTIzNDU2Nzg5YWJjIiwiYWlkIjoiMCIsInNjeSI6ImF1dG8iLCJuZXQiOiJ0Y3AiLCJ0eXBlIjoibm9uZSIsInRscyI6InRscyJ9"}};
@@ -42,6 +44,8 @@ int main(int argc,char** argv){try{
         auto profile=GatewayProfile::parse(uri);auto config=gateway_config(profile,12345,"contour","synthetic-password");
         const auto out=config["outbounds"][1];
         if(name=="https-proxy")need(out["protocol"]=="http"&&out["streamSettings"]["security"]=="tls"&&out["streamSettings"]["tlsSettings"]["alpn"][0]=="http/1.1");
+        if(name=="hy2-basic"||name=="hy2-salamander")need(out["protocol"]=="hysteria"&&out["settings"]["version"]==2&&out["streamSettings"]["hysteriaSettings"]["auth"]=="fixture-secret");
+        if(name=="hy2-salamander")need(out["streamSettings"]["finalmask"]["udp"][0]["settings"]["password"]=="fixture-mask");
         if(name=="trojan-tls")need(out["protocol"]=="trojan"&&out["settings"]["password"]=="fixture-secret");
         if(name=="ss-aead")need(out["protocol"]=="shadowsocks"&&out["settings"]["method"]=="aes-128-gcm"&&out["settings"]["password"]=="fixture-secret");
         if(name=="vmess-tls")need(out["protocol"]=="vmess"&&out["settings"]["security"]=="auto");
@@ -49,6 +53,8 @@ int main(int argc,char** argv){try{
     }
     need(GatewayProfile::parse("ss://YWVzLTEyOC1nY206Zml4dHVyZS1zZWNyZXRAZXhhbXBsZS5jb206NDQz").outbound()==GatewayProfile::parse("ss://aes-128-gcm:fixture-secret@example.com:443").outbound());
     need(GatewayProfile::parse("socks5h://example.com:1080").protocol=="socks5");
+    need(GatewayProfile::parse("hy2://name%3Apassword@example.com?insecure=0").password=="name:password");
+    for(const auto* bad:{"hy2://secret@example.com:443?insecure=1","hy2://secret@example.com:443?pinSHA256=1234","hy2://secret@example.com:443?obfs=salamander","hy2://secret@example.com:443?obfs=unknown","hy2://example.com:443"}){bool rejected=false;try{(void)GatewayProfile::parse(bad);}catch(...){rejected=true;}need(rejected);}
     for(const auto& invalid:std::vector<std::string>{
         "security=tls&type=ws&flow=xtls-rprx-vision",
         "security=tls&type=ws&path=bad",
