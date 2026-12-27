@@ -25,11 +25,16 @@ class NativeGateway {
     struct Impl;std::unique_ptr<Impl> p_;
     void start_core(const std::filesystem::path&,const std::vector<GatewayProfile>&,GatewayIngress);
     void launch_core(const std::filesystem::path&,bool,std::string);
+    void start_pool_common(const std::filesystem::path&,std::vector<GatewayProfile>,bool);
+    void start_pool_bound(const std::filesystem::path&,const std::vector<GatewayProfile>&);
 public:
     NativeGateway();~NativeGateway();
     NativeGateway(const NativeGateway&)=delete;NativeGateway& operator=(const NativeGateway&)=delete;
     void start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress=GatewayIngress::socks5);
     void start_singbox(const std::filesystem::path& xray,const std::vector<GatewayProfile>& profiles);
+    void start_pool(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles);
+    // Disposable hosted CI only; owned loopback profiles, fixed .invalid probe URL.
+    void start_pool_fixture(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles);
     void start_dns_probe(const std::filesystem::path& xray,const SecureDnsEndpoint& endpoint,const std::string& domain);
     GatewayProfile local_profile(std::size_t index) const;
     void stop() noexcept;

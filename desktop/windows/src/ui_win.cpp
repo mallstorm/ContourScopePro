@@ -194,7 +194,7 @@ struct App {
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
-    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;
+    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;std::string gateway_pool_filter;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::string dpi_service="YouTube";
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
@@ -2960,7 +2960,7 @@ struct App {
     }
     void refresh_gateway() {
         auto phase=gateway.poll();
-        if(phase!=gateway_phase){gateway_phase=phase;if(phase==GatewayPhase::off||phase==GatewayPhase::error)reset_gateway_health();tray();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
+        if(phase!=gateway_phase){gateway_phase=phase;if(phase==GatewayPhase::off||phase==GatewayPhase::error){reset_gateway_health();gateway_pool_count=0;}tray();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
         if(phase==GatewayPhase::listening&&gateway_health_auto&&!gateway_health_busy&&GetTickCount64()>=gateway_health_due){start_gateway_health();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
         if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,gateway_timer);
     }
@@ -2981,14 +2981,14 @@ struct App {
     }
     void start_gateway(const GatewayProfile& profile){
         if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        reset_gateway_health();gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
+        reset_gateway_health();gateway_pool_count=0;gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
         if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);
         tray();build();
     }
     float gateway_view(float w){
         label("Локальный прокси Xray",0,8,w,30,22,true);
         panel(0,46,w,72);auto status=label(gateway_status(),12,59,w-24,50,15,true,true,gateway_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,268);
-        label("Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
+        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: основной, затем резервы. Адрес SOCKS5 и пароль не меняются при выборе выхода.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
             label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks, HY2, WireGuard, TUIC, AnyTLS, SOCKS4/4a или direct",0,198,w,45,14,true);
@@ -3009,7 +3009,8 @@ struct App {
             });
             auto note=label(profile_feedback.empty()?"Ключи защищены учётной записью Windows. На другом ПК потребуется повторный импорт.":profile_feedback,0,340,w,60,14,true,false,profile_feedback.empty()?palette.muted:palette.accent);SetWindowLongPtrW(note,GWLP_ID,269);
             button("Импорт подписок",0,407,w,36,[&]{push("gateway-import");},true);
-            label("Сохранённые серверы",0,455,w,28,18,true);float y=492;
+            button("Автозамена локального прокси",0,453,w,36,[&]{push("gateway-pool");},false,nullptr,4681);
+            label("Сохранённые серверы",0,501,w,28,18,true);float y=538;
             if(!store){label("Хранилище недоступно.",0,y,w,36,14);return y+46;}
             try{
                 auto profiles=saved_profiles(*store);
@@ -3025,7 +3026,7 @@ struct App {
             }catch(const std::exception& e){label(e.what(),0,y,w,72,14,false,false,palette.muted);y+=80;}
             return y+12;
         }
-        button("Остановить",0,198,w,38,[&]{reset_gateway_health();gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
+        button("Остановить",0,198,w,38,[&]{reset_gateway_health();gateway_pool_count=0;gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
         if(gateway_phase==GatewayPhase::listening){
             button("Копировать адрес и пароль",0,246,w,38,[&]{copy_gateway();});
             button(gateway_health_busy?"Отменить проверку":"Проверить текущий прокси",0,294,w,38,[&]{if(gateway_health_busy){if(gateway_health_worker.joinable())gateway_health_worker.request_stop();}else start_gateway_health();build();},true,nullptr,4678);
@@ -3034,6 +3035,46 @@ struct App {
             label("Проверка выполняется через этот же SOCKS5 с текущими временными данными доступа. Не проверяет остальные сайты и не подменяет системный VPN.",0,468,w,70,13,false,false,palette.muted);return 548;
         }
         label("Состояние слушателя не означает подтверждённый доступ к внешним сайтам.",0,298,w,55,13,false,false,palette.muted);return 365;
+    }
+    void load_gateway_pool(){
+        if(gateway_pool_loaded)return;gateway_pool_loaded=true;if(!store)return;
+        try{auto raw=store->get("gateway-pool-v1");if(raw.empty()||raw.size()>8192)return;auto doc=Json::parse(raw);
+            auto primary=doc.at("primary").get<std::string>();auto reserves=doc.at("reserves").get<std::vector<std::string>>();if(primary.size()>128||reserves.size()>16||std::any_of(reserves.begin(),reserves.end(),[](const auto& id){return id.size()>128;}))return;
+            gateway_pool_primary=std::move(primary);gateway_pool_reserves=std::move(reserves);
+        }catch(...){}
+    }
+    void start_gateway_pool(){
+        if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||!store||store->readonly())return;
+        if(gateway_pool_primary.empty()||gateway_pool_reserves.empty())throw std::runtime_error("Выберите основной сервер и хотя бы один резерв");
+        std::vector<GatewayProfile> profiles;profiles.push_back(load_profile_by_id(*store,gateway_pool_primary));for(const auto& id:gateway_pool_reserves)profiles.push_back(load_profile_by_id(*store,id));
+        if(std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return profile.protocol=="direct";}))throw std::runtime_error("Прямой выход запрещён в пуле");
+        if(MessageBoxW(hwnd,L"Адрес SOCKS5 и пароль сохраняются до остановки. Каждый выбранный сервер проверяется через HTTPS примерно раз в 30 секунд. Если основной недоступен, новые соединения пойдут через проверенный резерв; без рабочих серверов связь блокируется. Уже открытое соединение при отказе не переносится. Запустить?",L"Контур · пул серверов",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        store->set("gateway-pool-v1",Json{{"primary",gateway_pool_primary},{"reserves",gateway_pool_reserves}}.dump());
+        reset_gateway_health();gateway_pool_count=profiles.size();gateway.start_pool(bundled_xray(),std::move(profiles));gateway_phase=gateway.poll();
+        if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);else gateway_pool_count=0;
+        tray();back();
+    }
+    float gateway_pool_view(float w){
+        load_gateway_pool();float y=8;
+        label("Автозамена локального прокси",0,y,w,42,22,true);y+=50;
+        label("Один локальный SOCKS5 для основного и резервных серверов. Только проверяемые выходы, без автоматического прямого подключения. Состояние конкретного выбранного выхода пока не отображается.",0,y,w,95,14,false,false,palette.muted);y+=103;
+        if(!store){label("Хранилище недоступно.",0,y,w,40,14);return y+44;}
+        auto profiles=saved_profiles(*store);profiles.erase(std::remove_if(profiles.begin(),profiles.end(),[](const auto& p){return p.protocol=="direct";}),profiles.end());
+        auto exists=[&](const std::string& id){return std::any_of(profiles.begin(),profiles.end(),[&](const auto& p){return p.id==id;});};
+        if(!exists(gateway_pool_primary))gateway_pool_primary.clear();
+        std::set<std::string> unique_ids;gateway_pool_reserves.erase(std::remove_if(gateway_pool_reserves.begin(),gateway_pool_reserves.end(),[&](const auto& id){return !exists(id)||id==gateway_pool_primary||!unique_ids.insert(id).second;}),gateway_pool_reserves.end());
+        label("Основной: "+selected_server_label(gateway_pool_primary)+" · резервов "+std::to_string(gateway_pool_reserves.size())+"/16",0,y,w,56,15,true);y+=64;
+        button("Запустить пул",0,y,w,40,[&]{start_gateway_pool();},true,nullptr,4682);if(auto ctl=GetDlgItem(viewport,4682))EnableWindow(ctl,!gateway_pool_primary.empty()&&!gateway_pool_reserves.empty());y+=48;
+        edit(extra_id,"Протокол или адрес сервера",0,y,w-86,38);button("Найти",w-78,y,78,38,[&]{gateway_pool_filter=trim(value(extra_id));gateway_pool_page=0;build();});y+=46;
+        if(!gateway_pool_filter.empty()){auto fold=[](std::string text){auto q=wide(text);if(!q.empty())CharLowerBuffW(q.data(),static_cast<DWORD>(q.size()));return q;};auto q=fold(gateway_pool_filter);profiles.erase(std::remove_if(profiles.begin(),profiles.end(),[&](const auto& p){return fold(p.protocol+" "+p.host+":"+std::to_string(p.port)).find(q)==std::wstring::npos;}),profiles.end());}
+        auto pages=std::max<std::size_t>(1,(profiles.size()+19)/20);gateway_pool_page=std::min(gateway_pool_page,pages-1);label("Серверов: "+std::to_string(profiles.size())+" · страница "+std::to_string(gateway_pool_page+1)+"/"+std::to_string(pages),0,y,w,27,13);y+=32;
+        for(std::size_t n=gateway_pool_page*20;n<std::min(profiles.size(),(gateway_pool_page+1)*20);++n){const auto& p=profiles[n];
+            auto id=p.id;bool primary=id==gateway_pool_primary,reserve=std::find(gateway_pool_reserves.begin(),gateway_pool_reserves.end(),id)!=gateway_pool_reserves.end();
+            panel(0,y,w,76);label(p.protocol+" · "+p.host+":"+std::to_string(p.port),10,y+6,w-20,29,14,true,true);
+            auto half=(w-30)/2;button(primary?"✓ Основной":"Основной",10,y+38,half,32,[this,id]{gateway_pool_primary=id;auto& r=gateway_pool_reserves;r.erase(std::remove(r.begin(),r.end(),id),r.end());build();},primary,nullptr,4700+2*static_cast<int>(n%20));
+            button(reserve?"✓ Резерв":"Резерв",20+half,y+38,half,32,[this,id]{if(id==gateway_pool_primary)return;auto& r=gateway_pool_reserves;auto it=std::find(r.begin(),r.end(),id);if(it!=r.end())r.erase(it);else if(r.size()<16)r.push_back(id);build();},reserve,nullptr,4701+2*static_cast<int>(n%20));y+=84;
+        }
+        if(profiles.empty()){label("Нет подходящих серверов. Импортируйте или измените поиск.",0,y,w,45,14);y+=52;}auto half=(w-8)/2;if(gateway_pool_page>0)button("Назад",0,y,half,36,[&]{--gateway_pool_page;build();});if(gateway_pool_page+1<pages)button("Далее",half+8,y,half,36,[&]{++gateway_pool_page;build();});return y+46;
     }
     void apply_subscription(const SubscriptionPlan& plan){
         if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
@@ -3350,7 +3391,7 @@ struct App {
         button("Сканер",third+6,138,third,34,[&]{push("profile-scan");});
         button("Источники",2*(third+6),138,third,34,[&]{push("routing-sources");});
         float y=182;
-        button("Мониторинг",0,y,w,36,[&]{push("route-monitor");},false,nullptr,4677);y+=45;
+        button("Мониторинг",0,y,(w-8)/2,36,[&]{push("route-monitor");},false,nullptr,4677);button("Локальный прокси",(w-8)/2+8,y,(w-8)/2,36,[&]{push("gateway");});y+=45;
         if(route_busy()){button("Отключить маршрутизацию",0,y,w,40,[&]{stop_route();},true);y+=50;}
         else{
             label("Программы без карточек",0,y,w,24,14,true);y+=28;
@@ -3963,6 +4004,7 @@ struct App {
         else if(page=="profile-scan")end=profile_scan_view(contentw);
         else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
+        else if(page=="gateway-pool")end=gateway_pool_view(contentw);
         else if(page=="speed-servers")end=speed_servers_view(contentw);
         else if(page=="speed-custom")end=speed_custom_view(contentw);
         else if(page=="site-monitor")end=site_monitor_view(contentw);

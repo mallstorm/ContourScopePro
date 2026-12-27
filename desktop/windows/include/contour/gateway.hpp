@@ -18,5 +18,7 @@ std::string wireguard_ini_uri(std::string input);
 enum class GatewayIngress { socks5, http };
 struct SingBoxEndpoint {GatewayProfile profile;unsigned short port{};std::string user,password;GatewayIngress ingress=GatewayIngress::socks5;};
 Json singbox_config(const std::vector<SingBoxEndpoint>& endpoints);
+// Stable authenticated loopback SOCKS5 with observed primary then explicit reserves.
+Json gateway_pool_config(const std::vector<GatewayProfile>& profiles,unsigned short port,const std::string& local_user,const std::string& local_password);
 Json gateway_config(const GatewayProfile& profile,unsigned short port,const std::string& local_user,const std::string& local_password,GatewayIngress ingress=GatewayIngress::socks5);
 }

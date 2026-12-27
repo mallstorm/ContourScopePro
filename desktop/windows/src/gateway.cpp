@@ -279,6 +279,28 @@ Json gateway_config(const GatewayProfile& p,unsigned short port,const std::strin
     // An unmatched request is never sent directly. Only the explicitly chosen exit is selected.
     return {{"log",{{"loglevel","none"}}},{"inbounds",Json::array({inbound})},{"outbounds",Json::array({Json{{"tag","deny"},{"protocol","blackhole"}},p.outbound()})},{"routing",{{"domainStrategy","AsIs"},{"rules",Json::array({Json{{"type","field"},{"inboundTag",Json::array({"local"})},{"outboundTag","selected"}}})}}}};
 }
+Json gateway_pool_config(const std::vector<GatewayProfile>& profiles,unsigned short port,const std::string& user,const std::string& password){
+    if(profiles.size()<2||profiles.size()>17)invalid();
+    auto config=gateway_config(profiles.front(),port,user,password);auto& out=config["outbounds"];
+    std::set<std::string> seen;
+    for(std::size_t n=0;n<profiles.size();++n){
+        const auto& p=profiles[n];if(p.protocol=="direct"||p.requires_singbox())invalid();
+        auto entry=p.outbound();if(!seen.insert(entry.dump()).second)invalid();
+        entry["tag"]=n==0?"pool-observed-primary":"pool-observed-reserve-"+std::to_string(n);
+        if(n==0)out[1]=std::move(entry);else out.push_back(std::move(entry));
+    }
+    out.push_back(Json{{"tag","pool-reserve-loop"},{"protocol","loopback"},{"settings",{{"inboundTag","pool-reserve-in"}}}});
+    config["routing"]["rules"]=Json::array({
+        Json{{"type","field"},{"inboundTag",Json::array({"pool-reserve-in"})},{"balancerTag","pool-reserve"}},
+        Json{{"type","field"},{"inboundTag",Json::array({"local"})},{"balancerTag","pool-primary"}}
+    });
+    config["routing"]["balancers"]=Json::array({
+        Json{{"tag","pool-primary"},{"selector",Json::array({"pool-observed-primary"})},{"strategy",{{"type","leastPing"}}},{"fallbackTag","pool-reserve-loop"}},
+        Json{{"tag","pool-reserve"},{"selector",Json::array({"pool-observed-reserve-"})},{"strategy",{{"type","leastPing"}}},{"fallbackTag","deny"}}
+    });
+    config["observatory"]={{"subjectSelector",Json::array({"pool-observed-"})},{"probeURL","https://www.gstatic.com/generate_204"},{"probeInterval","30s"},{"enableConcurrency",true}};
+    return config;
+}
 Json singbox_config(const std::vector<SingBoxEndpoint>& endpoints){
     if(endpoints.empty()||endpoints.size()>32)invalid();
     Json in=Json::array(),out=Json::array({Json{{"type","block"},{"tag","deny"}}}),rules=Json::array();std::set<unsigned short> used;

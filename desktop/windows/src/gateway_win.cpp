@@ -48,9 +48,9 @@ GatewayProbeBinding::~GatewayProbeBinding(){if(!password_.empty())SecureZeroMemo
 bool GatewayProbeBinding::valid()const noexcept{try{return port_&&pid_&&process_&&WaitForSingleObject(process_.get(),0)==WAIT_TIMEOUT&&GetProcessId(process_.get())==pid_&&listener_owned(port_,pid_);}catch(...){return false;}}
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
-    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false;
+    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;
     GatewayPhase phase=GatewayPhase::off;std::chrono::steady_clock::time_point deadline;
-    void stop() noexcept {if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
+    void stop() noexcept {if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
     void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
 };
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
@@ -62,6 +62,37 @@ void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile&
 void NativeGateway::start_singbox(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles){
     if(profiles.empty()||profiles.size()>32||std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return !profile.requires_singbox();})){p_->fail("Invalid native bridge profiles");return;}
     start_core(exe,profiles,GatewayIngress::socks5);
+}
+void NativeGateway::start_pool(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles){start_pool_common(exe,std::move(profiles),false);}
+void NativeGateway::start_pool_fixture(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles){
+    wchar_t ci[8]{},environment[32]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",environment,32)!=13||std::wstring(environment)!=L"github-hosted"){p_->fail("Pool fixture requires disposable hosted CI");return;}
+    if(std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return profile.host!="127.0.0.1"||(profile.protocol!="socks5"&&profile.protocol!="socks4a");})){p_->fail("Pool fixture accepts only owned loopback SOCKS profiles");return;}
+    start_pool_common(exe,std::move(profiles),true);
+}
+void NativeGateway::start_pool_common(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,bool fixture){
+    stop();auto& p=*p_;
+    try{
+        if(!exe.is_absolute()||profiles.size()<2||profiles.size()>17)throw std::runtime_error("Pool requires primary and 1–16 distinct reserves");
+        std::set<std::string> seen;std::vector<GatewayProfile> alternate;
+        for(const auto& profile:profiles){
+            if(profile.protocol=="direct")throw std::runtime_error("Direct exit is not allowed in an automatic pool");
+            auto canonical=profile.requires_singbox()?profile.singbox_outbound("compare"):profile.outbound();
+            if(!seen.insert(canonical.dump()).second)throw std::runtime_error("Duplicate pool profile");
+            if(profile.requires_singbox())alternate.push_back(profile);
+        }
+        p.socks_ingress=true;p.pool_fixture=fixture;
+        if(!alternate.empty()){
+            p.pool_bridge=std::make_unique<NativeGateway>();p.pool_bridge->start_singbox(exe,alternate);
+            if(p.pool_bridge->poll()==GatewayPhase::error)throw std::runtime_error(p.pool_bridge->error());
+            p.pending_pool=std::move(profiles);p.pending_pool_exe=exe;p.phase=GatewayPhase::starting;return;
+        }
+        start_pool_bound(exe,profiles);
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+void NativeGateway::start_pool_bound(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles){
+    auto& p=*p_;p.port=free_port();p.user="contour";p.pass=random_password();auto config=gateway_pool_config(profiles,p.port,p.user,p.pass);
+    if(p.pool_fixture){config["observatory"]["probeURL"]="http://probe.contour.invalid/health";config["observatory"]["probeInterval"]="1s";}
+    launch_core(exe,false,config.dump());
 }
 void NativeGateway::start_core(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles,GatewayIngress ingress){
     stop();auto& p=*p_;
@@ -114,7 +145,19 @@ void NativeGateway::launch_core(const std::filesystem::path& actual,bool alterna
         if(!sent||written!=config.size())throw std::runtime_error("Core config delivery failed");
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
 }
-GatewayPhase NativeGateway::poll(){auto& p=*p_;if(p.phase==GatewayPhase::starting||p.phase==GatewayPhase::listening){
+GatewayPhase NativeGateway::poll(){auto& p=*p_;
+    if(!p.pending_pool.empty()){
+        try{
+            if(!p.pool_bridge)throw std::runtime_error("Pool bridge disappeared");
+            auto state=p.pool_bridge->poll();if(state==GatewayPhase::starting)return p.phase;
+            if(state!=GatewayPhase::listening)throw std::runtime_error("Pool alternate bridge unavailable: "+p.pool_bridge->error());
+            auto profiles=std::move(p.pending_pool);p.pending_pool.clear();std::size_t n=0;
+            for(auto& profile:profiles)if(profile.requires_singbox())profile=p.pool_bridge->local_profile(n++);
+            auto exe=std::move(p.pending_pool_exe);p.pending_pool_exe.clear();start_pool_bound(exe,profiles);
+        }catch(const std::exception& e){p.fail(e.what());return p.phase;}
+    }
+    if(p.pool_bridge&&p.pool_bridge->poll()!=GatewayPhase::listening){p.fail("Pool alternate bridge disconnected; listener stopped");return p.phase;}
+    if(p.phase==GatewayPhase::starting||p.phase==GatewayPhase::listening){
     if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("Network core process exited");return p.phase;}
     if(listener_owned(p.port,p.pid)&&std::all_of(p.endpoints.begin(),p.endpoints.end(),[&](const auto& e){return listener_owned(e.port,p.pid);}))p.phase=GatewayPhase::listening;
     else if(p.phase==GatewayPhase::listening||std::chrono::steady_clock::now()>p.deadline)p.fail("Network core loopback listener not confirmed");

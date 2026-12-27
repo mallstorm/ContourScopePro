@@ -271,3 +271,8 @@ CI71: both Windows compiled, 94 passed +2 no-audio skips +2 failed. SMB rename r
 - Current SOCKS5 health, authenticated exact local process/port, actual HTTP(S) via that listener without fallback, explicit optional autoprobes (off initially). Native test stale owned binding refused. Local proxy automatic reserve group / timed rotation still not implemented. 
 
 CI72: both Windows builds stopped before testing due missing SDK network type/API declarations in route monitor. CI73 restores ws2tcpip.h before iphlpapi.h, matching existing native tunnel implementation; no test weakening.
+
+
+CI73 verified: both Windows compiled, packaged; 97 passed + 2 audio-endpoint skips, no failures. Real encrypted SMB3 upload/rename/delete, native DVB catalogue/UI/favorites/geometry, exact Wintun RX/TX and local SOCKS5 health confirmed on both hosted editions. Hardware and physical Win10/11 acceptance remain separate.
+
+CI74 candidate: stable local SOCKS5 with optional primary + up to 16 chosen healthy reserves, no direct fallback; Xray observed selection, optional native sing-box bridge; profile persistence by ID, native owned controlled testing. Timed rotation and actual selected exit display not yet implemented.

@@ -11,8 +11,15 @@ int main(int argc,char** argv){try{
         if(p.protocol!="wireguard")throw std::runtime_error("WG fixture profile required");
         std::ofstream out(std::filesystem::path(argv[3]),std::ios::binary);out<<gateway_config(p,12345,"contour","synthetic-password").dump();if(!out)throw std::runtime_error("WG fixture write failed");return 0;
     }
+    if(argc==3&&std::string(argv[1])=="--emit-pool"){
+        std::ofstream out(std::filesystem::path(argv[2]),std::ios::binary);
+        out<<gateway_pool_config({GatewayProfile::parse("socks5://127.0.0.1:1080"),GatewayProfile::parse("socks5://127.0.0.1:1081")},12345,"contour","synthetic-pool-password").dump();if(!out)throw std::runtime_error("Pool fixture write failed");return 0;
+    }
     auto need=[](bool value){if(!value)throw std::runtime_error("Gateway invariant");};
     auto direct=GatewayProfile::parse("direct");auto socks=GatewayProfile::parse("socks5://user:pass@127.0.0.1:1080");need(socks.port==1080&&socks.user=="user"&&socks.password=="pass");
+    auto reserve=GatewayProfile::parse("socks5://127.0.0.1:1081");auto pool=gateway_pool_config({socks,reserve},12345,"contour","synthetic-pool-password");
+    need(pool["inbounds"][0]["settings"]["auth"]=="password"&&pool["outbounds"][0]["protocol"]=="blackhole"&&pool["routing"]["balancers"][0]["fallbackTag"]=="pool-reserve-loop"&&pool["routing"]["balancers"][1]["fallbackTag"]=="deny"&&pool["observatory"]["probeURL"]=="https://www.gstatic.com/generate_204");
+    for(auto invalid_pool:std::vector<std::vector<GatewayProfile>>{{socks},{socks,socks},{socks,direct},{direct,socks}}){bool rejected=false;try{(void)gateway_pool_config(invalid_pool,12345,"contour","synthetic-pool-password");}catch(...){rejected=true;}need(rejected);}
     auto vless=GatewayProfile::parse("vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls&type=tcp&sni=example.com&encryption=none&flow=xtls-rprx-vision");
     need(vless.outbound()["streamSettings"]["security"]=="tls");
     auto cfg=gateway_config(socks,12345,"contour","abcdefghijklmnop");need(cfg["inbounds"][0]["listen"]=="127.0.0.1"&&cfg["inbounds"][0]["settings"]["auth"]=="password"&&cfg["inbounds"][0]["settings"]["udp"]==false);
