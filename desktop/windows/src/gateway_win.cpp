@@ -39,11 +39,18 @@ struct Attributes {
     ~Attributes(){if(p){if(ready)DeleteProcThreadAttributeList(p);HeapFree(GetProcessHeap(),0,p);}}
 };
 }
+GatewayProbeBinding::GatewayProbeBinding(unsigned short port,std::uint32_t pid,std::string user,std::string password,std::shared_ptr<void> process):port_(port),pid_(pid),user_(std::move(user)),password_(std::move(password)),process_(std::move(process)){}
+GatewayProbeBinding::GatewayProbeBinding(GatewayProbeBinding&& other)noexcept:port_(std::exchange(other.port_,0)),pid_(std::exchange(other.pid_,0)),user_(std::move(other.user_)),password_(std::move(other.password_)),process_(std::move(other.process_)){if(!other.password_.empty())SecureZeroMemory(other.password_.data(),other.password_.size());other.password_.clear();}
+GatewayProbeBinding& GatewayProbeBinding::operator=(GatewayProbeBinding&& other)noexcept{
+    if(this!=&other){if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());port_=std::exchange(other.port_,0);pid_=std::exchange(other.pid_,0);user_=std::move(other.user_);password_=std::move(other.password_);process_=std::move(other.process_);if(!other.password_.empty())SecureZeroMemory(other.password_.data(),other.password_.size());other.password_.clear();}return *this;
+}
+GatewayProbeBinding::~GatewayProbeBinding(){if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());}
+bool GatewayProbeBinding::valid()const noexcept{try{return port_&&pid_&&process_&&WaitForSingleObject(process_.get(),0)==WAIT_TIMEOUT&&GetProcessId(process_.get())==pid_&&listener_owned(port_,pid_);}catch(...){return false;}}
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
-    std::vector<SingBoxEndpoint> endpoints;
+    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false;
     GatewayPhase phase=GatewayPhase::off;std::chrono::steady_clock::time_point deadline;
-    void stop() noexcept {if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
+    void stop() noexcept {if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
     void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
 };
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
@@ -59,7 +66,7 @@ void NativeGateway::start_singbox(const std::filesystem::path& exe,const std::ve
 void NativeGateway::start_core(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles,GatewayIngress ingress){
     stop();auto& p=*p_;
     try{
-        if(!exe.is_absolute()||profiles.empty())throw std::runtime_error("Bundled core path invalid");
+        if(!exe.is_absolute()||profiles.empty())throw std::runtime_error("Bundled core path invalid");p.socks_ingress=ingress==GatewayIngress::socks5;
         const bool alternate=profiles.front().requires_singbox();
         const auto actual=alternate?exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe":exe;
         std::string config;
@@ -120,6 +127,11 @@ unsigned short NativeGateway::port()const{return p_->port;}
 std::string NativeGateway::user()const{return p_->user;}
 std::string NativeGateway::password()const{return p_->pass;}
 std::string NativeGateway::error()const{return p_->error;}
+std::optional<GatewayProbeBinding> NativeGateway::probe_binding()const{
+    const auto& p=*p_;if(p.phase!=GatewayPhase::listening||!p.socks_ingress||p.user.empty()||p.pass.empty()||!p.process.h||!listener_owned(p.port,p.pid))return {};
+    HANDLE duplicate=nullptr;if(!DuplicateHandle(GetCurrentProcess(),p.process.h,GetCurrentProcess(),&duplicate,0,FALSE,DUPLICATE_SAME_ACCESS))return {};
+    std::shared_ptr<void> process(duplicate,[](void* h){if(h)CloseHandle(h);});GatewayProbeBinding binding(p.port,p.pid,p.user,p.pass,std::move(process));if(!binding.valid())return {};return std::optional<GatewayProbeBinding>(std::move(binding));
+}
 namespace {
 bool socks_ready(unsigned short port,DWORD pid){
     if(!listener_owned(port,pid))return false;

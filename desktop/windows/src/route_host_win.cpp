@@ -35,8 +35,9 @@ std::string get_detail(const Json& response){
 }
 }
 struct NativeRouteHost::Impl {
-    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error;bool uncertain=false;std::jthread worker;
-    void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);}
+    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error,adapter;bool uncertain=false;std::jthread worker;
+    void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);if(value!=RouteHostPhase::ready)adapter.clear();}
+    void ready(std::string guid){std::lock_guard lock(mutex);phase=RouteHostPhase::ready;error.clear();adapter=std::move(guid);}
     void pending(bool value){std::lock_guard lock(mutex);uncertain=value;}
 };
 NativeRouteHost::NativeRouteHost():p_(std::make_unique<Impl>()){}
@@ -46,6 +47,7 @@ void NativeRouteHost::wait_stop()noexcept{request_stop();try{if(p_->worker.joina
 bool NativeRouteHost::rollback_confirmed()const{std::lock_guard lock(p_->mutex);return !p_->uncertain;}
 RouteHostPhase NativeRouteHost::phase()const{std::lock_guard lock(p_->mutex);return p_->phase;}
 std::string NativeRouteHost::error()const{std::lock_guard lock(p_->mutex);return p_->error;}
+std::string NativeRouteHost::adapter_guid()const{std::lock_guard lock(p_->mutex);return p_->phase==RouteHostPhase::ready?p_->adapter:std::string{};}
 void NativeRouteHost::start(Json request){
     auto& p=*p_;auto current=phase();
     if(current!=RouteHostPhase::off&&current!=RouteHostPhase::error){routepipe::wipe(request);return;}
@@ -73,7 +75,7 @@ void NativeRouteHost::start(Json request){
                 if(code==routepipe::Io::ok){
                     last_reply=std::chrono::steady_clock::now();auto status=response.value("state","");
                     if(status=="starting")p.state(RouteHostPhase::starting);
-                    else if(status=="ready")p.state(RouteHostPhase::ready);
+                    else if(status=="ready"){auto it=response.find("interface_guid");p.ready(it!=response.end()&&it->is_string()?it->get<std::string>():std::string{});}
                     else if(status=="error"){if(response.value("rollback_confirmed",false))p.pending(false);p.state(RouteHostPhase::error,get_detail(response));return;}
                     else throw std::runtime_error("Unexpected route host status");
                 }else if(code==routepipe::Io::closed||code==routepipe::Io::error)throw std::runtime_error("Route host connection lost; rollback not confirmed");

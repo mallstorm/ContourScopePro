@@ -17,10 +17,12 @@ int wmain(int argc,wchar_t** argv){try{
     NativeGateway upstream;upstream.start(exe,direct);
     for(int n=0;n<100&&upstream.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
     need(upstream.poll()==GatewayPhase::listening,"Owned upstream not running");
+    auto bound=upstream.probe_binding();need(bound&&bound->valid(),"Existing listener binding unavailable");auto before_bound=target.requests.load();
+    auto active=probe_gateway_binding(*bound,url,200,"status: ready.*");need(active.state==ProfileHealthState::reachable&&target.requests.load()==before_bound+1&&bound->port()==upstream.port(),"Actual existing gateway probe failed");
     auto profile=GatewayProfile::parse("socks5://"+upstream.user()+":"+upstream.password()+"@127.0.0.1:"+std::to_string(upstream.port()));
     auto proxied=probe_profile(exe,profile,url,200,"status: ready.*");
     if(proxied.state!=ProfileHealthState::reachable)throw std::runtime_error("Two-hop fixture failed: "+proxied.detail);
-    upstream.stop();auto before=target.requests.load();auto down=probe_profile(exe,profile,url,200,"status: ready.*");
+    upstream.stop();auto before=target.requests.load();need(!bound->valid(),"Stopped owner still accepted");need(probe_gateway_binding(*bound,url,200).state!=ProfileHealthState::reachable&&target.requests.load()==before,"Stale binding bypassed stopped proxy");auto down=probe_profile(exe,profile,url,200,"status: ready.*");
     need(down.state!=ProfileHealthState::reachable,"Offline upstream bypassed");
     need(target.requests.load()==before,"HTTP request reached fixture without the selected upstream");
     std::stop_source cancelled;cancelled.request_stop();need(probe_profile(exe,direct,url,200,{},cancelled.get_token()).state==ProfileHealthState::cancelled,"Cancel failed");

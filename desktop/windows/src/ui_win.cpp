@@ -43,6 +43,7 @@
 #include "contour/gateway_win.hpp"
 #include "contour/browser_win.hpp"
 #include "contour/route_host_win.hpp"
+#include "contour/route_monitor_win.hpp"
 #include "contour/tunnel_request.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
@@ -77,7 +78,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36;
 constexpr UINT_PTR rdp_timer=49;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
@@ -193,7 +194,7 @@ struct App {
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
-    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
+    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::string dpi_service="YouTube";
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
@@ -201,7 +202,7 @@ struct App {
     std::vector<DpiResult> dpi_results;std::string dpi_feedback;
     NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
     NativeI2p i2p_core;GatewayPhase i2p_phase=GatewayPhase::off;
-    NativeRouteHost route_host;RouteHostPhase route_phase=RouteHostPhase::off;
+    NativeRouteHost route_host;NativeRouteMonitor route_monitor;RouteHostPhase route_phase=RouteHostPhase::off;std::string route_last_event;std::vector<std::pair<std::string,std::string>> route_events;
     bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_need_i2p=false,route_started_dpi=false,route_started_tor=false,route_started_i2p=false;
     std::string route_fallback="direct",route_default_profile,route_dns="google",route_feedback;
     bool route_dns_via_default=true;
@@ -301,7 +302,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -2926,9 +2927,41 @@ struct App {
         }
         return {};
     }
+    void reset_gateway_health(){
+        ++gateway_generation;gateway_health_auto=false;gateway_health_due=0;gateway_health_note.clear();
+        if(gateway_health_worker.joinable())gateway_health_worker.request_stop();
+    }
+    void start_gateway_health(){
+        if(gateway_health_busy||gateway_phase!=GatewayPhase::listening)return;
+        std::optional<GatewayProbeBinding> binding;try{binding=gateway.probe_binding();}catch(...){binding.reset();}if(!binding){gateway_health_note="Собственный локальный слушатель не подтверждён";gateway_health_due=GetTickCount64()+60000;return;}
+        if(gateway_health_worker.joinable())gateway_health_worker.join();
+        gateway_health_busy=true;gateway_health_note="Проверка HTTPS через текущий SOCKS5…";auto generation=gateway_generation;auto window=hwnd;
+        {std::lock_guard lock(gateway_health_mutex);gateway_health_result.reset();}
+        try{gateway_health_worker=std::jthread([this,window,generation,binding=std::move(*binding)](std::stop_token stop){
+            auto result=probe_gateway_binding(binding,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
+            {std::lock_guard lock(gateway_health_mutex);gateway_health_result=std::make_pair(generation,std::move(result));}
+            PostMessageW(window,gateway_health_message,0,0);
+        });}catch(...){gateway_health_busy=false;gateway_health_note="Не удалось запустить проверку";gateway_health_due=GetTickCount64()+60000;}
+    }
+    void finish_gateway_health(){
+        if(gateway_health_worker.joinable())gateway_health_worker.join();gateway_health_busy=false;
+        std::optional<std::pair<std::uint64_t,ProfileHealth>> result;{std::lock_guard lock(gateway_health_mutex);result=std::move(gateway_health_result);gateway_health_result.reset();}
+        if(result&&result->first==gateway_generation&&gateway_phase==GatewayPhase::listening){
+            const auto& health=result->second;
+            gateway_health_note=health.state==ProfileHealthState::reachable?"HTTPS 204 · "+std::to_string(health.latency_ms)+" мс (подтверждено через текущий шлюз)":health.state==ProfileHealthState::cancelled?"Проверка отменена":"Контрольный HTTPS не подтверждён: "+health.detail;
+            gateway_health_due=GetTickCount64()+60000;
+        }
+        if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();
+    }
+    void toggle_gateway_health(){
+        if(gateway_health_auto){gateway_health_auto=false;gateway_health_due=0;if(gateway_health_worker.joinable())gateway_health_worker.request_stop();build();return;}
+        if(MessageBoxW(hwnd,L"Проверять текущий локальный SOCKS5 раз в 60 секунд запросом HTTPS к www.gstatic.com? Прямой обход не используется; это дополнительный сетевой трафик.",L"Контур · автопроверка",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        gateway_health_auto=true;gateway_health_due=0;start_gateway_health();build();
+    }
     void refresh_gateway() {
         auto phase=gateway.poll();
-        if(phase!=gateway_phase){gateway_phase=phase;tray();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
+        if(phase!=gateway_phase){gateway_phase=phase;if(phase==GatewayPhase::off||phase==GatewayPhase::error)reset_gateway_health();tray();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
+        if(phase==GatewayPhase::listening&&gateway_health_auto&&!gateway_health_busy&&GetTickCount64()>=gateway_health_due){start_gateway_health();if(root==1&&state().page=="gateway"&&IsWindowVisible(hwnd))build();}
         if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,gateway_timer);
     }
     void copy_gateway() {
@@ -2948,7 +2981,7 @@ struct App {
     }
     void start_gateway(const GatewayProfile& profile){
         if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
+        reset_gateway_health();gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
         if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);
         tray();build();
     }
@@ -2992,8 +3025,14 @@ struct App {
             }catch(const std::exception& e){label(e.what(),0,y,w,72,14,false,false,palette.muted);y+=80;}
             return y+12;
         }
-        button("Остановить",0,198,w,38,[&]{gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
-        if(gateway_phase==GatewayPhase::listening)button("Копировать адрес и пароль",0,246,w,38,[&]{copy_gateway();});
+        button("Остановить",0,198,w,38,[&]{reset_gateway_health();gateway.stop();gateway_phase=GatewayPhase::off;KillTimer(hwnd,gateway_timer);tray();build();},true);
+        if(gateway_phase==GatewayPhase::listening){
+            button("Копировать адрес и пароль",0,246,w,38,[&]{copy_gateway();});
+            button(gateway_health_busy?"Отменить проверку":"Проверить текущий прокси",0,294,w,38,[&]{if(gateway_health_busy){if(gateway_health_worker.joinable())gateway_health_worker.request_stop();}else start_gateway_health();build();},true,nullptr,4678);
+            button(gateway_health_auto?"Автопроверка: включена":"Автопроверка: выключена",0,342,w,38,[&]{toggle_gateway_health();},gateway_health_auto,nullptr,4679);
+            auto text=label(gateway_health_note.empty()?"Контрольный HTTPS: www.gstatic.com · HTTP 204. Пока не проверено.":gateway_health_note,0,390,w,72,14,false,false,palette.muted);SetWindowLongPtrW(text,GWLP_ID,4680);
+            label("Проверка выполняется через этот же SOCKS5 с текущими временными данными доступа. Не проверяет остальные сайты и не подменяет системный VPN.",0,468,w,70,13,false,false,palette.muted);return 548;
+        }
         label("Состояние слушателя не означает подтверждённый доступ к внешним сайтам.",0,298,w,55,13,false,false,palette.muted);return 365;
     }
     void apply_subscription(const SubscriptionPlan& plan){
@@ -3171,6 +3210,65 @@ struct App {
         case RouteHostPhase::error:return "Ошибка маршрутизации";
         }return {};
     }
+    static std::string traffic_bytes(double bytes,bool speed=false){
+        const char* units[]={"Б","КиБ","МиБ","ГиБ","ТиБ"};int n=0;while(bytes>=1024.0&&n<4){bytes/=1024.0;++n;}
+        char text[64]{};std::snprintf(text,sizeof(text),n==0?"%.0f":"%.1f",bytes);return std::string(text)+" "+units[n]+(speed?"/с":"");
+    }
+    void sync_route_monitor(){
+        auto status=route_status_text();if(status!=route_last_event){route_last_event=status;route_events.emplace_back(utc_now(),status);if(route_events.size()>48)route_events.erase(route_events.begin());}
+        route_monitor.select(route_phase==RouteHostPhase::ready&&!route_pending&&!route_stop_requested&&!route_recovery_required?route_host.adapter_guid():std::string{});
+    }
+    static std::string monitor_status(const RouteMonitorSnapshot& s){
+        if(!s.active)return s.points.empty()?"Ожидание запуска системного туннеля":"Последний завершённый снимок · счётчики не обновляются";
+        if(!s.available)return "Адаптер ожидается или счётчики Windows недоступны";
+        return s.link_up?"Адаптер Wintun активен · счётчики Windows":"Адаптер Wintun доступен · канал не подтверждён";
+    }
+    static std::string monitor_total(const RouteMonitorSnapshot& s){if(!s.last_ms)return "Нет измеренных данных";return "Принято: "+traffic_bytes(static_cast<double>(s.total_rx))+" · Отправлено: "+traffic_bytes(static_cast<double>(s.total_tx));}
+    static std::string monitor_speed(const RouteMonitorSnapshot& s){return "↓ "+(s.rx_per_sec?traffic_bytes(*s.rx_per_sec,true):"—")+"     ↑ "+(s.tx_per_sec?traffic_bytes(*s.tx_per_sec,true):"—");}
+    static std::string monitor_errors(const RouteMonitorSnapshot& s){if(!s.last_ms)return "Ошибки адаптера: нет данных";return "Ошибки адаптера RX/TX: "+std::to_string(s.errors_rx)+"/"+std::to_string(s.errors_tx)+" · сбросы счётчиков: "+std::to_string(s.reset_count);}
+    void update_route_monitor_widgets(){
+        if(root!=1||state().page!="route-monitor"||!IsWindowVisible(hwnd))return;
+        auto sample=route_monitor.snapshot();auto update=[&](int id,const std::string& value){if(auto c=GetDlgItem(viewport,id)){SetWindowTextW(c,wide(value).c_str());InvalidateRect(c,nullptr,FALSE);}};
+        update(4670,route_status_text());update(4671,monitor_status(sample));update(4672,monitor_total(sample));update(4673,monitor_speed(sample));update(4674,monitor_errors(sample));
+        if(auto graph=GetDlgItem(viewport,4675))InvalidateRect(graph,nullptr,FALSE);if(auto save=GetDlgItem(viewport,4676))EnableWindow(save,sample.last_ms!=0);
+    }
+    static LRESULT CALLBACK route_meter_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);
+        if(msg==WM_PAINT||msg==WM_PRINTCLIENT){
+            PAINTSTRUCT ps{};HDC dc=msg==WM_PAINT?BeginPaint(hwnd,&ps):reinterpret_cast<HDC>(wp);RECT r{};GetClientRect(hwnd,&r);auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
+            auto background=CreateSolidBrush(rgb(app->palette.panel));FillRect(dc,&r,background);DeleteObject(background);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,rgb(app->palette.text));
+            auto sample=app->route_monitor.snapshot();double peak=1;bool measured=false;for(const auto& p:sample.points){if(p.rx_per_sec){peak=std::max(peak,*p.rx_per_sec);measured=true;}if(p.tx_per_sec){peak=std::max(peak,*p.tx_per_sec);measured=true;}}
+            if(!measured){const wchar_t* empty=L"Нет измеренной скорости";DrawTextW(dc,empty,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
+            else{
+                int left=8,right=std::max(9L,r.right-8),top=26,bottom=std::max(27L,r.bottom-20);auto grid=CreatePen(PS_SOLID,1,rgb(app->palette.border));auto old=SelectObject(dc,grid);
+                for(int i=0;i<4;++i){int y=top+(bottom-top)*i/3;MoveToEx(dc,left,y,nullptr);LineTo(dc,right,y);}SelectObject(dc,old);DeleteObject(grid);
+                auto scale=wide("Пик шкалы "+traffic_bytes(peak,true));TextOutW(dc,left,5,scale.c_str(),static_cast<int>(scale.size()));
+                auto plot=[&](bool rx,COLORREF color){auto pen=CreatePen(PS_SOLID,2,color);auto saved=SelectObject(dc,pen);bool have=false;for(std::size_t i=0;i<sample.points.size();++i){auto rate=rx?sample.points[i].rx_per_sec:sample.points[i].tx_per_sec;if(!rate){have=false;continue;}int x=left+static_cast<int>((right-left)*i/119),y=bottom-static_cast<int>((bottom-top)*(*rate)/peak);if(have)LineTo(dc,x,y);else{MoveToEx(dc,x,y,nullptr);SetPixel(dc,x,y,color);}have=true;}SelectObject(dc,saved);DeleteObject(pen);};
+                plot(true,RGB(101,207,157));plot(false,RGB(225,172,80));SetTextColor(dc,RGB(101,207,157));TextOutW(dc,8,r.bottom-17,L"↓ RX",4);SetTextColor(dc,RGB(225,172,80));TextOutW(dc,75,r.bottom-17,L"↑ TX",4);
+            }
+            if(msg==WM_PAINT)EndPaint(hwnd,&ps);return 0;
+        }
+        if(msg==WM_ERASEBKGND)return 1;if(msg==WM_NCDESTROY)RemoveWindowSubclass(hwnd,route_meter_proc,7);return DefSubclassProc(hwnd,msg,wp,lp);
+    }
+    void save_route_snapshot(){
+        auto sample=route_monitor.snapshot();if(!sample.last_ms)throw std::runtime_error("Нет измерений для отчёта");
+        Report r;r.title="Маршрутизация · счётчики туннеля";r.target="local://route-monitor";r.started=utc_now();r.finished=r.started;r.state=TaskState::completed;r.result="measured";
+        r.facts.push_back({"Wintun","observed",monitor_status(sample)+"\r\n"+monitor_total(sample)+"\r\n"+monitor_speed(sample)+"\r\n"+monitor_errors(sample)+"\r\nАгрегатные счётчики адаптера, не измерение отдельных карточек или доступности сайта.",0});persist(r);show_report(r.id);
+    }
+    float route_monitor_view(float w){
+        sync_route_monitor();auto sample=route_monitor.snapshot();float y=8;
+        label("Мониторинг маршрутизации",0,y,w,38,23,true);y+=46;
+        auto text_label=[&](std::string text,int id,float height,float size,bool bold=false){auto c=label(text,0,y,w,height,size,bold);SetWindowLongPtrW(c,GWLP_ID,id);y+=height+5;};
+        text_label(route_status_text(),4670,36,16,true);text_label(monitor_status(sample),4671,42,14);
+        text_label(monitor_total(sample),4672,36,15,true);text_label(monitor_speed(sample),4673,34,16,true);
+        auto graph=widget(L"STATIC","График реальных счётчиков туннеля",4675,0,y,w,170,SS_NOTIFY);SetWindowSubclass(graph,route_meter_proc,7,reinterpret_cast<DWORD_PTR>(this));y+=178;
+        text_label(monitor_errors(sample),4674,46,13);label("Счётчики адаптера Контур с первого доступного замера, включая служебный трафик. Не статистика отдельных карточек или сервера. Адреса и содержимое не записываются.",0,y,w,70,12,false,false,palette.muted);y+=78;
+        button("Сохранить текущий отчёт",0,y,w,36,[&]{save_route_snapshot();},false,nullptr,4676);if(auto save=GetDlgItem(viewport,4676))EnableWindow(save,sample.last_ms!=0);y+=46;
+        label("Последние события сеанса",0,y,w,29,18,true);y+=35;
+        if(route_events.empty()){label("Событий пока нет.",0,y,w,30,14);y+=35;}
+        for(auto it=route_events.rbegin();it!=route_events.rend()&&static_cast<std::size_t>(it-route_events.rbegin())<12;++it){label(it->first+" · "+it->second,0,y,w,45,13,false,false,palette.muted);y+=51;}
+        return y+10;
+    }
     void save_route_options(){
         if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
         store->set("route-fallback-v1",route_fallback);store->set("route-default-profile-v1",route_default_profile);store->set("route-common-dns-v1",route_dns);store->set("route-dns-via-default-v1",route_dns_via_default?"1":"0");
@@ -3220,8 +3318,8 @@ struct App {
     void stop_route(){
         route_stop_requested=true;intent.user_routing(false);try{save_runtime_intent();}catch(...){MessageBoxW(hwnd,L"Остановка продолжится, но выключенное состояние не сохранено. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);}
         if(!route_busy()){route_feedback="Восстановление маршрутизации отключено";build();return;}
-        if(route_pending){route_pending=false;stop_auto_modules();route_feedback="Подключение отменено";route_phase=RouteHostPhase::off;KillTimer(hwnd,route_timer);tray();build();return;}
-        route_host.request_stop();route_feedback="Остановка…";build();
+        if(route_pending){route_pending=false;stop_auto_modules();route_feedback="Подключение отменено";route_phase=RouteHostPhase::off;sync_route_monitor();KillTimer(hwnd,route_timer);tray();build();return;}
+        route_host.request_stop();route_monitor.select({});route_feedback="Остановка…";build();
     }
     void refresh_route(){
         bool changed=false;
@@ -3236,7 +3334,7 @@ struct App {
         auto phase=route_host.phase();
         if(phase!=route_phase&&!route_pending){route_phase=phase;changed=true;if(phase==RouteHostPhase::error)route_feedback=route_host.error();if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
         if(!route_pending&&(phase==RouteHostPhase::off||phase==RouteHostPhase::error)){if(route_attempted){finish_route_attempt();changed=true;}KillTimer(hwnd,route_timer);}
-        if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&state().page=="tool:keys")))build();}
+        sync_route_monitor();if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"))))build();}else update_route_monitor_widgets();
     }
     float default_server_view(float w){
         label("Сервер по умолчанию",0,8,w,34,21,true);float y=54;
@@ -3252,6 +3350,7 @@ struct App {
         button("Сканер",third+6,138,third,34,[&]{push("profile-scan");});
         button("Источники",2*(third+6),138,third,34,[&]{push("routing-sources");});
         float y=182;
+        button("Мониторинг",0,y,w,36,[&]{push("route-monitor");},false,nullptr,4677);y+=45;
         if(route_busy()){button("Отключить маршрутизацию",0,y,w,40,[&]{stop_route();},true);y+=50;}
         else{
             label("Программы без карточек",0,y,w,24,14,true);y+=28;
@@ -3858,6 +3957,7 @@ struct App {
         else if(page=="blocking-results")end=blocking_results_view(contentw);
         else if(page=="blocking-help")end=blocking_help_view(contentw);
         else if(page=="route-default-server")end=default_server_view(contentw);
+        else if(page=="route-monitor")end=route_monitor_view(contentw);
         else if(page=="card-dns")end=card_dns_view(contentw);
         else if(page=="routing-sources")end=routing_sources_view(contentw);
         else if(page=="profile-scan")end=profile_scan_view(contentw);
@@ -4007,7 +4107,7 @@ struct App {
         if(vnc)vnc->stop();
         KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
-        exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
@@ -4040,6 +4140,7 @@ struct App {
         case mqtt_message:{mqtt_posted=false;if(root==1&&state().page=="mqtt"&&mqtt){auto s=mqtt->state();if(s.phase!=mqtt_rendered)build();else if(auto view=GetDlgItem(viewport,400)){auto text=wide(mqtt_log(s));SetWindowTextW(view,text.c_str());SendMessageW(view,EM_SETSEL,-1,-1);SendMessageW(view,EM_SCROLLCARET,0,0);}}return 0;}
         case camera_video_message:{camera_video_posted=false;if(camera_player&&root==1&&state().page=="camera-video"){auto s=camera_player->state();if(auto status=GetDlgItem(viewport,4564)){SetWindowTextW(status,wide(s.note).c_str());InvalidateRect(status,nullptr,FALSE);}if(camera_surface)InvalidateRect(camera_surface,nullptr,FALSE);}return 0;}
         case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
+        case gateway_health_message:finish_gateway_health();return 0;
         case radio_message:if(root==1&&(state().page=="radio"||state().page=="tool:radio")&&IsWindowVisible(hwnd))build();return 0;
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{

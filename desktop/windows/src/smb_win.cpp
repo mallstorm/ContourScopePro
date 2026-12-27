@@ -127,7 +127,25 @@ std::vector<FileId> pin_directories(Session& s,const std::vector<std::string>& p
     for(const auto& part:parts){prefix.push_back(part);auto r=open_raw(s,smb_join(prefix),SMB2_FILE_READ_ATTRIBUTES|SMB2_FILE_LIST_DIRECTORY,SMB2_FILE_SHARE_READ,SMB2_FILE_OPEN,true,stop,deadline);pins.push_back(r.file);}
     return pins;
 }
+void verify_pins(Session& s,const std::vector<FileId>& pins,std::stop_token stop,Clock::time_point deadline){for(const auto& file:pins){auto info=query_raw(s,file,stop,deadline);if(!info.directory||!info.inode)throw std::runtime_error("SMB: каталог пути не подтверждён");}}
 void close_pins(Session& s,const std::vector<FileId>& pins,std::stop_token stop,Clock::time_point deadline){for(auto it=pins.rbegin();it!=pins.rend();++it)close_raw(s,*it,stop,deadline);}
+void permit_parent_rename(Session& s,const std::vector<std::string>& parts,std::vector<FileId>& pins,std::stop_token stop,Clock::time_point deadline){
+    if(parts.empty())return;
+    if(pins.size()!=parts.size())throw std::runtime_error("SMB: не подтверждён каталог назначения");
+    // Windows FileRenameInformation opens the destination directory with FILE_ADD_FILE.
+    // Our original read-only-sharing pin would prohibit that open. Keep deny-delete
+    // continuous: acquire a second pin on the exact same directory, with share-write,
+    // verify its stable ID and non-reparse type, then release the original pin.
+    // Only do this when the ordinary child file is already held without share-delete;
+    // a directory containing that file cannot be converted into a reparse point on NTFS.
+    // Other ancestors remain pinned. This is not a guarantee against a malicious server
+    // or all concurrent attribute-only writes on arbitrary remote file systems.
+    auto original=pins.back();auto before=query_raw(s,original,stop,deadline);
+    if(!before.directory||!before.inode)throw std::runtime_error("SMB: не подтверждён ID каталога назначения");
+    auto replacement=open_raw(s,smb_join(parts),SMB2_FILE_LIST_DIRECTORY|SMB2_FILE_READ_ATTRIBUTES,SMB2_FILE_SHARE_READ|SMB2_FILE_SHARE_WRITE,SMB2_FILE_OPEN,true,stop,deadline);
+    auto after=query_raw(s,replacement.file,stop,deadline);if(!after.directory||after.inode!=before.inode)throw std::runtime_error("SMB: каталог назначения изменился");
+    close_raw(s,original,stop,deadline);pins.back()=replacement.file;
+}
 void rename_raw(Session& s,const FileId& file,std::string path,std::stop_token stop,Clock::time_point deadline){
     std::replace(path.begin(),path.end(),'/','\\');smb2_file_rename_info name{};name.replace_if_exist=0;name.file_name=reinterpret_cast<const std::uint8_t*>(path.c_str());
     smb2_set_info_request req{};req.info_type=SMB2_0_INFO_FILE;req.file_info_class=SMB2_FILE_RENAME_INFORMATION;req.input_data=&name;std::copy(file.begin(),file.end(),req.file_id);
@@ -243,9 +261,9 @@ std::uint64_t SmbClient::upload(std::string directory,std::string name,const std
     auto parts=smb_path(directory);auto target=parts;target.push_back(smb_component(name));auto final_path=smb_join(target);auto temporary=parts;temporary.push_back(temp_component());auto tmp_path=smb_join(temporary);
     if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
     LocalInput input(local);std::array<std::uint8_t,65536> bytes{};Winsock network;Api api;Session s(api);const auto deadline=Clock::now()+std::chrono::seconds(120);connect(s,endpoint_,password_,stop,deadline);
-    auto pins=pin_directories(s,parts,stop,deadline);FileId remote{};bool opened=false,rename_attempted=false,published=false;
+    auto pins=pin_directories(s,parts,stop,deadline);verify_pins(s,pins,stop,deadline);FileId remote{};bool opened=false,rename_attempted=false,published=false;
     try{
-        auto r=open_raw(s,tmp_path,SMB2_FILE_WRITE_DATA|SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_CREATE,false,stop,deadline);remote=r.file;opened=true;
+        auto r=open_raw(s,tmp_path,SMB2_FILE_WRITE_DATA|SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_CREATE,false,stop,deadline);remote=r.file;opened=true;verify_pins(s,pins,stop,deadline);
         if(r.size)throw std::runtime_error("SMB: новый временный файл не пуст");
         auto block=std::min<std::uint32_t>(65536,api.smb2_get_max_write_size(s.ctx));if(!block)throw std::runtime_error("SMB: сервер не предоставил размер блока");
         std::uint64_t offset=0;
@@ -259,7 +277,8 @@ std::uint64_t SmbClient::upload(std::string directory,std::string name,const std
         input.verify_unchanged();smb2_flush_request flush{};std::copy(remote.begin(),remote.end(),flush.file_id);s.begin();raw_wait(s,api.smb2_cmd_flush_async(s.ctx,&flush,complete,&s.result),stop,deadline,"подтверждение записи");
         auto info=query_raw(s,remote,stop,deadline);if(info.directory||info.size!=input.size())throw std::runtime_error("SMB: размер на сервере не совпадает");
         if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
-        rename_attempted=true;rename_raw(s,remote,final_path,{},deadline);published=true;
+        permit_parent_rename(s,parts,pins,stop,deadline);verify_pins(s,pins,stop,deadline);
+        if(stop.stop_requested())throw std::runtime_error("SMB: отменено");rename_attempted=true;rename_raw(s,remote,final_path,{},deadline);published=true;
         close_raw(s,remote,{},deadline);opened=false;close_pins(s,pins,{},deadline);disconnect(s,{},deadline);return offset;
     }catch(const std::exception& e){
         bool cleaned=false;
@@ -276,9 +295,9 @@ std::uint64_t SmbClient::upload(std::string directory,std::string name,const std
 }
 void SmbClient::mkdir(std::string directory,std::string name,std::stop_token stop)const{
     auto parts=smb_path(directory);auto target=parts;target.push_back(smb_component(name));auto path=smb_join(target);if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
-    Winsock network;Api api;Session s(api);auto deadline=Clock::now()+std::chrono::seconds(30);connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,parts,stop,deadline);
+    Winsock network;Api api;Session s(api);auto deadline=Clock::now()+std::chrono::seconds(30);connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,parts,stop,deadline);verify_pins(s,pins,stop,deadline);
     if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
-    auto r=open_raw(s,path,SMB2_FILE_READ_ATTRIBUTES,0,SMB2_FILE_CREATE,true,{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
+    auto r=open_raw(s,path,SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_CREATE,true,{},deadline);try{verify_pins(s,pins,{},deadline);}catch(...){if(s.result.done)try{delete_raw(s,r.file,{},Clock::now()+std::chrono::seconds(5));close_raw(s,r.file,{},Clock::now()+std::chrono::seconds(5));}catch(...){}throw;}close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
 }
 void SmbClient::rename(std::string directory,const SmbEntry& entry,std::string new_name,std::stop_token stop)const{
     if(!entry.inode)throw std::runtime_error("SMB: для изменения необходим стабильный ID из списка");
@@ -286,7 +305,8 @@ void SmbClient::rename(std::string directory,const SmbEntry& entry,std::string n
     Winsock network;Api api;Session s(api);auto deadline=Clock::now()+std::chrono::seconds(30);connect(s,endpoint_,password_,stop,deadline);auto pins=pin_directories(s,parts,stop,deadline);
     auto r=open_raw(s,smb_join(from),SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_OPEN,entry.directory,stop,deadline);require_same(query_raw(s,r.file,stop,deadline),entry);
     if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
-    rename_raw(s,r.file,smb_join(to),{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
+    permit_parent_rename(s,parts,pins,stop,deadline);verify_pins(s,pins,stop,deadline);
+    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");rename_raw(s,r.file,smb_join(to),{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
 }
 void SmbClient::remove(std::string directory,const SmbEntry& entry,std::stop_token stop)const{
     if(!entry.inode)throw std::runtime_error("SMB: для изменения необходим стабильный ID из списка");
@@ -294,7 +314,7 @@ void SmbClient::remove(std::string directory,const SmbEntry& entry,std::stop_tok
     auto r=open_raw(s,smb_join(from),SMB2_FILE_READ_ATTRIBUTES|SMB2_DELETE,0,SMB2_FILE_OPEN,entry.directory,stop,deadline);require_same(query_raw(s,r.file,stop,deadline),entry);
     // Server enforces an empty directory for classic FILE_DISPOSITION_INFORMATION.
     // No recursion and no deletion by path or of a replacement file.
-    if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
+    verify_pins(s,pins,stop,deadline);if(stop.stop_requested())throw std::runtime_error("SMB: отменено");
     delete_raw(s,r.file,{},deadline);close_raw(s,r.file,{},deadline);close_pins(s,pins,{},deadline);disconnect(s,{},deadline);
 }
 }

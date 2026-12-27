@@ -262,3 +262,10 @@ CI70: both Windows compiled, 95 passed + two independent audio hardware skips + 
 ### CI71 candidate
 - SMB3 adds native encrypted upload (exclusive temp+flush+same-handle rename; never overwrite), mkdir, same-identity rename/delete, empty-directory-only and intermediate reparse refusal, local file identity recheck. UI explicitly confirms writes. Independent 150003-byte encrypted SMB server fixture and malicious/stale/conflict checks pending native Windows CI.
 - Exact named Android satellite asset (209 valid rows), persisted favourites and geometry-based above-horizon filtering. Local pure regression 11 +4096 malformed passed; UI and storage checks pending. Physical direction/sensor hardware and actual RF reception remain unverified/unimplemented as applicable.
+
+
+CI71: both Windows compiled, 94 passed +2 no-audio skips +2 failed. SMB rename returned STATUS_SHARING_VIOLATION; temp cleanup reported. Corrected likely guard conflict using continuous same-ID deny-delete parent handoff, additional pin validation, and exact fixture progress. DVB GUI test executable access violation without diagnostic, no claim of UI completion; CI72 adds null/stale handling, native edit read and flushed stage/exception evidence without dropping assertions.
+
+### CI72 candidate
+- Real aggregate Wintun RX/TX through GetIfEntry2 exact owned interface GUID (read-only ordinary worker), chart based on measured deltas, no app-level approximation; no private traffic data recorded. Native controlled TUN traffic test demands observed counter change.
+- Current SOCKS5 health, authenticated exact local process/port, actual HTTP(S) via that listener without fallback, explicit optional autoprobes (off initially). Native test stale owned binding refused. Local proxy automatic reserve group / timed rotation still not implemented. 

@@ -23,7 +23,7 @@ struct RequestContext {
     std::stop_token stop;
     unsigned short port=0;
     std::string body;
-    bool overflow=false,blocked_socket=false;
+    bool overflow=false,blocked_socket=false;const GatewayProbeBinding* binding=nullptr;
 };
 constexpr std::size_t body_limit=65536;
 size_t write_body(char* ptr,size_t size,size_t count,void* context){
@@ -38,7 +38,7 @@ int progress(void* context,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return s
 // this exact private, PID-checked Xray ingress. This is enforced before connect(), not after HTTP.
 curl_socket_t open_socket(void* context,curlsocktype purpose,struct curl_sockaddr* address){
     auto& c=*static_cast<RequestContext*>(context);
-    if(purpose!=CURLSOCKTYPE_IPCXN||!address||address->family!=AF_INET||address->socktype!=SOCK_STREAM||address->addrlen<sizeof(sockaddr_in)){
+    if(!c.binding||!c.binding->valid()||purpose!=CURLSOCKTYPE_IPCXN||!address||address->family!=AF_INET||address->socktype!=SOCK_STREAM||address->addrlen<sizeof(sockaddr_in)){
         c.blocked_socket=true;return CURL_SOCKET_BAD;
     }
     const auto* a=reinterpret_cast<const sockaddr_in*>(&address->addr);
@@ -48,17 +48,16 @@ curl_socket_t open_socket(void* context,curlsocktype purpose,struct curl_sockadd
 template<class T>void set(CURL* h,CURLoption key,T value){if(curl_easy_setopt(h,key,value)!=CURLE_OK)throw std::runtime_error("Не удалось задать параметры проверки");}
 struct Cancelled{};
 }
-ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
     ProfileHealth result;
     try{
         if(expected_status<100||expected_status>599||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
         auto check=[&]{if(stop.stop_requested())throw Cancelled{};};check();
         if(curl_runtime().result!=CURLE_OK)throw std::runtime_error("Не удалось инициализировать проверочный HTTP клиент");
-        NativeGateway gateway;gateway.start(exe,profile); // standard authenticated SOCKS5; no HTTP-proxy bypass rules
-        while(true){check();auto state=gateway.poll();if(state==GatewayPhase::listening)break;if(state==GatewayPhase::error)throw std::runtime_error(gateway.error());std::this_thread::sleep_for(std::chrono::milliseconds(50));}
-        RequestContext context{stop,gateway.port()};Easy request;if(!request.h)throw std::runtime_error("Создание проверочного запроса");
-        const auto proxy="socks5h://127.0.0.1:"+std::to_string(gateway.port()),url=target.string();
-        Secret user{gateway.user()},pass{gateway.password()};
+        if(!binding.valid())throw std::runtime_error("Собственный локальный SOCKS5 не подтверждён");
+        RequestContext context{stop,binding.port()};context.binding=&binding;Easy request;if(!request.h)throw std::runtime_error("Создание проверочного запроса");
+        const auto proxy="socks5h://127.0.0.1:"+std::to_string(binding.port()),url=target.string();
+        Secret user{binding.user()},pass{binding.password()};
         set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,proxy.c_str());set(request.h,CURLOPT_PROXYTYPE,static_cast<long>(CURLPROXY_SOCKS5_HOSTNAME));
         set(request.h,CURLOPT_NOPROXY,"");set(request.h,CURLOPT_PROXYUSERNAME,user.s.c_str());set(request.h,CURLOPT_PROXYPASSWORD,pass.s.c_str());
         set(request.h,CURLOPT_SOCKS5_AUTH,static_cast<long>(CURLAUTH_BASIC));
@@ -68,7 +67,7 @@ ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfil
         set(request.h,CURLOPT_CONNECTTIMEOUT_MS,4000L);set(request.h,CURLOPT_TIMEOUT_MS,9000L);set(request.h,CURLOPT_NOSIGNAL,1L);
         set(request.h,CURLOPT_WRITEFUNCTION,write_body);set(request.h,CURLOPT_WRITEDATA,&context);
         set(request.h,CURLOPT_XFERINFOFUNCTION,progress);set(request.h,CURLOPT_XFERINFODATA,&context);set(request.h,CURLOPT_NOPROGRESS,0L);
-        check();if(gateway.poll()!=GatewayPhase::listening)throw std::runtime_error("Проверочный шлюз остановился");
+        check();if(!binding.valid())throw std::runtime_error("Проверочный шлюз остановился");
         const auto start=std::chrono::steady_clock::now();const auto code=curl_easy_perform(request.h);check();
         long status=0;curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status);result.http_code=static_cast<int>(status);
         curl_off_t first_byte=0;if(curl_easy_getinfo(request.h,CURLINFO_STARTTRANSFER_TIME_T,&first_byte)==CURLE_OK&&first_byte>0)result.latency_ms=first_byte/1000;
@@ -77,11 +76,26 @@ ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfil
         if(context.overflow)throw std::runtime_error("Ответ превышает лимит проверки");
         if(code!=CURLE_OK)throw std::runtime_error(std::string("Проверка через сервер: ")+curl_easy_strerror(code));
         char* peer=nullptr;long port=0;
-        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&peer)!=CURLE_OK||curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&port)!=CURLE_OK||!peer||std::string(peer)!="127.0.0.1"||port!=gateway.port())throw std::runtime_error("Ответ получен не через проверочный шлюз");
+        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&peer)!=CURLE_OK||curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&port)!=CURLE_OK||!peer||std::string(peer)!="127.0.0.1"||port!=binding.port())throw std::runtime_error("Ответ получен не через проверочный шлюз");
+        if(!binding.valid())throw std::runtime_error("Проверочный шлюз остановился");
         if(status!=expected_status){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP "+std::to_string(status)+" вместо "+std::to_string(expected_status);return result;}
         if(!marker.empty()&&context.body.find(marker)==std::string::npos){result.state=ProfileHealthState::unexpected_http;result.detail="Маркер ответа не получен";return result;}
-        check();if(gateway.poll()!=GatewayPhase::listening)throw std::runtime_error("Проверочный шлюз остановился");
+        check();if(!binding.valid())throw std::runtime_error("Проверочный шлюз остановился");
         result.state=ProfileHealthState::reachable;result.detail=target.secure()?"HTTPS подтверждён":"HTTP подтверждён";
+    }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
+    catch(const std::exception& e){result.state=ProfileHealthState::unavailable;result.detail=e.what();}
+    return result;
+}
+
+ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+    ProfileHealth result;
+    try{
+        if(expected_status<100||expected_status>599||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
+        if(stop.stop_requested())throw Cancelled{};
+        NativeGateway gateway;gateway.start(exe,profile);
+        while(true){if(stop.stop_requested())throw Cancelled{};auto state=gateway.poll();if(state==GatewayPhase::listening)break;if(state==GatewayPhase::error||state==GatewayPhase::off)throw std::runtime_error(gateway.error().empty()?"Проверочный шлюз остановлен":gateway.error());std::this_thread::sleep_for(std::chrono::milliseconds(50));}
+        auto binding=gateway.probe_binding();if(!binding)throw std::runtime_error("Проверочный шлюз не подтверждён");
+        return probe_gateway_binding(*binding,target,expected_status,marker,stop);
     }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
     catch(const std::exception& e){result.state=ProfileHealthState::unavailable;result.detail=e.what();}
     return result;

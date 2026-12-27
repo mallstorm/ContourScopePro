@@ -1,5 +1,6 @@
 #include <windows.h>
 #include "contour/tunnel_run_win.hpp"
+#include "contour/route_monitor_win.hpp"
 #include "contour/platform.hpp"
 #include <chrono>
 #include <iostream>
@@ -14,9 +15,14 @@ int wmain(int argc,wchar_t** argv){
         NativeTunnelRun run;run.start_fixture(std::filesystem::absolute(argv[1]),fixture);
         for(int n=0;n<400&&run.poll()==TunnelRunPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         if(run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Native TUN not ready":run.error());
+        NativeRouteMonitor meter;meter.select(fixture.guid);for(int i=0;i<50&&!meter.snapshot().available;++i)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if(!meter.snapshot().available||!read_route_adapter(fixture.guid))throw std::runtime_error("Exact native TUN adapter counters unavailable");
         std::cout<<"READY"<<std::endl;
         std::string command;bool expected=static_cast<bool>(std::getline(std::cin,command))&&command=="STOP";
-        if(!run.stop())throw std::runtime_error(run.error());
+        bool traffic=false;for(int i=0;i<35;++i){auto s=meter.snapshot();if(s.total_rx>0&&s.total_tx>0){traffic=true;break;}std::this_thread::sleep_for(std::chrono::milliseconds(100));}
+        auto measured=meter.snapshot();meter.select({});auto stopped=meter.snapshot();if(!run.stop())throw std::runtime_error(run.error());
+        if(!traffic||stopped.active||stopped.total_rx<measured.total_rx||stopped.total_tx<measured.total_tx||read_route_adapter(fixture.guid))throw std::runtime_error("Native counter deltas / stop condition not proven");
+        std::cerr<<"PASS measured exact TUN adapter counters: received "<<measured.total_rx<<" sent "<<measured.total_tx<<std::endl;
         if(!expected)throw std::runtime_error("Supervisor parent disconnected");
         std::cout<<"STOPPED"<<std::endl;return 0;
     }catch(const std::exception& e){std::cerr<<"FAIL native TUN supervisor: "<<e.what()<<std::endl;return 1;}

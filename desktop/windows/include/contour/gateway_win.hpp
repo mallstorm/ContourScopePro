@@ -3,9 +3,24 @@
 #include <filesystem>
 #include <memory>
 #include <utility>
+#include <optional>
+#include <cstdint>
 namespace contour {
 struct SecureDnsEndpoint;
 enum class GatewayPhase { off, starting, listening, error };
+class GatewayProbeBinding {
+    friend class NativeGateway;
+    unsigned short port_=0;std::uint32_t pid_=0;std::string user_,password_;std::shared_ptr<void> process_;
+    GatewayProbeBinding(unsigned short,std::uint32_t,std::string,std::string,std::shared_ptr<void>);
+public:
+    GatewayProbeBinding(GatewayProbeBinding&&)noexcept;GatewayProbeBinding& operator=(GatewayProbeBinding&&)noexcept;
+    GatewayProbeBinding(const GatewayProbeBinding&)=delete;GatewayProbeBinding& operator=(const GatewayProbeBinding&)=delete;
+    ~GatewayProbeBinding();
+    unsigned short port()const noexcept{return port_;}
+    const std::string& user()const noexcept{return user_;}
+    const std::string& password()const noexcept{return password_;}
+    bool valid()const noexcept;
+};
 class NativeGateway {
     struct Impl;std::unique_ptr<Impl> p_;
     void start_core(const std::filesystem::path&,const std::vector<GatewayProfile>&,GatewayIngress);
@@ -23,6 +38,7 @@ public:
     std::string user() const;
     std::string password() const;
     std::string error() const;
+    std::optional<GatewayProbeBinding> probe_binding()const;
 };
 // Local ByeDPI SOCKS5 module. Does not install services, intercept system traffic,
  // claim public reachability, or start without an explicit request.

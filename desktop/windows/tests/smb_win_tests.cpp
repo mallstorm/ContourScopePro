@@ -33,25 +33,32 @@ int main(int argc,char** argv){
         auto new_file=out;new_file+=".input";std::string payload;payload.reserve(150003);for(unsigned i=0;i<150003;i++)payload+=static_cast<char>((i*29+17)%256);
         {std::ofstream local(new_file,std::ios::binary);local.write(payload.data(),static_cast<std::streamsize>(payload.size()));require(local.good(),"local fixture write");}
         auto entry_named=[&](std::string directory,std::string name){auto listing=client.list(directory);for(auto item:listing.entries)if(item.name==name)return item;throw std::runtime_error("Expected named SMB fixture object absent");};
+        std::cout<<"SMB fixture: upload root" <<std::endl;
         require(client.upload("","uploaded.bin",new_file)==payload.size(),"upload byte count incorrect");
         auto uploaded=entry_named("","uploaded.bin");require(uploaded.size==payload.size()&&uploaded.inode!=0,"upload identity missing");
         auto downloaded=out;downloaded+=".roundtrip";require(client.download("",uploaded,downloaded)==payload.size(),"roundtrip count");
         {std::ifstream roundtrip(downloaded,std::ios::binary);require(std::string((std::istreambuf_iterator<char>(roundtrip)),{})==payload,"roundtrip bytes differ");}
         reject([&]{client.upload("","hello.txt",new_file);},"upload overwrote existing remote file");
         require(entry_named("","hello.txt").size==19,"existing remote file changed");
+        std::cout<<"SMB fixture: upload nested" <<std::endl;
         require(client.upload("folder","inside-upload.bin",new_file)==payload.size(),"nested upload failed");
+        std::cout<<"SMB fixture: mkdir root" <<std::endl;
         client.mkdir("","new-folder");reject([&]{client.mkdir("","new-folder");},"existing remote folder overwritten");
         auto created=entry_named("","new-folder");require(created.directory&&created.inode!=0,"new directory missing");
+        std::cout<<"SMB fixture: upload empty directory" <<std::endl;
         require(client.upload("new-folder","to-remove.bin",new_file)==payload.size(),"upload to created folder failed");
         reject([&]{client.remove("",entry_named("","new-folder"));},"nonempty directory deleted");
         auto stale=entry_named("new-folder","to-remove.bin");auto fake_id=stale;fake_id.inode^=1;
         reject([&]{client.rename("new-folder",fake_id,"bad.bin");},"stale remote ID accepted");
         reject([&]{client.remove("new-folder",fake_id);},"stale remote ID deleted");
+        std::cout<<"SMB fixture: rename nested" <<std::endl;
         client.rename("new-folder",stale,"renamed.bin");auto renamed=entry_named("new-folder","renamed.bin");
         require(renamed.inode==stale.inode&&renamed.size==stale.size,"rename did not preserve file identity");
         reject([&]{client.rename("",uploaded,"hello.txt");},"rename overwrote existing remote file");
         require(entry_named("","uploaded.bin").inode==uploaded.inode,"rename conflict changed source");
+        std::cout<<"SMB fixture: remove nested" <<std::endl;
         client.remove("new-folder",renamed);auto empty=client.list("new-folder");require(empty.entries.empty(),"removed file still listed");
+        std::cout<<"SMB fixture: remove empty directory" <<std::endl;
         client.remove("",entry_named("","new-folder"));reject([&]{client.list("new-folder");},"removed directory still openable");
         reject([&]{client.upload("junction","escape.bin",new_file);},"upload followed a junction");
         reject([&]{client.mkdir("junction","escape-folder");},"mkdir followed a junction");

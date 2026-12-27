@@ -16,6 +16,8 @@
 #include <vector>
 #include <functional>
 #include <algorithm>
+#include <cstdio>
+#include <cstdint>
 template<class T>struct Ptr {
     T* p=nullptr;~Ptr(){if(p)p->Release();}T* operator->()const{return p;}T** put(){if(p){p->Release();p=nullptr;}return &p;}
     Ptr()=default;Ptr(const Ptr&)=delete;Ptr& operator=(const Ptr&)=delete;
@@ -38,6 +40,8 @@ void snapshot(HWND hwnd,const std::filesystem::path& path) {
     SelectObject(memory,old);DeleteObject(bitmap);DeleteDC(memory);ReleaseDC(hwnd,dc);
 }
 int wmain(int argc,wchar_t** argv) {
+    std::cout<<std::unitbuf;std::cerr<<std::unitbuf;
+    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS* info)->LONG{if(info&&info->ExceptionRecord){auto record=info->ExceptionRecord;HMODULE module=nullptr;wchar_t file[260]{};if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(record->ExceptionAddress),&module))GetModuleFileNameW(module,file,260);auto address=reinterpret_cast<std::uintptr_t>(record->ExceptionAddress);auto base=reinterpret_cast<std::uintptr_t>(module);file[259]=0;char name[1024]{};WideCharToMultiByte(CP_UTF8,0,file,-1,name,1024,nullptr,nullptr);std::fprintf(stderr,"UI test exception 0x%08lX module=%s offset=0x%llX\n",static_cast<unsigned long>(record->ExceptionCode),name,static_cast<unsigned long long>(module?address-base:0));std::fflush(stderr);}return EXCEPTION_CONTINUE_SEARCH;});
     if(argc!=3&&argc!=4)return 2;
     const bool media_only=argc==4&&std::wstring(argv[3])==L"--media";
     const bool radio_only=argc==4&&std::wstring(argv[3])==L"--radio";
@@ -91,7 +95,7 @@ int wmain(int argc,wchar_t** argv) {
         };
         auto invoke_name=[&](const wchar_t* name) {
             for(int attempt=0;attempt<30;++attempt){
-                Ptr<IUIAutomationElement> page;check(automation->ElementFromHandle(hwnd,page.put()),"page element");
+                Ptr<IUIAutomationElement> page;auto page_hr=automation->ElementFromHandle(hwnd,page.put());if(FAILED(page_hr)&&page_hr!=stale_provider)check(page_hr,"page element");if(!page.p){std::this_thread::sleep_for(std::chrono::milliseconds(100));continue;}
                 VARIANT value;VariantInit(&value);value.vt=VT_BSTR;value.bstrVal=SysAllocString(name);Ptr<IUIAutomationCondition> condition;
                 check(automation->CreatePropertyCondition(UIA_NamePropertyId,value,condition.put()),"Name condition");VariantClear(&value);
                 Ptr<IUIAutomationElement> control;auto hr=page->FindFirst(TreeScope_Descendants,condition.p,control.put());
@@ -109,7 +113,7 @@ int wmain(int argc,wchar_t** argv) {
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
         if(dish_only){
-            auto open_dish=[&]{std::cout<<"DVB: open Tools / Television / Satellite\n";invoke_id(101);invoke_name(L"Телевидение");invoke_name(L"Спутниковая антенна · available");};
+            auto open_dish=[&]{std::cout<<"DVB: open Tools"<<std::endl;invoke_id(101);std::cout<<"DVB: open Television"<<std::endl;invoke_name(L"Телевидение");std::cout<<"DVB: open Satellite"<<std::endl;invoke_name(L"Спутниковая антенна · available");};
             auto text_is=[&](int id,const wchar_t* expected){auto c=child(hwnd,id);if(!c)return false;wchar_t text[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text)==expected;};
             auto count_is=[&](int n){auto c=child(hwnd,4649);if(!c)return false;wchar_t text[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Записей: "+std::to_wstring(n)+L" ·")!=std::wstring::npos;};
             auto catalog=evidence/L"owned-dvb.csv";
@@ -117,7 +121,7 @@ int wmain(int argc,wchar_t** argv) {
             SetWindowPos(hwnd,nullptr,10,10,1200,900,SWP_NOZORDER|SWP_SHOWWINDOW);
             open_dish();
             if(!until([&]{return child(hwnd,4640)&&child(hwnd,4645)&&child(hwnd,4646);}))throw std::runtime_error("DVB satellite form missing");
-            invoke_id(4645);HWND dialog=nullptr;
+            std::cout<<"DVB: form shown, file chooser"<<std::endl;invoke_id(4645);HWND dialog=nullptr;
             if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("DVB native file dialog missing");
             HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
                 if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("DVB filename missing");
@@ -126,12 +130,12 @@ int wmain(int argc,wchar_t** argv) {
             PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
             if(!until([&]{auto status=child(hwnd,4647);if(!status)return false;wchar_t value[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value).find(L"Импорт: 2 записей")!=std::wstring::npos;},20))throw std::runtime_error("DVB imported row count absent");
 
-            std::cout<<"DVB: imported both selected catalogue rows\n";
+            std::cout<<"DVB: imported both selected catalogue rows"<<std::endl;
             invoke_id(4660);if(!until([&]{return text_is(4660,L"★");}))throw std::runtime_error("DVB favourite did not become starred");invoke_id(4653);if(!until([&]{return count_is(1);}))throw std::runtime_error("DVB starred row filter not applied");
-            invoke_name(L"Fixture channel");
-            if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"36.000000";}))throw std::runtime_error("DVB chosen orbital position did not populate native edit");
-            auto set_edit=[&](int id,const wchar_t* text){Ptr<IUIAutomationElement> control;check(automation->ElementFromHandle(child(hwnd,id),control.put()),"DVB edit");Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"DVB edit value");auto b=SysAllocString(text);auto result=value->SetValue(b);SysFreeString(b);check(result,"DVB set coordinate");};
-            set_edit(10,L"47.25");set_edit(11,L"39.72");invoke_id(4640);
+            std::cout<<"DVB: selected favourite filter, choose channel"<<std::endl;invoke_name(L"Fixture channel");
+            if(!until([&]{return text_is(12,L"36.000000");}))throw std::runtime_error("DVB chosen orbital position did not populate native edit");
+            auto set_edit=[&](int id,const wchar_t* text){for(int attempt=0;attempt<30;++attempt){auto current=child(hwnd,id);if(current){Ptr<IUIAutomationElement> control;auto hr=automation->ElementFromHandle(current,control.put());if(SUCCEEDED(hr)&&control.p){Ptr<IUIAutomationValuePattern> value;hr=control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put()));if(SUCCEEDED(hr)&&value.p){auto b=SysAllocString(text);if(!b)throw std::runtime_error("DVB value allocation failed");hr=value->SetValue(b);SysFreeString(b);if(SUCCEEDED(hr))return;}}if(FAILED(hr)&&hr!=stale_provider)check(hr,"DVB coordinate value");}std::this_thread::sleep_for(std::chrono::milliseconds(100));}throw std::runtime_error("DVB coordinate edit unavailable");};
+            std::cout<<"DVB: enter observer coordinates"<<std::endl;set_edit(10,L"47.25");set_edit(11,L"39.72");invoke_id(4640);
             if(!until([&]{auto status=child(hwnd,4641);if(!status||!child(hwnd,4642))return false;wchar_t text[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Азимут")!=std::wstring::npos&&std::wstring(text).find(L"угол места")!=std::wstring::npos;}))throw std::runtime_error("DVB computed result missing");
             snapshot(hwnd,evidence/L"dish-geometry.png");
             invoke_id(4654);if(!until([&]{return text_is(4654,L"Над горизонтом ✓")&&count_is(1);}))throw std::runtime_error("DVB above-horizon filter removed in-range fixture");
@@ -145,8 +149,8 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("Restarted DVB app window missing");
             open_dish();
             if(!until([&]{auto status=child(hwnd,4647);if(!status)return false;wchar_t text[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Локальный кэш: 2 записей")!=std::wstring::npos;}))throw std::runtime_error("DVB catalogue not restored from actual local storage");
-            std::cout<<"DVB: catalogue restored; check persisted favourite\n";invoke_id(4653);if(!until([&]{return count_is(1);}))throw std::runtime_error("DVB favourite not restored after restart");invoke_name(L"Fixture channel");if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"36.000000";}))throw std::runtime_error("DVB restored favourite is not the selected row");invoke_id(4653);if(!until([&]{return count_is(2);}))throw std::runtime_error("DVB all catalogue rows not restored");
-            invoke_name(L"Second channel");if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"19.200000";}))throw std::runtime_error("DVB restored channel not selectable");
+            std::cout<<"DVB: catalogue restored; check persisted favourite"<<std::endl;invoke_id(4653);if(!until([&]{return count_is(1);}))throw std::runtime_error("DVB favourite not restored after restart");invoke_name(L"Fixture channel");if(!until([&]{return text_is(12,L"36.000000");}))throw std::runtime_error("DVB restored favourite is not the selected row");invoke_id(4653);if(!until([&]{return count_is(2);}))throw std::runtime_error("DVB all catalogue rows not restored");
+            invoke_name(L"Second channel");if(!until([&]{return text_is(12,L"19.200000");}))throw std::runtime_error("DVB restored channel not selectable");
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted DVB app did not close");
             CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;
         }
@@ -312,7 +316,10 @@ int wmain(int argc,wchar_t** argv) {
         }
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"xray"/L"xray.exe")){
             invoke_id(182);
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            if(!until([&]{return child(hwnd,4677)!=nullptr;}))throw std::runtime_error("Routing monitor entry unavailable");invoke_id(4677);
+            if(!until([&]{return child(hwnd,4670)&&child(hwnd,4672)&&child(hwnd,4675)&&child(hwnd,4676);}))throw std::runtime_error("Routing monitor controls absent");
+            {wchar_t text[256]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,4672),WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text)!=L"Нет измеренных данных"||IsWindowEnabled(child(hwnd,4676)))throw std::runtime_error("Inactive routing monitor fabricated measurements or enabled report");}
+            snapshot(hwnd,evidence/L"15-routing-monitor.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,4675);}))throw std::runtime_error("Routing monitor did not return to cards");
             invoke_name(L"Добавить карточку");
             invoke_name(L"ChatGPT");
             invoke_name(L"Сохранить карточку");
@@ -326,6 +333,8 @@ int wmain(int argc,wchar_t** argv) {
             PostMessageW(question,WM_COMMAND,MAKEWPARAM(IDYES,BN_CLICKED),0);
             auto status=[&]{auto control=child(hwnd,268);if(!control)return std::wstring{};wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
             if(!until([&]{return status().find(L"слушатель подтверждён")!=std::wstring::npos;},20))throw std::runtime_error("Native gateway UI did not observe listener");
+            if(!until([&]{return child(hwnd,4678)&&child(hwnd,4679)&&child(hwnd,4680);}))throw std::runtime_error("Current proxy health UI missing");
+            {wchar_t text[512]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,4680),WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text).find(L"Пока не проверено")==std::wstring::npos)throw std::runtime_error("Untested active proxy incorrectly presented as reachable");}
             snapshot(hwnd,evidence/L"10-gateway-listener.png");
             invoke_name(L"Остановить");
             if(!until([&]{return status()==L"Выключен";}))throw std::runtime_error("Gateway UI did not observe stop");

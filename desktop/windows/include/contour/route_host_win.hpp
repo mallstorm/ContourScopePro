@@ -16,6 +16,7 @@ public:
     bool rollback_confirmed()const;
     RouteHostPhase phase()const;
     std::string error()const;
+    std::string adapter_guid()const; // exact identity of the currently ready owned interface
 };
 // Test-only caller is built into a separate CTest executable, never used by UI.
 bool validate_route_host_fixture(const std::filesystem::path& helper,Json request,std::string& error);
