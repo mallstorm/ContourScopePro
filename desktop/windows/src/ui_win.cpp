@@ -8,6 +8,7 @@
 #include "contour/import.hpp"
 #include "contour/media_win.hpp"
 #include "contour/iptv.hpp"
+#include "contour/stream_probe.hpp"
 #include "contour/epg_win.hpp"
 #include "contour/seo_win.hpp"
 #include "contour/search_metrics_win.hpp"
@@ -703,6 +704,40 @@ struct App {
         media_title=std::move(title);push("media");if(media){media->open_url(uri);refresh_media();InvalidateRect(media_surface,nullptr,FALSE);}
         if(!source.empty())SecureZeroMemory(source.data(),source.size());if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());
     }
+    void start_stream_probe(std::string source,std::string title={}){
+        if(running||watch_busy||source_running||scan_running||subscription_running||dpi_scanning||dns_running||tv_loading||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready)){MessageBoxW(hwnd,L"Дождитесь текущих сетевых задач и переключения маршрута.",L"Контур",MB_OK);return;}
+        auto uri=Url::parse(validate_stream_url(source));if(!uri.secure()&&MessageBoxW(hwnd,L"HTTP не защищён TLS. Выполнить ограниченную проверку выбранного потока?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(worker.joinable())worker.join();std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
+        Report initial;initial.title="Проверка медиапотока";initial.target=redact_url(uri.string());initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;
+        worker=std::jthread([this,uri=std::move(uri),title=std::move(title),route=std::move(route),initial](std::stop_token stop) mutable {
+            Report result=initial;
+            try{
+                auto sample=probe_stream(uri,route,stop);result.finished=utc_now();result.state=sample.state==StreamProbeState::cancelled?TaskState::cancelled:
+                    (sample.state==StreamProbeState::sample||sample.state==StreamProbeState::manifest||sample.state==StreamProbeState::encrypted||sample.state==StreamProbeState::auth||sample.state==StreamProbeState::denied)?TaskState::completed:TaskState::failed;
+                if(sample.state==StreamProbeState::sample)result.result="stream_sample";else if(sample.state==StreamProbeState::manifest)result.result="stream_manifest";else if(sample.state==StreamProbeState::encrypted)result.result="stream_encrypted";else if(sample.state==StreamProbeState::auth||sample.state==StreamProbeState::denied)result.result="stream_denied";else result.result="stream_unavailable";
+                const auto good=sample.state==StreamProbeState::sample?"ok":sample.state==StreamProbeState::manifest||sample.state==StreamProbeState::encrypted?"warning":"error";
+                result.facts.push_back({"Результат",good,stream_probe_state_name(sample.state)+": "+sample.detail,sample.start_ms});
+                if(!title.empty())result.facts.push_back({"Канал","info",title,0});
+                if(sample.http_code)result.facts.push_back({"HTTP","info",std::to_string(sample.http_code)+" · заголовки первого ответа",sample.headers_ms});
+                if(!sample.container.empty())result.facts.push_back({"Контейнер","info",sample.container,0});
+                if(!sample.mime.empty())result.facts.push_back({"Тип HTTP","info",sample.mime,0});
+                if(!sample.video.empty())result.facts.push_back({"Видео","info",sample.video,0});
+                if(!sample.audio.empty())result.facts.push_back({"Аудио","info",sample.audio,0});
+                if(!sample.resolution.empty())result.facts.push_back({"Заявленное разрешение","info",sample.resolution,0});
+                if(!sample.service.empty())result.facts.push_back({"Служба MPEG-TS","info",sample.service,0});
+                if(sample.variants)result.facts.push_back({"Качество","info",std::to_string(sample.variants)+" вариантов; "+std::to_string(sample.bitrate_kbps)+" кбит/с заявлено",0});
+                if(sample.segments)result.facts.push_back({"Плейлист","info",std::string(sample.live?"Прямой эфир":"Запись")+" · "+std::to_string(sample.segments)+" сегментов",0});
+                if(sample.bytes)result.facts.push_back({"Выборка","info",std::to_string(sample.bytes)+" Б"+(sample.speed_kbps?" · "+std::to_string(sample.speed_kbps)+" кбит/с по выборке":""),sample.read_ms});
+                if(sample.encrypted)result.facts.push_back({"Защита","warning","В манифесте заявлены зашифрованные материалы. Ключи не загружались.",0});
+                if(sample.slow)result.facts.push_back({"Скорость","warning","Медленная диагностика или скорость выборки ниже заявленного битрейта; не измерение декодирования.",0});
+                for(const auto& step:sample.steps)result.facts.push_back({"Шаг","info",step,0});
+            }catch(const std::exception& e){result.finished=utc_now();result.state=TaskState::failed;result.result="stream_unavailable";result.facts.push_back({"Результат","error",e.what(),0});}
+            if(!uri.path.empty())SecureZeroMemory(uri.path.data(),uri.path.size());
+            {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });root=1;show_report(initial.id);tray();
+        if(!source.empty())SecureZeroMemory(source.data(),source.size());
+    }
     float channels_view(float w){
         load_tv();
         label("Телевидение",0,8,w,34,24,true);
@@ -715,8 +750,9 @@ struct App {
         SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"HTTPS списка / XMLTV, HTTP(S) потока"));
         if(tv_loading)button("Отменить загрузку",0,210,w,38,[&]{tv_worker.request_stop();},true);
         else{
-            button("Загрузить список",0,210,half,38,[&]{start_tv_download();},false,nullptr,292);
-            button("Открыть поток",half+10,210,half,38,[&]{open_tv_url(take_gateway_input(),"Сетевой поток");},true,nullptr,293);
+            const float third=(w-12)/3;button("Загрузить список",0,210,third,38,[&]{start_tv_download();},false,nullptr,292);
+            button("Открыть поток",third+6,210,third,38,[&]{open_tv_url(take_gateway_input(),"Сетевой поток");},true,nullptr,293);
+            button("Проверить",2*(third+6),210,third,38,[&]{start_stream_probe(take_gateway_input());});
         }
         label(tv_feedback.empty()?"Список: "+std::to_string(tv_channels.size())+" каналов":tv_feedback,0,258,w,54,14,false,false,palette.muted);
         edit(code_id,"Поиск по каналу или группе",0,322,dashboard::edit_width(w),38);
@@ -731,7 +767,7 @@ struct App {
         label(guide_feedback.empty()?"EPG: текущие передачи по tvg-id, сохраняется на диске":guide_feedback,0,epg_y,w,49,13,false,false,palette.muted);epg_y+=56;
         label("Каналы: "+std::to_string(filtered.size())+" · "+std::to_string(tv_page+1)+"/"+std::to_string(pages),0,epg_y,w,26,15,true);
         float y=epg_y+32;const auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        for(std::size_t i=tv_page*per;i<std::min(filtered.size(),(tv_page+1)*per);++i){auto index=filtered[i];const auto& c=tv_channels[index];auto current=current_program(tv_guide.programs,c.id,now);auto detail=c.group+(current?" · Сейчас: "+current->title:"");const bool has_guide=!c.id.empty()&&!tv_guide.programs.empty();tile(c.name,detail,0,y,has_guide?w-86:w,60,[this,index]{if(index<tv_channels.size())open_tv_url(tv_channels[index].url,tv_channels[index].name);});if(has_guide)button("EPG",w-78,y,78,60,[this,index]{if(index<tv_channels.size()){guide_channel_id=tv_channels[index].id;guide_channel_name=tv_channels[index].name;push("tv-guide");}});y+=68;}
+        for(std::size_t i=tv_page*per;i<std::min(filtered.size(),(tv_page+1)*per);++i){auto index=filtered[i];const auto& c=tv_channels[index];auto current=current_program(tv_guide.programs,c.id,now);auto detail=c.group+(current?" · Сейчас: "+current->title:"");const bool has_guide=!c.id.empty()&&!tv_guide.programs.empty();tile(c.name,detail,0,y,has_guide?w-166:w-86,60,[this,index]{if(index<tv_channels.size())open_tv_url(tv_channels[index].url,tv_channels[index].name);});button("Проверка",has_guide?w-158:w-78,y,78,60,[this,index]{if(index<tv_channels.size())start_stream_probe(tv_channels[index].url,tv_channels[index].name);});if(has_guide)button("EPG",w-78,y,78,60,[this,index]{if(index<tv_channels.size()){guide_channel_id=tv_channels[index].id;guide_channel_name=tv_channels[index].name;push("tv-guide");}});y+=68;}
         if(filtered.empty()){label("Нет каналов. Добавьте свой M3U-список.",0,y,w,42);y+=48;}
         if(tv_page>0)button("Назад",0,y,half,36,[&]{--tv_page;build();});
         if(tv_page+1<pages)button("Далее",half+10,y,half,36,[&]{++tv_page;build();});y+=46;

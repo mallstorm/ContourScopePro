@@ -86,6 +86,10 @@ std::string task_result_title(const Report& r) {
     if(r.result=="unexpected_code"||r.result=="marker_not_found"||r.result=="no_content")return "Ответ есть, условие не выполнено";
     if(r.result=="passive_snapshot")return "Сведения о сети получены";
     if(r.result=="calculated")return "Расчёт готов";
+    if(r.result=="stream_sample")return "Медиавыборка подтверждена";
+    if(r.result=="stream_manifest")return "Манифест получен";
+    if(r.result=="stream_encrypted")return "Защищённый поток";
+    if(r.result=="stream_denied")return "Поток требует доступ";
     if(r.result=="media_observation")return "Состояние плеера сохранено";
     if(r.result=="imported_history")return "Импортированная запись";
     if(r.result=="no_http")return "HTTP-ответ не подтверждён";
