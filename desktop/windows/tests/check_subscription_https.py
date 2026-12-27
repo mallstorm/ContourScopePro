@@ -51,7 +51,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         else:
             answer[2:4]=b"\x81\x80";answer[6:8]=b"\x00\x01"
             owner=b"\xc0\x0c" if self.path!="/dns-other" else b"\x05other\x03com\x00"
-            data=b"\xc0\x00\x02\x01" if kind==1 else bytes.fromhex("20010db8000000000000000000000001")
+            data=(b"\x7f\x00\x00\x01" if self.path=="/dns-access" else b"\xc0\x00\x02\x01") if kind==1 else bytes.fromhex("20010db8000000000000000000000001")
             answer.extend(owner+struct.pack("!HHIH",kind,1,60,len(data))+data)
         if self.path=="/dns-bad-id":answer[0]=1
         self.send_response(200)
@@ -59,6 +59,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(answer)));self.end_headers()
         self.wfile.write(answer)
 
+    def do_HEAD(self):
+        if self.path=="/dns-service" and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
+            self.server.dns_head_calls+=1
+            self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
+        self.send_error(404)
     def do_GET(self):
         if self.path=="/epg" or self.path=="/epg-invalid" or self.path=="/epg-oversize":
             body=(b'<tv><programme start="20261227120000 +0300" stop="20261227123000 +0300" channel="first"><title>Owned EPG</title></programme></tv>' if self.path=="/epg" else b"<!DOCTYPE tv><tv/>" if self.path=="/epg-invalid" else b"x"*(4*1024*1024+1))
@@ -163,11 +168,11 @@ class H2Handler(socketserver.BaseRequestHandler):
 
 with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     tmp=pathlib.Path(tmp);cert=tmp/"cert.pem";key=tmp/"key.pem";der=tmp/"cert.cer"
-    subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),"-days","1","-subj","/CN=Contour CI subscription fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),"-days","1","-subj","/CN=Contour CI subscription fixture","-addext","subjectAltName=IP:127.0.0.1,DNS:contour-ci.example.com","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -194,6 +199,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/iptv","iptv-reject")
         epg("/epg","reject")
         dns("/dns","reject")
+        dns("/dns-access","access-reject")
+        assert server.dns_head_calls==0,"Untrusted target received application request"
         lookup("/lookup","reject")
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
         if os.environ.get("GITHUB_ACTIONS")!="true":
@@ -220,6 +227,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         lookup("/lookup-redirect","redirect")
         for path in ("/lookup-html","/lookup-bad","/lookup-big","/lookup-depth"):lookup(path,"reject")
         dns("/dns","answered")
+        dns("/dns-access","access")
+        if len(sys.argv)>=5:assert server.dns_head_calls==1,"Expected exactly one HEAD to the address actually returned by DoH"
         if len(sys.argv)>=5:
             h2server=socketserver.ThreadingTCPServer(("127.0.0.1",0),H2Handler);h2server.daemon_threads=True;h2server.probes=0
             h2context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);h2context.load_cert_chain(str(cert),str(key));h2context.set_alpn_protocols(["h2"])

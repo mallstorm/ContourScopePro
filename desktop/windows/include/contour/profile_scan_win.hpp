@@ -7,5 +7,10 @@ struct ProfileHealth {ProfileHealthState state=ProfileHealthState::unavailable;i
 // Uses a dedicated authenticated loopback HTTP ingress on a child Xray, never the active system route.
 // Verify an exact owned local SOCKS5 listener (authenticated Xray or native ByeDPI), never direct fallback.
 ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
+// One HTTPS HEAD to the exact public A/AAAA supplied by the selected resolver.
+ // No system DNS, proxy or alternative address is used for the target.
+ProfileHealth probe_dns_address_https(const Url& target,const std::string& address,std::stop_token stop={});
+ // Disposable owned TLS fixture: only contour-ci.example.com on IPv4 loopback.
+ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop={});
 ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 }

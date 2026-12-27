@@ -1,5 +1,7 @@
 #include "contour/profile_scan_win.hpp"
 #include "contour/dns_health.hpp"
+#include "contour/subscription.hpp"
+#include <cstring>
 #include "contour/platform.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -105,6 +107,83 @@ ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfil
     catch(const std::exception& e){result.state=ProfileHealthState::unavailable;result.detail=e.what();}
     return result;
 }
+
+
+namespace {
+struct DnsHttpsContext {
+    std::stop_token stop;
+    int family=AF_UNSPEC;
+    std::array<unsigned char,16> bytes{};
+    unsigned short port=0;
+    bool denied=false;
+    bool matches(const sockaddr* sa,int len)const{
+        if(!sa||sa->sa_family!=family)return false;
+        if(family==AF_INET&&len>=sizeof(sockaddr_in)){
+            const auto* p=reinterpret_cast<const sockaddr_in*>(sa);
+            return ntohs(p->sin_port)==port&&std::memcmp(&p->sin_addr,bytes.data(),4)==0;
+        }
+        if(family==AF_INET6&&len>=sizeof(sockaddr_in6)){
+            const auto* p=reinterpret_cast<const sockaddr_in6*>(sa);
+            return ntohs(p->sin6_port)==port&&p->sin6_scope_id==0&&std::memcmp(&p->sin6_addr,bytes.data(),16)==0;
+        }
+        return false;
+    }
+};
+curl_socket_t dns_https_socket(void* data,curlsocktype purpose,struct curl_sockaddr* address){
+    auto& ctx=*static_cast<DnsHttpsContext*>(data);
+    if(ctx.stop.stop_requested()||purpose!=CURLSOCKTYPE_IPCXN||!address||address->socktype!=SOCK_STREAM||!ctx.matches(&address->addr,static_cast<int>(address->addrlen))){
+        ctx.denied=true;return CURL_SOCKET_BAD;
+    }
+    return socket(address->family,address->socktype,address->protocol);
+}
+int dns_https_progress(void* data,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<DnsHttpsContext*>(data)->stop.stop_requested()?1:0;}
+ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool fixture,std::stop_token stop){
+    ProfileHealth result;
+    try{
+        if(stop.stop_requested())throw Cancelled{};
+        if(!target.secure()||!public_source_hostname(target.host)||!target.port)throw std::invalid_argument("Требуется публичный HTTPS-домен");
+        if(fixture){
+            if(target.host!="contour-ci.example.com"||address!="127.0.0.1")throw std::invalid_argument("Недопустимый тестовый адрес");
+        }else if(!public_source_ipv4(address)&&!public_source_ipv6(address))throw std::invalid_argument("DNS вернул непубличный адрес; HTTPS не отправлен");
+        if(curl_runtime().result!=CURLE_OK)throw std::runtime_error("Не удалось инициализировать HTTPS");
+        DnsHttpsContext ctx;ctx.stop=stop;ctx.port=target.port;
+        auto ip=wide(address);
+        if(InetPtonW(AF_INET,ip.c_str(),ctx.bytes.data())==1)ctx.family=AF_INET;
+        else if(InetPtonW(AF_INET6,ip.c_str(),ctx.bytes.data())==1)ctx.family=AF_INET6;
+        else throw std::invalid_argument("Некорректный IP DNS");
+        struct List{curl_slist* p=nullptr;~List(){if(p)curl_slist_free_all(p);}} list;
+        const auto rule=target.host+":"+std::to_string(target.port)+":"+(ctx.family==AF_INET6?"["+address+"]":address);
+        list.p=curl_slist_append(nullptr,rule.c_str());if(!list.p)throw std::runtime_error("Не удалось закрепить адрес DNS");
+        Easy request;if(!request.h)throw std::runtime_error("Не удалось создать HTTPS запрос");
+        const auto url=target.string();
+        set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_RESOLVE,list.p);
+        set(request.h,CURLOPT_PROXY,"");set(request.h,CURLOPT_NOPROXY,"*");
+        set(request.h,CURLOPT_IPRESOLVE,static_cast<long>(ctx.family==AF_INET?CURL_IPRESOLVE_V4:CURL_IPRESOLVE_V6));
+        set(request.h,CURLOPT_OPENSOCKETFUNCTION,dns_https_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&ctx);
+        set(request.h,CURLOPT_PROTOCOLS_STR,"https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
+        set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
+        set(request.h,CURLOPT_NOBODY,1L);set(request.h,CURLOPT_CONNECTTIMEOUT_MS,4000L);set(request.h,CURLOPT_TIMEOUT_MS,8000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_XFERINFOFUNCTION,dns_https_progress);set(request.h,CURLOPT_XFERINFODATA,&ctx);set(request.h,CURLOPT_NOPROGRESS,0L);
+        const auto started=std::chrono::steady_clock::now();const auto code=curl_easy_perform(request.h);
+        result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        if(stop.stop_requested())throw Cancelled{};
+        if(ctx.denied)throw std::runtime_error("Соединение с другим адресом заблокировано");
+        if(code!=CURLE_OK)throw std::runtime_error(std::string("HTTPS: ")+curl_easy_strerror(code));
+        char* peer=nullptr;long port=0,status=0;
+        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&peer)!=CURLE_OK||!peer||
+            curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&port)!=CURLE_OK||port!=target.port||
+            curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status)!=CURLE_OK||status<100||status>599)throw std::runtime_error("HTTPS-ответ не подтверждён");
+        std::array<unsigned char,16> actual{};
+        if(InetPtonW(ctx.family,wide(peer).c_str(),actual.data())!=1||actual!=ctx.bytes)throw std::runtime_error("IP фактического ответа не совпал с DNS");
+        result.http_code=static_cast<int>(status);result.state=ProfileHealthState::reachable;
+        result.detail="HTTPS HEAD: HTTP "+std::to_string(status)+" · "+address+" · "+std::to_string(result.latency_ms)+" мс";
+    }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
+    catch(const std::exception& e){result.state=ProfileHealthState::unavailable;result.detail=e.what();}
+    return result;
+}
+}
+ProfileHealth probe_dns_address_https(const Url& target,const std::string& address,std::stop_token stop){return dns_https_impl(target,address,false,stop);}
+ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop){return dns_https_impl(target,address,true,stop);}
 
 DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
     DnsHealth result;const auto started=std::chrono::steady_clock::now();
