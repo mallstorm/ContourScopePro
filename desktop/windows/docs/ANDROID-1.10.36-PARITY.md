@@ -300,3 +300,5 @@ CI79 candidate: monotonic timed local SOCKS5 route rotation (1–60 min) through
 
 CI79 verified both Windows 109 actual passes, 2 audio skips; stable authenticated timed local SOCKS5, actual two owned exits, persistent existing connection and failover, native UI. System-card timing remains separate.
 CI80 candidate: actual individual authenticated no-fallback probes, Android-compatible 0–100 active-session rating, verified eligible only, +15 hysteresis at 15 min and failover, current rating display, 10-minute choice, native tests pending. Country/anonymity and system-card timings still separate.
+
+CI80 stopped before rating runtime on both Windows due to a missing standard `<string>` include in the new test. CI81 fixes it and uses the native IP Helper table for the prior transient I2P ownership-check timeout; no ownership or cleanup assertions dropped. Windows CI pending.

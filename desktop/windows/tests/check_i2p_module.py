@@ -1,5 +1,58 @@
 """Offline I2P module startup only (not network/bootstrap success)."""
 import pathlib,sys,socket,subprocess,tempfile,time,zipfile,ctypes,os,uuid
+from ctypes import wintypes
+
+class TcpOwnerRow(ctypes.Structure):
+    _fields_=[("state",wintypes.DWORD),("local_addr",wintypes.DWORD),
+              ("local_port",wintypes.DWORD),("remote_addr",wintypes.DWORD),
+              ("remote_port",wintypes.DWORD),("pid",wintypes.DWORD)]
+
+class TcpOwnerTable(ctypes.Structure):
+    _fields_=[("count",wintypes.DWORD),("rows",TcpOwnerRow*1)]
+
+def listener_owners(port):
+    # Microsoft IP Helper: AF_INET, TCP_TABLE_OWNER_PID_LISTENER.
+    # Avoid starting PowerShell/CIM just to read an OS-owned socket table.
+    api=ctypes.windll.iphlpapi.GetExtendedTcpTable
+    api.argtypes=[ctypes.c_void_p,ctypes.POINTER(wintypes.DWORD),
+                  wintypes.BOOL,wintypes.ULONG,ctypes.c_int,wintypes.ULONG]
+    api.restype=wintypes.DWORD
+    size=wintypes.DWORD()
+    result=api(None,ctypes.byref(size),False,socket.AF_INET,3,0)
+    if result!=122:
+        raise OSError(result,"GetExtendedTcpTable size query failed")
+    for _ in range(5):
+        if not ctypes.sizeof(wintypes.DWORD)<=size.value<=64*1024*1024:
+            raise RuntimeError("Invalid TCP table size")
+        capacity=size.value
+        buffer=ctypes.create_string_buffer(capacity)
+        result=api(buffer,ctypes.byref(size),False,socket.AF_INET,3,0)
+        if result==122:
+            continue
+        if result:
+            raise OSError(result,"GetExtendedTcpTable failed")
+        count=wintypes.DWORD.from_buffer(buffer).value
+        offset=TcpOwnerTable.rows.offset
+        stride=ctypes.sizeof(TcpOwnerRow)
+        if count>(capacity-offset)//stride:
+            raise RuntimeError("Truncated TCP owner table")
+        owners=[]
+        for i in range(count):
+            row=TcpOwnerRow.from_buffer_copy(buffer,offset+i*stride)
+            address=int(row.local_addr).to_bytes(4,sys.byteorder)
+            if row.state==2 and address==socket.inet_aton("127.0.0.1") and socket.ntohs(row.local_port&0xffff)==port:
+                owners.append(row.pid)
+            elif row.state==2 and row.local_addr==0 and socket.ntohs(row.local_port&0xffff)==port:
+                raise RuntimeError("Unexpected wildcard listener on fixture port")
+        return owners
+    raise RuntimeError("TCP owner table changed during all attempts")
+
+# Verify the API on a known owned listener before examining the child.
+with socket.socket() as check:
+    check.bind(("127.0.0.1",0))
+    check.listen(1)
+    assert listener_owners(check.getsockname()[1])==[os.getpid()],"Native listener owner sanity check failed"
+
 module=pathlib.Path(sys.argv[1]).resolve()
 exe=module/"i2pd.exe"
 with socket.socket() as s:s.bind(("127.0.0.1",0));port=s.getsockname()[1]
@@ -34,8 +87,8 @@ with tempfile.TemporaryDirectory(prefix="contour-i2pd-fixture-") as d:
                     if data==b"\x05\x00":break
             except OSError:time.sleep(.15)
         else:raise RuntimeError("i2pd SOCKS5 not listening")
-        owner=subprocess.check_output(["powershell.exe","-NoLogo","-NoProfile","-NonInteractive","-Command",f"@(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort {port} -State Listen -ErrorAction SilentlyContinue).OwningProcess"],text=True,timeout=10)
-        assert [int(x) for x in owner.split()]==[p.pid],owner
+        owner=listener_owners(port)
+        assert owner==[p.pid],owner
         print("PASS owned offline i2pd SOCKS5 listener; no I2P bootstrap claim")
         if headless:
             user32=ctypes.windll.user32
@@ -66,4 +119,5 @@ with tempfile.TemporaryDirectory(prefix="contour-i2pd-fixture-") as d:
     with socket.socket() as checker:
         checker.settimeout(.5)
         if checker.connect_ex(("127.0.0.1",port))==0:raise RuntimeError("i2pd listener remains after stop")
+    assert not listener_owners(port),"Native table still reports the fixture listener"
 print("PASS i2pd listener removed after test stop")

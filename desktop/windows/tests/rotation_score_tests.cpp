@@ -1,6 +1,7 @@
 #include "contour/rotation_score.hpp"
 #include <iostream>
 #include <stdexcept>
+#include <string>
 using namespace contour;
 static unsigned tests=0;void need(bool ok){++tests;if(!ok)throw std::runtime_error("score check "+std::to_string(tests));}
 int main(){try{
