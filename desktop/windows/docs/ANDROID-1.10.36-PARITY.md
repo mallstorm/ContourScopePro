@@ -321,3 +321,6 @@ CI86 verified both hosted Windows editions: 111 actual passes +2 audio skips; ex
 
 CI87 verified both hosted editions: 111 actual groups +2 audio skips; native golden hashes passed, no mandatory BCryptHash, all 12 PE direct-import checks passed. User VPS unverified.
 CI88 candidate: explicit known pre-Windows-10/Server-2016 modern-core rejection before child launch or system-route elevation; no downgrade, standalone ByeDPI unchanged and independently exercised by new native owned fixture. Existing tests kept and actual native CI pending.
+
+CI88 verified both hosted editions: 112 actual passes +2 audio skips, standalone native DPI owned HTTP and stop independent of Go cores, old-OS policy tests; actual Server 2012 R2 remains unverified.
+CI89 candidate: disposable test-only Authenticode proof of both Windows EXEs, post-sign inventory ordering, tamper rejection and unsigned-stage preservation; no trust store changes, Android key, external timestamp or signed publication. Native CI pending.

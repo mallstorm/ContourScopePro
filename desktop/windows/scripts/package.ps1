@@ -37,7 +37,7 @@ if(Test-Path -LiteralPath $i2p) {
   "$i2pHash  Modules/i2p/i2pd.exe" | Set-Content (Join-Path $out "i2p-sha256.txt")
 }
 # This pipeline never reads Android signing secrets and never publishes a release.
-if ($signature.Status -ne "NotSigned") { Write-Host "Observed Authenticode status: $($signature.Status)" }
+if ($signature.Status -ne "NotSigned") { throw "Unexpected signed main EXE in explicitly unsigned development packaging" }
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $vs = & $vswhere -latest -property installationPath
 $dumpbin = Get-ChildItem (Join-Path $vs "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe") | Sort-Object FullName -Descending | Select-Object -First 1
@@ -51,6 +51,9 @@ if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpth
   throw "Unexpected non-system runtime dependency"
 }
 $hostExe=Join-Path $stage "ContourRouteHost.exe"
+$hostSignature=Get-AuthenticodeSignature -LiteralPath $hostExe
+$hostSignature | Select-Object Status,StatusMessage | ConvertTo-Json | Set-Content (Join-Path $out "route-host-authenticode.json")
+if($hostSignature.Status -ne "NotSigned"){throw "Unexpected signed route host in unsigned development packaging"}
 $hostImports=& $dumpbin.FullName /dependents $hostExe
 if($LASTEXITCODE){throw "Route host PE inspection failed"}
 $hostImports | Set-Content (Join-Path $out "route-host-pe-imports.txt")
@@ -75,9 +78,19 @@ $preflightJson | Set-Content (Join-Path $out "compatibility-preflight.json")
 Copy-Item -LiteralPath $inventory -Destination $out
 Write-Host ("PE_COMPATIBILITY "+($preflightResult.binaries | Select-Object binary,issues,adjacent_not_loaded | ConvertTo-Json -Depth 6 -Compress))
 if($preflightExit){throw "Core static compatibility preflight failed"}
+# Only hosted CI runs the disposable signature proof. The real stage and
+# development archive intentionally remain unsigned.
+if($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted'){
+  $sdkBins=Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10/bin'
+  $versions=Get-ChildItem -LiteralPath $sdkBins -Directory | Where-Object {$_.Name -match '^\d+\.\d+\.\d+\.\d+$'} | Sort-Object {[version]$_.Name} -Descending
+  $signTool=$versions | ForEach-Object {Join-Path $_.FullName 'x64/signtool.exe'} | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf} | Select-Object -First 1
+  if(!$signTool){throw 'Windows SDK SignTool not found'}
+  & $windowsPowerShell -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'test-authenticode.ps1') -Stage $stage -SignTool $signTool -OutputReceipt (Join-Path $out 'authenticode-test.json')
+  if($LASTEXITCODE){throw 'Disposable Authenticode proof failed'}
+} else {Write-Host 'Disposable Authenticode proof not run outside GitHub-hosted CI.'}
 $zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
-$hashes = @($exe,$zip) | ForEach-Object {
+$hashes = @($exe,$hostExe,$zip) | ForEach-Object {
   $hash = Get-FileHash -Algorithm SHA256 $_
   "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_))"
 }
