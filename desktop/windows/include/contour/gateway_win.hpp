@@ -5,13 +5,14 @@
 #include <utility>
 #include <optional>
 #include <cstdint>
+#include <atomic>
 namespace contour {
 struct SecureDnsEndpoint;
 enum class GatewayPhase { off, starting, listening, error };
 class GatewayProbeBinding {
     friend class NativeGateway;
-    unsigned short port_=0;std::uint32_t pid_=0;std::string user_,password_;std::shared_ptr<void> process_;
-    GatewayProbeBinding(unsigned short,std::uint32_t,std::string,std::string,std::shared_ptr<void>);
+    unsigned short port_=0;std::uint32_t pid_=0;std::string user_,password_;std::shared_ptr<void> process_;std::shared_ptr<std::atomic_bool> lease_;
+    GatewayProbeBinding(unsigned short,std::uint32_t,std::string,std::string,std::shared_ptr<void>,std::shared_ptr<std::atomic_bool> lease={});
 public:
     GatewayProbeBinding(GatewayProbeBinding&&)noexcept;GatewayProbeBinding& operator=(GatewayProbeBinding&&)noexcept;
     GatewayProbeBinding(const GatewayProbeBinding&)=delete;GatewayProbeBinding& operator=(const GatewayProbeBinding&)=delete;
@@ -25,18 +26,19 @@ class NativeGateway {
     struct Impl;std::unique_ptr<Impl> p_;
     void start_core(const std::filesystem::path&,const std::vector<GatewayProfile>&,GatewayIngress);
     void launch_core(const std::filesystem::path&,bool,std::string);
-    void start_pool_common(const std::filesystem::path&,std::vector<GatewayProfile>,bool);
+    void start_pool_common(const std::filesystem::path&,std::vector<GatewayProfile>,bool,unsigned);
     void start_pool_bound(const std::filesystem::path&,const std::vector<GatewayProfile>&);
 public:
     NativeGateway();~NativeGateway();
     NativeGateway(const NativeGateway&)=delete;NativeGateway& operator=(const NativeGateway&)=delete;
     void start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress=GatewayIngress::socks5);
     void start_singbox(const std::filesystem::path& xray,const std::vector<GatewayProfile>& profiles);
-    void start_pool(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles);
+    void start_pool(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles,unsigned rotation_seconds=0);
     // Disposable hosted CI only; owned loopback profiles, fixed .invalid probe URL.
-    void start_pool_fixture(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles);
+    void start_pool_fixture(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles,unsigned rotation_seconds=0);
     void start_dns_probe(const std::filesystem::path& xray,const SecureDnsEndpoint& endpoint,const std::string& domain);
     GatewayProfile local_profile(std::size_t index) const;
+    std::optional<std::size_t> rotation_slot()const noexcept;
     void stop() noexcept;
     GatewayPhase poll();
     unsigned short port() const;

@@ -51,6 +51,10 @@ class Backend(socketserver.BaseRequestHandler):
                 self.server.probes+=1
                 time.sleep(self.server.delay)
                 s.sendall(b"HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            elif host=="route.contour.invalid" and b"GET /hold " in req:
+                self.server.data+=1
+                s.settimeout(18);s.sendall((self.server.label+"\n").encode())
+                if take(s,5)==b"CHECK":s.sendall((self.server.label+"\n").encode())
             elif host=="route.contour.invalid" and b"GET /data " in req:
                 self.server.data+=1
                 body=self.server.label.encode()
@@ -64,12 +68,12 @@ def backend(label,delay):
     return s
 def free_port():
     with socket.socket() as s:s.bind(("127.0.0.1",0));return s.getsockname()[1]
-def query(port, valid=True):
+def query(port, valid=True, password=None):
     try:
         with socket.create_connection(("127.0.0.1",port),timeout=1.5) as s:
             s.settimeout(1.5);s.sendall(b"\x05\x01\x02")
             if take(s,2)!=b"\x05\x02":return None
-            user=b"contour";password=b"synthetic-pool-password" if valid else b"wrong-password"
+            user=b"contour";password=(password or b"synthetic-pool-password") if valid else b"wrong-password"
             s.sendall(b"\x01"+bytes([len(user)])+user+bytes([len(password)])+password)
             if take(s,2)!=b"\x01\x00":return None
             host=b"route.contour.invalid"
@@ -84,6 +88,20 @@ def query(port, valid=True):
                 response+=b
             return response.split(b"\r\n\r\n",1)[-1].decode() if b"200 OK\r\n" in response else None
     except OSError:return None
+def open_hold(port,password):
+    s=socket.create_connection(("127.0.0.1",port),timeout=2)
+    try:
+        s.settimeout(2);s.sendall(b"\x05\x01\x02");assert take(s,2)==b"\x05\x02"
+        user=b"contour";s.sendall(b"\x01"+bytes([len(user)])+user+bytes([len(password)])+password);assert take(s,2)==b"\x01\x00"
+        host=b"route.contour.invalid";s.sendall(b"\x05\x01\x00\x03"+bytes([len(host)])+host+b"\x00\x50")
+        v,code,zero,kind=take(s,4);addr(s,kind);take(s,2);assert v==5 and code==0
+        s.sendall(b"GET /hold HTTP/1.1\r\nHost: route.contour.invalid\r\n\r\n")
+        first=b""
+        while not first.endswith(b"\n") and len(first)<16:first+=take(s,1)
+        assert first in (b"PRIMARY\n",b"RESERVE\n")
+        return s,first
+    except:
+        s.close();raise
 def wait_result(expected,port,seconds=15):
     until=time.monotonic()+seconds
     while time.monotonic()<until:
@@ -140,7 +158,7 @@ try:
         # primary failure/recovery, including a real SOCKS4a sing-box reserve bridge. 
         if len(sys.argv)>3:
             native=pathlib.Path(sys.argv[3]).resolve()
-            for mode in ("--xray","--alternate"):
+            for mode in ("--xray","--alternate","--rotate","--rotate-alternate"):
                 primary.online=reserve.online=True;initial_probe=(primary.probes,reserve.probes)
                 helper=subprocess.Popen([str(native),str(xray),str(primary.server_address[1]),str(reserve.server_address[1]),mode],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
                 lines=queue.Queue()
@@ -158,15 +176,31 @@ try:
                         time.sleep(.25)
                     raise AssertionError("Native stable pool did not select "+label)
                 try:
-                    assert lines.get(timeout=25)=="READY","Native listener not confirmed"
+                    ready=lines.get(timeout=25)
+                    if mode.startswith("--rotate"):
+                        parts=ready.split();assert len(parts)==3 and parts[0]=="READY","Native rotation listener not confirmed"
+                        rotation_port=int(parts[1]);rotation_password=parts[2].encode("ascii")
+                    else:assert ready=="READY","Native listener not confirmed"
                     deadline=time.monotonic()+15
                     while (primary.probes<=initial_probe[0] or reserve.probes<=initial_probe[1]) and time.monotonic()<deadline:time.sleep(.1)
                     assert primary.probes>initial_probe[0] and reserve.probes>initial_probe[1],"Native pool has no real health probes"
+                    if mode.startswith("--rotate"):
+                        seen=set();deadline=time.monotonic()+17
+                        while time.monotonic()<deadline and seen!={"PRIMARY","RESERVE"}:
+                            result=query(rotation_port,password=rotation_password)
+                            if result:seen.add(result)
+                            time.sleep(.25)
+                        assert seen=={"PRIMARY","RESERVE"},"Timed rotation did not traverse both actual owned exits"
+                        before=primary.data+reserve.data;assert query(rotation_port,False) is None and primary.data+reserve.data==before,"Bad rotation password reached backend"
+                        held,first=open_hold(rotation_port,rotation_password)
+                        with held:
+                            time.sleep(5.3);held.sendall(b"CHECK");assert take(held,len(first))==first,"Established stream moved across timer boundary"
                     expect("PRIMARY");primary.online=False;expect("RESERVE")
                     primary.online=True;expect("PRIMARY")
                     primary.online=reserve.online=False;time.sleep(3);expect("BLOCKED")
                     helper.stdin.write("STOP\n");helper.stdin.flush()
                     assert lines.get(timeout=10)=="STOPPED";helper.wait(timeout=10);assert helper.returncode==0
+                    if mode.startswith("--rotate"):assert query(rotation_port,password=rotation_password) is None,"Rotation front survived stop"
                     print("PASS native stable authenticated pool including "+mode+" reserve")
                 finally:
                     if helper.poll() is None:helper.terminate();helper.wait(timeout=10)

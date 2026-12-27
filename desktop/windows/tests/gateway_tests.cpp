@@ -19,6 +19,11 @@ int main(int argc,char** argv){try{
     auto direct=GatewayProfile::parse("direct");auto socks=GatewayProfile::parse("socks5://user:pass@127.0.0.1:1080");need(socks.port==1080&&socks.user=="user"&&socks.password=="pass");
     auto reserve=GatewayProfile::parse("socks5://127.0.0.1:1081");auto pool=gateway_pool_config({socks,reserve},12345,"contour","synthetic-pool-password");
     need(pool["inbounds"][0]["settings"]["auth"]=="password"&&pool["outbounds"][0]["protocol"]=="blackhole"&&pool["routing"]["balancers"][0]["fallbackTag"]=="pool-reserve-loop"&&pool["routing"]["balancers"][1]["fallbackTag"]=="deny"&&pool["observatory"]["probeURL"]=="https://www.gstatic.com/generate_204");
+    auto rotating=gateway_rotation_config({socks,reserve},{12345,12346},"contour","synthetic-pool-password");
+    need(rotating["inbounds"].size()==2&&rotating["inbounds"][1]["port"]==12346&&rotating["inbounds"][1]["settings"]["udp"]==false&&rotating["outbounds"][0]["protocol"]=="blackhole"&&rotating["routing"]["balancers"][0]["selector"][0]=="rotate-observed-0-end"&&rotating["routing"]["balancers"][2]["fallbackTag"]=="deny");
+    need(gateway_rotation_slot(0,60,2)==0&&gateway_rotation_slot(59,60,2)==0&&gateway_rotation_slot(60,60,2)==1&&gateway_rotation_slot(120,60,2)==0&&gateway_rotation_slot(180,60,3)==0);
+    for(auto invalid_ports:std::vector<std::vector<unsigned short>>{{12345},{12345,12345},{0,12346}}){bool rejected=false;try{(void)gateway_rotation_config({socks,reserve},invalid_ports,"contour","synthetic-pool-password");}catch(...){rejected=true;}need(rejected);}
+    bool bad_interval=false;try{(void)gateway_rotation_slot(1,0,2);}catch(...){bad_interval=true;}need(bad_interval);
     for(auto invalid_pool:std::vector<std::vector<GatewayProfile>>{{socks},{socks,socks},{socks,direct},{direct,socks}}){bool rejected=false;try{(void)gateway_pool_config(invalid_pool,12345,"contour","synthetic-pool-password");}catch(...){rejected=true;}need(rejected);}
     auto vless=GatewayProfile::parse("vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls&type=tcp&sni=example.com&encryption=none&flow=xtls-rprx-vision");
     need(vless.outbound()["streamSettings"]["security"]=="tls");

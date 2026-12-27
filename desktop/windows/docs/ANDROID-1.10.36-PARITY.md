@@ -294,3 +294,6 @@ CI77 candidate: current-network owned service TCP diagnostics, saved targets/his
 CI77 verified: 107 actual groups +2 audio skips on both Windows, no failures; exposure current-network only, owned test and target history. External independent point remains unverified.
 
 CI78 candidate: read-only fixed RouterOS REST/OpenWrt ubus over verified HTTPS on owned local IPv4, system/interface/DHCP observations, protected credential input and local comparison; real Windows fixture pending. No actual router or config writes. Timed/score rotation, camera/torch, external vantage and physical Win10/11 acceptance remain.
+
+CI78 verified: both Windows 109 actual passes, 2 audio skips, 0 failures; actual read-only RouterOS/OpenWrt native owned HTTPS and catalogue UI. Physical routers still separate.
+CI79 candidate: monotonic timed local SOCKS5 route rotation (1–60 min) through observed per-slot preferred and fallback with stable authentication/port. New TCP streams only; no unprotected control API. Native fixture pending. System-card timed/score policies, actual selected exit reporting, camera/torch and physical Win10 acceptance remain.

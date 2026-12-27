@@ -198,7 +198,7 @@ struct App {
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
-    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;std::string gateway_pool_filter;
+    NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;unsigned gateway_pool_rotation=0;std::string gateway_pool_filter;
     struct DbipUiResult {std::string note;std::vector<std::pair<DbIpKind,DbIpRow>> rows;};
     bool dbip_busy=false;std::mutex dbip_mutex;std::string dbip_progress,dbip_note,dbip_results_page,dbip_pending_page;DbipUiResult dbip_pending;std::vector<std::pair<DbIpKind,DbIpRow>> dbip_rows;std::optional<DbIpSearch> dbip_last_search;DbIpKind dbip_last_kind=DbIpKind::city;
     std::optional<MediaMaskPlan> mask_plan;MediaMaskResult mask_result,mask_pending;std::string mask_note;bool mask_busy=false,mask_discard=false;
@@ -3315,7 +3315,7 @@ struct App {
     float gateway_view(float w){
         label("Локальный прокси Xray",0,8,w,30,22,true);
         panel(0,46,w,72);auto status=label(gateway_status(),12,59,w-24,50,15,true,true,gateway_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,268);
-        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: основной, затем резервы. Адрес SOCKS5 и пароль не меняются при выборе выхода.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
+        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: "+std::string(gateway_pool_rotation?"ротация новых соединений каждые "+std::to_string(gateway_pool_rotation/60)+" мин.":"основной, затем резервы.")+" Адрес SOCKS5 и пароль не меняются.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
             label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks, HY2, WireGuard, TUIC, AnyTLS, SOCKS4/4a или direct",0,198,w,45,14,true);
@@ -3367,7 +3367,7 @@ struct App {
         if(gateway_pool_loaded)return;gateway_pool_loaded=true;if(!store)return;
         try{auto raw=store->get("gateway-pool-v1");if(raw.empty()||raw.size()>8192)return;auto doc=Json::parse(raw);
             auto primary=doc.at("primary").get<std::string>();auto reserves=doc.at("reserves").get<std::vector<std::string>>();if(primary.size()>128||reserves.size()>16||std::any_of(reserves.begin(),reserves.end(),[](const auto& id){return id.size()>128;}))return;
-            gateway_pool_primary=std::move(primary);gateway_pool_reserves=std::move(reserves);
+            gateway_pool_primary=std::move(primary);gateway_pool_reserves=std::move(reserves);auto rotation=doc.value("rotation_seconds",0u);if(rotation==60||rotation==300||rotation==900||rotation==1800||rotation==3600)gateway_pool_rotation=rotation;
         }catch(...){}
     }
     void start_gateway_pool(){
@@ -3375,16 +3375,20 @@ struct App {
         if(gateway_pool_primary.empty()||gateway_pool_reserves.empty())throw std::runtime_error("Выберите основной сервер и хотя бы один резерв");
         std::vector<GatewayProfile> profiles;profiles.push_back(load_profile_by_id(*store,gateway_pool_primary));for(const auto& id:gateway_pool_reserves)profiles.push_back(load_profile_by_id(*store,id));
         if(std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return profile.protocol=="direct";}))throw std::runtime_error("Прямой выход запрещён в пуле");
-        if(MessageBoxW(hwnd,L"Адрес SOCKS5 и пароль сохраняются до остановки. Каждый выбранный сервер проверяется через HTTPS примерно раз в 30 секунд. Если основной недоступен, новые соединения пойдут через проверенный резерв; без рабочих серверов связь блокируется. Уже открытое соединение при отказе не переносится. Запустить?",L"Контур · пул серверов",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        store->set("gateway-pool-v1",Json{{"primary",gateway_pool_primary},{"reserves",gateway_pool_reserves}}.dump());
-        reset_gateway_health();gateway_pool_count=profiles.size();gateway.start_pool(bundled_xray(),std::move(profiles));gateway_phase=gateway.poll();
+        auto question=gateway_pool_rotation?L"Новые TCP-соединения используют следующий предпочтительный сервер по таймеру. Недоступный выход заменяется проверенным резервом. Уже открытые соединения не переносятся. Один адрес SOCKS5 и пароль сохраняются. Проверка выбранных серверов через HTTPS каждые 30 секунд. Запустить?":L"Адрес SOCKS5 и пароль сохраняются до остановки. Каждый выбранный сервер проверяется через HTTPS примерно раз в 30 секунд. Если основной недоступен, новые соединения пойдут через проверенный резерв; без рабочих серверов связь блокируется. Уже открытое соединение при отказе не переносится. Запустить?";
+        if(MessageBoxW(hwnd,question,L"Контур · пул серверов",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        store->set("gateway-pool-v1",Json{{"primary",gateway_pool_primary},{"reserves",gateway_pool_reserves},{"rotation_seconds",gateway_pool_rotation}}.dump());
+        reset_gateway_health();gateway_pool_count=profiles.size();gateway.start_pool(bundled_xray(),std::move(profiles),gateway_pool_rotation);gateway_phase=gateway.poll();
         if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);else gateway_pool_count=0;
         tray();back();
     }
     float gateway_pool_view(float w){
         load_gateway_pool();float y=8;
         label("Автозамена локального прокси",0,y,w,42,22,true);y+=50;
-        label("Один локальный SOCKS5 для основного и резервных серверов. Только проверяемые выходы, без автоматического прямого подключения. Состояние конкретного выбранного выхода пока не отображается.",0,y,w,95,14,false,false,palette.muted);y+=103;
+        label("Один SOCKS5 для всех выбранных серверов. Автозамена или ротация новых TCP-соединений по интервалу. Прямого выхода нет. Старые соединения не переносятся.",0,y,w,95,14,false,false,palette.muted);y+=103;
+        auto mode_label=label("Режим: "+std::string(gateway_pool_rotation?"Ротация по таймеру · "+std::to_string(gateway_pool_rotation/60)+" мин":"Основной → резервы"),0,y,w,32,15,true);SetWindowLongPtrW(mode_label,GWLP_ID,4986);y+=38;
+        const std::array<std::pair<unsigned,std::string>,6> periods{{{0,"Автозамена"},{60,"1 мин"},{300,"5 мин"},{900,"15 мин"},{1800,"30 мин"},{3600,"60 мин"}}};
+        const auto cell=(w-16)/3;for(std::size_t n=0;n<periods.size();++n){auto [seconds,title]=periods[n];button(title,(cell+8)*static_cast<float>(n%3),y+42*static_cast<float>(n/3),cell,36,[this,seconds]{gateway_pool_rotation=seconds;build();},gateway_pool_rotation==seconds,nullptr,4980+static_cast<int>(n));}y+=90;
         if(!store){label("Хранилище недоступно.",0,y,w,40,14);return y+44;}
         auto profiles=saved_profiles(*store);profiles.erase(std::remove_if(profiles.begin(),profiles.end(),[](const auto& p){return p.protocol=="direct";}),profiles.end());
         auto exists=[&](const std::string& id){return std::any_of(profiles.begin(),profiles.end(),[&](const auto& p){return p.id==id;});};

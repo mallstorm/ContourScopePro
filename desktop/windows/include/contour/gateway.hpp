@@ -1,5 +1,6 @@
 #pragma once
 #include "domain.hpp"
+#include <cstdint>
 namespace contour {
 struct GatewayProfile {
     std::string protocol,host,user,password,sni,flow;
@@ -19,6 +20,9 @@ enum class GatewayIngress { socks5, http };
 struct SingBoxEndpoint {GatewayProfile profile;unsigned short port{};std::string user,password;GatewayIngress ingress=GatewayIngress::socks5;};
 Json singbox_config(const std::vector<SingBoxEndpoint>& endpoints);
 // Stable authenticated loopback SOCKS5 with observed primary then explicit reserves.
+// Timed schedule: a distinct authenticated entry per preferred slot with observed fallback.
+Json gateway_rotation_config(const std::vector<GatewayProfile>& profiles,const std::vector<unsigned short>& ports,const std::string& local_user,const std::string& local_password);
+std::size_t gateway_rotation_slot(std::uint64_t elapsed_seconds,unsigned interval_seconds,std::size_t count);
 Json gateway_pool_config(const std::vector<GatewayProfile>& profiles,unsigned short port,const std::string& local_user,const std::string& local_password);
 Json gateway_config(const GatewayProfile& profile,unsigned short port,const std::string& local_user,const std::string& local_password,GatewayIngress ingress=GatewayIngress::socks5);
 }

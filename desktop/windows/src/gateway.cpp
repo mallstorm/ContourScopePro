@@ -301,6 +301,30 @@ Json gateway_pool_config(const std::vector<GatewayProfile>& profiles,unsigned sh
     config["observatory"]={{"subjectSelector",Json::array({"pool-observed-"})},{"probeURL","https://www.gstatic.com/generate_204"},{"probeInterval","30s"},{"enableConcurrency",true}};
     return config;
 }
+std::size_t gateway_rotation_slot(std::uint64_t elapsed,unsigned interval,std::size_t count){
+    if(!interval||count<2||count>17)invalid();
+    return static_cast<std::size_t>((elapsed/interval)%count);
+}
+Json gateway_rotation_config(const std::vector<GatewayProfile>& profiles,const std::vector<unsigned short>& ports,const std::string& user,const std::string& password){
+    if(profiles.size()<2||profiles.size()>17||ports.size()!=profiles.size())invalid();
+    auto config=gateway_config(profiles.front(),ports.front(),user,password);auto& out=config["outbounds"];
+    std::set<std::string> seen;std::set<unsigned short> used;Json in=Json::array(),rules=Json::array(),balancers=Json::array();
+    for(std::size_t n=0;n<profiles.size();++n){
+        const auto& p=profiles[n];if(p.protocol=="direct"||p.requires_singbox()||!ports[n]||!used.insert(ports[n]).second)invalid();
+        auto entry=p.outbound();if(!seen.insert(entry.dump()).second)invalid();
+        const auto index=std::to_string(n),tag="rotate-observed-"+index+"-end",incoming="rotate-local-"+index,balance="rotate-slot-"+index;
+        entry["tag"]=tag;if(n==0)out[1]=std::move(entry);else out.push_back(std::move(entry));
+        auto inbound=config["inbounds"][0];inbound["port"]=ports[n];inbound["tag"]=incoming;in.push_back(std::move(inbound));
+        rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({incoming})},{"balancerTag",balance}});
+        balancers.push_back(Json{{"tag",balance},{"selector",Json::array({tag})},{"strategy",{{"type","leastPing"}}},{"fallbackTag","rotate-fallback-loop"}});
+    }
+    out.push_back(Json{{"tag","rotate-fallback-loop"},{"protocol","loopback"},{"settings",{{"inboundTag","rotate-fallback-in"}}}});
+    rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"rotate-fallback-in"})},{"balancerTag","rotate-fallback"}});
+    balancers.push_back(Json{{"tag","rotate-fallback"},{"selector",Json::array({"rotate-observed-"})},{"strategy",{{"type","leastPing"}}},{"fallbackTag","deny"}});
+    config["inbounds"]=std::move(in);config["routing"]["rules"]=std::move(rules);config["routing"]["balancers"]=std::move(balancers);
+    config["observatory"]={{"subjectSelector",Json::array({"rotate-observed-"})},{"probeURL","https://www.gstatic.com/generate_204"},{"probeInterval","30s"},{"enableConcurrency",true}};
+    return config;
+}
 Json singbox_config(const std::vector<SingBoxEndpoint>& endpoints){
     if(endpoints.empty()||endpoints.size()>32)invalid();
     Json in=Json::array(),out=Json::array({Json{{"type","block"},{"tag","deny"}}}),rules=Json::array();std::set<unsigned short> used;
