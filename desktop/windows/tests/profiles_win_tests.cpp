@@ -18,6 +18,7 @@ constexpr auto secret="socks5://user:private-test-secret@127.0.0.1:1080";
 {Store store(dir.path);
 require(saved_profiles(store).empty(),"Initial list not empty");
 require(save_profile(store,secret),"Save failed");
+require(saved_profiles(store).front().id=="ed1beb5ae88b05349003c57269c08f5f90fdd122c9c3eba2c263c58f3d2a1bce","Stable original SHA-256 profile ID");
 require(!save_profile(store,std::string(secret)+"#duplicate"),"Duplicate accepted");
 require(save_profile(store,"http://127.0.0.1:3128"),"Second profile failed");
 const auto batch=parse_subscription(std::string(secret)+"\nhttp://127.0.0.1:3129\ninvalid\nhttp://127.0.0.1:3129#repeat");auto receipt=import_profiles(store,batch);require(receipt.added==1&&receipt.duplicates==2&&receipt.invalid==1,"Atomic batch counts");

@@ -46,7 +46,7 @@ if ($LASTEXITCODE) { throw "dumpbin failed" }
 $imports | Set-Content (Join-Path $out "pe-imports.txt")
 if (($imports -join "`n") -match "(?i)\bwlanapi\.dll\b") { throw "Optional WLAN DLL became a mandatory import" }
 $importSymbols = & $dumpbin.FullName /imports $exe
-if ($LASTEXITCODE -or (($importSymbols -join "`n") -match "\b(?:GetDpiForWindow|SetProcessDpiAwarenessContext)\b")) { throw "Unexpected static modern DPI symbol" }
+if ($LASTEXITCODE -or (($importSymbols -join "`n") -match "\b(?:GetDpiForWindow|SetProcessDpiAwarenessContext|BCryptHash)\b")) { throw "Unexpected mandatory post-Server-2012 symbol" }
 if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll") {
   throw "Unexpected non-system runtime dependency"
 }

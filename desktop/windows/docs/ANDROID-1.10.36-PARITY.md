@@ -316,3 +316,5 @@ CI85 candidate: fix real VPS missing WLAN DLL via lazy system-only optional bind
 
 CI85 verified: both hosted editions passed 111 actual groups +2 audio skips on exact commit after Server 2022 retry; WLAN and DPI static import gates passed. User Server 2012 R2 remains unverified. Actual memory receipts and private development archives delivered.
 CI86 candidate: exact packaged PE dependency and SHA-256 inventory; read-only x64 inbox PowerShell compatibility diagnostic and actual CI static core-import gate, no extra end-user prerequisites or package DLL execution. It is not full old-OS/runtime acceptance.
+
+CI86 verified both hosted Windows editions: 111 actual passes +2 audio skips; exact ordinary imports and SHA-256 of 12 packaged PE files, read-only direct system import diagnostics and native positive/negative fixtures passed. CI87 candidate corrects actual CI86 remaining post-Server-2012 mandatory BCryptHash import while maintaining identical profile/content digests; no old OS network-core downgrade or full VPS compatibility claim.

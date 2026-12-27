@@ -4,7 +4,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <wincrypt.h>
-#include <bcrypt.h>
+#include "sha256_bytes_win.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -27,10 +27,8 @@ std::optional<int> certificate_days(HINTERNET request){
 }
 std::string sha256(std::string_view text){
     if(text.empty()||text.size()>4*1024*1024)return {};
-    BCRYPT_ALG_HANDLE algorithm=nullptr;if(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)return {};
-    struct Algo{BCRYPT_ALG_HANDLE h;~Algo(){BCryptCloseAlgorithmProvider(h,0);}} owner{algorithm};
     std::array<unsigned char,32> digest{};
-    if(BCryptHash(algorithm,nullptr,0,reinterpret_cast<PUCHAR>(const_cast<char*>(text.data())),static_cast<ULONG>(text.size()),digest.data(),static_cast<ULONG>(digest.size()))<0)return {};
+    if(!sha256_bytes_win(text,digest))return {};
     static constexpr char chars[]="0123456789abcdef";std::string out;out.reserve(64);for(auto b:digest){out+=chars[b>>4];out+=chars[b&15];}return out;
 }
 }

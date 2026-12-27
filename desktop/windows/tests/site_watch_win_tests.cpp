@@ -10,7 +10,7 @@ int main(int argc,char** argv){try{
     std::cout<<"PASS native monitor TLS "<<argv[2]<<"\n";return 0;
  }
  check(argc==1,"Unexpected args");LoopbackFixture fixture;SiteWatch watch;watch.target=fixture.url("/200");watch.rule=SiteRule::parse("200","ready");watch.watch_content=true;
- auto s=probe_site_watch(watch);check(s&&s->http_code==200&&s->verdict==PageStatus::success&&s->content_hash.size()==64&&!s->cert_days,"real HTTP marker and content hash");
+ auto s=probe_site_watch(watch);check(s&&s->http_code==200&&s->verdict==PageStatus::success&&s->content_hash=="4ed71a98bef6ef5e1da0226202099ad7452e7100b74dead905d078cf48a2269b"&&!s->cert_days,"real HTTP marker and content hash");
  auto hash=s->content_hash;watch.target=fixture.url("/redirect");s=probe_site_watch(watch);check(s&&s->verdict==PageStatus::success&&s->content_hash==hash,"same origin redirect actual hash");
  watch.target=fixture.url("/cross");auto before=fixture.requests.load();s=probe_site_watch(watch);check(s&&s->verdict==PageStatus::redirect&&fixture.requests==before+1,"cross-origin not followed");
  watch.target=fixture.url("/404");s=probe_site_watch(watch);check(s&&s->verdict==PageStatus::not_found&&s->http_code==404,"404 not mistaken for available");
