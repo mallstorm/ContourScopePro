@@ -250,3 +250,8 @@ CI 68: native mDNS/WS-Discovery и UI выбора медиа прошли на 
 
 ### Радиомонитор и покрытие
 - Реальный Windows WinRT WWAN статус/регистрация/технология и шкала 0–5, 90 замеров по идентичности адаптера, Wi-Fi RSSI отдельным инструментом. Обычный desktop не имеет операторского разрешения GetCellsInfoAsync; без соответствующего модема не имитируем БС, CID/PCI или dBm. Фактический импорт Android CSV/KML/CLF, локальная схема измеренных точек/каталога с цветами, масштабом, кликом и без внешних карт/передачи координат. Импорт в RAM до очистки/скрытия. 28 pure+4096 malformed и KML интерфейс на Linux Expat adapter прошли; нативная Windows UIA/WinRT/XmlLite проверка ожидается.
+
+
+### Radio/coverage and DVB — CI69 verified components, CI70 candidate
+- CI69 compiled on both hosted Windows editions; native WinRT NetworkInformation radio and native XmlLite KML/pure Android survey parser tests passed. Real UI imported 2 CSV measurements; map child PrintWindow failed on both, next test scrolls actual visible map and verifies the unchanged green/amber assertion. Browser controlled tests passed both, audio independently unavailable. Overall CI69 failed, not a release.
+- DVB geometry and local catalogue: CSV, XML, lamedb v4, orbital selection, package/channel search, filters, cached catalogue and explicit fixed HTTPS metadata source, optional Windows compass and inclinometer (hardware presence not guaranteed). Native CI pending. Android visor/camera, geolocation/geocoding, sensor calibration/offset/favorites and genuine RF/DVB reception are not yet equivalent; no mock controls supplied for unsupported functions. 

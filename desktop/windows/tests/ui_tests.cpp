@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <algorithm>
 template<class T>struct Ptr {
     T* p=nullptr;~Ptr(){if(p)p->Release();}T* operator->()const{return p;}T** put(){if(p){p->Release();p=nullptr;}return &p;}
     Ptr()=default;Ptr(const Ptr&)=delete;Ptr& operator=(const Ptr&)=delete;
@@ -40,7 +41,8 @@ int wmain(int argc,wchar_t** argv) {
     if(argc!=3&&argc!=4)return 2;
     const bool media_only=argc==4&&std::wstring(argv[3])==L"--media";
     const bool radio_only=argc==4&&std::wstring(argv[3])==L"--radio";
-    if(argc==4&&!media_only&&!radio_only)return 2;
+    const bool dish_only=argc==4&&std::wstring(argv[3])==L"--dish";
+    if(argc==4&&!media_only&&!radio_only&&!dish_only)return 2;
     PROCESS_INFORMATION process{};HWND hwnd=nullptr;
     try {
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");LoopbackFixture fixture;
@@ -50,7 +52,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("CreateProcess Contour");
         CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);
         if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("No Contour window");
-        if(!media_only&&!radio_only){
+        if(!media_only&&!radio_only&&!dish_only){
             RECT initial{};GetWindowRect(hwnd,&initial);auto dpi=GetDpiForWindow(hwnd);
             if(initial.right-initial.left>MulDiv(720,dpi,96)||initial.bottom-initial.top>MulDiv(580,dpi,96))
                 throw std::runtime_error("Default tray window exceeds compact bounds");
@@ -106,6 +108,41 @@ int wmain(int argc,wchar_t** argv) {
             Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"edit value");
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
+        if(dish_only){
+            auto catalog=evidence/L"owned-dvb.csv";
+            {std::ofstream f(catalog,std::ios::binary);f<<"Fixture satellite;36;Fixture channel;Owned;12345 H;FTA;TV\nOther satellite;19.2;Second channel;Owned;11111 V;CA;TV\n";}
+            SetWindowPos(hwnd,nullptr,10,10,1200,900,SWP_NOZORDER|SWP_SHOWWINDOW);
+            invoke_id(186);invoke_name(L"Спутниковая антенна");
+            if(!until([&]{return child(hwnd,4640)&&child(hwnd,4645)&&child(hwnd,4646);}))throw std::runtime_error("DVB satellite form missing");
+            invoke_id(4645);HWND dialog=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("DVB native file dialog missing");
+            HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
+                if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("DVB filename missing");
+            DWORD_PTR msg=0;if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(catalog.c_str()),SMTO_ABORTIFHUNG,3000,&msg)||!msg)throw std::runtime_error("DVB filename write failed");
+            std::wstring actual(32768,0);if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&msg))throw std::runtime_error("DVB filename read failed");actual.resize(msg);if(actual!=catalog.wstring())throw std::runtime_error("DVB filename mismatch");
+            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+            if(!until([&]{auto status=child(hwnd,4647);if(!status)return false;wchar_t value[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value).find(L"Импорт: 2 записей")!=std::wstring::npos;},20))throw std::runtime_error("DVB imported row count absent");
+
+            invoke_name(L"Fixture channel");
+            if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"36.000000";}))throw std::runtime_error("DVB chosen orbital position did not populate native edit");
+            auto set_edit=[&](int id,const wchar_t* text){Ptr<IUIAutomationElement> control;check(automation->ElementFromHandle(child(hwnd,id),control.put()),"DVB edit");Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"DVB edit value");auto b=SysAllocString(text);auto result=value->SetValue(b);SysFreeString(b);check(result,"DVB set coordinate");};
+            set_edit(10,L"47.25");set_edit(11,L"39.72");invoke_id(4640);
+            if(!until([&]{auto status=child(hwnd,4641);if(!status||!child(hwnd,4642))return false;wchar_t text[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Азимут")!=std::wstring::npos&&std::wstring(text).find(L"угол места")!=std::wstring::npos;}))throw std::runtime_error("DVB computed result missing");
+            snapshot(hwnd,evidence/L"dish-geometry.png");
+            invoke_id(4643);if(!until([&]{return child(hwnd,4644)!=nullptr;},30))throw std::runtime_error("DVB real sensor snapshot missing");
+            snapshot(hwnd,evidence/L"dish-sensors.png");
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("DVB app did not close");
+            DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("DVB app exit not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;
+            std::filesystem::remove(catalog);
+            if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("Restart DVB app");
+            CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);hwnd=nullptr;
+            if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("Restarted DVB app window missing");
+            invoke_id(186);invoke_name(L"Спутниковая антенна");
+            if(!until([&]{auto status=child(hwnd,4647);if(!status)return false;wchar_t text[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Локальный кэш: 2 записей")!=std::wstring::npos;}))throw std::runtime_error("DVB catalogue not restored from actual local storage");
+            invoke_name(L"Second channel");if(!until([&]{return child(hwnd,12)&&read_edit(12)==L"19.200000";}))throw std::runtime_error("DVB restored channel not selectable");
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted DVB app did not close");
+            CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;
+        }
         if(radio_only){
             auto csv=evidence/L"owned-radio.csv";
             {std::ofstream f(csv,std::ios::binary);f<<"time,sim,rat,serving,mcc,mnc,area,cid,pci,channel,dbm,detail,measured,latitude,longitude,accuracy\n"
@@ -124,14 +161,30 @@ int wmain(int argc,wchar_t** argv) {
             std::wstring actual(32768,0);if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&msg))throw std::runtime_error("Coverage filename read failed");actual.resize(msg);if(actual!=csv.wstring())throw std::runtime_error("Coverage filename mismatch");
             PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
             if(!until([&]{auto status=child(hwnd,4594);if(!status)return false;wchar_t value[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value).find(L"Измерений импортировано: 2")!=std::wstring::npos;},20))throw std::runtime_error("Coverage imported row count absent");
-            auto surface=child(hwnd,4596);RECT rect{};GetClientRect(surface,&rect);int w=rect.right,h=rect.bottom;if(w<100||h<100)throw std::runtime_error("Coverage drawing surface too small");
-            auto screen=GetDC(surface);auto dc=CreateCompatibleDC(screen);auto bitmap=CreateCompatibleBitmap(screen,w,h);auto old=SelectObject(dc,bitmap);
-            if(!PrintWindow(surface,dc,PW_CLIENTONLY)){SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(surface,screen);throw std::runtime_error("Coverage native print failed");}
-            SelectObject(dc,old);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
-            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w)*h);
-            auto count=GetDIBits(dc,bitmap,0,static_cast<UINT>(h),pixels.data(),&info,DIB_RGB_COLORS);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(surface,screen);if(count!=h)throw std::runtime_error("Coverage DIB read failed");
-            unsigned green=0,amber=0;for(auto p:pixels){if((p&0xffffff)==0x69d09d)++green;if((p&0xffffff)==0xe6b35d)++amber;}
-            if(green<4||amber<4)throw std::runtime_error("Measured signal colors missing in actual native map pixels");
+            // The import label is created before the final layout. Wait for the real map
+            // child to be visible, then scroll its full drawing region into the viewport.
+            MONITORINFO mi{sizeof(mi)};if(!GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi))throw std::runtime_error("Coverage display bounds unavailable");
+            RECT work=mi.rcWork;SetWindowPos(hwnd,HWND_TOP,work.left,work.top,std::min<int>(1100,work.right-work.left),std::min<int>(720,work.bottom-work.top),SWP_SHOWWINDOW);
+            HWND surface=nullptr;
+            if(!until([&]{surface=child(hwnd,4596);return surface&&IsWindowVisible(surface)&&GetParent(surface)!=nullptr;}))throw std::runtime_error("Coverage map not shown");
+            bool positioned=false;RECT bounds{};
+            for(int i=0;i<30;++i){surface=child(hwnd,4596);if(!surface)break;RECT area{};GetWindowRect(GetParent(surface),&area);GetWindowRect(surface,&bounds);
+                if(bounds.top>=area.top&&bounds.bottom<=area.bottom&&bounds.left>=work.left&&bounds.right<=work.right&&bounds.top>=work.top&&bounds.bottom<=work.bottom){positioned=true;break;}
+                SendMessageW(hwnd,WM_VSCROLL,bounds.top<area.top?SB_LINEUP:SB_LINEDOWN,0);std::this_thread::sleep_for(std::chrono::milliseconds(80));}
+            if(!positioned)throw std::runtime_error("Coverage native map could not be scrolled into the visible display");
+            SetForegroundWindow(hwnd);RedrawWindow(surface,nullptr,nullptr,RDW_INVALIDATE|RDW_UPDATENOW);
+            RECT rect{};GetClientRect(surface,&rect);int w=rect.right,h=rect.bottom;if(w<100||h<100)throw std::runtime_error("Coverage drawing surface too small");
+            auto verify_pixels=[&](bool printed){
+                auto screen=GetDC(printed?surface:nullptr);if(!screen)return false;auto dc=CreateCompatibleDC(screen);auto bitmap=CreateCompatibleBitmap(screen,w,h);auto old=SelectObject(dc,bitmap);
+                bool drawn=printed?PrintWindow(surface,dc,PW_CLIENTONLY)!=FALSE:BitBlt(dc,0,0,w,h,screen,bounds.left,bounds.top,SRCCOPY|CAPTUREBLT)!=FALSE;
+                SelectObject(dc,old);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+                std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w)*h);auto count=drawn?GetDIBits(dc,bitmap,0,static_cast<UINT>(h),pixels.data(),&info,DIB_RGB_COLORS):0;
+                DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(printed?surface:nullptr,screen);if(count!=h)return false;
+                unsigned green=0,amber=0;for(auto p:pixels){if((p&0xffffff)==0x69d09d)++green;if((p&0xffffff)==0xe6b35d)++amber;}return green>=4&&amber>=4;
+            };
+            // PrintWindow on child HWND is not guaranteed by DWM on hosted Server.
+            // If unavailable, read actual on-screen native pixels, with the exact same color assertions.
+            if(!verify_pixels(true)&&!until([&]{return verify_pixels(false);},5))throw std::runtime_error("Measured green/amber signal colors missing in native map print and visible desktop pixels");
             snapshot(hwnd,evidence/L"radio-coverage.png");
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Radio app did not close");
             DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Radio app exit not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;

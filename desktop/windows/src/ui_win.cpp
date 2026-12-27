@@ -7,6 +7,9 @@
 #include "contour/radio_win.hpp"
 #include "contour/radio_survey.hpp"
 #include "contour/radio_kml_win.hpp"
+#include "contour/dish_catalog.hpp"
+#include "contour/dish_sensor_win.hpp"
+#include "contour/dish_download_win.hpp"
 #include "contour/wifi_survey.hpp"
 #include "contour/dav_win.hpp"
 #include "contour/rfb_win.hpp"
@@ -176,6 +179,8 @@ struct App {
     std::size_t tv_page=0,guide_channel_index=SIZE_MAX,record_page=0;std::filesystem::path record_directory;bool record_directory_loaded=false;std::string tv_udpxy;bool tv_udpxy_loaded=false;std::string tv_feedback,guide_feedback,guide_channel_id,guide_channel_name;Guide tv_guide;std::string guide_source;std::optional<GuideCache> tv_guide_ready;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title,record_source,record_title;
     std::mutex radio_mutex;MobileRadioSnapshot radio_data;std::map<std::array<std::uint8_t,16>,std::vector<std::optional<unsigned>>> radio_series;std::string radio_note;bool radio_started=false,radio_busy=false,radio_meter=false;std::atomic_bool radio_discard=false;
     std::vector<SurveySample> survey_rows;std::vector<CellTower> survey_towers;RadioMapProjection survey_projection;std::string survey_note,survey_selection;bool survey_neighbors=false,survey_visible=false,survey_drag=false;HWND survey_surface{};float survey_y=0,survey_height=0;double survey_zoom=1,survey_pan_x=0,survey_pan_y=0;POINT survey_pointer{};bool survey_moved=false;
+    std::mutex dish_mutex;DishCatalog dish_catalog;DishSensorSnapshot dish_sensor;std::string dish_note,dish_filter,dish_selected,dish_selected_tuning;bool dish_busy=false,dish_read=false,dish_show_catalog=false,dish_cache_loaded=false,dish_packages=false;std::size_t dish_page=0;std::string dish_access="Все",dish_kind="Все";std::optional<std::string> dish_cache_pending;
+    std::optional<decltype(dish_angles(0.,0.,0.))> dish_geometry;
     WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
@@ -503,7 +508,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -608,12 +613,117 @@ struct App {
         }
         r.facts.push_back({"Subnet","calculated",s.str(),0});persist(r);show_report(r.id);
     }
-    void calculate_dish() {
-        auto number=[&](int id){auto v=value(id);std::replace(v.begin(),v.end(),',','.');std::size_t n=0;double x=std::stod(v,&n);if(n!=v.size())throw std::invalid_argument("Invalid coordinate");return x;};
-        auto a=dish_angles(number(target_id),number(code_id),number(marker_id));Report r;r.title="Спутниковая антенна";r.target="local://dish";r.started=utc_now();r.finished=r.started;r.state=TaskState::completed;r.result="calculated";
-        auto display=[](std::optional<double> v){return v?std::to_string(*v):"undefined";};
-        r.facts.push_back({"WGS84","calculated","Azimuth: "+display(a.azimuth)+" deg\r\nElevation: "+std::to_string(a.elevation)+" deg\r\nSkew: "+display(a.skew)+" deg\r\nRange: "+std::to_string(a.range_km)+" km\r\n"+(a.elevation<0?"Below horizon; no reception expected":"Geometric calculation; no RF signal measured"),0});
+    auto dish_input_angles(){
+        auto number=[&](int id){auto v=value(id);std::replace(v.begin(),v.end(),',','.');std::size_t n=0;double x=std::stod(v,&n);if(n!=v.size()||!std::isfinite(x))throw std::invalid_argument("Введите корректные координаты в градусах");return x;};
+        return dish_angles(number(target_id),number(code_id),number(marker_id));
+    }
+    static std::string dish_degrees(std::optional<double> value){
+        if(!value)return "нет данных";char s[48]{};std::snprintf(s,sizeof(s),"%.2f°",*value);return s;
+    }
+    void calculate_dish(){
+        dish_geometry=dish_input_angles();build();
+    }
+    void dish_report(){
+        if(!dish_geometry)return;const auto& a=*dish_geometry;Report r;r.title="Спутниковая антенна";r.target="local://dish";r.started=utc_now();r.finished=r.started;r.state=TaskState::completed;r.result="calculated";
+        r.facts.push_back({"WGS84","calculated","Азимут: "+dish_degrees(a.azimuth)+"\r\nУгол места: "+dish_degrees(a.elevation)+"\r\nСкос: "+dish_degrees(a.skew)+"\r\nДальность: "+std::to_string(a.range_km)+" км\r\n"+(a.elevation<0?"Ниже горизонта":"Геометрический расчёт; радиосигнал не измерялся"),0});
         persist(r);show_report(r.id);
+    }
+    void finish_dish_cache(){
+        std::optional<std::string> pending;
+        {std::lock_guard lock(dish_mutex);pending=std::move(dish_cache_pending);dish_cache_pending.reset();}
+        if(!pending)return;
+        try{if(!store||store->readonly())throw std::runtime_error("недоступно");store->set("dish-catalog-v1",*pending);}
+        catch(...){std::lock_guard lock(dish_mutex);dish_note+=" · кэш не сохранён, до выхода из приложения";}
+    }
+    void load_dish_cache(){
+        if(dish_cache_loaded)return;dish_cache_loaded=true;
+        try{if(!store)return;auto raw=store->get("dish-catalog-v1");if(raw.empty())return;if(raw.size()>8*1024*1024+2||raw.find('\0')!=std::string::npos||(!raw.starts_with("X\n")&&!raw.starts_with("T\n")))throw std::runtime_error("Неверный кэш");
+            auto parsed=raw[0]=='X'?parse_dish_xml(std::string_view(raw).substr(2)):parse_dish_text(std::string_view(raw).substr(2));std::lock_guard lock(dish_mutex);dish_note="Локальный кэш: "+std::to_string(parsed.rows.size())+" записей";dish_catalog=std::move(parsed);dish_show_catalog=true;}
+        catch(...){std::lock_guard lock(dish_mutex);dish_note="Сохранённый каталог недоступен. Старый файл не изменён.";}
+    }
+    void import_dish(){
+        if(dish_busy)return;capture();auto path=file_dialog(false,L"DVB CSV / satellites.xml / lamedb\0*.csv;*.xml;lamedb;*.lamedb;*.txt\0Все файлы\0*.*\0\0",nullptr);if(path.empty())return;
+        try{
+            std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("Не удалось открыть выбранный файл");
+            constexpr std::size_t limit=8*1024*1024;std::string bytes(limit+1,'\0');in.read(bytes.data(),static_cast<std::streamsize>(bytes.size()));auto count=in.gcount();if(!count||count>static_cast<std::streamsize>(limit)||in.bad())throw std::runtime_error("Файл пуст или больше 8 МБ");bytes.resize(static_cast<std::size_t>(count));
+            bool xml=_wcsicmp(path.extension().c_str(),L".xml")==0;auto decoded=xml?parse_dish_xml(bytes):parse_dish_text(bytes);if(bytes.find('\0')!=std::string::npos)throw std::runtime_error("Каталог должен быть текстовым UTF-8");
+            {std::lock_guard lock(dish_mutex);dish_note="Импорт: "+std::to_string(decoded.rows.size())+" записей · пропущено "+std::to_string(decoded.skipped);dish_catalog=std::move(decoded);dish_cache_pending=std::string(xml?"X\n":"T\n")+bytes;}
+            finish_dish_cache();dish_packages=false;dish_page=0;dish_show_catalog=true;dish_filter.clear();values()[extra_id].clear();if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");build();
+        }catch(const std::exception& e){ {std::lock_guard lock(dish_mutex);dish_note=std::string("Импорт не выполнен: ")+e.what();}build();}
+    }
+    void start_dish_job(bool catalogue){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}capture();
+        if(worker.joinable())worker.join();
+        Report initial;initial.title=catalogue?"DVB: обновление справочника":"Спутник: датчики Windows";initial.target=catalogue?"local://dish-catalog":"local://dish-sensors";initial.route=catalogue?"Прямой HTTPS к открытому справочнику":"Локальный WinRT";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
+        dish_busy=true;running=true;done=false;
+        if(catalogue){dish_show_catalog=true;dish_packages=false;dish_page=0;dish_filter.clear();values()[extra_id].clear();if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");}
+        worker=std::jthread([this,catalogue,initial](std::stop_token stop){
+            auto r=initial;
+            try{
+                if(catalogue){std::string raw;auto result=download_dish_catalog(stop,&raw);if(!stop.stop_requested()){std::lock_guard lock(dish_mutex);dish_note="Обновлено: "+std::to_string(result.rows.size())+" записей · пропущено "+std::to_string(result.skipped);r.facts.push_back({"DVB","received",dish_note,0});dish_catalog=std::move(result);dish_cache_pending="T\n"+std::move(raw);}}
+                else{auto result=read_dish_sensors();if(!stop.stop_requested()){std::lock_guard lock(dish_mutex);dish_note.clear();dish_sensor=std::move(result);dish_read=true;}}
+                r.state=stop.stop_requested()?TaskState::cancelled:TaskState::completed;r.result=stop.stop_requested()?"cancelled":"completed";
+            }catch(const std::exception& e){std::lock_guard lock(dish_mutex);dish_note=stop.stop_requested()?"Отменено":std::string("Не выполнено: ")+e.what();r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=dish_note;}
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });build();tray();
+    }
+    static LRESULT CALLBACK dish_diagram_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);
+        if(msg==WM_PAINT||msg==WM_PRINTCLIENT){
+            PAINTSTRUCT ps{};HDC dc=msg==WM_PAINT?BeginPaint(hwnd,&ps):reinterpret_cast<HDC>(wp);RECT r{};GetClientRect(hwnd,&r);
+            auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
+            auto bg=CreateSolidBrush(rgb(app->palette.panel));FillRect(dc,&r,bg);DeleteObject(bg);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,rgb(app->palette.text));
+            int cx=r.right/4,cy=r.bottom/2,sz=static_cast<int>(std::max(8L,std::min(r.right/5,r.bottom/2-20)));
+            auto grid=CreatePen(PS_SOLID,1,rgb(app->palette.muted));auto prev=SelectObject(dc,grid);auto brush=SelectObject(dc,GetStockObject(NULL_BRUSH));Ellipse(dc,cx-sz,cy-sz,cx+sz,cy+sz);
+            TextOutW(dc,cx-4,cy-sz-16,L"С",1);TextOutW(dc,cx-4,cy+sz+1,L"Ю",1);TextOutW(dc,cx+sz+2,cy-7,L"В",1);TextOutW(dc,cx-sz-14,cy-7,L"З",1);
+            int ex=3*r.right/4,ey=r.bottom/2;MoveToEx(dc,ex-sz,ey,nullptr);LineTo(dc,ex+sz,ey);MoveToEx(dc,ex,ey-sz,nullptr);LineTo(dc,ex,ey+sz);
+            SelectObject(dc,prev);SelectObject(dc,brush);DeleteObject(grid);
+            if(app->dish_geometry){
+                auto a=*app->dish_geometry;auto pen=CreatePen(PS_SOLID,3,rgb(app->palette.accent));auto previous=SelectObject(dc,pen);
+                if(a.azimuth){double theta=*a.azimuth*3.14159265358979323846/180;MoveToEx(dc,cx,cy,nullptr);LineTo(dc,cx+static_cast<int>(std::sin(theta)*sz),cy-static_cast<int>(std::cos(theta)*sz));}
+                double e=a.elevation*3.14159265358979323846/180;MoveToEx(dc,ex,ey,nullptr);LineTo(dc,ex+static_cast<int>(std::cos(e)*sz),ey-static_cast<int>(std::sin(e)*sz));
+                SelectObject(dc,previous);DeleteObject(pen);
+            }
+            if(msg==WM_PAINT)EndPaint(hwnd,&ps);return 0;
+        }
+        if(msg==WM_ERASEBKGND)return 1;if(msg==WM_NCDESTROY)RemoveWindowSubclass(hwnd,dish_diagram_proc,6);return DefSubclassProc(hwnd,msg,wp,lp);
+    }
+    float dish_view(float w){
+        load_dish_cache();float y=8;auto half=(w-10)/2;label("Спутниковая антенна",0,y,w,38,23,true);y+=44;
+        label("Калькулятор направления WGS84 и справочник DVB. Координаты вводятся вручную; это не измерение уровня сигнала.",0,y,w,60,14,false,false,palette.muted);y+=66;
+        label("Широта · долгота / градусы",0,y,w,25,14,true);y+=28;
+        edit(target_id,"Широта −90…90",0,y,half,40);edit(code_id,"Долгота −180…180",half+10,y,half,40);y+=47;
+        edit(marker_id,"Орбитальная позиция −180…180",0,y,w,40);y+=47;
+        if(!dish_selected.empty()){label(dish_selected+(dish_selected_tuning.empty()?"":" · "+dish_selected_tuning),0,y,w,46,13,false,false,palette.muted);y+=51;}
+        button("Рассчитать",0,y,w,40,[&]{calculate_dish();},true,nullptr,4640);y+=48;
+        if(dish_geometry){const auto& a=*dish_geometry;auto result=label("Азимут "+dish_degrees(a.azimuth)+" · угол места "+dish_degrees(a.elevation)+" · скос "+dish_degrees(a.skew)+(a.elevation<0?" · ниже горизонта":""),0,y,w,62,15,true);SetWindowLongPtrW(result,GWLP_ID,4641);y+=68;
+            auto canvas=widget(L"STATIC","Расчётное направление",4642,0,y,w,154,SS_NOTIFY);SetWindowSubclass(canvas,dish_diagram_proc,6,reinterpret_cast<DWORD_PTR>(this));y+=160;
+            button("Сохранить расчёт",0,y,w,36,[&]{capture();dish_geometry=dish_input_angles();dish_report();},false);y+=44;}
+        DishSensorSnapshot sensor;bool read=false;std::string note;std::size_t catalog_count=0;std::vector<DishEntry> rows;
+        {std::lock_guard lock(dish_mutex);sensor=dish_sensor;read=dish_read;note=dish_note;catalog_count=dish_catalog.rows.size();if(dish_show_catalog)rows=dish_catalog.rows;}
+        button("Проверить датчики",0,y,w,38,[&]{start_dish_job(false);},false,nullptr,4643);y+=46;
+        if(read){auto a=label("Снимок датчиков Windows · "+std::string(sensor.compass_present?"компас найден":"компас недоступен")+" · "+(sensor.inclinometer_present?"инклинометр найден":"инклинометр недоступен")+"\r\nИстинный север: "+dish_degrees(sensor.true_heading)+" · магнитный: "+dish_degrees(sensor.magnetic_heading)+"\r\nНаклон "+dish_degrees(sensor.pitch)+" · крен "+dish_degrees(sensor.roll)+" · поворот "+dish_degrees(sensor.yaw),0,y,w,106,14);SetWindowLongPtrW(a,GWLP_ID,4644);y+=110;label(sensor.note,0,y,w,62,12,false,false,palette.muted);y+=66;}
+        label("Каталог спутников и каналов",0,y,w,32,19,true);y+=36;
+        button("Импорт DVB",0,y,half,40,[&]{import_dish();},false,nullptr,4645);button("Обновить OpenATV",half+10,y,half,40,[&]{start_dish_job(true);},false,nullptr,4646);y+=48;
+        if(dish_busy){button("Отменить задачу",0,y,w,38,[&]{cancel();});y+=46;}else if(catalog_count){button("Очистить локальный каталог",0,y,w,34,[&]{if(MessageBoxW(hwnd,L"Очистить локальный каталог? Исходный файл не изменится.",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;if(store&&store->readonly()){MessageBoxW(hwnd,L"Хранилище открыто только для чтения.",L"Контур",MB_OK);return;}if(store)store->set("dish-catalog-v1","");{std::lock_guard lock(dish_mutex);dish_catalog={};dish_note="Каталог очищен";}dish_show_catalog=false;dish_packages=false;dish_page=0;dish_selected.clear();dish_selected_tuning.clear();build();});y+=41;}
+        if(!note.empty()){auto status=label(note,0,y,w,57,14,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,4647);y+=63;}
+        auto third=(w-12)/3;button("Спутники",0,y,third,38,[&]{capture();dish_show_catalog=false;dish_packages=false;dish_page=0;build();},!dish_show_catalog);button("Пакеты",third+6,y,third,38,[&]{capture();dish_show_catalog=true;dish_packages=true;dish_page=0;build();},dish_show_catalog&&dish_packages);button("Каналы · "+std::to_string(catalog_count),2*(third+6),y,third,38,[&]{capture();dish_show_catalog=true;dish_packages=false;dish_page=0;build();},dish_show_catalog&&!dish_packages);y+=46;
+        if(dish_show_catalog){for(int i=0;i<3;++i){std::string mode=i==0?"Все":i==1?"FTA":"CA";button(mode,i*(third+6),y,third,32,[this,mode]{dish_access=mode;dish_page=0;build();},dish_access==mode);}y+=39;
+            for(int i=0;i<3;++i){std::string mode=i==0?"Все":i==1?"ТВ":"Радио";button(mode,i*(third+6),y,third,32,[this,mode]{dish_kind=mode;dish_page=0;build();},dish_kind==mode);}y+=39;
+        }
+        edit(extra_id,"Спутник / канал / частота / провайдер",0,y,w-86,38);button("Найти",w-78,y,78,38,[&]{dish_filter=trim(value(extra_id));dish_page=0;build();},false,nullptr,4648);y+=45;
+        if(!dish_show_catalog)rows=dish_slots();else rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return (dish_access!="Все"&&v.access!=dish_access)||(dish_kind!="Все"&&v.kind!=dish_kind)||(dish_packages&&v.provider.empty());}),rows.end());
+        auto fold=[](std::wstring v){if(!v.empty())CharLowerBuffW(v.data(),static_cast<DWORD>(v.size()));return v;};auto q=fold(wide(dish_filter));
+        if(!q.empty())rows.erase(std::remove_if(rows.begin(),rows.end(),[&](const auto& v){return fold(wide(v.name+" "+orbital_label(v.orbital)+" "+v.channel+" "+v.provider+" "+v.tuning+" "+v.access+" "+v.kind)).find(q)==std::wstring::npos;}),rows.end());
+        if(dish_packages){std::set<std::pair<double,std::string>> seen;std::vector<DishEntry> packages;for(const auto& v:rows)if(seen.emplace(v.orbital,v.provider).second)packages.push_back({v.provider,v.orbital,"",v.provider});rows=std::move(packages);}
+        auto pages=std::max<std::size_t>(1,(rows.size()+9)/10);dish_page=std::min(dish_page,pages-1);
+        auto count=label("Записей: "+std::to_string(rows.size())+" · страница "+std::to_string(dish_page+1)+"/"+std::to_string(pages),0,y,w,30,13,true);SetWindowLongPtrW(count,GWLP_ID,4649);y+=36;
+        for(std::size_t i=dish_page*10;i<std::min(rows.size(),(dish_page+1)*10);++i){auto& row=rows[i];auto detail=orbital_label(row.orbital)+(row.provider.empty()?"":" · "+row.provider)+(row.tuning.empty()?"":" · "+row.tuning)+(row.kind.empty()?"":" · "+row.kind)+(row.access.empty()?"":" · "+row.access+" (каталог)");
+            tile(row.channel.empty()?row.name:row.channel,detail,0,y,w,78,[this,orbital=row.orbital,title=row.channel.empty()?row.name:row.channel,tuning=row.tuning]{capture();auto value=std::to_string(orbital);values()[marker_id]=value;if(auto field=GetDlgItem(viewport,marker_id))SetWindowTextW(field,wide(value).c_str());dish_selected=title;dish_selected_tuning=tuning;dish_geometry.reset();state().scroll=0;build();});y+=84;}
+        if(rows.empty()){label("Нет подходящих записей. Импортируйте каталог или измените поиск.",0,y,w,44,14);y+=50;}
+        if(dish_page>0)button("Назад",0,y,half,36,[&]{--dish_page;build();});if(dish_page+1<pages)button("Далее",half+10,y,half,36,[&]{++dish_page;build();});y+=44;
+        label("FTA/CA — сведения каталога, не подтверждение права доступа или приёма. Камера, RF-измерения и калибровка антенны в Windows не заявлены.",0,y,w,75,12,false,false,palette.muted);return y+84;
     }
     static LRESULT CALLBACK media_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data) {
         auto* app=reinterpret_cast<App*>(data);
@@ -2585,6 +2695,7 @@ struct App {
         if(ftp_page>0)button("Назад",0,y,half,36,[&]{--ftp_page;build();});if(ftp_page+1<pages)button("Далее",half+10,y,half,36,[&]{++ftp_page;build();});return y+52;
     }
     float tool_view(float w,const std::string& id) {
+        if(id=="satellite")return dish_view(w);
         if(id=="radio")return radio_view(w);
         if(id=="survey")return radio_survey_view(w);
         if(id=="channels")return channels_view(w);
@@ -2610,11 +2721,6 @@ struct App {
             label("VLSM (IPv4, необязательно): имя=20;другое=8",0,190,w,32);
             edit(extra_id,"Офис=20;Лаборатория=8",0,230,w,44);
             button("Рассчитать",0,294,220,44,[&]{calculate_subnet();},true);return 370;
-        }
-        if(id=="satellite") {
-            label("Широта · долгота · орбитальная позиция, градусы",0,130,w,32);
-            edit(target_id,"Широта −90…90",0,174,w,42);edit(code_id,"Долгота −180…180",0,232,w,42);edit(marker_id,"Спутник −180…180",0,290,w,42);
-            button("Рассчитать",0,352,220,44,[&]{calculate_dish();},true);return 428;
         }
         panel(0,132,w,136);label("Недоступно в этой сборке",20,150,w-40,32,20,true,true);
         label("Функция не запускает внешние программы и не меняет сеть. Причина: "+it->reason,20,192,w-40,64,15,false,true);
@@ -3941,6 +4047,7 @@ struct App {
         case WM_COMMAND:
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_route_stop){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
+            if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="tool:satellite"&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id)&&dish_geometry){dish_geometry.reset();if(auto c=GetDlgItem(viewport,4641)){SetWindowTextW(c,L"Координаты изменены. Рассчитайте направление заново.");InvalidateRect(c,nullptr,FALSE);}if(auto c=GetDlgItem(viewport,4642))InvalidateRect(c,nullptr,FALSE);}
             if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo"||state().page=="watch-editor")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{
