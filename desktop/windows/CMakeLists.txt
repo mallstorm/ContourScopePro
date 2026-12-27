@@ -210,6 +210,11 @@ if(WIN32)
   add_test(NAME windows-private-route-host-pipe COMMAND contour-route-host-tests $<TARGET_FILE:contour-route-host-validation>)
   set_tests_properties(windows-private-route-host-pipe PROPERTIES TIMEOUT 60)
   add_executable(Contour WIN32 src/main_win.cpp src/ui_win.cpp src/automation_win.cpp resources/Contour.rc)
+  # Native UI has many COMDAT sections under the newer MSVC toolset.
+  # Use the extended COFF object format without changing runtime/security options.
+  if(MSVC)
+    set_source_files_properties(src/ui_win.cpp PROPERTIES COMPILE_OPTIONS "/bigobj")
+  endif()
   add_custom_command(TARGET Contour POST_BUILD COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Contour>/Modules" COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/resources/uce-registry.json" "${CMAKE_CURRENT_SOURCE_DIR}/resources/dns-registry.json" "$<TARGET_FILE_DIR:Contour>/Modules")
   target_link_libraries(Contour PRIVATE contour-browser-win contour-route-host-win contour-profiles-win contour-gateway-win contour-media-win contour-platform-win contour-store d2d1 dwrite dwmapi comctl32 shell32 ole32 oleaut32 uiautomationcore uuid windowscodecs comdlg32 advapi32)
   if(MINGW)

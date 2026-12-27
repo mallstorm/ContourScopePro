@@ -308,3 +308,5 @@ CI82 candidate: per-system-card timed Android interval choices and score-best, s
 
 CI82 verified on both hosted Windows: 111 actual passes +2 audio skips, 0 failures; real Wintun timed/rated TCP card routing, fallback and UDP/other-EXE/all-down denial, UI/DPAPI and rollback. Separate full lab passed. User Windows trial pending.
 CI83 candidate: opaque card ID, private bounded current-session pool telemetry, timer preferred ordinal vs real score/RTT/success checks and freshness. Live monitoring screen with no fabricated egress or persisted secrets; native owned status fixture and inactive GUI pending. Country/anonymity, camera/hardware and per-flow egress remain separate.
+
+CI83: Server 2022 111 actual passes + 2 audio skips, live owned card telemetry passed; separate full lab passed. Server 2025 hit MSVC C1128 COFF section limit before tests. CI84 uses /bigobj on ui_win.cpp only; native matrix pending.
