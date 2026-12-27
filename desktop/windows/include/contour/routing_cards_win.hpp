@@ -16,6 +16,6 @@ std::vector<RoutingCard> routing_cards(const Store& store);
 void save_routing_card(Store& store,RoutingCard card);
 void delete_routing_card(Store& store,const std::string& id);
 // Compile currently available exits. Unavailable Tor/I2P/DPI must be rejected, never silently direct.
-Json make_tunnel_request(const Store& store,const std::string& fallback,const std::string& default_profile_id,const std::string& dns,bool dns_via_default,unsigned short dpi_port=0,unsigned short tor_port=0);
+Json make_tunnel_request(const Store& store,const std::string& fallback,const std::string& default_profile_id,const std::string& dns,bool dns_via_default,unsigned short dpi_port=0,unsigned short tor_port=0,unsigned short i2p_port=0);
 TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const Json& dns_registry);
 }

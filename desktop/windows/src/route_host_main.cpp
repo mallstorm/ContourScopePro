@@ -14,6 +14,7 @@
 #include "contour/process_routes_win.hpp"
 #include "route_pipe_win.hpp"
 #include "native_integrity_win.hpp"
+#include "contour_i2p_manifest.hpp"
 using namespace contour;
 namespace {
 DWORD owner_of(unsigned short port){
@@ -33,6 +34,7 @@ std::string verified_module(const std::filesystem::path& root,DWORD parent,const
     std::filesystem::path exe;std::string sha;
     if(kind=="dpi"){exe=root/L"Modules"/L"dpi"/L"ciadpi.exe";sha="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4";}
     else if(kind=="tor"){exe=root/L"Modules"/L"tor"/L"tor"/L"tor.exe";sha="67a4e82af0ff88e04d0cda06d185ce9f140001f182d485295f6e0442925abf43";}
+    else if(kind=="i2p"){exe=root/L"Modules"/L"i2p"/L"i2pd.exe";sha=i2p_binary_sha;if(sha.empty())throw std::runtime_error("I2P module is not bundled");}
     else throw std::runtime_error("Unsupported local gateway type");
     auto owner=owner_of(port);
     if(!parent_is(owner,parent)||!routepipe::same_user(owner))throw std::runtime_error("Local gateway is not owned by this Contour process");

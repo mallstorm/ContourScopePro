@@ -25,7 +25,7 @@ void validate(RoutingCard& c,bool actual_path){
     if(c.executables.empty()&&c.domains.empty())throw std::invalid_argument("Добавьте EXE или домены");
     std::unordered_set<std::string> seen;
     for(auto& p:c.executables){p=actual_path?canonical_executable(std::filesystem::path(wide(p))):normalize_process_route_path(p);if(!seen.insert(p).second)throw std::invalid_argument("Повтор приложения в карточке");}
-    seen.clear();for(auto& d:c.domains){d=normalize_route_domain(d);if(!seen.insert(d).second)throw std::invalid_argument("Повтор домена в карточке");}
+    seen.clear();for(auto& d:c.domains){d=normalize_card_domain(d);if(!seen.insert(d).second)throw std::invalid_argument("Повтор домена в карточке");if(actual_path){auto ns=private_domain_namespace(d);if(!ns.empty()&&c.mode!=CardMode::blocked&&!(c.mode==CardMode::tor&&ns=="onion")&&!(c.mode==CardMode::i2p&&ns=="i2p"))throw std::invalid_argument("Для частной зоны выберите соответствующий Tor или I2P");if(ns.empty()&&c.mode==CardMode::i2p)throw std::invalid_argument("I2P без outproxy не обслуживает обычные домены");}}
     if(c.mode==CardMode::server){if(!profile_key(c.profile_id))throw std::invalid_argument("Выберите сохранённый сервер");seen.clear();seen.insert(c.profile_id);for(auto& id:c.reserve)if(!profile_key(id)||!seen.insert(id).second)throw std::invalid_argument("Некорректный резерв");}
     else if(!c.profile_id.empty()||!c.reserve.empty()||c.auto_reserve)throw std::invalid_argument("Серверные резервы применимы только к серверной карточке");
     if(c.mode==CardMode::smart_dns){if(!identifier(c.provider_id)||c.domains.empty())throw std::invalid_argument("Smart DNS требует провайдера и домены");}
@@ -54,12 +54,12 @@ void delete_routing_card(Store& store,const std::string& id){
     auto cards=routing_cards(store);auto it=std::find_if(cards.begin(),cards.end(),[&](const auto& c){return c.id==id;});if(it==cards.end())throw std::runtime_error("Карточка не найдена");
     cards.erase(it);persist(store,cards);
 }
-Json make_tunnel_request(const Store& store,const std::string& fallback,const std::string& default_profile_id,const std::string& dns,bool dns_via_default,unsigned short dpi_port,unsigned short tor_port){
+Json make_tunnel_request(const Store& store,const std::string& fallback,const std::string& default_profile_id,const std::string& dns,bool dns_via_default,unsigned short dpi_port,unsigned short tor_port,unsigned short i2p_port){
     Json request={{"schema",1},{"fallback",fallback},{"dns",dns},{"dns_via_default",dns_via_default},{"cards",Json::array()}};
     if(fallback=="server")request["fallback_profile"]=load_profile_uri_by_id(store,default_profile_id);
     for(auto card:routing_cards(store)){
         if(!card.enabled)continue;validate(card,true);
-        Json row={{"mode",mode_name(card.mode)},{"executables",card.executables},{"domains",card.domains}};
+        Json row={{"mode",card.mode==CardMode::blocked?"block":mode_name(card.mode)},{"executables",card.executables},{"domains",card.domains}};
         switch(card.mode){
             case CardMode::server:
                 row["profile"]=load_profile_uri_by_id(store,card.profile_id);
@@ -67,7 +67,7 @@ Json make_tunnel_request(const Store& store,const std::string& fallback,const st
             case CardMode::smart_dns:row["provider"]=card.provider_id;break;
             case CardMode::dpi:if(!dpi_port)throw std::runtime_error("Сначала включите локальный шлюз DPI");row["port"]=dpi_port;break;
             case CardMode::tor:if(!tor_port)throw std::runtime_error("Tor ещё не подключён к сети");row["port"]=tor_port;break;
-            case CardMode::i2p:throw std::runtime_error("I2P требует браузер с удалённым DNS; системный маршрут ещё не поддерживается");
+            case CardMode::i2p:if(!i2p_port)throw std::runtime_error("I2P ещё не подтвердил локальный шлюз");row["port"]=i2p_port;break;
             default:break;
         }
         request["cards"].push_back(std::move(row));
@@ -95,6 +95,6 @@ TunnelOptions compile_routing_cards(const Store& store,TunnelOptions base,const 
         else for(const auto& exe:c.executables)base.cards.push_back({exe,exit,c.domains,false,reserves});
     }
     // Validate all cross-card conflicts and fail-closed defaults before any system change.
-    (void)tunnel_config(base);return base;
+    validate_tunnel_options(base);return base;
 }
 }

@@ -8,6 +8,7 @@ struct ProcessRouteCard {
     std::vector<std::string> domains; // empty for process-only rules
     bool tcp_only=false; // local SOCKS engines without UDP association: explicit UDP deny
     std::vector<GatewayProfile> reserves; // nonempty only when explicitly enabled; primary remains preferred
+    std::string private_namespace; // verified Tor=onion, I2P=i2p; never a generic server exit
 };
 struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;};
 struct TunnelOptions {
@@ -23,6 +24,8 @@ struct TunnelOptions {
 };
 std::string normalize_process_route_path(std::string path);
 std::string normalize_route_domain(std::string domain);
+std::string normalize_card_domain(std::string domain);
+std::string private_domain_namespace(const std::string& domain);
 std::vector<std::string> service_domains(const std::string& preset);
 // Profiles requiring alternate native transport are deduplicated by the validated configuration.
 std::vector<GatewayProfile> tunnel_bridge_profiles(const TunnelOptions& options);

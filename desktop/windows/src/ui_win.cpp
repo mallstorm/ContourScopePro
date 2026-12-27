@@ -161,7 +161,7 @@ struct App {
     NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
     NativeI2p i2p_core;GatewayPhase i2p_phase=GatewayPhase::off;
     NativeRouteHost route_host;RouteHostPhase route_phase=RouteHostPhase::off;
-    bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_started_dpi=false,route_started_tor=false;
+    bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_need_i2p=false,route_started_dpi=false,route_started_tor=false,route_started_i2p=false;
     std::string route_fallback="direct",route_default_profile,route_dns="google",route_feedback;
     bool route_dns_via_default=true;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false;
@@ -1350,13 +1350,13 @@ struct App {
         panel(0,52,w,166);label("Tor",12,62,w-24,28,20,true,true);
         auto status=label(tor_status(),12,96,w-24,48,14,true,true,tor_phase==TorPhase::ready?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,275);
         const bool active=tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready;
-        if(active)button("Остановить Tor",10,164,w-20,40,[&]{tor_core.stop();tor_phase=TorPhase::off;tor_progress=0;KillTimer(hwnd,tor_timer);tray();build();},true);
+        if(active)button("Остановить Tor",10,164,w-20,40,[&]{if(route_busy()&&route_need_tor){MessageBoxW(hwnd,L"Сначала отключите маршрутизацию, которая использует Tor.",L"Контур",MB_OK);return;}tor_core.stop();tor_phase=TorPhase::off;tor_progress=0;KillTimer(hwnd,tor_timer);tray();build();},true);
         else button("Подключить Tor",10,164,w-20,40,[&]{tor_core.start(bundled_tor(),directory/L"Tor",true);tor_phase=tor_core.poll();tor_progress=tor_core.bootstrap_percent();if(tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready)SetTimer(hwnd,tor_timer,800,nullptr);tray();build();},true);
         panel(0,230,w,166);label("I2P",12,242,w-24,28,20,true,true);
         const bool packaged=std::filesystem::is_regular_file(bundled_i2p());
         auto i2status=label(packaged?i2p_status():"Проверенный headless-модуль ещё не включён в эту сборку",12,276,w-24,48,14,true,true,i2p_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(i2status,GWLP_ID,276);
         if(packaged){
-            if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)button("Остановить I2P",10,342,w-20,40,[&]{bool clean=i2p_core.stop();i2p_phase=clean?GatewayPhase::off:GatewayPhase::error;KillTimer(hwnd,i2p_timer);tray();build();},true);
+            if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)button("Остановить I2P",10,342,w-20,40,[&]{if(route_busy()&&route_need_i2p){MessageBoxW(hwnd,L"Сначала отключите маршрутизацию, которая использует I2P.",L"Контур",MB_OK);return;}bool clean=i2p_core.stop();i2p_phase=clean?GatewayPhase::off:GatewayPhase::error;KillTimer(hwnd,i2p_timer);tray();build();},true);
             else button("Подключить I2P",10,342,w-20,40,[&]{i2p_core.start(bundled_i2p(),directory/L"I2P",true);i2p_phase=i2p_core.poll();if(i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)SetTimer(hwnd,i2p_timer,800,nullptr);tray();build();},true);
         }
         float third=(w-12)/3;
@@ -1667,7 +1667,7 @@ struct App {
         while(begin<text.size()){auto end=text.find('\n',begin);if(end==std::string::npos)end=text.size();auto line=trim(text.substr(begin,end-begin));if(!line.empty())out.push_back(line);begin=end+1;}return out;
     }
     std::string mode_label(CardMode m)const{
-        switch(m){case CardMode::blocked:return "Блокировка";case CardMode::direct:return "Напрямую";case CardMode::server:return "Через сервер";case CardMode::smart_dns:return "Smart DNS";case CardMode::dpi:return "Локальный шлюз · DPI";case CardMode::tor:return "Tor · TCP";case CardMode::i2p:return "I2P · только браузер";}return "Неизвестно";
+        switch(m){case CardMode::blocked:return "Блокировка";case CardMode::direct:return "Напрямую";case CardMode::server:return "Через сервер";case CardMode::smart_dns:return "Smart DNS";case CardMode::dpi:return "Локальный шлюз · DPI";case CardMode::tor:return "Tor · TCP";case CardMode::i2p:return "I2P · TCP";}return "Неизвестно";
     }
     void edit_card(RoutingCard c){
         card_draft=std::move(c);auto& fields=state().inputs["card-editor"];fields.clear();fields[target_id]=card_draft.name;fields[code_id]=join_lines(card_draft.executables);fields[marker_id]=join_lines(card_draft.domains);push("card-editor");
@@ -1692,7 +1692,7 @@ struct App {
     bool route_busy()const{return route_pending||route_phase==RouteHostPhase::awaiting_admin||route_phase==RouteHostPhase::starting||route_phase==RouteHostPhase::ready||route_phase==RouteHostPhase::stopping;}
     std::string route_status_text()const{
         if(route_recovery_required)return "Восстановление сети требует проверки";
-        if(route_pending)return route_need_tor?"Подготовка локального маршрута Tor/DPI":"Подготовка локального шлюза DPI";
+        if(route_pending)return "Подготовка выбранных локальных шлюзов";
         switch(route_phase){
         case RouteHostPhase::off:return "Системный туннель выключен";
         case RouteHostPhase::awaiting_admin:return "Ожидается подтверждение администратора";
@@ -1709,7 +1709,8 @@ struct App {
     void stop_auto_modules(){
         if(route_started_dpi){dpi_core.stop();dpi_phase=GatewayPhase::off;KillTimer(hwnd,dpi_timer);}
         if(route_started_tor){tor_core.stop();tor_phase=TorPhase::off;tor_progress=0;KillTimer(hwnd,tor_timer);}
-        route_started_dpi=route_started_tor=false;
+        if(route_started_i2p){bool clean=i2p_core.stop();i2p_phase=clean?GatewayPhase::off:GatewayPhase::error;KillTimer(hwnd,i2p_timer);}
+        route_started_dpi=route_started_tor=route_started_i2p=false;
     }
     void finish_route_attempt(){
         if(route_attempted&&route_host.rollback_confirmed()){if(store&&!store->readonly())store->set("system-route-pending-v1","0");route_attempted=false;route_recovery_required=false;stop_auto_modules();}
@@ -1717,10 +1718,10 @@ struct App {
     }
     void launch_route_host(){
         if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
-        auto request=make_tunnel_request(*store,route_fallback,route_default_profile,route_dns,route_fallback=="server"&&route_dns_via_default,dpi_core.port(),tor_core.port());
+        auto request=make_tunnel_request(*store,route_fallback,route_default_profile,route_dns,route_fallback=="server"&&route_dns_via_default,dpi_core.port(),tor_core.port(),i2p_core.port());
         // Preflight before elevation; the elevated host independently verifies the same semantic request and actual listener owners.
         auto process=[](const std::string& raw){return canonical_executable(std::filesystem::path(wide(raw)));};
-        auto module=[&](const std::string& type,unsigned short port){if(type=="dpi"&&dpi_core.poll()==GatewayPhase::listening&&dpi_core.port()==port)return canonical_executable(bundled_dpi());if(type=="tor"&&tor_core.poll()==TorPhase::ready&&tor_core.port()==port)return canonical_executable(bundled_tor());throw std::runtime_error("Локальный шлюз не подтверждён");};
+        auto module=[&](const std::string& type,unsigned short port){if(type=="dpi"&&dpi_core.poll()==GatewayPhase::listening&&dpi_core.port()==port)return canonical_executable(bundled_dpi());if(type=="tor"&&tor_core.poll()==TorPhase::ready&&tor_core.port()==port)return canonical_executable(bundled_tor());if(type=="i2p"&&i2p_core.poll()==GatewayPhase::listening&&i2p_core.port()==port)return canonical_executable(bundled_i2p());throw std::runtime_error("Локальный шлюз не подтверждён");};
         (void)parse_tunnel_request(request,read_registry(L"dns-registry.json"),"Contour-check","12345678-1234-1234-1234-123456789abc",process,module);
         store->set("system-route-pending-v1","1");route_attempted=true;route_pending=false;
         route_host.start(std::move(request));route_phase=route_host.phase();route_feedback.clear();
@@ -1728,15 +1729,15 @@ struct App {
     void start_route(bool restoring=false){
         if(route_busy()||route_recovery_required||!store||store->readonly())return;
         if(dns_registry_running){route_feedback="Дождитесь завершения обновления реестра DNS";build();return;}
-        auto cards=routing_cards(*store);route_need_dpi=route_need_tor=false;unsigned enabled=0;
-        for(const auto& card:cards)if(card.enabled){++enabled;if(card.mode==CardMode::i2p){route_feedback="I2P пока доступен как отдельный локальный прокси, не системный маршрут.";build();return;}
-            for(const auto& domain:card.domains)if(domain=="onion"||domain=="i2p"||domain.ends_with(".onion")||domain.ends_with(".i2p")){route_feedback="Домены .onion и .i2p открываются во встроенном браузере, а не через системный DNS.";build();return;}if(card.mode==CardMode::dpi)route_need_dpi=true;if(card.mode==CardMode::tor)route_need_tor=true;}
+        auto cards=routing_cards(*store);route_need_dpi=route_need_tor=route_need_i2p=false;unsigned enabled=0;
+        for(const auto& card:cards)if(card.enabled){++enabled;if(card.mode==CardMode::dpi)route_need_dpi=true;if(card.mode==CardMode::tor)route_need_tor=true;if(card.mode==CardMode::i2p)route_need_i2p=true;}
         if(!enabled){route_feedback="Включите хотя бы одну карточку";build();return;}
         if(route_fallback=="server"&&route_default_profile.empty()){route_feedback="Выберите сервер для остальных приложений";build();return;}
         std::wstring explanation=L"Контур запустит системный туннель Wintun через подтверждение администратора. ";
         explanation+=route_fallback=="block"?L"Программы без карточки будут заблокированы.":route_fallback=="server"?L"Остальные программы направятся через выбранный сервер.":L"Остальные программы пойдут напрямую.";
         if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.auto_reserve&&!c.reserve.empty();}))explanation+=L" Автозамена проверяет HTTPS-соединение через выбранные серверы; если ни один не отвечает, карточка блокирует трафик.";
         explanation+=L" При остановке проверяется восстановление маршрутов. Подключение может временно изменить доступ к сети. Запустить?";
+        if(route_need_tor||route_need_i2p)explanation+=L" Для частных зон используется синтетический локальный DNS; обычный DNS их не получает. После отключения может понадобиться заново открыть браузер. Это не Tor Browser."; 
         if(intent.restore)explanation+=L" Состояние сохраняется до ручного отключения; после нового входа Windows потребуется UAC.";
         if(!restoring&&MessageBoxW(hwnd,explanation.c_str(),L"Контур · системная маршрутизация",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         route_stop_requested=false;
@@ -1744,6 +1745,7 @@ struct App {
         SetTimer(hwnd,route_timer,500,nullptr);
         try{if(route_need_dpi){dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::off||dpi_phase==GatewayPhase::error){dpi_core.start(bundled_dpi(),dpi_strategy);dpi_phase=dpi_core.poll();route_started_dpi=true;}SetTimer(hwnd,dpi_timer,350,nullptr);}
         if(route_need_tor&&tor_core.poll()!=TorPhase::ready){if(tor_phase!=TorPhase::starting&&tor_phase!=TorPhase::bootstrapping){tor_core.start(bundled_tor(),directory/L"Tor",true);route_started_tor=true;}tor_phase=tor_core.poll();SetTimer(hwnd,tor_timer,800,nullptr);}
+        if(route_need_i2p){i2p_phase=i2p_core.poll();if(i2p_phase==GatewayPhase::off||i2p_phase==GatewayPhase::error){i2p_core.start(bundled_i2p(),directory/L"I2P",true);i2p_phase=i2p_core.poll();route_started_i2p=true;}SetTimer(hwnd,i2p_timer,800,nullptr);}
         }catch(const std::exception& e){route_pending=false;stop_auto_modules();route_feedback=e.what();KillTimer(hwnd,route_timer);build();return;}refresh_route();build();
     }
     void stop_route(){
@@ -1758,7 +1760,8 @@ struct App {
             try{
                 if(route_need_dpi){dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::error||dpi_phase==GatewayPhase::off)throw std::runtime_error("DPI не подтвердил локальный шлюз");}
                 if(route_need_tor){tor_phase=tor_core.poll();if(tor_phase==TorPhase::error||tor_phase==TorPhase::off)throw std::runtime_error("Tor не подключился к сети");}
-                if((!route_need_dpi||dpi_phase==GatewayPhase::listening)&&(!route_need_tor||tor_phase==TorPhase::ready)){launch_route_host();changed=true;}
+                if(route_need_i2p){i2p_phase=i2p_core.poll();if(i2p_phase==GatewayPhase::error||i2p_phase==GatewayPhase::off)throw std::runtime_error("I2P не подтвердил локальный шлюз");}
+                if((!route_need_dpi||dpi_phase==GatewayPhase::listening)&&(!route_need_tor||tor_phase==TorPhase::ready)&&(!route_need_i2p||i2p_phase==GatewayPhase::listening)){launch_route_host();changed=true;}
             }catch(const std::exception& e){route_pending=false;route_feedback=e.what();stop_auto_modules();if(route_attempted&&route_host.rollback_confirmed())finish_route_attempt();changed=true;}
         }
         auto phase=route_host.phase();
@@ -1827,10 +1830,10 @@ struct App {
         float y=400,third=(w-12)/3;
         const std::string presets[]={"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube"};
         for(int i=0;i<6;++i){auto key=presets[i];button(key,(i%3)*(third+6),y+(i/3)*38,third,32,[this,key]{replace_card_field(marker_id,join_lines(service_domains(key)));build();});}
-        y+=85;label("Выход: "+mode_label(card_draft.mode),0,y,w,28,16,true);y+=34;
-        const CardMode modes[]={CardMode::server,CardMode::direct,CardMode::smart_dns,CardMode::blocked,CardMode::dpi,CardMode::tor};
-        for(int i=0;i<6;++i){auto mode=modes[i];button(mode_label(mode),(i%2)*(half+8),y+(i/2)*38,half,32,[this,mode]{capture();card_draft.mode=mode;card_draft.profile_id.clear();card_draft.provider_id.clear();card_draft.reserve.clear();card_draft.auto_reserve=false;build();},card_draft.mode==mode);}
-        y+=120;
+        y+=80;button("Вся .onion",0,y,half,32,[&]{replace_card_field(marker_id,"onion");build();});button("Вся .i2p",half+8,y,half,32,[&]{replace_card_field(marker_id,"i2p");build();});y+=42;label("Выход: "+mode_label(card_draft.mode),0,y,w,28,16,true);y+=34;
+        const CardMode modes[]={CardMode::server,CardMode::direct,CardMode::smart_dns,CardMode::blocked,CardMode::dpi,CardMode::tor,CardMode::i2p};
+        for(int i=0;i<7;++i){auto mode=modes[i];button(mode_label(mode),(i%2)*(half+8),y+(i/2)*38,half,32,[this,mode]{capture();card_draft.mode=mode;card_draft.profile_id.clear();card_draft.provider_id.clear();card_draft.reserve.clear();card_draft.auto_reserve=false;build();},card_draft.mode==mode);}
+        y+=154;
         if(card_draft.mode==CardMode::server){
             button("Сервер: "+selected_server_label(card_draft.profile_id),0,y,w,38,[&]{push("card-server");},true);y+=48;
             button("Резервные серверы · "+std::to_string(card_draft.reserve.size()),0,y,w,38,[&]{push("card-reserves");});y+=48;
@@ -1838,7 +1841,7 @@ struct App {
             label("Основной сохраняется, пока отвечает на проверку HTTPS. Иначе выбирается доступный резерв с наименьшей задержкой. Без резерва связь блокируется.",0,y,w,70,13,false,false,palette.muted);y+=77;
         }
         if(card_draft.mode==CardMode::smart_dns){button("DNS: "+selected_dns_label(card_draft.provider_id),0,y,w,38,[&]{push("card-dns");},true);y+=48;}
-        label("DPI и Tor используют локальный TCP-шлюз. I2P и .onion/.i2p требуют отдельного браузера; прямой подмены нет.",0,y,w,50,13,false,false,palette.muted);y+=58;
+        label("Tor/I2P: TCP через свой локальный шлюз. Для Chrome выберите EXE и зону onion или i2p; обычные сайты останутся на других карточках. Используйте системный DNS. Без outproxy I2P не обслуживает обычные сайты. Это не гарантия анонимности.",0,y,w,92,13,false,false,palette.muted);y+=100;
         button(card_draft.enabled?"В конфигурации: да":"В конфигурации: нет",0,y,w,36,[&]{card_draft.enabled=!card_draft.enabled;build();});y+=48;
         button("Сохранить карточку",0,y,w,40,[&]{
             if(!store)throw std::runtime_error("Хранилище недоступно");capture();

@@ -7,7 +7,7 @@
 using namespace contour;
 int wmain(int argc,wchar_t** argv){try{
     wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Disposable CI full-tunnel fixture only");
-    const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";if(argc!=9&&!alternate)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
+    const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";if(argc!=9&&!alternate&&!private_fixture)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
     auto port=std::stoul(argv[6]);if(!port||port>65535)throw std::runtime_error("Invalid local SOCKS fixture port");
     TunnelOptions plan;plan.interface_name=utf8(argv[2]);plan.guid=utf8(argv[3]);
     if(!plan.interface_name.starts_with("ContourLabFull-"))throw std::runtime_error("Invalid full fixture name");
@@ -17,7 +17,12 @@ int wmain(int argc,wchar_t** argv){try{
     auto endpoint=Url::parse(utf8(argv[7]));if(!endpoint.secure()||endpoint.host!="127.0.0.1")throw std::runtime_error("DoH must be the owned TLS fixture");
     plan.smart_dns.push_back({"fixture",endpoint.string(),{"contour-full-fixture.test"}});
     auto allowed=normalize_process_route_path(utf8(argv[4])),denied=normalize_process_route_path(utf8(argv[5]));
-    plan.cards={{allowed,GatewayProfile::parse((alternate?"socks4://fixture-user@127.0.0.1:":"socks5://127.0.0.1:")+std::to_string(port)),{},!alternate},{denied,std::nullopt,{}}};
+    if(private_fixture){
+        auto i2p_port=std::stoul(argv[10]);if(!i2p_port||i2p_port>65535||i2p_port==port)throw std::runtime_error("Invalid owned I2P fixture");
+        plan.cards={{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"onion"},true,{},"onion"},
+                    {allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(i2p_port)),{"i2p"},true,{},"i2p"},
+                    {denied,std::nullopt,{}}};
+    }else plan.cards={{allowed,GatewayProfile::parse((alternate?"socks4://fixture-user@127.0.0.1:":"socks5://127.0.0.1:")+std::to_string(port)),{},!alternate},{denied,std::nullopt,{}}};
     NativeTunnelRun run;if(alternate)run.start(std::filesystem::absolute(argv[1]),plan);else run.start_full_fixture(std::filesystem::absolute(argv[1]),plan,std::filesystem::absolute(argv[8]));
     for(int n=0;n<400&&run.poll()==TunnelRunPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
     if(run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Default-route TUN not ready":run.error());

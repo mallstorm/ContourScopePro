@@ -31,5 +31,11 @@ int main(){try{
     yt.enabled=true;yt.mode=CardMode::server;yt.profile_id=id;save_routing_card(store,yt);remove_profile(store,0);
     failed=false;try{compile_routing_cards(store,base,registry);}catch(...){failed=true;}need(failed,"Missing profile silently replaced");
     delete_routing_card(store,"yt");need(routing_cards(store).size()==1,"Card removal");
+    RoutingCard blocked;blocked.id="blocked";blocked.name="Blocked";blocked.domains={"example.invalid"};save_routing_card(store,blocked);
+    auto request=make_tunnel_request(store,"block","","google",false);need(request["cards"].back()["mode"]=="block","Blocked card schema mismatch");
+    RoutingCard i2p;i2p.id="i2p";i2p.name="Private";i2p.domains={".i2p"};i2p.mode=CardMode::i2p;save_routing_card(store,i2p);
+    failed=false;try{make_tunnel_request(store,"block","","google",false);}catch(...){failed=true;}need(failed,"Missing I2P listener accepted");
+    request=make_tunnel_request(store,"block","","google",false,0,0,4447);need(request["cards"].back()["mode"]=="i2p"&&request["cards"].back()["domains"][0]=="i2p"&&request["cards"].back()["port"]==4447,"I2P card and zone persist");
+    i2p.domains={"wrong.onion"};failed=false;try{save_routing_card(store,i2p);}catch(...){failed=true;}need(failed,"Wrong private suffix allowed");
     std::cout<<"PASS protected persistent cards, Smart DNS domain planning, unsupported/missing route fail closed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

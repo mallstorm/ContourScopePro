@@ -14,7 +14,8 @@ int main(int argc,char** argv){try{
     need(conf["inbounds"][0]["settings"]["autoSystemWfpBlockLeak"][0]=="all");
     need(conf["inbounds"][0]["settings"]["dns"][0]=="198.18.0.2"&&conf["inbounds"][0]["settings"]["dns"][1]=="fd89:434f:4e54::2");
     need(conf["routing"]["rules"][0]["outboundTag"]=="dns-exit");
-    need(conf["routing"]["rules"][2]["process"][0]=="C:/Program Files/App/app.exe");
+    need(conf["routing"]["rules"][4]["process"][0]=="C:/Program Files/App/app.exe");
+    need(conf["routing"]["rules"][2]["outboundTag"]=="deny"&&conf["routing"]["rules"][3]["outboundTag"]=="deny");
     need(conf["routing"]["rules"].back()["outboundTag"]=="deny");
     need(conf["outbounds"][0]["settings"]["firewall"][0]["action"]=="block");
     auto global=o;global.default_exit=o.dns_exit;need(tunnel_config(global)["routing"]["rules"].back()["outboundTag"]=="default-exit");
@@ -22,7 +23,7 @@ int main(int argc,char** argv){try{
     with_domains.smart_dns.push_back({"magicdns-ru","https://ru.magicdns.ru/dns-query",service_domains("ChatGPT")});
     auto dc=tunnel_config(with_domains);
     need(dc["dns"]["disableFallbackIfMatch"]==true&&dc["dns"]["servers"][0]["tag"]=="dns-smart-1");
-    need(dc["routing"]["rules"][3]["domain"][0]=="domain:chatgpt.com");
+    need(dc["routing"]["rules"][5]["domain"][0]=="domain:chatgpt.com");
     need(dc["inbounds"][0]["sniffing"]["routeOnly"]==true);
     auto conflict=with_domains;conflict.smart_dns.push_back({"other","https://example.com/dns-query",{"openai.com"}});rejects([&]{tunnel_config(conflict);});
     auto explicit_direct=o;explicit_direct.default_exit=GatewayProfile::parse("direct");explicit_direct.allow_direct_default=true;need(tunnel_config(explicit_direct)["routing"]["rules"].back()["outboundTag"]=="default-exit");
@@ -41,11 +42,29 @@ int main(int argc,char** argv){try{
     need(balances.size()==2&&balances[0]["fallbackTag"]=="reserve-loop-1"&&balances[1]["fallbackTag"]=="deny");
     need(rc["observatory"]["subjectSelector"]==Json::array({"observed-app-"}));
     need(rc["routing"]["rules"][2]["inboundTag"][0]=="reserve-in-1"&&rc["routing"]["rules"][2]["balancerTag"]=="reserve-1");
-    need(rc["routing"]["rules"][3]["balancerTag"]=="primary-1"&&!rc["routing"]["rules"][3].contains("outboundTag"));
+    need(rc["routing"]["rules"][5]["balancerTag"]=="primary-1"&&!rc["routing"]["rules"][5].contains("outboundTag"));
     auto same=reserve_plan;same.cards.push_back({"C:/Other.exe",primary,{},false,{reserve}});need(tunnel_config(same)["routing"]["balancers"].size()==2);
     auto invalid=reserve_plan;invalid.cards[0].reserves={primary};rejects([&]{tunnel_config(invalid);});
     invalid=reserve_plan;invalid.cards[0].reserves={GatewayProfile::parse("direct")};rejects([&]{tunnel_config(invalid);});
     invalid=reserve_plan;invalid.cards[0].exit=GatewayProfile::parse("direct");rejects([&]{tunnel_config(invalid);});
     if(argc==3&&std::string(argv[1])=="--emit-reserves"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<rc.dump(2);need(bool(file));}
+    auto private_plan=o;private_plan.cards.clear();private_plan.default_exit=GatewayProfile::parse("direct");private_plan.allow_direct_default=true;
+    private_plan.cards.push_back({"C:/Apps/Chrome.exe",GatewayProfile::parse("socks5://127.0.0.1:9050"),{"onion"},true,{},"onion"});
+    private_plan.cards.push_back({"C:/Apps/Chrome.exe",GatewayProfile::parse("socks5://127.0.0.1:4447"),{"i2p"},true,{},"i2p"});
+    private_plan.cards.push_back({"C:/Apps/Chrome.exe",GatewayProfile::parse("direct"),{},false,{}});
+    auto pc=tunnel_config(private_plan);
+    need(pc["dns"]["hosts"].empty()&&pc["dns"]["servers"][0]["address"]=="fakedns"&&pc["dns"]["servers"][0]["domains"]==Json::array({"domain:onion","domain:i2p"}));
+    need(pc["fakedns"].size()==2&&pc["inbounds"][0]["sniffing"]["destOverride"][3]=="fakedns"&&pc["inbounds"][0]["sniffing"]["routeOnly"]==true);
+    need(pc["routing"]["rules"][2]["network"]=="udp"&&pc["routing"]["rules"][2]["outboundTag"]=="deny");
+    need(pc["routing"]["rules"][3]["domain"][0]=="domain:onion"&&pc["routing"]["rules"][3]["network"]=="tcp");
+    need(pc["routing"]["rules"][5]["domain"][0]=="domain:i2p"&&pc["routing"]["rules"][5]["network"]=="tcp");
+    need(pc["routing"]["rules"][6]["domain"]==Json::array({"domain:onion","domain:i2p"})&&pc["routing"]["rules"][6]["outboundTag"]=="deny");
+    need(pc["routing"]["rules"][7]["ip"].size()==2&&pc["routing"]["rules"][7]["outboundTag"]=="deny");
+    auto invalid_private=private_plan;invalid_private.cards[0].private_namespace="";rejects([&]{tunnel_config(invalid_private);});
+    invalid_private=private_plan;invalid_private.cards[1].domains={"example.com"};rejects([&]{tunnel_config(invalid_private);});
+    invalid_private=private_plan;invalid_private.smart_dns.push_back({"fake","https://example.com/dns-query",{"example.onion"}});rejects([&]{tunnel_config(invalid_private);});
+    need(normalize_card_domain(".I2P")=="i2p"&&normalize_card_domain("Example.Onion.")=="example.onion");
+    if(argc==3&&std::string(argv[1])=="--emit-private-local"){auto local=private_plan;local.cards.pop_back();for(auto& card:local.cards)card.executable.clear();local.default_exit.reset();local.allow_direct_default=false;std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<tunnel_config(local).dump(2);need(bool(file));}
+    if(argc==3&&std::string(argv[1])=="--emit-private"){std::ofstream file(std::filesystem::path(argv[2]),std::ios::binary);file<<pc.dump(2);need(bool(file));}
     std::cout<<"PASS strict TUN config, exact executable paths and fail-closed reserve routing\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

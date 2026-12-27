@@ -23,7 +23,7 @@ std::vector<std::string> list(const Json& j,const char* key,std::size_t count,st
     return values;
 }
 GatewayProfile profile(const std::string& raw){auto value=GatewayProfile::parse(raw);require(value.protocol!="direct","Server profile required");return value;}
-bool special(const std::string& d){return d.ends_with(".onion")||d.ends_with(".i2p");}
+
 }
 TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,const std::string& name,const std::string& guid,const ProcessVerifier& verify_process,const LocalModuleVerifier& verify_module){
     only(request,{"schema","fallback","fallback_profile","dns","dns_via_default","cards"});
@@ -48,9 +48,11 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
         auto mode=field(card,"mode",20),uri=field(card,"profile",4096,true),provider=field(card,"provider",80,true);
         auto paths=list(card,"executables",32,1024),domains=list(card,"domains",64,253);
         for(auto& path:paths)path=verify_process(path);
-        for(auto& domain:domains){domain=normalize_route_domain(domain);require(!special(domain),"System .onion/.i2p routing requires remote-DNS browser; unavailable in this tunnel");}
+        for(auto& domain:domains){domain=normalize_card_domain(domain);auto ns=private_domain_namespace(domain);
+            if(!ns.empty())require(mode=="block"||(mode=="tor"&&ns=="onion")||(mode=="i2p"&&ns=="i2p"),"Private name requires matching Tor/I2P card");
+            else require(mode!="i2p","I2P card cannot include clearnet domains");}
         require(!paths.empty()||!domains.empty(),"Routing card requires executable or domain");
-        std::optional<GatewayProfile> exit;bool tcp_only=false;std::vector<GatewayProfile> reserves;
+        std::optional<GatewayProfile> exit;bool tcp_only=false;std::vector<GatewayProfile> reserves;std::string private_namespace;
         require(mode=="server"||!card.contains("reserves"),"Reserve servers require a server card");
         if(mode=="block"||mode=="direct"){
             require(uri.empty()&&provider.empty()&&!card.contains("port"),"Unexpected routing card endpoint");
@@ -63,7 +65,7 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
             std::string endpoint;for(const auto& p:registry.at("providers"))if(p.value("id","")==provider){endpoint=p.at("protocols").value("doh","");break;}
             require(!endpoint.empty(),"Selected Smart DNS provider unavailable");
             result.smart_dns.push_back({provider,endpoint,domains});exit=GatewayProfile::parse("direct");
-        }else if(mode=="dpi"||mode=="tor"){
+        }else if(mode=="dpi"||mode=="tor"||mode=="i2p"){
             require(uri.empty()&&provider.empty()&&card.contains("port")&&card.at("port").is_number_unsigned(),"Local module requires verified port");
             const auto number=card.at("port").get<std::uint64_t>();require(number>0&&number<=65535,"Invalid local module port");auto port=static_cast<unsigned short>(number);
             auto it=modules.find(mode);
@@ -71,10 +73,10 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
                 require(used_ports.insert(port).second,"Conflicting local modules");
                 auto exe=normalize_process_route_path(verify_module(mode,port));result.internal_direct.push_back(exe);modules.emplace(mode,std::make_pair(port,exe));
             }else require(it->second.first==port,"Conflicting module listener");
-            exit=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port));tcp_only=true;
+            exit=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port));tcp_only=true;if(mode=="tor")private_namespace="onion";else if(mode=="i2p")private_namespace="i2p";
         }else throw std::invalid_argument("Unsupported card mode in system tunnel");
-        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves});
-        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves});
+        if(paths.empty())result.cards.push_back({"",exit,domains,tcp_only,reserves,private_namespace});
+        else for(const auto& path:paths)result.cards.push_back({path,exit,domains,tcp_only,reserves,private_namespace});
     }
     validate_tunnel_options(result);return result;
 }

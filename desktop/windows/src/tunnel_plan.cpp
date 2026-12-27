@@ -32,6 +32,16 @@ std::string normalize_route_domain(std::string domain){
     }
     if(!alpha)invalid("Use domains, not IP literals");return domain;
 }
+std::string private_domain_namespace(const std::string& d){
+    if(d=="onion"||d.ends_with(".onion"))return "onion";
+    if(d=="i2p"||d.ends_with(".i2p"))return "i2p";
+    return {};
+}
+std::string normalize_card_domain(std::string domain){
+    domain=lower(trim(std::move(domain)));if(domain==".onion"||domain=="onion"||domain=="onion.")return "onion";
+    if(domain==".i2p"||domain=="i2p"||domain=="i2p.")return "i2p";
+    return normalize_route_domain(std::move(domain));
+}
 std::vector<std::string> service_domains(const std::string& preset){
     if(preset=="ChatGPT")return {"chatgpt.com","openai.com","oaistatic.com","oaiusercontent.com"};
     if(preset=="Claude")return {"claude.ai","claude.com","anthropic.com"};
@@ -87,17 +97,21 @@ Json tunnel_config(const TunnelOptions& o){
     Json out=Json::array({Json{{"tag","deny"},{"protocol","freedom"},{"settings",{{"firewall",Json::array({Json{{"action","block"},{"delay","0"}}})}}}},tagged(o.dns_exit,"dns-exit"),Json{{"tag","system-dns"},{"protocol","dns"}}});
     Json rules=Json::array({Json{{"type","field"},{"inboundTag",Json::array({"dns-internal"})},{"outboundTag","dns-exit"}},Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"port",53},{"outboundTag","system-dns"}}});
     std::set<std::string> internal;
-    if(o.internal_direct.size()>3)invalid("Too many internal exits");
+    if(o.internal_direct.size()>4)invalid("Too many internal exits");
     if(!o.internal_direct.empty()){
         out.push_back(tagged(GatewayProfile::parse("direct"),"internal-module-direct"));
         for(const auto& raw:o.internal_direct){auto path=normalize_process_route_path(raw);if(!internal.insert(lower(path)).second)invalid("Duplicate internal module");
             rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"process",Json::array({path})},{"outboundTag","internal-module-direct"}});}
     }
-    Json dns_servers=Json::array();std::vector<std::string> dns_claims;std::size_t dns_index=0;
+    Json dns_servers=Json::array(),private_dns=Json::array();Json dns_hosts=Json::object();std::set<std::string> enabled_private;
+    for(const auto& c:o.cards){if(!c.private_namespace.empty()){if(c.private_namespace!="onion"&&c.private_namespace!="i2p")invalid("Unknown private network");enabled_private.insert(c.private_namespace);}}
+    for(const auto& ns:{"onion","i2p"}){auto key=std::string("domain:")+ns;if(enabled_private.contains(ns))private_dns.push_back(key);else dns_hosts[key]=Json::array({"0.0.0.0","::"});}
+    if(!private_dns.empty())dns_servers.push_back(Json{{"address","fakedns"},{"domains",private_dns},{"skipFallback",true},{"tag","dns-private"}});
+    std::vector<std::string> dns_claims;std::size_t dns_index=0;
     if(o.smart_dns.size()>32)invalid("Too many Smart DNS policies");
     for(const auto& policy:o.smart_dns){
         const auto url=Url::parse(policy.doh_url);if(policy.provider_id.empty()||!url.secure()||url.path=="/"||policy.doh_url.find('#')!=std::string::npos||policy.domains.empty()||policy.domains.size()>64)invalid("Invalid Smart DNS policy");
-        Json match=Json::array();for(const auto& raw:policy.domains){auto d=normalize_route_domain(raw);
+        Json match=Json::array();for(const auto& raw:policy.domains){auto d=normalize_route_domain(raw);if(!private_domain_namespace(d).empty())invalid("Private network cannot use ordinary Smart DNS");
             for(const auto& previous:dns_claims)if(d==previous||d.ends_with("."+previous)||previous.ends_with("."+d))invalid("Conflicting shared DNS domain policies");
             dns_claims.push_back(d);match.push_back("domain:"+d);
         }
@@ -108,10 +122,13 @@ Json tunnel_config(const TunnelOptions& o){
     dns_servers.push_back(o.doh_url);
     std::map<std::string,std::vector<std::string>> claims;
     Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::size_t observed_count=0;
-    struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered;std::size_t index=0;
+    struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered,private_ordered;std::size_t index=0;
     for(const auto& card:o.cards){
         auto path=card.executable.empty()?std::string{}:normalize_process_route_path(card.executable);
-        std::vector<std::string> domains;for(const auto& d:card.domains)domains.push_back(normalize_route_domain(d));
+        std::vector<std::string> domains,normal_domains,special_domains;for(const auto& d:card.domains){auto value=normalize_card_domain(d);domains.push_back(value);auto ns=private_domain_namespace(value);
+            if(ns.empty()){if(card.private_namespace=="i2p")invalid("I2P has no clearnet outproxy");normal_domains.push_back(value);}
+            else{if(card.exit&&card.private_namespace!=ns)invalid("Private names require matching Tor/I2P route");special_domains.push_back(value);}}
+        if(!card.private_namespace.empty()&&(!card.exit||!card.tcp_only||card.exit->protocol!="socks5"||card.exit->host!="127.0.0.1"||!card.reserves.empty()))invalid("Private route requires verified TCP-only local SOCKS");
         if(path.empty()&&domains.empty())invalid("Application or domain required");
         if(domains.size()>64)invalid("Too many domains in card");
         const auto scope=lower(path);if(internal.contains(scope))invalid("Bundled module cannot be a user routing card");auto& claimed=claims[scope];
@@ -146,21 +163,37 @@ Json tunnel_config(const TunnelOptions& o){
                 rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({loop_in})},{"balancerTag",reserve_balancer}});
             }
         }else if(card.exit){chosen="app-"+std::to_string(++index);out.push_back(tagged(*card.exit,chosen));}
-        Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})}};
-        if(balancer.empty())rule["outboundTag"]=chosen;else rule["balancerTag"]=balancer;
-        if(!path.empty())rule["process"]=Json::array({path});
-        if(!domains.empty()){Json values=Json::array();for(const auto& d:domains)values.push_back("domain:"+d);rule["domain"]=values;}
-        int priority=domains.empty()?2:path.empty()?1:0;
-        if(card.tcp_only){if(!card.exit||card.exit->protocol!="socks5"||card.exit->host!="127.0.0.1")invalid("TCP-only flag requires an owned local SOCKS exit");
-            auto deny=rule;deny["network"]="udp";deny["outboundTag"]="deny";ordered.push_back({priority,std::move(deny)});rule["network"]="tcp";}
-        ordered.push_back({priority,std::move(rule)});
+        const int priority=domains.empty()?2:path.empty()?1:0;
+        auto emit_rule=[&](const std::vector<std::string>& selected,std::vector<Ranked>& into,bool force_deny=false){
+            Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})}};
+            if(force_deny)rule["outboundTag"]="deny";else if(balancer.empty())rule["outboundTag"]=chosen;else rule["balancerTag"]=balancer;
+            if(!path.empty())rule["process"]=Json::array({path});
+            if(!selected.empty()){Json values=Json::array();for(const auto& d:selected)values.push_back("domain:"+d);rule["domain"]=values;}
+            if(card.tcp_only&&!force_deny){if(!card.exit||card.exit->protocol!="socks5"||card.exit->host!="127.0.0.1")invalid("TCP-only flag requires an owned local SOCKS exit");
+                auto deny=rule;deny["network"]="udp";deny["outboundTag"]="deny";into.push_back({priority,std::move(deny)});rule["network"]="tcp";}
+            into.push_back({priority,std::move(rule)});
+        };
+        if(!card.private_namespace.empty()&&domains.empty())special_domains.push_back(card.private_namespace);
+        if(!special_domains.empty())emit_rule(special_domains,private_ordered);
+        if(!normal_domains.empty()||domains.empty())emit_rule(normal_domains,ordered,card.private_namespace=="i2p");
     }
-    std::stable_sort(ordered.begin(),ordered.end(),[](const auto& x,const auto& y){return x.priority<y.priority;});
+    auto by_priority=[](const auto& x,const auto& y){return x.priority<y.priority;};
+    std::stable_sort(private_ordered.begin(),private_ordered.end(),by_priority);
+    for(auto& item:private_ordered)rules.push_back(std::move(item.rule));
+    // Unmatched private names and stale synthetic addresses must never reach a
+    // generic direct route, common DNS or an unrelated selected proxy.
+    rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"domain",Json::array({"domain:onion","domain:i2p"})},{"outboundTag","deny"}});
+    rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"ip",Json::array({"198.19.0.0/16","fd89:434f:4e54:dead::/112"})},{"outboundTag","deny"}});
+    std::stable_sort(ordered.begin(),ordered.end(),by_priority);
     for(auto& item:ordered)rules.push_back(std::move(item.rule));
     std::string fallback="deny";if(o.default_exit){if(o.default_exit->protocol=="direct"&&!o.allow_direct_default)invalid("Explicit confirmation required for direct default route");fallback="default-exit";out.push_back(tagged(*o.default_exit,fallback));}
     rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",fallback}});
     Json settings={{"name",o.interface_name},{"desc","Contour Scope Pro"},{"guid",o.guid},{"mtu",1500},{"gateway",Json::array({o.gateway4,o.gateway6})},{"dns",Json::array({dns4,dns6})},{"autoSystemRoutingTable",Json::array({"0.0.0.0/0","::/0"})},{"autoOutboundsInterface","auto"},{"autoSystemWfpBlockLeak",Json::array({"all","dns","misconfigtun"})}};
-    Json config={{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"hosts",{{"domain:onion",Json::array({"0.0.0.0","::"})},{"domain:i2p",Json::array({"0.0.0.0","::"})}}},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
+    Json config={{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"hosts",dns_hosts},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
+    if(!private_dns.empty()){
+        config["fakedns"]=Json::array({Json{{"ipPool","198.19.0.0/16"},{"poolSize",4096}},Json{{"ipPool","fd89:434f:4e54:dead::/112"},{"poolSize",4096}}});
+        config["inbounds"][0]["sniffing"]["destOverride"].push_back("fakedns");
+    }
     if(!balancers.empty()){
         config["routing"]["balancers"]=balancers;
         // The pinned Xray observatory measures HTTPS transport availability/RTT, not

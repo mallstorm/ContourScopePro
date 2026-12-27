@@ -15,6 +15,7 @@ int main(int argc,char** argv){try{
     auto module=[](const std::string& mode,unsigned short port){
         if(mode=="dpi"&&port==1080)return std::string("C:/Contour/Modules/dpi/ciadpi.exe");
         if(mode=="tor"&&port==9050)return std::string("C:/Contour/Modules/tor/tor.exe");
+        if(mode=="i2p"&&port==4447)return std::string("C:/Contour/Modules/i2p/i2pd.exe");
         throw std::runtime_error("Unverified module listener");
     };
     auto parse=[&](const Json& value){return parse_tunnel_request(value,registry,"Contour-test","12345678-1234-1234-1234-123456789abc",process,module);};
@@ -28,7 +29,7 @@ int main(int argc,char** argv){try{
         if(r.value("network","")=="tcp"&&r.value("outboundTag","")!="deny")tcp=true;
     }}
     need(udp&&tcp,"TCP-only local gateway must deny UDP explicitly");
-    need(cfg["dns"]["hosts"].contains("domain:onion")&&cfg["dns"]["hosts"].contains("domain:i2p"),"Private network names must not reach ordinary DNS");
+    need(!cfg["dns"]["hosts"].contains("domain:onion")&&cfg["dns"]["hosts"].contains("domain:i2p")&&cfg["dns"]["servers"][0]["address"]=="fakedns"&&cfg["dns"]["servers"][0]["domains"]==Json::array({"domain:onion"}),"Private network uses only synthetic local DNS");
     auto rejects=[&](Json bad){bool failed=false;try{parse(bad);}catch(...){failed=true;}need(failed,"Malformed or unsafe plan accepted");};
     auto bad=req;bad["command"]="run";rejects(bad);
     bad=req;bad["cards"][1]["port"]=1081u;rejects(bad);
@@ -38,6 +39,12 @@ int main(int argc,char** argv){try{
     bad=req;bad["cards"][0]["executables"]=Json::array({"C:/Contour/Modules/dpi/ciadpi.exe"});rejects(bad);
     bad=req;bad["cards"][1]["mode"]="i2p";rejects(bad);
 
+    auto private_req=req;private_req["cards"].push_back(Json{{"mode","i2p"},{"executables",Json::array({"C:/Apps/browser.exe"})},{"domains",Json::array({"i2p"})},{"port",4447u}});
+    auto private_opts=parse(private_req);need(private_opts.internal_direct.size()==3&&private_opts.cards.back().private_namespace=="i2p","Verified I2P module bound");
+    auto private_cfg=tunnel_config(private_opts);need(private_cfg["dns"]["servers"][0]["domains"]==Json::array({"domain:onion","domain:i2p"}),"Both private suffixes synthetic");
+    bad=private_req;bad["cards"].back()["domains"]=Json::array({"normal.example"});rejects(bad);
+    bad=private_req;bad["cards"].back()["domains"]=Json::array({"hidden.onion"});rejects(bad);
+    bad=private_req;bad["cards"].back()["port"]=4448u;rejects(bad);
     auto with_reserve=req;with_reserve["cards"].push_back(Json{{"mode","server"},{"executables",Json::array()},{"domains",Json::array({"example.net"})},{"profile","socks5://127.0.0.1:1070"},{"reserves",Json::array({"socks5://127.0.0.1:1071"})}});
     auto reserve_opts=parse(with_reserve);need(reserve_opts.cards.back().reserves.size()==1&&tunnel_config(reserve_opts)["routing"]["balancers"].size()==2,"Automatic reserves compile");
     bad=with_reserve;bad["cards"].back()["reserves"]=Json::array({"socks5://127.0.0.1:1070"});rejects(bad);
