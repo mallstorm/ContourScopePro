@@ -1,5 +1,6 @@
 #pragma once
 #include "gateway_win.hpp"
+#include "dns_health.hpp"
 #include <stop_token>
 #include <functional>
 #include <mutex>
@@ -37,6 +38,17 @@ ProfileHealth probe_dns_address_https(const Url& target,const std::string& addre
 ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop={});
 // HEAD only, reports the actual strict TLS/HTTP result through the owned listener.
 ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop={});
+// A provider/transport comparison preserves actual per-domain DNS and HTTPS
+// observations. HTTPS response codes are not proof of account access.
+struct DnsMatrixTarget {std::string service;Url target;};
+struct DnsMatrixHost {DnsMatrixTarget target;DnsHealth a,aaaa;std::optional<ProfileHealth> ipv4,ipv6;};
+struct DnsMatrixRow {
+    std::string id,name,transport;std::size_t requested=0;std::vector<DnsMatrixHost> hosts;
+    std::size_t https_ok=0,http_response=0,dns_answered=0;std::int64_t avg_dns_ms=0;bool complete=false;
+};
+DnsMatrixRow probe_dns_matrix(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop={});
+DnsMatrixRow probe_dns_matrix_fixture(const Url& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop={});
+bool dns_matrix_precedes(const DnsMatrixRow& a,const DnsMatrixRow& b) noexcept;
 // Native classic proxy scanner (HTTP CONNECT / HTTPS proxy / SOCKS4/4a/5).
  // Exact literal peer pinned; no child core or direct fallback.
 bool classic_proxy_protocol(const GatewayProfile& profile) noexcept;

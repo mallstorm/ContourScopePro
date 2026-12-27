@@ -221,6 +221,7 @@ struct App {
     bool route_dns_via_default=true;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false,dns_access_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::map<std::string,std::string> dns_access_results;std::string dns_service="ChatGPT",dns_transport="doh",dns_feedback;
+    int dns_section=0;std::set<std::string> dns_matrix_services{"ChatGPT"};std::vector<DnsMatrixRow> dns_matrix_rows;std::vector<std::pair<std::string,ProfileHealth>> smart_dns_gateway_rows;std::size_t dns_matrix_total=0,dns_matrix_finished=0;std::string dns_matrix_scope,dns_matrix_open,dns_selected_id,dns_selected_transport="doh";bool dns_selection_loaded=false;
     std::string blocking_service;bool blocking_trace_enabled=true,blocking_reference_enabled=false;
     bool ip_bgp_enabled=false;
     std::string profile_feedback;
@@ -4142,7 +4143,7 @@ struct App {
         dns_done=false;dns_running=true;dns_registry_running=true;{std::lock_guard lock(dns_mutex);dns_feedback="Загрузка реестра GitHub…";}
         auto target=bundled_xray().parent_path().parent_path()/L"dns-registry.json";
         dns_worker=std::jthread([this,target,window=hwnd](std::stop_token stop){
-            try{auto registry=contour::refresh_dns_registry(target,stop);std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_feedback="Обновлён: "+registry.at("updated").get<std::string>()+" · "+std::to_string(registry.at("providers").size())+" провайдеров";}
+            try{auto registry=contour::refresh_dns_registry(target,stop);std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_feedback="Обновлён: "+registry.at("updated").get<std::string>()+" · "+std::to_string(registry.at("providers").size())+" провайдеров";}
             catch(const std::exception& e){std::lock_guard lock(dns_mutex);dns_feedback=e.what();}
             dns_done=true;PostMessageW(window,dns_message,0,0);
         });build();
@@ -4222,7 +4223,7 @@ struct App {
         for(const auto& row:registry.at("providers"))if(row.value("id","")==id){
             const auto endpoint=row.at("protocols").value("doh","");if(endpoint.empty())return;
             smart_dns_provider=row.value("name",id);smart_dns_provider_id=id;
-            {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();}
+            {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();smart_dns_gateway_rows.clear();}
             smart_dns_core.start(Url::parse(endpoint));smart_dns_phase=smart_dns_core.poll();
             if(smart_dns_phase!=SmartDnsGatewayPhase::off)SetTimer(hwnd,smart_dns_timer,400,nullptr);
             tray();build();return;
@@ -4230,7 +4231,7 @@ struct App {
     }
     void stop_smart_dns_gateway(){
         smart_dns_core.request_stop();smart_dns_phase=smart_dns_core.poll();
-        {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();}
+        {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();smart_dns_gateway_rows.clear();}
         if(smart_dns_phase==SmartDnsGatewayPhase::off)KillTimer(hwnd,smart_dns_timer);
         else SetTimer(hwnd,smart_dns_timer,400,nullptr);
         tray();build();
@@ -4248,20 +4249,126 @@ struct App {
     void check_smart_dns_gateway(){
         if(dns_running||smart_dns_phase!=SmartDnsGatewayPhase::listening)return;
         auto bound=smart_dns_core.probe_binding();if(!bound)return;
-        auto domains=service_domains(dns_service);if(domains.empty())return;
-        auto target=Url::parse("https://"+domains.front()+"/");
+        auto targets=selected_dns_matrix_targets();
         if(dns_worker.joinable())dns_worker.join();
-        {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback="Проверка "+domains.front()+" через активный шлюз…";}
+        {std::lock_guard lock(dns_mutex);smart_dns_gateway_rows.clear();smart_dns_gateway_feedback="Проверка "+std::to_string(targets.size())+" доменов через активный шлюз…";}
         dns_done=false;dns_running=true;dns_access_running=true;
-        dns_worker=std::jthread([this,binding=std::move(*bound),target,window=hwnd](std::stop_token stop){
-            auto checked=probe_gateway_https_head(binding,target,stop);
-            {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback=checked.detail;}
+        dns_worker=std::jthread([this,binding=std::move(*bound),targets=std::move(targets),window=hwnd](std::stop_token stop){
+            std::size_t received=0,ok=0,done=0;
+            for(const auto& target:targets){
+                if(stop.stop_requested()||!binding.valid())break;
+                auto checked=probe_gateway_https_head(binding,target.target,stop);if(stop.stop_requested()||!binding.valid())break;
+                if(checked.state==ProfileHealthState::reachable){++received;if(checked.http_code>=200&&checked.http_code<400)++ok;}
+                {std::lock_guard lock(dns_mutex);smart_dns_gateway_rows.emplace_back(target.target.host,std::move(checked));smart_dns_gateway_feedback="Проверено "+std::to_string(++done)+" / "+std::to_string(targets.size())+" · HTTP: "+std::to_string(received)+" · 2xx/3xx: "+std::to_string(ok);}
+                PostMessageW(window,dns_message,0,0);
+            }
             dns_done=true;PostMessageW(window,dns_message,0,0);
         });build();
     }
-    float smart_dns_view(float w){
-        label("Smart DNS",0,8,w,34,23,true);
-        label("Выберите сервис для проверки DNS. Успешный DNS-ответ не гарантирует доступ к сайту или учётной записи.",0,48,w,62,14,false,false,palette.muted);
+    void load_dns_selection(){
+        if(dns_selection_loaded)return;dns_selection_loaded=true;
+        if(store){dns_selected_id=store->get("smart-dns-selected-v1","");dns_selected_transport=store->get("smart-dns-selected-transport-v1","doh");}
+        if(dns_selected_transport!="doh"&&dns_selected_transport!="dot"&&dns_selected_transport!="doq")dns_selected_transport="doh";
+    }
+    std::string dns_selection_text(){
+        load_dns_selection();if(dns_selected_id.empty())return "Провайдер не выбран";
+        return selected_dns_label(dns_selected_id)+" · "+dns_selected_transport;
+    }
+    void choose_dns_matrix_provider(const std::string& id,const std::string& transport){
+        if(dns_running)return;
+        dns_selected_id=id;dns_selected_transport=transport;dns_transport=transport;
+        if(store&&!store->readonly()){store->set("smart-dns-selected-v1",id);store->set("smart-dns-selected-transport-v1",transport);}
+        build();
+    }
+    std::vector<DnsMatrixTarget> selected_dns_matrix_targets(){
+        capture();std::vector<DnsMatrixTarget> targets;std::set<std::string> seen;
+        for(const auto& service:dns_matrix_services)for(const auto& domain:service_domains(service))if(seen.insert(domain).second)targets.push_back({service,Url::parse("https://"+domain+"/")});
+        auto custom=trim(values()[extra_id]);if(!custom.empty()){
+            std::transform(custom.begin(),custom.end(),custom.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+            if(!public_source_hostname(custom))throw std::invalid_argument("Введите только публичное имя домена, без URL/IP");
+            if(seen.insert(custom).second)targets.push_back({"Свой домен",Url::parse("https://"+custom+"/")});
+        }
+        if(targets.empty()||targets.size()>24)throw std::runtime_error("Выберите от 1 до 24 доменов");
+        return targets;
+    }
+    void start_dns_matrix(bool selected_only){
+        if(dns_running||route_busy()){dns_feedback="Дождитесь проверки и отключите системный туннель";build();return;}
+        load_dns_selection();auto targets=selected_dns_matrix_targets();auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();
+        struct Attempt{std::string id,name,transport,endpoint;};
+        std::vector<Attempt> attempts;
+        for(const auto& p:registry.at("providers")){
+            auto id=p.value("id","");if(id.empty()||(selected_only?id!=dns_selected_id:excluded.contains(id)))continue;
+            for(const std::string transport:{"doh","dot","doq"}){
+                if(selected_only&&transport!=dns_selected_transport)continue;
+                auto endpoint=p.at("protocols").value(transport,"");if(!endpoint.empty())attempts.push_back({id,p.value("name",id),transport,endpoint});
+            }
+        }
+        if(attempts.empty()){dns_feedback=selected_only?"Выберите доступный транспорт провайдера во вкладке DNS":"Нет отмеченных DNS-провайдеров";build();return;}
+        if(dns_worker.joinable())dns_worker.join();
+        std::string scope;for(const auto& target:targets){if(!scope.empty())scope+=", ";scope+=target.target.host;}
+        {std::lock_guard lock(dns_mutex);dns_matrix_rows.clear();dns_matrix_open.clear();dns_matrix_scope=std::move(scope);dns_matrix_total=attempts.size();dns_matrix_finished=0;dns_feedback="Подбор: DNS A/AAAA и HTTPS к полученным адресам";}
+        dns_done=false;dns_running=true;dns_access_running=true;
+        dns_worker=std::jthread([this,attempts=std::move(attempts),targets=std::move(targets),window=hwnd](std::stop_token stop){
+            std::atomic_size_t next{0};
+            auto work=[&]{
+                while(!stop.stop_requested()){
+                    auto index=next.fetch_add(1);if(index>=attempts.size())return;
+                    const auto& a=attempts[index];DnsMatrixRow row;
+                    try{row=probe_dns_matrix(a.id,a.name,a.transport,a.endpoint,targets,stop);}catch(...){}
+                    if(row.id.empty()){row.id=a.id;row.name=a.name;row.transport=a.transport;row.requested=targets.size();}
+                    {std::lock_guard lock(dns_mutex);if(row.complete)++dns_matrix_finished;if(!row.hosts.empty()||!stop.stop_requested())dns_matrix_rows.push_back(std::move(row));}
+                    PostMessageW(window,dns_message,0,0);
+                }
+            };
+            std::vector<std::jthread> workers;try{for(std::size_t n=0;n<std::min<std::size_t>(3,attempts.size());++n)workers.emplace_back(work);}catch(...){}
+            for(auto& worker:workers)if(worker.joinable())worker.join();
+            {std::lock_guard lock(dns_mutex);dns_feedback=stop.stop_requested()?"Подбор остановлен. Показаны законченные замеры.":"Подбор завершён. Вход в аккаунты не проверялся.";}
+            dns_done=true;PostMessageW(window,dns_message,0,0);
+        });build();
+    }
+    float smart_dns_compare_view(float w){
+        load_dns_selection();label("Подбор Smart DNS",0,8,w,36,21,true);
+        label(dns_selection_text()+" · выбор не изменяет действующие маршруты",0,49,w,42,14,true,false,palette.accent);
+        const float bw=(w-12)/3;int pos=0;
+        for(std::string service:{"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube"}){
+            auto control=button(service,(pos%3)*(bw+6),97+(pos/3)*38,bw,33,[this,service]{if(dns_running)return;if(dns_matrix_services.contains(service))dns_matrix_services.erase(service);else dns_matrix_services.insert(service);build();},dns_matrix_services.contains(service));
+            EnableWindow(control,!dns_running);++pos;
+        }
+        label("Дополнительный домен (необязательно)",0,174,w,26,14,true);
+        auto field=edit(extra_id,"example.com",0,205,w,35);EnableWindow(field,!dns_running);
+        if(dns_running)button("Остановить",0,249,w,39,[&]{dns_worker.request_stop();},true);
+        else{
+            button("Подобрать лучший DNS",0,249,w,40,[&]{start_dns_matrix(false);},true,nullptr,5320);
+            button("Проверить выбранный DNS",0,296,w,36,[&]{start_dns_matrix(true);},false,nullptr,5321);
+        }
+        float y=dns_running?297.f:340.f;
+        std::vector<DnsMatrixRow> rows;std::string scope,feedback;std::size_t total=0,finished=0;
+        {std::lock_guard lock(dns_mutex);rows=dns_matrix_rows;scope=dns_matrix_scope;feedback=dns_feedback;total=dns_matrix_total;finished=dns_matrix_finished;}
+        label("Рейтинг по фактическим HTTPS 2xx/3xx, затем другим HTTP, DNS и задержке. 401/403 не означают доступ к аккаунту.",0,y,w,64,13,false,false,palette.muted);y+=69;
+        if(!feedback.empty()){label(feedback,0,y,w,46,14,true,false,palette.accent);y+=51;}
+        if(total){label("Проверено "+std::to_string(finished)+" / "+std::to_string(total)+" подключений",0,y,w,30,16,true);y+=36;}
+        if(!scope.empty()){label("Домены замера: "+scope,0,y,w,70,12,false,false,palette.muted);y+=76;}
+        std::stable_sort(rows.begin(),rows.end(),dns_matrix_precedes);
+        for(const auto& row:rows){
+            auto key=row.id+"|"+row.transport;const bool expanded=dns_matrix_open==key;
+            panel(0,y,w,122);label(row.name+" · "+row.transport+(row.complete?"":" · неполный"),10,y+5,w-20,26,16,true,true);
+            label("HTTPS 2xx/3xx: "+std::to_string(row.https_ok)+"/"+std::to_string(row.requested)+" · HTTP: "+std::to_string(row.http_response)+"/"+std::to_string(row.requested),10,y+32,w-20,25,13,true,true,palette.accent);
+            label("Публичный DNS: "+std::to_string(row.dns_answered)+"/"+std::to_string(row.requested)+(row.dns_answered?" · "+std::to_string(row.avg_dns_ms)+" мс":""),10,y+57,w-20,24,13,false,true,palette.muted);
+            const auto half=(w-28)/2;
+            button(expanded?"Свернуть":"Подробнее",10,y+86,half,30,[this,key]{dns_matrix_open=dns_matrix_open==key?"":key;build();});
+            auto choose=button(dns_selected_id==row.id&&dns_selected_transport==row.transport?"Выбран":"Выбрать",18+half,y+86,half,30,[this,id=row.id,transport=row.transport]{choose_dns_matrix_provider(id,transport);},dns_selected_id==row.id&&dns_selected_transport==row.transport);
+            EnableWindow(choose,!dns_running&&row.complete&&row.dns_answered>0);y+=132;
+            if(expanded)for(const auto& host:row.hosts){
+                auto response=[](const std::optional<ProfileHealth>& p){return p?p->state==ProfileHealthState::reachable?"HTTP "+std::to_string(p->http_code):p->detail:"нет публичного адреса/не проверено";};
+                label(host.target.service+" · "+host.target.target.host,10,y,w-20,26,14,true,true);y+=29;
+                label("A: "+dns_result_text(host.a)+" · "+response(host.ipv4)+"\nAAAA: "+dns_result_text(host.aaaa)+" · "+response(host.ipv6),10,y,w-20,58,12,false,false,palette.muted);y+=65;
+            }
+        }
+        return y+12;
+    }
+    float smart_dns_catalog_view(float w){
+        load_dns_selection();label("DNS · каталог провайдеров",0,8,w,34,21,true);
+        label("Контроль выбранного домена и транспорта. Полная матрица всех доменов находится во вкладке «Подбор».",0,48,w,62,14,false,false,palette.muted);
         float bw=(w-12)/3;int pos=0;
         for(std::string service:{"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube"}){
             const float x=(pos%3)*(bw+6),y=118+(pos/3)*41;
@@ -4276,33 +4383,11 @@ struct App {
         else{const auto half=(w-8)/2;button("Проверить отмеченные",0,284,half,40,[&]{check_smart_dns();},true);button("Обновить реестр",half+8,284,half,40,[&]{update_dns_registry();});}
         label(feedback.empty()?"Проверка ещё не выполнена":feedback,0,332,w,42,14,true,false,palette.accent);
         float y=381;
-        label("Локальный шлюз Smart DNS · SOCKS5",0,y,w,29,17,true);y+=35;
-        label((smart_dns_provider.empty()?"Выберите провайдера ниже":smart_dns_provider)+" · "+smart_dns_gateway_status(),0,y,w,48,14,true,false,palette.accent);y+=55;
-        label("Только явно настроенные приложения: SOCKS5 с логином и паролем, DNS через прокси. Системный DNS не меняется.",0,y,w,56,13,false,false,palette.muted);y+=63;
-        if(smart_dns_busy()||smart_dns_phase==SmartDnsGatewayPhase::error){
-            const float half=(w-8)/2;
-            button("Остановить шлюз",0,y,half,34,[&]{stop_smart_dns_gateway();},false,nullptr,5115);
-            if(smart_dns_phase==SmartDnsGatewayPhase::listening){
-                button("Копировать SOCKS5",half+8,y,half,34,[&]{copy_smart_dns_gateway();},true,nullptr,5116);y+=42;
-                button("Проверить шлюз",0,y,w,34,[&]{check_smart_dns_gateway();},true,nullptr,5117);
-            }
-            y+=42;
-        }
-        std::string gateway_check;{std::lock_guard lock(dns_mutex);gateway_check=smart_dns_gateway_feedback;}
-        if(!gateway_check.empty()){label(gateway_check,0,y,w,60,13,false,false,palette.accent);y+=66;}
-        if(!dns_running&&!results.empty()&&dns_transport=="doh"){
-            button("Снять отметки у неответивших",0,y,w,38,[&]{
-                auto flags=dns_overrides();std::lock_guard lock(dns_mutex);
-                for(const auto& [key,pair]:dns_results)if(key.ends_with("|doh")&&pair.first.state==DnsHealthState::transport_error&&pair.second.state==DnsHealthState::transport_error)flags[key.substr(0,key.size()-4)]=false;
-                if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
-                store->set("smart-dns-overrides-v1",flags.dump());
-                PostMessageW(hwnd,dns_message,0,0);
-            });y+=48;
-        }
+        label("Снятие отметки выполняется явно. Один отказ DNS не доказывает неисправность провайдера.",0,y,w,50,13,false,false,palette.muted);y+=58;
         auto excluded=dns_excluded();bool first_doh=true;
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& row:registry.at("providers")){
             auto id=row.value("id",""),name=row.value("name",id);if(id.empty())continue;
-            const auto access=access_results.find(id);const bool do_https=dns_transport=="doh";const float row_height=do_https?(access==access_results.end()?190.f:262.f):114.f;
+            const auto access=access_results.find(id);const bool do_https=dns_transport=="doh";const float row_height=do_https?(access==access_results.end()?190.f:262.f):150.f;
             panel(0,y,w,row_height);label(name,12,y+8,w-24,24,16,true,true);
             auto it=results.find(id);const bool supported=!row.at("protocols").value(dns_transport,"").empty();
             auto summary=!supported?"Этот транспорт не заявлен":it==results.end()?"Доступность не проверена":"A: "+dns_result_text(it->second.first)+"\nAAAA: "+dns_result_text(it->second.second);
@@ -4313,16 +4398,52 @@ struct App {
             if(do_https){
                 if(supported){
                     button("DNS + HTTPS через полученный IP",8,y+114,w-16,29,[this,id]{check_smart_dns(id,true);},false,nullptr,first_doh?5113:0);
-                    if(!smart_dns_busy()&&!route_busy())button("Запустить шлюз этого DNS",8,y+150,w-16,29,[this,id]{start_smart_dns_gateway(id);},true,nullptr,first_doh?5114:0);
-                    else if(smart_dns_provider_id==id)label("Выбран для локального шлюза",12,y+150,w-24,29,13,true,true,palette.accent);
+                    auto ctl=button(dns_selected_id==id&&dns_selected_transport=="doh"?"✓ Выбран DoH":"Выбрать DoH",8,y+150,w-16,29,[this,id]{choose_dns_matrix_provider(id,"doh");},dns_selected_id==id&&dns_selected_transport=="doh",nullptr,first_doh?5114:0);EnableWindow(ctl,!dns_running);
                     first_doh=false;
                 }
                 if(access!=access_results.end())label(access->second,12,y+189,w-24,68,12,false,true,palette.muted);
+            }else if(supported){
+                auto ctl=button(dns_selected_id==id&&dns_selected_transport==dns_transport?"✓ Выбран":"Выбрать "+dns_transport,8,y+114,w-16,29,[this,id,transport=dns_transport]{choose_dns_matrix_provider(id,transport);},dns_selected_id==id&&dns_selected_transport==dns_transport);EnableWindow(ctl,!dns_running);
             }
             y+=row_height+10;
         }}catch(const std::exception& e){label(e.what(),0,y,w,50,14);y+=60;}
         label("Проверяется выбранный защищённый транспорт в текущей сети Windows; системный DNS и карточки не меняются. DNS + HTTPS выполняет HEAD к одному публичному IP каждой семьи из ответа DoH, проверяя TLS и код HTTP без перенаправлений. Это диагностика, а не доступ к аккаунту или включение Smart DNS для Windows.",0,y,w,118,13,false,false,palette.muted);
         return y+129;
+    }
+    float smart_dns_connection_view(float w){
+        load_dns_selection();label("Подключение Smart DNS",0,8,w,36,21,true);
+        label("Выбран: "+dns_selection_text(),0,51,w,42,15,true,false,palette.accent);
+        button("Выбрать в каталоге DNS",0,99,w,37,[&]{dns_section=1;build();});
+        label("Локальный шлюз · SOCKS5",0,145,w,29,17,true);
+        label((smart_dns_provider.empty()?"Нет активного провайдера":smart_dns_provider)+" · "+smart_dns_gateway_status(),0,180,w,50,14,true,false,palette.accent);
+        label("Приложение должно поддерживать SOCKS5 с временным логином и паролем и передачу имени домена. Системный DNS не меняется.",0,238,w,66,14,false,false,palette.muted);
+        float y=311;
+        if(smart_dns_busy()||smart_dns_phase==SmartDnsGatewayPhase::error){
+            const float half=(w-8)/2;
+            button("Остановить шлюз",0,y,half,34,[&]{stop_smart_dns_gateway();},false,nullptr,5115);
+            if(smart_dns_phase==SmartDnsGatewayPhase::listening){
+                button("Копировать SOCKS5",half+8,y,half,34,[&]{copy_smart_dns_gateway();},true,nullptr,5116);y+=42;
+                button(dns_running?"Остановить проверку":"Проверить шлюз",0,y,w,36,[&]{if(dns_running)dns_worker.request_stop();else check_smart_dns_gateway();},true,nullptr,5117);
+            }
+            y+=44;
+        }else{
+            auto ctl=button("Запустить шлюз выбранного DoH",0,y,w,40,[&]{if(dns_selected_transport=="doh")start_smart_dns_gateway(dns_selected_id);},true,nullptr,5325);
+            EnableWindow(ctl,!dns_running&&!route_busy()&&!dns_selected_id.empty()&&dns_selected_transport=="doh");y+=48;
+            if(dns_selected_transport!="doh"){label("DoT и DoQ в этом режиме только измеряются. Выберите вариант DoH для локального шлюза.",0,y,w,48,13,false,false,palette.muted);y+=55;}
+        }
+        std::string note;std::vector<std::pair<std::string,ProfileHealth>> checks;
+        {std::lock_guard lock(dns_mutex);note=smart_dns_gateway_feedback;checks=smart_dns_gateway_rows;}
+        if(!note.empty()){label(note,0,y,w,62,13,false,false,palette.accent);y+=70;}
+        for(const auto& [domain,check]:checks){label(domain+" · "+check.detail,0,y,w,44,13,false,true,palette.muted);y+=48;}
+        label("Через карточки маршрутов",0,y,w,30,17,true);y+=38;
+        label("Для Edge и других программ выберите Smart DNS на карточке и назначьте провайдера для доменов сервиса. Это отдельный системный режим; запуск потребует подтверждения.",0,y,w,80,14,false,false,palette.muted);y+=87;
+        button("Открыть карточки маршрутов",0,y,w,39,[&]{open_section("keys");},true);
+        return y+52;
+    }
+    float smart_dns_view(float w){
+        if(dns_section==1)return smart_dns_catalog_view(w);
+        if(dns_section==2)return smart_dns_connection_view(w);
+        return smart_dns_compare_view(w);
     }
     float card_dns_view(float w){
         label("Провайдер Smart DNS",0,8,w,36,21,true);label("Доступность зависит от сети. Здесь показан каталог, не результат проверки.",0,49,w,50,13,false,false,palette.muted);float y=110;
@@ -4713,7 +4834,8 @@ struct App {
         RECT rc;GetClientRect(hwnd,&rc);float w=rc.right/factor(),h=rc.bottom/factor();
         constexpr float side=146;
         const bool routing_workspace=root==1&&routing_workspace_page(state().page);
-        const float workspace_height=routing_workspace?70.f:0.f,shell_height=76+workspace_height;
+        const bool dns_workspace=root==1&&state().page=="tool:smartdns";
+        const float workspace_height=routing_workspace?70.f:dns_workspace?36.f:0.f,shell_height=76+workspace_height;
         const float contentw=std::max(1.0f,w-side-30);
         MoveWindow(viewport,px(side+14),px(46+workspace_height),px(contentw),std::max(1,px(h-shell_height)),TRUE);
         auto make_label=[&](const std::string& text,float x,float y,float width,float height,float font,bool bold,unsigned tint){
@@ -4731,6 +4853,10 @@ struct App {
                 auto ctl=button(t.title,side+14+column*(width+5),n<4?46:80,width,29,[this,page=std::string(t.page)]{switch_routing_workspace(page);},selected,hwnd,t.id);
                 DWORD_PTR skin_data=0;if(GetWindowSubclass(ctl,skin_proc,1,&skin_data))reinterpret_cast<Skin*>(skin_data)->font=12;
             }
+        }
+        if(dns_workspace){
+            const auto width=(contentw-10)/3;const char* names[]={"Подбор","DNS","Подключение"};
+            for(int n=0;n<3;++n){auto ctl=button(names[n],side+14+n*(width+5),46,width,29,[this,n]{capture();dns_section=n;state().scroll=0;build();},dns_section==n,hwnd,5322+n);DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data))reinterpret_cast<Skin*>(data)->font=13;}
         }
         const float row=std::clamp((h-100.0f)/11.0f,22.0f,32.0f);
         const float navh=row-2;

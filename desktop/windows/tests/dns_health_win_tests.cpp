@@ -63,6 +63,21 @@ void test_gateway(const Url& endpoint,bool trusted){
 int main(int argc,char** argv){try{
     if(argc!=3)throw std::runtime_error("endpoint and expectation required");
     auto url=Url::parse(argv[1]);std::string expected=argv[2];
+    if(expected=="matrix"||expected=="matrix-reject"){
+        auto target=[&](const char* path){return Url::parse("https://contour-ci.example.com:"+std::to_string(url.port)+path);};
+        std::vector<DnsMatrixTarget> targets{{"First",target("/matrix-200")},{"Second",target("/matrix-403")}};
+        auto row=probe_dns_matrix_fixture(url,targets);
+        if(expected=="matrix-reject"){
+            if(!row.complete||row.https_ok||row.http_response||row.dns_answered)throw std::runtime_error("Untrusted matrix reported success");
+        }else{
+            if(!row.complete||row.hosts.size()!=2||row.https_ok!=1||row.http_response!=2||row.dns_answered!=2||!row.hosts[0].ipv4||!row.hosts[1].ipv4||row.hosts[0].ipv4->http_code!=200||row.hosts[1].ipv4->http_code!=403)throw std::runtime_error("Measured matrix lost distinct HTTP outcomes");
+            auto other=probe_dns_matrix_fixture(url,{{"First",target("/matrix-403")},{"Second",target("/matrix-403")}});
+            if(!other.complete||other.https_ok||other.http_response!=2||!dns_matrix_precedes(row,other)||dns_matrix_precedes(other,row))throw std::runtime_error("Matrix ranking did not prefer observed successful HTTP");
+            std::stop_source cancelled;cancelled.request_stop();if(probe_dns_matrix_fixture(url,targets,cancelled.get_token()).complete)throw std::runtime_error("Cancelled matrix marked complete");
+            if(probe_dns_matrix("public","public","doh",url.string(),targets).complete)throw std::runtime_error("Production accepted private resolver");
+        }
+        std::cout<<"PASS owned real matrix distinct status, count and ranking\n";return 0;
+    }
     if(expected=="gateway"||expected=="gateway-reject"){test_gateway(url,expected=="gateway");return 0;}
     if(expected=="access"||expected=="access-reject"){
         auto target=Url::parse("https://contour-ci.example.com:"+std::to_string(url.port)+"/dns-service");

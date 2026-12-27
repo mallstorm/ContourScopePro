@@ -384,12 +384,18 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);invoke_name(L"Общие папки · SMB3");if(!until([&]{return child(hwnd,4580)&&child(hwnd,4581)&&child(hwnd,4582)&&child(hwnd,4583)&&child(hwnd,4584);}))throw std::runtime_error("SMB3 form missing");if(!(GetWindowLongPtrW(child(hwnd,4584),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("SMB3 password not masked");snapshot(hwnd,evidence/L"27-smb3-form.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4580);}))throw std::runtime_error("Overview did not settle after SMB3");
         invoke_id(186);invoke_name(L"Поиск сервисов · mDNS / WS-Discovery");if(!until([&]{return child(hwnd,4587);}))throw std::runtime_error("LAN service discovery form missing");snapshot(hwnd,evidence/L"28-lan-services.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4587);}))throw std::runtime_error("Overview did not settle after LAN discovery");
         invoke_id(183);
-        if(!until([&]{return child(hwnd,5113)&&child(hwnd,5114);}))throw std::runtime_error("Smart DNS exact HTTPS or local gateway control unavailable");
+        if(!until([&]{return child(hwnd,5320)&&child(hwnd,5321)&&child(hwnd,5322)&&child(hwnd,5323)&&child(hwnd,5324);}))throw std::runtime_error("Smart DNS three-section comparison UI absent");
+        snapshot(hwnd,evidence/L"29-smart-dns-comparison.png");
+        invoke_id(5323);
+        if(!until([&]{return child(hwnd,5113)&&child(hwnd,5114)&&!child(hwnd,5320);}))throw std::runtime_error("Smart DNS distinct catalog or exact HTTPS control unavailable");
         invoke_id(5114);
+        invoke_id(5322);if(!until([&]{return child(hwnd,5321)&&!child(hwnd,5114);}))throw std::runtime_error("Selected provider did not return to comparison");
+        invoke_id(5324);if(!until([&]{auto ctl=child(hwnd,5325);return ctl&&IsWindowEnabled(ctl);}))throw std::runtime_error("Selected native DoH provider unavailable on connection tab");
+        invoke_id(5325);
         if(!until([&]{return child(hwnd,5115)&&child(hwnd,5116)&&child(hwnd,5117);},20))throw std::runtime_error("Smart DNS native listener not confirmed by ordinary UI");
         snapshot(hwnd,evidence/L"29-smart-dns-local-gateway.png");
         invoke_id(5115);
-        if(!until([&]{return child(hwnd,5114)&&!child(hwnd,5116);},20))throw std::runtime_error("Smart DNS native listener stop not confirmed by ordinary UI");
+        if(!until([&]{return child(hwnd,5325)&&!child(hwnd,5116);},20))throw std::runtime_error("Smart DNS native listener stop not confirmed by ordinary UI");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,5113);}))throw std::runtime_error("Overview did not settle after Smart DNS");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);

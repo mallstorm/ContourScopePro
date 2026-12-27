@@ -706,4 +706,64 @@ DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& 
     result.detail=std::string(kind)+" · "+result.detail;return result;
 }
 
+namespace {
+DnsMatrixRow matrix_probe(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,bool fixture,std::stop_token stop){
+    DnsMatrixRow row;row.id=std::move(id);row.name=std::move(name);row.transport=std::move(transport);row.requested=targets.size();
+    if(targets.empty()||targets.size()>24)return row;
+    long long sum=0;std::size_t measurements=0;
+    for(const auto& target:targets){
+        if(stop.stop_requested())break;
+        DnsMatrixHost host;host.target=target;
+        if(!target.target.secure()||!public_source_hostname(target.target.host)||(fixture&&target.target.host!="contour-ci.example.com"))return row;
+        try{
+            if(row.transport=="doh"){
+                auto url=Url::parse(endpoint);
+                host.a=probe_doh(url,target.target.host,1,stop);host.aaaa=probe_doh(url,target.target.host,28,stop);
+            }else if(row.transport=="dot"||row.transport=="doq"){
+                auto secure=parse_secure_dns_endpoint(endpoint,row.transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);
+                host.a=probe_secure_dns(secure,target.target.host,1,stop);host.aaaa=probe_secure_dns(secure,target.target.host,28,stop);
+            }else return row;
+            auto https=[&](const DnsHealth& answer,bool v6)->std::optional<ProfileHealth>{
+                if(stop.stop_requested()||answer.state!=DnsHealthState::answered)return {};
+                for(const auto& ip:answer.values){
+                    const bool permitted=fixture?(!v6&&ip=="127.0.0.1"):(v6?public_source_ipv6(ip):public_source_ipv4(ip));
+                    if(permitted)return fixture?probe_dns_address_https_fixture(target.target,ip,stop):probe_dns_address_https(target.target,ip,stop);
+                }return {};
+            };
+            host.ipv4=https(host.a,false);host.ipv6=https(host.aaaa,true);
+        }catch(const std::exception& e){host.a.detail=host.aaaa.detail=e.what();}
+        if(stop.stop_requested())break;
+        const auto response=[](const std::optional<ProfileHealth>& p){return p&&p->state==ProfileHealthState::reachable&&p->http_code>=100&&p->http_code<=599;};
+        const auto ok=[&](const std::optional<ProfileHealth>& p){return response(p)&&p->http_code>=200&&p->http_code<400;};
+        if(ok(host.ipv4)||ok(host.ipv6))++row.https_ok;
+        if(response(host.ipv4)||response(host.ipv6))++row.http_response;
+        auto usable=[&](const DnsHealth& h,bool v6){return h.state==DnsHealthState::answered&&std::any_of(h.values.begin(),h.values.end(),[&](const std::string& ip){return fixture?(!v6&&ip=="127.0.0.1"):(v6?public_source_ipv6(ip):public_source_ipv4(ip));});};
+        const bool have_a=usable(host.a,false),have_aaaa=usable(host.aaaa,true);
+        if(have_a||have_aaaa)++row.dns_answered;
+        if(have_a){sum+=host.a.latency_ms;++measurements;}if(have_aaaa){sum+=host.aaaa.latency_ms;++measurements;}
+        row.hosts.push_back(std::move(host));
+    }
+    row.avg_dns_ms=measurements?sum/static_cast<long long>(measurements):0;
+    row.complete=!stop.stop_requested()&&row.hosts.size()==row.requested;return row;
+}
+}
+DnsMatrixRow probe_dns_matrix(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop){
+    if(transport=="doh"){
+        try{auto url=Url::parse(endpoint);if(!url.secure()||!(public_source_hostname(url.host)||public_source_ipv4(url.host)||public_source_ipv6(url.host)))return {};}catch(...){return {};}
+    }
+    return matrix_probe(std::move(id),std::move(name),std::move(transport),endpoint,targets,false,stop);
+}
+DnsMatrixRow probe_dns_matrix_fixture(const Url& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop){
+    if(!endpoint.secure()||endpoint.host!="127.0.0.1"||std::any_of(targets.begin(),targets.end(),[&](const auto& t){return t.target.host!="contour-ci.example.com"||t.target.port!=endpoint.port;}))return {};
+    return matrix_probe("fixture","Owned","doh",endpoint.string(),targets,true,stop);
+}
+bool dns_matrix_precedes(const DnsMatrixRow& a,const DnsMatrixRow& b) noexcept{
+    if(a.complete!=b.complete)return a.complete;
+    if(a.https_ok!=b.https_ok)return a.https_ok>b.https_ok;
+    if(a.http_response!=b.http_response)return a.http_response>b.http_response;
+    if(a.dns_answered!=b.dns_answered)return a.dns_answered>b.dns_answered;
+    if(a.dns_answered&&b.dns_answered&&a.avg_dns_ms!=b.avg_dns_ms)return a.avg_dns_ms<b.avg_dns_ms;
+    if(a.id!=b.id)return a.id<b.id;return a.transport<b.transport;
+}
+
 }
