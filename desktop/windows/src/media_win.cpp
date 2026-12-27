@@ -79,16 +79,16 @@ struct NativeMedia::Impl {
         if(FAILED(hr)){reset();return error("Configure media engine",hr);}return true;
     }
     bool open_url(const std::string& raw){
-        reset();state.begin();state.remote=true;audio_only=false;deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+        reset();state.begin();state.remote=true;audio_only=false;
         std::string valid;try{valid=validate_stream_url(raw);}catch(const std::exception& e){state.phase=MediaPhase::failed;state.error=e.what();return false;}
         if(!create_engine())return false;
         // HTTP(S) only, selected explicitly by the user. Windows Media Foundation controls
         // network/codec handling. We never add custom headers, credentials or disable TLS validation.
         std::wstring address(valid.begin(),valid.end());BSTR url=SysAllocString(address.c_str());auto hr=url?engine->SetSource(url):E_OUTOFMEMORY;SysFreeString(url);
-        if(FAILED(hr)){reset();return error("Open HTTP(S) media",hr);}return true;
+        if(FAILED(hr)){reset();return error("Open HTTP(S) media",hr);}deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);return true;
     }
     bool open(const std::filesystem::path& path){
-        reset();state.begin();deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);
+        reset();state.begin();
         // Open only a regular local disk file. The validation handle denies write/delete
         // until MFCreateFile has opened the same final path, preventing replacement races.
         auto raw=path.wstring();
@@ -108,15 +108,18 @@ struct NativeMedia::Impl {
         auto extension=std::filesystem::path(local).extension().wstring();for(auto& c:extension)if(c>=L'A'&&c<=L'Z')c+=L'a'-L'A';
         std::string ext(extension.begin(),extension.end());audio_only=ext==".wav"||ext==".mp3";
         try{(void)media_container(ext,prefix,static_cast<std::uint64_t>(size.QuadPart));}catch(const std::exception& e){state.phase=MediaPhase::failed;state.error=e.what();return false;}
+        // A missing active render endpoint is an independently observable hardware prerequisite,
+        // not an assumption made from a Media Foundation timeout. Check it after file validation.
+        if(audio_only&&no_active_render_endpoint()){state.phase=MediaPhase::unavailable;state.error="Нет активного устройства воспроизведения Windows (Core Audio: 0)";return false;}
         if(!create_engine())return false;auto hr=S_OK;
         if(SUCCEEDED(hr))hr=create_file(MF_ACCESSMODE_READ,MF_OPENMODE_FAIL_IF_NOT_EXIST,MF_FILEFLAGS_NONE,local.c_str(),&stream);
         auto hint=L"file:///contour-local"+extension;BSTR url=SysAllocString(hint.c_str());if(!url)hr=E_OUTOFMEMORY;
         if(SUCCEEDED(hr))hr=engine->SetSourceFromByteStream(stream,url);SysFreeString(url);
         // SetSourceFromByteStream already opens the resource. Load() reloads the URL
         // hint (which intentionally does not designate a file) and can cause ERROR_FILE_NOT_FOUND.
-        if(FAILED(hr)){reset();return error("Load local media",hr);}return true;
+        if(FAILED(hr)){reset();return error("Load local media",hr);}deadline=std::chrono::steady_clock::now()+std::chrono::seconds(20);return true;
     }
-    void poll(){if(engine){if(deadline!=std::chrono::steady_clock::time_point{}&&std::chrono::steady_clock::now()>deadline&&(state.phase==MediaPhase::opening||state.phase==MediaPhase::starting||state.phase==MediaPhase::seeking||pause_pending)){error("Media operation timeout",HRESULT_FROM_WIN32(ERROR_TIMEOUT));return;}state.clock(engine->GetCurrentTime(),engine->GetDuration());state.has_audio=engine->HasAudio()!=FALSE;state.has_video=engine->HasVideo()!=FALSE;}}
+    void poll(){if(engine){if(deadline!=std::chrono::steady_clock::time_point{}&&std::chrono::steady_clock::now()>deadline&&(state.phase==MediaPhase::opening||state.phase==MediaPhase::starting||state.phase==MediaPhase::seeking||pause_pending)){if(audio_only&&no_active_render_endpoint()){deadline={};pause_pending=false;engine->Pause();state.phase=MediaPhase::unavailable;state.error="Нет активного устройства воспроизведения Windows (Core Audio: 0)";return;}auto operation=std::string("Media operation timeout · ")+media_phase_name(state.phase)+(pause_pending?" · pause pending":"");error(operation.c_str(),HRESULT_FROM_WIN32(ERROR_TIMEOUT));return;}state.clock(engine->GetCurrentTime(),engine->GetDuration());state.has_audio=engine->HasAudio()!=FALSE;state.has_video=engine->HasVideo()!=FALSE;}}
 };
 NativeMedia::NativeMedia(HWND owner,UINT message,HWND video):impl_(std::make_unique<Impl>(owner,message,video)){}
 NativeMedia::~NativeMedia()=default;

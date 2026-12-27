@@ -65,7 +65,7 @@ std::filesystem::path private_profile(const std::filesystem::path& base){
 struct Session:std::enable_shared_from_this<Session>{
     HWND notify{},surface{};UINT message=0;BrowserSnapshot state;BrowserProxyBridge bridge;
     std::filesystem::path profile;bool unique_profile=false,closed=false,configured=false,verified=false,probe_completed=false;
-    std::chrono::steady_clock::time_point probe_deadline;std::string queued;UINT64 probe_navigation_id=0,active_navigation_id=0;
+    std::chrono::steady_clock::time_point probe_deadline,startup_deadline;std::string queued;UINT64 probe_navigation_id=0,active_navigation_id=0;
     int width=0,height=0;
     ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> web;
     void post(){if(!closed&&notify)PostMessageW(notify,message,0,0);}
@@ -169,11 +169,11 @@ struct Session:std::enable_shared_from_this<Session>{
         post();
     }
     void got_environment(HRESULT result,ICoreWebView2Environment* env){
-        if(closed)return;if(FAILED(result)||!env){error("Системный WebView2 недоступен или не поддерживается",BrowserPhase::unavailable);return;}
-        environment=env;auto weak=weak_from_this();
+        if(closed||state.phase!=BrowserPhase::starting)return;if(FAILED(result)||!env){error("Не удалось создать среду WebView2 · HRESULT "+std::to_string(static_cast<unsigned long>(result)));return;}
+        state.detail="Запуск встроенного браузера · создание контроллера…";post();environment=env;auto weak=weak_from_this();
         auto cb=Callback<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler>([weak](HRESULT hr,ICoreWebView2Controller* value)->HRESULT{
-            auto s=weak.lock();if(!s||s->closed){if(value)value->Close();return S_OK;}
-            if(FAILED(hr)||!value){s->error("Не удалось открыть встроенный браузер");return S_OK;}
+            auto s=weak.lock();if(!s||s->closed||s->state.phase!=BrowserPhase::starting){if(value)value->Close();return S_OK;}
+            if(FAILED(hr)||!value){s->error("Не удалось открыть контроллер WebView2 · HRESULT "+std::to_string(static_cast<unsigned long>(hr)));return S_OK;}
             s->controller=value;if(FAILED(value->get_CoreWebView2(&s->web))||!s->web){s->error("Встроенный браузер недоступен");return S_OK;}s->configure();return S_OK;
         });
         HRESULT hr=E_NOINTERFACE;
@@ -181,7 +181,7 @@ struct Session:std::enable_shared_from_this<Session>{
             ComPtr<ICoreWebView2Environment10> e10;ComPtr<ICoreWebView2ControllerOptions> options;
             if(SUCCEEDED(environment.As(&e10))&&SUCCEEDED(e10->CreateCoreWebView2ControllerOptions(&options))&&SUCCEEDED(options->put_IsInPrivateModeEnabled(TRUE)))hr=e10->CreateCoreWebView2ControllerWithOptions(surface,options.Get(),cb.Get());
         }else hr=environment->CreateCoreWebView2Controller(surface,cb.Get());
-        if(FAILED(hr))error("Установленный браузер не поддерживает нужный режим",BrowserPhase::unavailable);
+        if(FAILED(hr))error("Установленный браузер не поддерживает нужный режим · HRESULT "+std::to_string(static_cast<unsigned long>(hr)));
     }
     void close()noexcept{
         closed=true;configured=false;if(controller)controller->Close();web.Reset();controller.Reset();environment.Reset();bridge.stop();
@@ -197,9 +197,9 @@ struct NativeBrowser::Impl{
 NativeBrowser::NativeBrowser(HWND n,UINT m,HWND s):p_(std::make_unique<Impl>(n,m,s)){}
 NativeBrowser::~NativeBrowser(){close();}
 void NativeBrowser::start(const std::filesystem::path& data,BrowserMode mode,unsigned short upstream){
-    close();auto state=std::make_shared<Session>();p_->session=state;state->notify=p_->notify;state->message=p_->message;state->surface=p_->surface;state->state.mode=mode;state->state.phase=BrowserPhase::starting;state->state.detail="Запуск встроенного браузера…";
+    close();auto state=std::make_shared<Session>();p_->session=state;state->notify=p_->notify;state->message=p_->message;state->surface=p_->surface;state->state.mode=mode;state->state.phase=BrowserPhase::starting;state->state.detail="Запуск встроенного браузера · создание среды WebView2…";state->startup_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(60);
     try{
-        TaskString version;if(FAILED(GetAvailableCoreWebView2BrowserVersionString(nullptr,&version.value))||!version.value){state->error("Системный WebView2 Runtime отсутствует; установка не выполняется",BrowserPhase::unavailable);return;}
+        TaskString version;auto version_hr=GetAvailableCoreWebView2BrowserVersionString(nullptr,&version.value);if(FAILED(version_hr)||!version.value){auto missing=version_hr==HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)||version_hr==HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND)||version_hr==HRESULT_FROM_WIN32(ERROR_NOT_FOUND)||(SUCCEEDED(version_hr)&&!version.value);state->error(missing?"Системный WebView2 Runtime отсутствует; установка не выполняется":"Проверка WebView2 Runtime: HRESULT "+std::to_string(static_cast<unsigned long>(version_hr)),missing?BrowserPhase::unavailable:BrowserPhase::error);return;}
         RECT rc{};GetClientRect(state->surface,&rc);state->width=rc.right;state->height=rc.bottom;
         auto opts=Make<CoreWebView2EnvironmentOptions>();if(!opts)throw std::runtime_error("Параметры браузера недоступны");
         opts->put_TargetCompatibleBrowserVersion(L"120.0.0.0");
@@ -215,7 +215,7 @@ void NativeBrowser::start(const std::filesystem::path& data,BrowserMode mode,uns
         if(FAILED(opts->put_AdditionalBrowserArguments(flags.c_str())))throw std::runtime_error("Параметры браузера отклонены");
         auto weak=std::weak_ptr<Session>(state);
         auto cb=Callback<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler>([weak](HRESULT hr,ICoreWebView2Environment* env)->HRESULT{if(auto s=weak.lock())s->got_environment(hr,env);return S_OK;});
-        if(FAILED(CreateCoreWebView2EnvironmentWithOptions(nullptr,state->profile.c_str(),opts.Get(),cb.Get())))state->error("Не удалось создать среду WebView2",BrowserPhase::unavailable);
+        auto starting_hr=CreateCoreWebView2EnvironmentWithOptions(nullptr,state->profile.c_str(),opts.Get(),cb.Get());if(FAILED(starting_hr))state->error("Не удалось начать создание среды WebView2 · HRESULT "+std::to_string(static_cast<unsigned long>(starting_hr)));
     }catch(const std::exception& e){state->error(e.what());}
     state->post();
 }
@@ -228,6 +228,7 @@ void NativeBrowser::resize(int width,int height){if(auto s=p_->session){s->width
 void NativeBrowser::close()noexcept{if(p_->session){p_->session->close();p_->session.reset();}p_->fallback={};}
 BrowserSnapshot NativeBrowser::snapshot(){
     auto s=p_->session;if(!s)return p_->fallback;
+    if(s->state.phase==BrowserPhase::starting&&std::chrono::steady_clock::now()>s->startup_deadline){auto detail=s->state.detail;s->error("Запуск WebView2 не завершился за 60 секунд · "+detail);s->close();return s->state;}
     if(s->private_mode()&&s->state.phase==BrowserPhase::verifying)s->try_probe();
     if(s->private_mode()&&s->state.phase==BrowserPhase::verifying&&std::chrono::steady_clock::now()>s->probe_deadline){s->error("Локальный SOCKS-маршрут не подтверждён (nav "+std::string(s->probe_navigation_id?"yes":"no")+", response "+(s->probe_completed?"yes":"no")+", "+s->bridge.probe_diagnostics()+")");if(s->controller)s->controller->Close();s->bridge.stop();}
     if(s->private_mode()&&s->verified&&!s->bridge.alive()){s->verified=false;s->error("Локальный приватный шлюз отключён");if(s->controller)s->controller->Close();s->bridge.stop();}

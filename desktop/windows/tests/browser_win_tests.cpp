@@ -38,7 +38,7 @@ void verify_bridge(unsigned short upstream){
     std::cout<<"PASS direct owned SOCKS bridge and HTTP challenge independently of WebView2\n";
 }
 bool reached(NativeBrowser& b,const std::string& title){
-    until([&]{auto s=b.snapshot();return s.phase==BrowserPhase::error||s.phase==BrowserPhase::unavailable||(s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200);},25);
+    until([&]{auto s=b.snapshot();return s.phase==BrowserPhase::error||s.phase==BrowserPhase::unavailable||(s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200);},65);
     auto s=b.snapshot();return s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200;
 }
 }
@@ -57,7 +57,8 @@ int wmain(int argc,wchar_t** argv){
             NativeBrowser browser(window,WM_APP+51,window);browser.resize(650,450);
             browser.start(root,BrowserMode::web);
             browser.navigate("http://127.0.0.1:"+std::to_string(direct)+"/");
-            if(!until([&]{auto s=browser.snapshot();return s.phase==BrowserPhase::unavailable||(s.phase==BrowserPhase::ready&&s.title=="Contour fixture web"&&s.http_code==200);},25))throw std::runtime_error("Ordinary embedded page: "+browser.snapshot().detail);
+            if(!until([&]{auto s=browser.snapshot();return s.phase==BrowserPhase::unavailable||s.phase==BrowserPhase::error||(s.phase==BrowserPhase::ready&&s.title=="Contour fixture web"&&s.http_code==200);},65))throw std::runtime_error("Ordinary embedded page: "+browser.snapshot().detail);
+            if(browser.snapshot().phase==BrowserPhase::error)throw std::runtime_error("Ordinary embedded page: "+browser.snapshot().detail);
             if(browser.snapshot().phase==BrowserPhase::unavailable){std::cout<<"SKIP: "<<browser.snapshot().detail<<"\n";result=77;}
             else{
                 std::cout<<"PASS actual ordinary embedded HTML title\n"<<std::flush;

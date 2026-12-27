@@ -54,7 +54,7 @@ threading.Thread(target=read,daemon=True).start()
 stopped=False
 try:
     while True:
-        line=messages.get(timeout=40);print(line,flush=True)
+        line=messages.get(timeout=75);print(line,flush=True)
         if line=="STOP-SOCKS":
             assert web.count>=1 and "xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion" in socks.domains and "contour-fixture.i2p" in socks.domains,(web.count,socks.domains)
             socks.shutdown();socks.server_close();stopped=True

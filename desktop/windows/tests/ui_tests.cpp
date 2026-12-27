@@ -39,6 +39,8 @@ void snapshot(HWND hwnd,const std::filesystem::path& path) {
 int wmain(int argc,wchar_t** argv) {
     if(argc!=3&&argc!=4)return 2;
     const bool media_only=argc==4&&std::wstring(argv[3])==L"--media";
+    const bool radio_only=argc==4&&std::wstring(argv[3])==L"--radio";
+    if(argc==4&&!media_only&&!radio_only)return 2;
     PROCESS_INFORMATION process{};HWND hwnd=nullptr;
     try {
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");LoopbackFixture fixture;
@@ -48,7 +50,7 @@ int wmain(int argc,wchar_t** argv) {
         if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("CreateProcess Contour");
         CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);
         if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("No Contour window");
-        if(!media_only){
+        if(!media_only&&!radio_only){
             RECT initial{};GetWindowRect(hwnd,&initial);auto dpi=GetDpiForWindow(hwnd);
             if(initial.right-initial.left>MulDiv(720,dpi,96)||initial.bottom-initial.top>MulDiv(580,dpi,96))
                 throw std::runtime_error("Default tray window exceeds compact bounds");
@@ -104,6 +106,36 @@ int wmain(int argc,wchar_t** argv) {
             Ptr<IUIAutomationValuePattern> value;check(control->GetCurrentPatternAs(UIA_ValuePatternId,__uuidof(IUIAutomationValuePattern),reinterpret_cast<void**>(value.put())),"edit value");
             BSTR text=nullptr;check(value->get_CurrentValue(&text),"read edit value");std::wstring result=text?text:L"";SysFreeString(text);return result;
         };
+        if(radio_only){
+            auto csv=evidence/L"owned-radio.csv";
+            {std::ofstream f(csv,std::ios::binary);f<<"time,sim,rat,serving,mcc,mnc,area,cid,pci,channel,dbm,detail,measured,latitude,longitude,accuracy\n"
+                <<"1700000000000,SIM fixture,LTE,1,250,02,10,123,1,100,-75,,,47.2500,39.7200,10\n"
+                <<"1700000001000,SIM fixture,LTE,1,250,02,10,123,1,100,-95,,,47.2501,39.7201,10\n";}
+            SetWindowPos(hwnd,nullptr,10,10,1200,900,SWP_NOZORDER|SWP_SHOWWINDOW);
+            invoke_id(186);invoke_name(L"Радиомонитор");
+            if(!until([&]{return child(hwnd,4591);}))throw std::runtime_error("Radio monitor form missing");
+            snapshot(hwnd,evidence/L"radio-monitor.png");
+            invoke_id(186);invoke_name(L"Карта покрытия");if(!until([&]{return child(hwnd,4592)&&child(hwnd,4593)&&child(hwnd,4596);}))throw std::runtime_error("Coverage map form missing");
+            invoke_id(4592);HWND dialog=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("Coverage native file dialog missing");
+            HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
+                if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("Coverage filename missing");
+            DWORD_PTR msg=0;if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(csv.c_str()),SMTO_ABORTIFHUNG,3000,&msg)||!msg)throw std::runtime_error("Coverage filename write failed");
+            std::wstring actual(32768,0);if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&msg))throw std::runtime_error("Coverage filename read failed");actual.resize(msg);if(actual!=csv.wstring())throw std::runtime_error("Coverage filename mismatch");
+            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+            if(!until([&]{auto status=child(hwnd,4594);if(!status)return false;wchar_t value[512]{};DWORD_PTR got=0;return SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value).find(L"Измерений импортировано: 2")!=std::wstring::npos;},20))throw std::runtime_error("Coverage imported row count absent");
+            auto surface=child(hwnd,4596);RECT rect{};GetClientRect(surface,&rect);int w=rect.right,h=rect.bottom;if(w<100||h<100)throw std::runtime_error("Coverage drawing surface too small");
+            auto screen=GetDC(surface);auto dc=CreateCompatibleDC(screen);auto bitmap=CreateCompatibleBitmap(screen,w,h);auto old=SelectObject(dc,bitmap);
+            if(!PrintWindow(surface,dc,PW_CLIENTONLY)){SelectObject(dc,old);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(surface,screen);throw std::runtime_error("Coverage native print failed");}
+            SelectObject(dc,old);BITMAPINFO info{};info.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);info.bmiHeader.biWidth=w;info.bmiHeader.biHeight=-h;info.bmiHeader.biPlanes=1;info.bmiHeader.biBitCount=32;info.bmiHeader.biCompression=BI_RGB;
+            std::vector<std::uint32_t> pixels(static_cast<std::size_t>(w)*h);
+            auto count=GetDIBits(dc,bitmap,0,static_cast<UINT>(h),pixels.data(),&info,DIB_RGB_COLORS);DeleteObject(bitmap);DeleteDC(dc);ReleaseDC(surface,screen);if(count!=h)throw std::runtime_error("Coverage DIB read failed");
+            unsigned green=0,amber=0;for(auto p:pixels){if((p&0xffffff)==0x69d09d)++green;if((p&0xffffff)==0xe6b35d)++amber;}
+            if(green<4||amber<4)throw std::runtime_error("Measured signal colors missing in actual native map pixels");
+            snapshot(hwnd,evidence/L"radio-coverage.png");
+            PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Radio app did not close");
+            DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("Radio app exit not clean");CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;
+        }
         if(media_only) {
             auto text=[](HWND control){
                 if(!control)return std::wstring{};

@@ -24,7 +24,7 @@ int main(int argc,char** argv){if(argc>2)return 2;HWND hwnd=nullptr;std::filesys
    media.volume(0);
    if(!media.open(fixture)&&media.state().phase==MediaPhase::unavailable){std::cout<<"SKIP: "<<media.state().error<<"\n";result=77;}
    else{
-    require(until([&]{return media.state().phase==MediaPhase::ready||media.state().phase==MediaPhase::failed||media.state().phase==MediaPhase::unavailable;}),"CANPLAY timeout");if(media.state().phase==MediaPhase::failed)throw std::runtime_error(media.state().error);
+    require(until([&]{return media.state().phase==MediaPhase::ready||media.state().phase==MediaPhase::failed||media.state().phase==MediaPhase::unavailable;},25),"CANPLAY timeout");if(media.state().phase==MediaPhase::failed)throw std::runtime_error(media.state().error);
     if(media.state().phase==MediaPhase::unavailable){require(media.state().error.find("Core Audio: 0")!=std::string::npos,"Unexpected asynchronous unavailable");std::cout<<"SKIP: independently confirmed zero active render endpoints; real playback NOT verified.\n";result=77;}
     else{
     require(media.state().phase==MediaPhase::ready,"No native ready event");require(media.state().duration>=7.9&&media.state().duration<=8.1,"WAV duration");require(!media.state().first_frame,"Audio must not claim video first frame");
@@ -32,10 +32,10 @@ int main(int argc,char** argv){if(argc>2)return 2;HWND hwnd=nullptr;std::filesys
     require(media.pause(),"Pause request");require(until([&]{return media.state().phase==MediaPhase::paused;}),"Native pause event");
     require(media.seek(4),"Seek request");require(until([&]{return media.state().phase==MediaPhase::paused&&media.state().position>=3.9;}),"Native seeked position");
     auto old=media.state().generation;media.close();media.native_event(old,13);require(media.state().phase==MediaPhase::closed,"Late callback after close");
-    require(media.open(fixture),"Reopen fixture");require(until([&]{return media.state().phase==MediaPhase::ready;}),"Reopen CANPLAY");media.close();
+    require(media.open(fixture),"Reopen fixture");require(until([&]{return media.state().phase==MediaPhase::ready;},25),"Reopen CANPLAY");media.close();
     std::cout<<"PASS actual IMFMediaEngine WAV open/clock/play/pause/seek/reopen; no video/first-frame claim\n";
     if(argc==2){require(std::string(argv[1]).starts_with("http://127.0.0.1:"),"Owned loopback media fixture only");
-        require(media.open_url(argv[1]),"Open owned HTTP audio");require(until([&]{return media.state().phase==MediaPhase::ready||media.state().phase==MediaPhase::failed||media.state().phase==MediaPhase::unavailable;},25),"Remote media ready timeout");
+        require(media.open_url(argv[1]),"Open owned HTTP audio");require(until([&]{return media.state().phase==MediaPhase::ready||media.state().phase==MediaPhase::failed||media.state().phase==MediaPhase::unavailable;},35),"Remote media ready timeout");
         require(media.state().phase==MediaPhase::ready&&media.state().remote,"Remote media must reach native ready");
         require(media.play(),"Play HTTP media");require(until([&]{return media.state().phase==MediaPhase::playing&&media.state().position>0.05;}),"HTTP audio clock did not advance");
         media.close();require(media.state().phase==MediaPhase::closed,"HTTP media cleanup");std::cout<<"PASS owned HTTP media real native playback\n";

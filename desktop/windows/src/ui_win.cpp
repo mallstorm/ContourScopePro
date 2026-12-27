@@ -4,6 +4,9 @@
 #include "contour/ip_lookup_win.hpp"
 #include "contour/lan_win.hpp"
 #include "contour/lan_services_win.hpp"
+#include "contour/radio_win.hpp"
+#include "contour/radio_survey.hpp"
+#include "contour/radio_kml_win.hpp"
 #include "contour/wifi_survey.hpp"
 #include "contour/dav_win.hpp"
 #include "contour/rfb_win.hpp"
@@ -29,6 +32,7 @@
 #include "contour/site_watch_win.hpp"
 #include "contour/speed_win.hpp"
 #include <ctime>
+#include <cwchar>
 #include <charconv>
 #include "contour/protected_settings.hpp"
 #include "contour/dashboard_layout.hpp"
@@ -70,7 +74,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35;
 constexpr UINT_PTR rdp_timer=49;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
@@ -170,6 +174,8 @@ struct App {
     HWND media_surface{};std::unique_ptr<NativeMedia> media;float media_y=0,media_height=0;bool media_visible=false,seek_drag=false;
     std::vector<TvChannel> tv_channels;bool tv_loaded=false,tv_loading=false,tv_storage_failed=false,tv_guide_loading=false,guide_storage_failed=false;
     std::size_t tv_page=0,guide_channel_index=SIZE_MAX,record_page=0;std::filesystem::path record_directory;bool record_directory_loaded=false;std::string tv_udpxy;bool tv_udpxy_loaded=false;std::string tv_feedback,guide_feedback,guide_channel_id,guide_channel_name;Guide tv_guide;std::string guide_source;std::optional<GuideCache> tv_guide_ready;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title,record_source,record_title;
+    std::mutex radio_mutex;MobileRadioSnapshot radio_data;std::map<std::array<std::uint8_t,16>,std::vector<std::optional<unsigned>>> radio_series;std::string radio_note;bool radio_started=false,radio_busy=false,radio_meter=false;std::atomic_bool radio_discard=false;
+    std::vector<SurveySample> survey_rows;std::vector<CellTower> survey_towers;RadioMapProjection survey_projection;std::string survey_note,survey_selection;bool survey_neighbors=false,survey_visible=false,survey_drag=false;HWND survey_surface{};float survey_y=0,survey_height=0;double survey_zoom=1,survey_pan_x=0,survey_pan_y=0;POINT survey_pointer{};bool survey_moved=false;
     WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
@@ -497,7 +503,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1530,6 +1536,7 @@ struct App {
             for(const auto& scope:scopes){auto network=lan_scan_subnet(scope);tile(scope.name,network.cidr()+" · "+scope.source,0,y,w,70,[this,scope]{start_lan_job(LanJob::discover,scope);});y+=80;}
         }catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}
         button("Поиск сервисов · mDNS / WS-Discovery",0,y,w,40,[&]{push("lan-services");});y+=52;
+        button("Радиомонитор",0,y,(w-10)/2,40,[&]{push("radio");},true);button("Карта покрытия",w/2+5,y,(w-10)/2,40,[&]{push("radio-survey");});y+=52;
         button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=52;
         button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=52;
         button("Удалённые файлы · WebDAV",0,y,w,40,[&]{push("webdav");});y+=52;
@@ -1567,6 +1574,155 @@ struct App {
         return y+12;
     }
     bool wifi_idle()const{return !running&&!watch_busy&&!scan_running&&!source_running&&!subscription_running&&!dpi_scanning&&!dns_running&&!tv_loading&&!route_recovery_required&&(!route_busy()||route_phase==RouteHostPhase::ready);}
+    void radio_leave(){
+        if(radio_busy){radio_discard=true;if(worker.joinable())worker.request_stop();}
+        std::lock_guard lock(radio_mutex);radio_data={};radio_series.clear();radio_note.clear();radio_started=false;
+    }
+    void start_radio(bool meter){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();Report initial;initial.title="Радиомонитор Windows";initial.target="local://wwan";initial.route="Локальный системный WinRT";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
+        {std::lock_guard lock(radio_mutex);radio_data={};radio_series.clear();radio_note="Чтение профилей Windows…";}
+        radio_started=true;radio_busy=true;radio_meter=meter;radio_discard=false;running=true;done=false;
+        worker=std::jthread([this,initial,meter](std::stop_token stop){
+            Report r=initial;unsigned measured=0,wwan=0,with_bars=0;
+            try{
+                unsigned rounds=meter?90:1;
+                for(unsigned n=0;n<rounds&&!stop.stop_requested();++n){
+                    auto current=read_mobile_radio();++measured;wwan=static_cast<unsigned>(current.mobile.size());with_bars=static_cast<unsigned>(std::count_if(current.mobile.begin(),current.mobile.end(),[](const auto& p){return p.bars.has_value();}));
+                    {std::lock_guard lock(radio_mutex);if(!radio_discard){
+                        std::map<std::array<std::uint8_t,16>,unsigned> present;
+                        for(const auto& p:current.mobile)if(p.adapter_key){++present[*p.adapter_key];}
+                        std::erase_if(radio_series,[&](const auto& row){return !present.contains(row.first)||present[row.first]!=1;});
+                        for(const auto& p:current.mobile)if(p.adapter_key&&present[*p.adapter_key]==1){auto& series=radio_series[*p.adapter_key];series.push_back(p.bars);if(series.size()>60)series.erase(series.begin());}
+                        radio_data=std::move(current);radio_note=wwan?"Локальные показания Windows · "+utc_now():"Windows не предоставила WWAN-профилей. Это не доказательство отсутствия модема.";
+                    }}
+                    PostMessageW(hwnd,radio_message,0,0);
+                    if(!wwan)break;
+                    if(n+1<rounds)for(unsigned wait=0;wait<20&&!stop.stop_requested();++wait)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+                r.state=stop.stop_requested()?TaskState::cancelled:TaskState::completed;r.result=stop.stop_requested()?"cancelled":wwan?"radio_observed":"radio_no_wwan_profiles";
+                r.facts.push_back({"WinRT","observed","Замеров: "+std::to_string(measured)+"; WWAN-профилей: "+std::to_string(wwan)+"; с показанием шкалы: "+std::to_string(with_bars)+". Идентификаторы адаптеров, SIM и координаты в отчёте отсутствуют.",0});
+            }catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result="radio_unavailable";r.facts.push_back({"WinRT","error","Системный интерфейс или данные WWAN недоступны",0});std::lock_guard lock(radio_mutex);if(!radio_discard)radio_note=e.what();}
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    float radio_view(float w){
+        MobileRadioSnapshot data;std::map<std::array<std::uint8_t,16>,std::vector<std::optional<unsigned>>> series;std::string note;
+        {std::lock_guard lock(radio_mutex);data=radio_data;series=radio_series;note=radio_note;}
+        float y=8;auto half=(w-10)/2;label("Радиомонитор",0,y,w,38,23,true);y+=44;
+        label("Фактические WWAN-профили Windows: сигнал 0–5 делений, технология и регистрация. Wi-Fi измеряется отдельно в dBm.",0,y,w,62,14,false,false,palette.muted);y+=70;
+        if(radio_busy){button("Остановить измерение",0,y,w,40,[&]{cancel();},true);y+=48;}
+        else{button("Обновить WWAN",0,y,half,40,[&]{start_radio(false);},true,nullptr,4591);button("90 замеров",half+10,y,half,40,[&]{start_radio(true);});y+=48;}
+        button("Wi-Fi · сигнал и эфир",0,y,half,36,[&]{push("tool:wifi");});button("Карта покрытия",half+10,y,half,36,[&]{push("radio-survey");},true);y+=44;
+        if(!radio_started){label("Нажмите «Обновить WWAN». До чтения системного API показания отсутствуют.",0,y,w,54,14,false,false,palette.muted);y+=62;}
+        if(!note.empty()){label(note,0,y,w,72,14,false,false,palette.muted);y+=80;}
+        if(radio_started){label("Профилей Windows: "+std::to_string(data.profiles_examined)+" · WWAN: "+std::to_string(data.mobile.size())+" · не определено: "+std::to_string(data.unclassified),0,y,w,45,13,true);y+=51;}
+        unsigned index=0;
+        for(const auto& p:data.mobile){
+            ++index;panel(0,y,w,190);
+            label("Сотовый профиль "+std::to_string(index),12,y+7,w-24,28,16,true,true);
+            label(p.bars?std::to_string(*p.bars)+" / 5 делений":"Уровень сигнала не предоставлен",12,y+37,w-24,27,17,true,true,palette.accent);
+            for(unsigned b=0;b<5;++b){auto ht=12.f+4*b;line(15+b*21,y+93-ht,16,ht,p.bars&&b<*p.bars?palette.accent:palette.border);}
+            label(p.data_class?radio_data_class(*p.data_class):"Класс данных не предоставлен",12,y+99,w-24,26,14,false,true);
+            label(p.registration?radio_registration(*p.registration):"Регистрация неизвестна",12,y+128,w-24,26,14,false,true);
+            label(p.connectivity?radio_connectivity(*p.connectivity):"Подключение неизвестно",12,y+157,w-24,26,13,false,true,palette.muted);
+            y+=198;
+            if(p.adapter_key){auto it=series.find(*p.adapter_key);if(it!=series.end()&&!it->second.empty()){
+                panel(0,y,w,104);label("История делений · только фактические замеры",12,y+6,w-24,24,13,true,true);
+                auto bar=(w-30)/static_cast<float>(std::max<std::size_t>(20,it->second.size()));for(std::size_t i=0;i<it->second.size();++i){auto value=it->second[i];if(!value)continue;const float ht=std::max(2.f,55.f*(*value)/5.f);line(15+bar*i,y+90-ht,std::max(1.f,bar-1),ht,palette.accent);}
+                y+=112;
+            }}
+        }
+        label("CID, PCI, соседние соты и точный dBm требуют поддерживаемого модема и доступа оператора. RNDIS/USB-раздача не выдаёт их Windows; неподтверждённые значения не показываются.",0,y,w,86,13,false,false,palette.muted);return y+96;
+    }
+    void reset_survey_view(){survey_zoom=1;survey_pan_x=survey_pan_y=0;survey_selection.clear();}
+    void refresh_survey_map(){survey_projection=project_radio_map(survey_rows,survey_towers,survey_neighbors);reset_survey_view();}
+    void clear_survey(){survey_rows.clear();survey_towers.clear();survey_projection={};survey_note.clear();reset_survey_view();if(survey_surface)InvalidateRect(survey_surface,nullptr,FALSE);}
+    void import_survey(bool catalog){
+        auto path=file_dialog(false,catalog?L"Справочник ContourScope CLF\0*.clf\0\0":L"Журнал ContourScope CSV / KML\0*.csv;*.kml\0\0",nullptr);if(path.empty())return;
+        try{
+            std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("Не удалось открыть выбранный файл");
+            constexpr std::size_t limit=16*1024*1024;std::string bytes(limit+1,'\0');in.read(bytes.data(),static_cast<std::streamsize>(bytes.size()));auto count=in.gcount();if(!count||count>static_cast<std::streamsize>(limit)||in.bad())throw std::runtime_error("Файл пуст или больше 16 МБ");
+            bytes.resize(static_cast<std::size_t>(count));struct Erase{std::string& value;~Erase(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} erase{bytes};
+            if(catalog){auto parsed=parse_android_clf(bytes);auto projection=project_radio_map(survey_rows,parsed.rows,survey_neighbors);survey_note="Станций в импортированном справочнике: "+std::to_string(parsed.rows.size())+" · пропущено "+std::to_string(parsed.skipped);survey_towers=std::move(parsed.rows);survey_projection=std::move(projection);}
+            else{bool kml=_wcsicmp(path.extension().c_str(),L".kml")==0;auto parsed=kml?parse_android_survey_kml(bytes):parse_android_survey_csv(bytes);auto projection=project_radio_map(parsed.rows,survey_towers,survey_neighbors);survey_note="Измерений импортировано: "+std::to_string(parsed.rows.size())+" · пропущено "+std::to_string(parsed.skipped)+(kml?" · KML без идентификаторов сот":"");survey_rows=std::move(parsed.rows);survey_projection=std::move(projection);}
+            reset_survey_view();build();
+        }catch(const std::exception& e){survey_note=std::string("Импорт не выполнен: ")+e.what();build();}
+    }
+    std::pair<double,double> survey_xy(const RadioMapPoint& p,RECT r)const{
+        const auto sx=std::max(1.0,static_cast<double>(r.right-r.left)-36)/std::max(0.05,survey_projection.width_km);
+        const auto sy=std::max(1.0,static_cast<double>(r.bottom-r.top)-36)/std::max(0.05,survey_projection.height_km);
+        const auto scale=std::min(sx,sy)*survey_zoom;
+        return {static_cast<double>(r.right+r.left)/2+survey_pan_x+p.x*scale,static_cast<double>(r.bottom+r.top)/2+survey_pan_y-p.y*scale};
+    }
+    void survey_select(HWND surface,POINT pointer){
+        RECT r{};GetClientRect(surface,&r);const RadioMapPoint* nearest=nullptr;double d=144;
+        for(const auto& p:survey_projection.points){auto [x,y]=survey_xy(p,r);auto v=(x-pointer.x)*(x-pointer.x)+(y-pointer.y)*(y-pointer.y);if(v<=d){d=v;nearest=&p;}}
+        if(!nearest){survey_selection="Выберите точку измерения или станцию.";return;}
+        if(nearest->station&&nearest->index<survey_towers.size()){
+            const auto& t=survey_towers[nearest->index];survey_selection=(t.name.empty()?"Станция":t.name)+" · "+t.rat+" "+t.mcc+t.mnc+" · CID "+std::to_string(t.cid)+" · координаты из справочника";
+            if(t.point)survey_selection+=" · "+std::to_string(t.point->lat)+", "+std::to_string(t.point->lon);
+        }else if(!nearest->station&&nearest->index<survey_rows.size()){
+            const auto& s=survey_rows[nearest->index];survey_selection=s.rat+" · "+(s.dbm?std::to_string(*s.dbm)+" dBm":"сигнал неизвестен")+" · "+(s.cid?"CID "+std::to_string(*s.cid):"без CID");
+            if(s.point)survey_selection+=" · "+std::to_string(s.point->lat)+", "+std::to_string(s.point->lon);
+        }
+    }
+    static LRESULT CALLBACK survey_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);if(!app)return DefSubclassProc(surface,msg,wp,lp);
+        if(msg==WM_PAINT||msg==WM_PRINTCLIENT){
+            PAINTSTRUCT ps{};HDC dc=msg==WM_PAINT?BeginPaint(surface,&ps):reinterpret_cast<HDC>(wp);RECT r{};GetClientRect(surface,&r);
+            auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
+            auto bg=CreateSolidBrush(rgb(app->palette.panel));FillRect(dc,&r,bg);DeleteObject(bg);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,rgb(app->palette.muted));
+            auto grid=CreatePen(PS_SOLID,1,rgb(app->palette.border));auto old=SelectObject(dc,grid);
+            for(int i=1;i<5;i++){int x=r.right*i/5,y=r.bottom*i/5;MoveToEx(dc,x,0,nullptr);LineTo(dc,x,r.bottom);MoveToEx(dc,0,y,nullptr);LineTo(dc,r.right,y);}
+            SelectObject(dc,old);DeleteObject(grid);
+            if(app->survey_projection.points.empty()){const wchar_t* empty=L"Нет измерений с координатами";DrawTextW(dc,empty,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
+            else{
+                // Draw measured route segments only between consecutive same-SIM points, no interpolated heatmap.
+                auto route=CreatePen(PS_SOLID,1,rgb(app->palette.muted));auto prevpen=SelectObject(dc,route);std::map<std::string,std::pair<const RadioMapPoint*,std::int64_t>> previous;
+                if(app->survey_projection.points.size()<=8192)for(const auto& p:app->survey_projection.points)if(!p.station&&p.index<app->survey_rows.size()){
+                    const auto& row=app->survey_rows[p.index];if(row.serving==false||row.sim.empty())continue;auto previous_it=previous.find(row.sim);
+                    if(previous_it!=previous.end()){auto [last,time]=previous_it->second;if(row.time>=time&&row.time-time<=120000&&std::hypot(p.x-last->x,p.y-last->y)<=5){auto [x1,y1]=app->survey_xy(*last,r);auto [x2,y2]=app->survey_xy(p,r);MoveToEx(dc,static_cast<int>(x1),static_cast<int>(y1),nullptr);LineTo(dc,static_cast<int>(x2),static_cast<int>(y2));}}
+                    previous[row.sim]={&p,row.time};
+                }
+                SelectObject(dc,prevpen);DeleteObject(route);
+                HBRUSH brushes[]={CreateSolidBrush(RGB(105,208,157)),CreateSolidBrush(RGB(230,179,93)),CreateSolidBrush(RGB(229,105,111)),CreateSolidBrush(RGB(164,171,180)),CreateSolidBrush(RGB(150,133,240))};
+                auto oldpen=SelectObject(dc,GetStockObject(NULL_PEN));auto saved=SelectObject(dc,brushes[0]);std::size_t visible=0;
+                for(const auto& p:app->survey_projection.points){auto [x,y]=app->survey_xy(p,r);if(x>=-5&&x<=r.right+5&&y>=-5&&y<=r.bottom+5)++visible;}
+                std::size_t stride=std::max<std::size_t>(1,(visible+8191)/8192),seen=0;
+                for(const auto& p:app->survey_projection.points){auto [x,y]=app->survey_xy(p,r);if(x< -5||x>r.right+5||y< -5||y>r.bottom+5)continue;if(seen++%stride)continue;
+                    auto color=p.station?4:!p.dbm?3:*p.dbm>=-85?0:*p.dbm>=-105?1:2;SelectObject(dc,brushes[color]);int a=static_cast<int>(x),b=static_cast<int>(y);if(p.station)Rectangle(dc,a-5,b-5,a+6,b+6);else Ellipse(dc,a-3,b-3,a+4,b+4);}
+                SelectObject(dc,saved);SelectObject(dc,oldpen);for(auto brush:brushes)DeleteObject(brush);
+                if(stride>1){auto caption=L"Прорежены точки только для отображения";TextOutW(dc,8,7,caption,static_cast<int>(wcslen(caption)));}
+                auto north=L"С ↑";TextOutW(dc,std::max(2L,r.right-37),5,north,3);
+            }
+            if(msg==WM_PAINT)EndPaint(surface,&ps);return 0;
+        }
+        if(msg==WM_ERASEBKGND)return 1;
+        if(msg==WM_MOUSEWHEEL){app->survey_zoom=std::clamp(app->survey_zoom*(GET_WHEEL_DELTA_WPARAM(wp)>0?1.25:0.8),1.0,24.0);InvalidateRect(surface,nullptr,FALSE);return 0;}
+        if(msg==WM_LBUTTONDOWN){app->survey_drag=true;app->survey_moved=false;app->survey_pointer={GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};SetCapture(surface);return 0;}
+        if(msg==WM_MOUSEMOVE&&app->survey_drag){POINT p{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};auto dx=p.x-app->survey_pointer.x,dy=p.y-app->survey_pointer.y;if(dx||dy){app->survey_moved=true;app->survey_pan_x=std::clamp(app->survey_pan_x+dx,-20000.0,20000.0);app->survey_pan_y=std::clamp(app->survey_pan_y+dy,-20000.0,20000.0);app->survey_pointer=p;InvalidateRect(surface,nullptr,FALSE);}return 0;}
+        if(msg==WM_LBUTTONUP&&app->survey_drag){app->survey_drag=false;ReleaseCapture();if(!app->survey_moved){app->survey_select(surface,{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});if(auto label=GetDlgItem(app->viewport,4595)){SetWindowTextW(label,wide(app->survey_selection).c_str());InvalidateRect(label,nullptr,FALSE);}}return 0;}
+        if(msg==WM_CAPTURECHANGED)app->survey_drag=false;
+        return DefSubclassProc(surface,msg,wp,lp);
+    }
+    float radio_survey_view(float w){
+        float y=8;auto half=(w-10)/2;label("Карта покрытия",0,y,w,38,23,true);y+=44;
+        label("Импорт журнала CSV/KML или справочника CLF из Android. Локальная схема без интернет-карт и выдуманных БС. CSV/CLF до 16 МБ, KML до 2 МБ; данные в памяти до скрытия/очистки.",0,y,w,90,14,false,false,palette.muted);y+=98;
+        button("Импорт CSV / KML",0,y,half,40,[&]{import_survey(false);},true,nullptr,4592);button("Импорт CLF",half+10,y,half,40,[&]{import_survey(true);},false,nullptr,4593);y+=48;
+        button(survey_neighbors?"Соседние: все":"Только маршрут",0,y,half,36,[&]{survey_neighbors=!survey_neighbors;refresh_survey_map();build();});button("Очистить данные",half+10,y,half,36,[&]{clear_survey();build();});y+=44;
+        if(!survey_note.empty()){auto status=label(survey_note,0,y,w,56,14,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,4594);y+=62;}
+        label("Измерений: "+std::to_string(survey_rows.size())+" · станций в CLF: "+std::to_string(survey_towers.size())+" · точек на схеме: "+std::to_string(survey_projection.points.size()),0,y,w,44,13,true);y+=50;
+        if(!survey_projection.points.empty()){
+            button("−",0,y,w/3-6,32,[&]{survey_zoom=std::max(1.0,survey_zoom/1.5);InvalidateRect(survey_surface,nullptr,FALSE);});button("Вписать",w/3+3,y,w/3-6,32,[&]{reset_survey_view();InvalidateRect(survey_surface,nullptr,FALSE);});button("+",2*w/3+6,y,w/3-6,32,[&]{survey_zoom=std::min(24.0,survey_zoom*1.5);InvalidateRect(survey_surface,nullptr,FALSE);});y+=40;
+        }
+        if(!survey_surface){survey_surface=CreateWindowExW(0,L"STATIC",L"Локальная схема покрытия",WS_CHILD|SS_NOTIFY,0,0,1,1,viewport,reinterpret_cast<HMENU>(4596),instance,nullptr);if(!survey_surface)throw std::runtime_error("Схема недоступна");SetWindowSubclass(survey_surface,survey_proc,5,reinterpret_cast<DWORD_PTR>(this));}
+        survey_visible=true;survey_y=y;survey_height=std::clamp(w*.7f,230.f,420.f);y+=survey_height+10;
+        label("● зелёный ≥ −85 dBm · ● янтарный ≥ −105 · ● красный слабее · ● серый неизвестно · ■ фиолетовый станция из CLF",0,y,w,62,12,false,false,palette.muted);y+=68;
+        auto selection=label(survey_selection.empty()?"Нажмите на точку, чтобы узнать фактические данные. Перетаскивание и масштаб доступны на схеме.":survey_selection,0,y,w,76,13,false,false,palette.muted);SetWindowLongPtrW(selection,GWLP_ID,4595);y+=82;
+        return y+10;
+    }
     void start_wifi(bool active,std::string adapter={}){
         if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
         if(active&&MessageBoxW(hwnd,L"Запросить свежее сканирование Wi-Fi у Windows? Сеть не переподключается; при сканировании возможна краткая задержка.",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
@@ -2429,6 +2585,8 @@ struct App {
         if(ftp_page>0)button("Назад",0,y,half,36,[&]{--ftp_page;build();});if(ftp_page+1<pages)button("Далее",half+10,y,half,36,[&]{++ftp_page;build();});return y+52;
     }
     float tool_view(float w,const std::string& id) {
+        if(id=="radio")return radio_view(w);
+        if(id=="survey")return radio_survey_view(w);
         if(id=="channels")return channels_view(w);
         if(id=="speed")return speed_view(w);
         if(id=="devices")return devices_view(w);
@@ -3509,7 +3667,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        capture();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -3582,6 +3740,8 @@ struct App {
         else if(page=="tv-recordings")end=recordings_view(contentw);
         else if(page=="tv-multicast")end=multicast_view(contentw);
         else if(page=="lan-services")end=lan_services_view(contentw);
+        else if(page=="radio")end=radio_view(contentw);
+        else if(page=="radio-survey")end=radio_survey_view(contentw);
         else if(page=="webdav")end=dav_view(contentw);
         else if(page=="vnc")end=vnc_view(contentw);
         else if(page=="snmp")end=snmp_view(contentw);
@@ -3627,8 +3787,10 @@ struct App {
         if(clamped!=state().scroll){const int delta=px(static_cast<float>(state().scroll-clamped));for(auto control:widgets)if(GetParent(control)==viewport){RECT bounds{};GetWindowRect(control,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);SetWindowPos(control,nullptr,bounds.left,bounds.top+delta,0,0,SWP_NOSIZE|SWP_NOZORDER);}state().scroll=clamped;}
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
+        if(survey_visible&&survey_surface){MoveWindow(survey_surface,0,px(survey_y+offset-state().scroll),px(contentw),px(survey_height),TRUE);SetWindowPos(survey_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(survey_surface,nullptr,FALSE);}
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
         if(root!=1||state().page!="smb")smb_leave();
+        if(root!=1||(state().page!="radio"&&state().page!="tool:radio"))radio_leave();
         if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();}
         if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
         if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
@@ -3684,7 +3846,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -3702,7 +3864,7 @@ struct App {
     void shutdown() {
         if(rdp_client)rdp_stop();
         if(camera_player)camera_player->stop();
-        smb_leave();
+        clear_survey();radio_leave();smb_leave();
         if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();
         if(console)console->stop();
         if(mqtt)mqtt->stop();
@@ -3742,6 +3904,7 @@ struct App {
         case mqtt_message:{mqtt_posted=false;if(root==1&&state().page=="mqtt"&&mqtt){auto s=mqtt->state();if(s.phase!=mqtt_rendered)build();else if(auto view=GetDlgItem(viewport,400)){auto text=wide(mqtt_log(s));SetWindowTextW(view,text.c_str());SendMessageW(view,EM_SETSEL,-1,-1);SendMessageW(view,EM_SCROLLCARET,0,0);}}return 0;}
         case camera_video_message:{camera_video_posted=false;if(camera_player&&root==1&&state().page=="camera-video"){auto s=camera_player->state();if(auto status=GetDlgItem(viewport,4564)){SetWindowTextW(status,wide(s.note).c_str());InvalidateRect(status,nullptr,FALSE);}if(camera_surface)InvalidateRect(camera_surface,nullptr,FALSE);}return 0;}
         case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
+        case radio_message:if(root==1&&(state().page=="radio"||state().page=="tool:radio")&&IsWindowVisible(hwnd))build();return 0;
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{
             if(auto footer=GetDlgItem(hwnd,227)){std::lock_guard lock(connection_mutex);SetWindowTextW(footer,wide(connection).c_str());InvalidateRect(footer,nullptr,FALSE);}
@@ -3768,10 +3931,10 @@ struct App {
             auto id=static_cast<int>(wp);auto control=GetDlgItem(viewport,id);if(!control)control=GetDlgItem(hwnd,id);
             if(!control||!IsWindowVisible(hwnd)||!IsWindowVisible(control)||!IsWindowEnabled(hwnd)||!IsWindowEnabled(control))return 0;
             auto current=GetPropW(control,automation_tag_name);
-            // The one inert, fixed local-file command retains its meaning during a media-page redraw.
+            // Inert, fixed file-picker commands retain their meaning during same-page redraw.
             // Never route reused dynamic IDs to a different control/object after a rebuild.
-            bool stable_media=id==210&&state().page=="media";
-            if(!stable_media&&(!current||current!=reinterpret_cast<HANDLE>(lp)))return 0;
+            bool stable_picker=(id==210&&state().page=="media")||((id==4592||id==4593)&&(state().page=="radio-survey"||state().page=="tool:survey"));
+            if(!stable_picker&&(!current||current!=reinterpret_cast<HANDLE>(lp)))return 0;
             if(auto it=actions.find(id);it!=actions.end()){auto call=it->second;call();}
             return 0;
         }
@@ -3803,7 +3966,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }
