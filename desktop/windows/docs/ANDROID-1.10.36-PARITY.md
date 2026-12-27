@@ -213,3 +213,8 @@ CI 60: обе Windows — 65/65 выполненных групп, 2 незав�
 
 ### Telnet / Raw TCP
 - Нативная текстовая консоль, TLS с верификацией, plain только канонический локальный IPv4/loopback, split IAC (отказ DO/WILL), raw TCP без согласования, ограниченный вывод UTF-8/HEX без выполнения ANSI/OSC, явная отправка одной строки после подтверждения. 19 чистых проверок +4096 malformed. Реальные локальные Linux plaintext fixtures MQTT, Telnet и Raw TCP прошли с системным libcurl и узкими тестовыми shim; не нативная Win/Schannel проверка. Windows CI проверяет собственные TLS/plain сценарии плюс формы UIA. Реальное устройство не затрагивалось.
+
+CI 61: обе Windows — 69/69 выполненных групп, 2 независимых Media Foundation skips. Реальные собственные MQTT/Telnet/Raw TCP plain и TLS фикстуры, TLS refusal, fragmentation/retain/ACK/PING, точная текстовая команда, UIA форм и режимов прошли. Не проверка оборудования пользователя.
+
+### UPnP/DLNA
+- Встроенный поиск SSDP по выбранному LAN (один M-SEARCH, TTL1, 2.8с, до64, LOCATION совпадает с отправителем), ручное описание, WinHTTP без редиректов/прокси/авторизации, XmlLite строгие namespace/DTD, ContentDirectory v1–4, фактический SOAP Browse и DIDL со страницами/папками, только ресурс того же хоста. Выбранное медиа можно проверить/открыть встроенным Media Foundation; кодеки/перенаправления Windows отдельно, физическое воспроизведение не доказано. 23 pure +4096 malformed PASS, собственная HTTP/TLS и UDP loopback fixture ожидает Windows. ONVIF и камеры отдельный этап.

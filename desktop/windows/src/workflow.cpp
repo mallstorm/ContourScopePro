@@ -86,6 +86,9 @@ std::string task_result_title(const Report& r) {
     if(r.result=="unexpected_code"||r.result=="marker_not_found"||r.result=="no_content")return "Ответ есть, условие не выполнено";
     if(r.result=="passive_snapshot")return "Сведения о сети получены";
     if(r.result=="calculated")return "Расчёт готов";
+    if(r.result=="dlna_ok")return "UPnP/DLNA: получен ответ устройства";
+    if(r.result=="dlna_failed")return "UPnP/DLNA: не подтверждено";
+    if(r.result=="dlna_cancelled")return "UPnP/DLNA: отменено";
     if(r.result=="ftp_ok")return "FTP/FTPS: сервер подтвердил ответ";
     if(r.result=="ftp_failed")return "FTP/FTPS: операция не подтверждена";
     if(r.result=="ftp_cancelled")return "FTP/FTPS: отменено";

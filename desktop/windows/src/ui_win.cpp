@@ -11,6 +11,7 @@
 #include "contour/ftp_win.hpp"
 #include "contour/mqtt_win.hpp"
 #include "contour/telnet_win.hpp"
+#include "contour/dlna_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -167,6 +168,7 @@ struct App {
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
     std::mutex ssh_mutex;std::shared_ptr<SshClient> ssh_client;SshHostKey ssh_observed;SftpList ssh_files;std::string ssh_note,ssh_output;std::filesystem::path ssh_key_file;bool ssh_busy=false,ssh_file_mode=false;std::size_t ssh_page=0;
+    std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
@@ -485,7 +487,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;dlna_busy=false;
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1518,6 +1520,7 @@ struct App {
         button("Файловый сервер · FTP / FTPS",0,y,w,40,[&]{push("ftp");});y+=52;
         button("MQTT · сообщения устройств",0,y,w,40,[&]{push("mqtt");});y+=52;
         button("Telnet / TCP · консоль",0,y,w,40,[&]{push("console");});y+=52;
+        button("UPnP / DLNA · медиасервер",0,y,w,40,[&]{push("dlna");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -2075,6 +2078,81 @@ struct App {
         button("Скрыть",w-88,y,88,38,[&]{auto f=GetDlgItem(viewport,4542);if(f){auto old=SendMessageW(f,EM_GETPASSWORDCHAR,0,0);SendMessageW(f,EM_SETPASSWORDCHAR,old?0:L'●',0);InvalidateRect(f,nullptr,TRUE);}});y+=46;
         button("Отправить строку",0,y,w,40,[&]{if(MessageBoxW(hwnd,L"Передать указанную строку удалённому устройству? Она может выполнить действие на нём.",L"Консоль",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;auto line=take_gateway_input(4542);if(!console->send(std::move(line)))throw std::runtime_error("Строка не принята в очередь или сеанс закрыт");},true);y+=48;
         label("Локальный ввод не сохраняется и не выводится здесь; удалённый сервер может повторить его в ответе.",0,y,w,45,13,false,false,palette.muted);return y+50;
+    }
+    using DlnaOperation=std::function<std::string(std::stop_token)>;
+    void launch_dlna(std::string title,DlnaOperation op){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="UPnP/DLNA · "+title;initial.target="local://dlna";initial.route="Текущая локальная сеть Windows, выбранный интерфейс или устройство";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(dlna_mutex);dlna_note=title+"…";}
+        running=true;done=false;dlna_busy=true;dlna_visual_page=0;dlna_found_page=0;
+        worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
+            Report r=initial;
+            try{auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr))throw std::runtime_error("COM недоступен");struct Com{~Com(){CoUninitialize();}} com;
+                auto note=op(stop);r.state=TaskState::completed;r.result="dlna_ok";r.facts.push_back({"UPnP/DLNA","observed","Ответы проверены; адреса и названия медиа не сохраняются в отчёте",0});std::lock_guard lock(dlna_mutex);dlna_note=std::move(note);
+            }catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"dlna_cancelled":"dlna_failed";r.facts.push_back({"UPnP/DLNA","error",stop.stop_requested()?"Отменено":"Операция не подтверждена",0});std::lock_guard lock(dlna_mutex);dlna_note=e.what();}
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    void dlna_discover(const LanScope& scope){
+        if(MessageBoxW(hwnd,wide("Найти медиасерверы в собственной сети на интерфейсе "+scope.name+"? Один локальный UDP M-SEARCH, ответы не открываются автоматически.").c_str(),L"UPnP / DLNA",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        launch_dlna("Поиск SSDP",[this,scope](std::stop_token stop){auto found=discover_dlna(scope,stop);auto n=found.size();{std::lock_guard lock(dlna_mutex);dlna_found=std::move(found);}return "Получено объявлений: "+std::to_string(n)+"; доступность каталога пока не проверена";});
+    }
+    void dlna_open(DeviceUrl url){
+        auto warning=wide("Запросить описание и каталог с устройства "+url.origin()+"? Только чтение. "+(url.secure()?std::string("Сертификат проверяется."):std::string("HTTP без шифрования.")));
+        if(MessageBoxW(hwnd,warning.c_str(),L"UPnP / DLNA",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        launch_dlna("Открытие каталога",[this,url=std::move(url)](std::stop_token stop){
+            auto dev=dlna_describe(url,stop);auto page=dlna_browse(dev,"0",0,stop);auto count=page.items.size();
+            {std::lock_guard lock(dlna_mutex);dlna_device=std::move(dev);dlna_page=std::move(page);dlna_path={{"0","Главная"}};dlna_offsets={0};}
+            return "Каталог подтверждён: "+std::to_string(count)+" объектов на странице";
+        });
+    }
+    void dlna_navigate(DlnaDevice dev,std::vector<std::pair<std::string,std::string>> path,std::vector<unsigned> offsets){
+        if(offsets.empty()||offsets.size()>2000)throw std::runtime_error("DLNA: предел истории страниц");auto start=offsets.back();
+        if(path.empty()||path.size()>32)throw std::runtime_error("DLNA: предел глубины каталога");
+        launch_dlna("Каталог",[this,dev=std::move(dev),path=std::move(path),offsets=std::move(offsets),start](std::stop_token stop){
+            auto page=dlna_browse(dev,path.back().first,start,stop);auto count=page.items.size();{std::lock_guard lock(dlna_mutex);dlna_page=std::move(page);dlna_path=std::move(path);dlna_offsets=std::move(offsets);}
+            return "Получено "+std::to_string(count)+" объектов";
+        });
+    }
+    float dlna_view(float w){
+        std::optional<DlnaDevice> dev;DlnaPage page;std::vector<SsdpAnnouncement> found;std::vector<std::pair<std::string,std::string>> path;std::vector<unsigned> offsets;std::string note;
+        {std::lock_guard lock(dlna_mutex);dev=dlna_device;page=dlna_page;found=dlna_found;path=dlna_path;offsets=dlna_offsets;note=dlna_note;}
+        float y=8;auto half=(w-10)/2;
+        label("UPnP / DLNA",0,y,w,38,23,true);y+=44;
+        if(!note.empty()){label(note,0,y,w,52,14,false,false,palette.muted);y+=57;}
+        if(dlna_busy){button("Отменить",0,y,w,38,[&]{cancel();},true);return y+48;}
+        if(!dev){
+            label("Найдите медиасервер по SSDP или укажите его описание. Список и папки читаются внутри Контура.",0,y,w,52,14,false,false,palette.muted);y+=60;
+            mqtt_edit(4550,L"http://192.168.1.2:8200/desc.xml",0,y,w,38);y+=46;
+            button("Открыть описание",0,y,w,40,[&]{dlna_open(local_device_url(trim(take_gateway_input(4550))));},true);y+=48;
+            label("Поиск собственных медиасерверов",0,y,w,28,16,true);y+=36;
+            try{auto scopes=local_lan_scopes();if(scopes.empty()){label("Нет активного подходящего LAN-интерфейса",0,y,w,36,14,false,false,palette.muted);y+=44;}
+                for(auto& scope:scopes){tile(scope.name,scope.source+" · SSDP",0,y,w,62,[this,scope]{dlna_discover(scope);});y+=70;}
+            }catch(const std::exception& e){label(e.what(),0,y,w,44,14,false,false,palette.muted);y+=52;}
+            label("Объявленные устройства",0,y,w,28,16,true);y+=36;
+            if(found.empty()){label("Пока нет объявлений",0,y,w,36,14,false,false,palette.muted);y+=44;}
+            for(std::size_t i=dlna_found_page*8;i<std::min(found.size(),dlna_found_page*8+8);++i){const auto& a=found[i];tile(a.location.origin(),a.server.empty()?"ContentDirectory · проверить":a.server,0,y,w,62,[this,url=a.location]{dlna_open(url);});y+=70;}
+            if(dlna_found_page>0)button("Предыдущие",0,y,half,36,[&]{--dlna_found_page;build();});if((dlna_found_page+1)*8<found.size())button("Следующие",half+10,y,half,36,[&]{++dlna_found_page;build();});y+=44;
+            return y+8;
+        }
+        panel(0,y,w,78);label(dev->name,12,y+6,w-24,30,18,true,true);label(dev->manufacturer+" "+dev->model+" · "+dev->description.origin(),12,y+37,w-24,34,13,false,true,palette.muted);y+=87;
+        button("Закрыть каталог",0,y,half,38,[&]{{std::lock_guard lock(dlna_mutex);dlna_device.reset();dlna_page={};dlna_path.clear();dlna_offsets={0};dlna_note.clear();}build();});
+        button("В папку выше",half+10,y,half,38,[this,dev,path]()mutable{if(path.size()>1){path.pop_back();dlna_navigate(*dev,std::move(path),{0});}},path.size()>1);y+=46;
+        label((path.empty()?"":path.back().second)+" · "+(page.number_returned?std::to_string(page.start+1)+"–"+std::to_string(page.start+page.number_returned):std::string("0"))+(page.total_matches?" из "+std::to_string(page.total_matches):""),0,y,w,30,15,true);y+=38;
+        if(page.items.empty()){label("Папка пуста; сервер подтвердил 0 объектов.",0,y,w,40,14,false,false,palette.muted);y+=48;}
+        auto first=dlna_visual_page*10,last=std::min(first+10,page.items.size());if(first>=page.items.size()&&first){dlna_visual_page=0;first=0;last=std::min<std::size_t>(10,page.items.size());}
+        for(auto i=first;i<last;++i){auto item=page.items[i];
+            if(item.container)tile(item.title,"Папка",0,y,w,58,[this,dev,path,item]()mutable{path.push_back({item.id,item.title});dlna_navigate(*dev,std::move(path),{0});});
+            else if(item.media){tile(item.title,item.mime+" · "+item.media->origin(),0,y,w-100,58,[this,item]{auto url=item.media->string();auto message=wide("Открыть выбранное медиа с "+item.media->origin()+"? Ссылка проверена на принадлежность устройству. Кодеки и возможные перенаправления определяет встроенный Windows-плеер, не все потоки поддерживаются.");if(MessageBoxW(hwnd,message.c_str(),L"DLNA",MB_YESNO|MB_ICONQUESTION)==IDYES)open_tv_url(url,item.title);});
+                button("Проверить",w-92,y,92,58,[this,item]{auto url=Url::parse(item.media->string());if(!url.secure()&&MessageBoxW(hwnd,L"Проверить выбранное медиа по HTTP без шифрования?",L"DLNA",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;launch_dlna("Проверка медиа",[url](std::stop_token stop){auto sample=probe_stream(url,"Текущая сеть Windows",stop);if(sample.state==StreamProbeState::cancelled)throw std::runtime_error("Отменено");auto note=stream_probe_state_name(sample.state)+": "+sample.detail;if(sample.state!=StreamProbeState::sample&&sample.state!=StreamProbeState::manifest)throw std::runtime_error(note);return note;});});}
+            else{panel(0,y,w,58);label(item.title,10,y+5,w-20,24,15,true,true);label("Нет подходящего HTTP(S) аудио/видео этого устройства",10,y+29,w-20,24,12,false,true,palette.muted);}
+            y+=66;
+        }
+        if(dlna_visual_page>0)button("Предыдущие",0,y,half,36,[&]{--dlna_visual_page;build();});
+        if(last<page.items.size())button("Следующие",half+10,y,half,36,[&]{++dlna_visual_page;build();});y+=44;
+        if(offsets.size()>1)button("Страница назад",0,y,half,38,[this,dev,path,offsets]()mutable{offsets.pop_back();dlna_navigate(*dev,path,std::move(offsets));});
+        if(page.has_more)button("Загрузить ещё",half+10,y,half,38,[this,dev,path,page,offsets]()mutable{offsets.push_back(page.start+page.number_returned);dlna_navigate(*dev,path,std::move(offsets));},true);return y+50;
     }
     float ftp_view(float w){
         std::shared_ptr<FtpClient> client;FtpListing listing;std::string note;{std::lock_guard lock(ftp_mutex);client=ftp_client;listing=ftp_listing;note=ftp_note;}
@@ -3275,6 +3353,7 @@ struct App {
         else if(page=="ftp")end=ftp_view(contentw);
         else if(page=="mqtt")end=mqtt_view(contentw);
         else if(page=="console")end=console_view(contentw);
+        else if(page=="dlna")end=dlna_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);

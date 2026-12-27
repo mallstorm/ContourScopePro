@@ -190,6 +190,10 @@ int wmain(int argc,wchar_t** argv) {
         snapshot(hwnd,evidence/L"23-console-form.png");
         invoke_name(L"Raw TCP");if(!until([&]{return child(hwnd,4541)&&transport_port(4541)==L"443";}))throw std::runtime_error("Raw TLS selection missing");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4541);}))throw std::runtime_error("Overview did not settle after console");
+        invoke_id(186);invoke_name(L"UPnP / DLNA · медиасервер");
+        if(!until([&]{return child(hwnd,4550)!=nullptr;}))throw std::runtime_error("DLNA native description input missing");
+        snapshot(hwnd,evidence/L"24-dlna-form.png");
+        invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4550);}))throw std::runtime_error("Overview did not settle after DLNA");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");
