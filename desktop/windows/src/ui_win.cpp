@@ -3997,8 +3997,8 @@ struct App {
         label("Найдены реальные EXE из регистрации Windows, папок установки и запущенных процессов. Выберите браузер, запускать его не нужно.",0,50,w,66,14,false,false,palette.muted);
         button("Обновить список",0,124,w,36,[&]{browser_choices=installed_browsers();build();},false,nullptr,5121);
         float y=170;bool first=true;
-        for(const auto& browser:browser_choices){
-            tile(browser.name,browser.path+" · "+browser.source,0,y,w,76,[this,path=browser.path]{append_card_exe(canonical_executable(std::filesystem::path(wide(path))));back();},false,first?5122:0);first=false;y+=85;
+        for(const auto& installed:browser_choices){
+            tile(installed.name,installed.path+" · "+installed.source,0,y,w,76,[this,path=installed.path]{append_card_exe(canonical_executable(std::filesystem::path(wide(path))));back();},false,first?5122:0);first=false;y+=85;
         }
         if(browser_choices.empty()){label("Браузеры не найдены. Проверьте регистрацию или выберите запущенное приложение / EXE вручную.",0,y,w,72,14,false,false,palette.muted);y+=80;}
         return y+12;

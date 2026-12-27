@@ -118,7 +118,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=="/lookup-redirect":
             self.send_response(302);self.send_header("Location","/lookup");self.end_headers();return
         if self.path.startswith("/lookup"):
-            import json
             kind="application/rdap+json" if self.path=="/lookup-rdap" else "application/json"
             body=b'{"ip":"1.1.1.1"}'
             if self.path=="/lookup-rdap":body=json.dumps({"objectClassName":"ip network","startAddress":"1.1.1.0","endAddress":"1.1.1.255","name":"Fixture only"}).encode()

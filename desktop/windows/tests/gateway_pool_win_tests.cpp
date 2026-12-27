@@ -18,7 +18,7 @@ int main(int argc,char** argv){try{
     std::string command;auto target=Url::parse("http://route.contour.invalid/data");
     while(std::getline(std::cin,command)){
         if(command=="STOP"){gateway.stop();if(binding->valid())throw std::runtime_error("Pool listener did not stop");std::cout<<"STOPPED"<<std::endl;return 0;}
-        if(command=="RATING"&&score){auto info=gateway.rating_snapshot();if(!info||info->ratings.size()!=2)throw std::runtime_error("Rating records unavailable");std::cout<<"RATING "<<(info->preferred?std::to_string(*info->preferred):"-")<<" "<<info->ratings[0].successes<<" "<<info->ratings[1].successes<<std::endl;continue;}
+        if(command=="RATING"&&score){auto info=gateway.rating_snapshot();if(!info||info->ratings.size()!=2)throw std::runtime_error("Rating records unavailable");std::cout<<"RATING "<<(info->preferred?std::to_string(*info->preferred):"-")<<" "<<info->ratings[0].successes<<" "<<info->ratings[1].successes<<" "<<info->ratings[0].checks<<" "<<info->ratings[1].checks<<" "<<(info->ratings[0].last_success?1:0)<<" "<<(info->ratings[1].last_success?1:0)<<std::endl;continue;}
         if(command!="PRIMARY"&&command!="RESERVE"&&command!="BLOCKED")throw std::runtime_error("Unexpected fixture request");
         if(gateway.poll()!=GatewayPhase::listening||gateway.port()!=listener||!binding->valid())throw std::runtime_error("Pool listener changed across selection");
         auto result=probe_gateway_binding(*binding,target,200,command=="BLOCKED"?"":command);

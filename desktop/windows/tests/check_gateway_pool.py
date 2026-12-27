@@ -175,6 +175,19 @@ try:
                         assert result=="MISS","Native pool failed: "+result
                         time.sleep(.25)
                     raise AssertionError("Native stable pool did not select "+label)
+                def expect_rating(preferred,primary_alive,reserve_alive):
+                    # Xray's live fallback can carry PRIMARY before the independent score selector
+                    # has sampled the reserve failure. Require the actual selected ordinal and
+                    # both latest observations before changing the fixture network state again.
+                    deadline=time.monotonic()+22;last=[]
+                    while time.monotonic()<deadline:
+                        helper.stdin.write("RATING\n");helper.stdin.flush();last=lines.get(timeout=5).split()
+                        assert len(last)==8 and last[0]=="RATING","Invalid native rating observation: "+str(last)
+                        if last[1]==str(preferred) and last[6:]==[str(int(primary_alive)),str(int(reserve_alive))]:
+                            assert int(last[2])>0 and int(last[3])>0 and int(last[4])>0 and int(last[5])>0,"Both profiles must have been observed"
+                            return last
+                        time.sleep(.2)
+                    raise AssertionError("Native rating state did not reach "+str((preferred,primary_alive,reserve_alive))+"; last "+str(last))
                 try:
                     ready=lines.get(timeout=25)
                     if mode.startswith(("--rotate","--score")):
@@ -196,11 +209,16 @@ try:
                         with held:
                             time.sleep(5.3);held.sendall(b"CHECK");assert take(held,len(first))==first,"Established stream moved across timer boundary"
                     if mode.startswith("--score"):
-                        expect("RESERVE");helper.stdin.write("RATING\n");helper.stdin.flush();score=lines.get(timeout=5).split();assert len(score)==4 and score[:2]==["RATING","1"] and int(score[2])>0 and int(score[3])>0,"Score mode did not independently measure both profiles and select reserve"
-                        reserve.online=False;expect("PRIMARY");reserve.online=True;time.sleep(3);expect("PRIMARY")
+                        expect("RESERVE");expect_rating(1,True,True)
+                        reserve.online=False;expect("PRIMARY");down=expect_rating(0,True,False)
+                        reserve.online=True
+                        recovered=expect_rating(0,True,True)
+                        assert int(recovered[3])>int(down[3]),"Reserve recovery was not independently remeasured"
+                        expect("PRIMARY")
                     else:
                         expect("PRIMARY");primary.online=False;expect("RESERVE");primary.online=True;expect("PRIMARY")
                     primary.online=reserve.online=False;time.sleep(3);expect("BLOCKED")
+                    if mode.startswith("--score"):expect_rating("-",False,False)
                     helper.stdin.write("STOP\n");helper.stdin.flush()
                     assert lines.get(timeout=10)=="STOPPED";helper.wait(timeout=10);assert helper.returncode==0
                     if mode.startswith(("--rotate","--score")):assert query(rotation_port,password=rotation_password) is None,"Rotation front survived stop"
