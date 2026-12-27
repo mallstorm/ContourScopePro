@@ -442,7 +442,15 @@ int wmain(int argc,wchar_t** argv) {
             invoke_name(L"Сохранить карточку");
             if(!until([&]{auto control=child(hwnd,272);if(!control)return false;wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return false;return std::wstring(buffer)==L"Карточка сохранена";}))throw std::runtime_error("Routing card was not saved in GUI");
             snapshot(hwnd,evidence/L"15-routing-card.png");
-            invoke_name(L"Серверы");
+            invoke_name(L"Выключить");
+            if(!until([&]{auto c=child(hwnd,272);wchar_t b[256]{};DWORD_PTR got=0;return c&&SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got)&&std::wstring(b)==L"Карточка выключена";}))throw std::runtime_error("Inline card switch off not applied");
+            invoke_name(L"Включить");
+            if(!until([&]{auto c=child(hwnd,272);wchar_t b[256]{};DWORD_PTR got=0;return c&&SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got)&&std::wstring(b)==L"Карточка включена";}))throw std::runtime_error("Inline card switch on not applied");
+            invoke_id(5303);
+            if(!until([&]{return child(hwnd,5310)&&!child(hwnd,268)&&child(hwnd,5307);}))throw std::runtime_error("Distinct server library not established");
+            snapshot(hwnd,evidence/L"15-uce-server-library.png");
+            invoke_id(5306);if(!until([&]{return child(hwnd,5303)&&!child(hwnd,5310);}))throw std::runtime_error("UCE settings tab inaccessible");
+            invoke_id(5307);
             if(!until([&]{return child(hwnd,268)!=nullptr;}))throw std::runtime_error("Gateway UI absent");
             invoke_name(L"Запустить прокси");
             HWND question=nullptr;
@@ -453,6 +461,8 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{return child(hwnd,4678)&&child(hwnd,4679)&&child(hwnd,4680);}))throw std::runtime_error("Current proxy health UI missing");
             {wchar_t text[512]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,4680),WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text).find(L"Пока не проверено")==std::wstring::npos)throw std::runtime_error("Untested active proxy incorrectly presented as reachable");}
             snapshot(hwnd,evidence/L"10-gateway-listener.png");
+            invoke_id(5303);if(!until([&]{return child(hwnd,5310)&&!child(hwnd,268);}))throw std::runtime_error("Server library hidden with active proxy");
+            invoke_id(5307);if(!until([&]{return status().find(L"слушатель подтверждён")!=std::wstring::npos;}))throw std::runtime_error("Tab navigation stopped active proxy");
             invoke_name(L"Остановить");
             if(!until([&]{return status()==L"Выключен";}))throw std::runtime_error("Gateway UI did not observe stop");
             auto profile_field=child(hwnd,10);if(!profile_field)throw std::runtime_error("Profile field missing");
@@ -494,8 +504,13 @@ int wmain(int argc,wchar_t** argv) {
             invoke_id(181);
             if(!until([&]{return child(hwnd,271)!=nullptr&&child(hwnd,10)!=nullptr;}))throw std::runtime_error("Distinct profile scan view missing");
             snapshot(hwnd,evidence/L"14-profile-scanner.png");
-
-
+            invoke_id(5303);if(!until([&]{return child(hwnd,5310)&&!child(hwnd,271);}))throw std::runtime_error("Server library not independent of scanner");
+            invoke_name(L"Добавить профиль");if(!until([&]{return child(hwnd,5311)&&child(hwnd,10);}))throw std::runtime_error("Secure add server form missing");
+            {DWORD_PTR got=0;const wchar_t* link=L"socks5://127.0.0.1:3133";if(!SendMessageTimeoutW(child(hwnd,10),WM_SETTEXT,0,reinterpret_cast<LPARAM>(link),SMTO_ABORTIFHUNG,1000,&got)||!got)throw std::runtime_error("New server input failed");}
+            invoke_id(5311);
+            if(!until([&]{return child(hwnd,5310)&&!child(hwnd,5311);}))throw std::runtime_error("Added server did not return to library");
+            {Ptr<IUIAutomationElement> page;check(automation->ElementFromHandle(hwnd,page.put()),"server library");VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(L"socks5 · 127.0.0.1:3133");Ptr<IUIAutomationCondition> cond;check(automation->CreatePropertyCondition(UIA_NamePropertyId,v,cond.put()),"new server label");VariantClear(&v);Ptr<IUIAutomationElement> item;check(page->FindFirst(TreeScope_Descendants,cond.p,item.put()),"new server");if(!item.p)throw std::runtime_error("Newly saved server absent from library");}
+            snapshot(hwnd,evidence/L"14-server-library-added.png");
             invoke_id(100);
         }
         for(int tab=0;tab<4;++tab) {
