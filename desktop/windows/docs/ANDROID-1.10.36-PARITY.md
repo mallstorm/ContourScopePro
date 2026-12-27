@@ -230,3 +230,8 @@ CI 64: обе Windows — 73/73 выполненных групп, 2 незав�
 
 ### RTSP/H.264 (native playback in CI validation)
 - Из выбранного ONVIF-профиля: явное согласие, только собственный частный IPv4, прямой RTSP/TCP, Digest, реальные OPTIONS/DESCRIBE/SETUP/PLAY/TEARDOWN, SDP, interleaved RTP/H264, FU-A/STAP-A/IDR после потерь, ограничение буферов. Декодер Windows Media Foundation H.264 Annex-B до1920×1088, NV12→BGRA, встроенная поверхность, без внешнего приложения или симуляции, кадр только после actual decode. **Звук/HEVC и физическая камера не проверены/не реализованы**. Linux pure/owned wire проверки прошли, Windows transport/decode/live-worker fixtures ожидаются; успех URI или RTP не считается успехом видео.
+
+CI 65: Windows 2022/2025, 80 выполненных групп успешно, 2 MF no-audio skips. Настоящий RTSP/TCP Digest, H.264 RTP/Media Foundation NV12→BGRA, реальные эталонные красные/синие кадры и остановка встроенного плеера подтверждены на обеих системах. Физическая камера/HEVC/звук не проверены или не реализованы.
+
+### RDP
+- Встроенный системный ActiveX Windows, не запуск mstsc. Явный сервер/порт/разрешение, строгая проверка сервера (AuthenticationLevel=1), CredSSP, запрет перечисленных перенаправлений и сохранения пароля, собственное окно входа Windows, остановка при уходе. 20 pure проверки адресов прошли; native container/security readback и UIA ожидают CI, реальный сервер/авторизация ещё не проверены. Не объявляем готовность по одной активации COM.

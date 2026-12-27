@@ -14,6 +14,7 @@
 #include "contour/dlna_win.hpp"
 #include "contour/onvif_win.hpp"
 #include "contour/camera_player_win.hpp"
+#include "contour/rdp_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -68,6 +69,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33;
+constexpr UINT_PTR rdp_timer=49;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -170,6 +172,7 @@ struct App {
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
     std::mutex ssh_mutex;std::shared_ptr<SshClient> ssh_client;SshHostKey ssh_observed;SftpList ssh_files;std::string ssh_note,ssh_output;std::filesystem::path ssh_key_file;bool ssh_busy=false,ssh_file_mode=false;std::size_t ssh_page=0;
+    HWND rdp_surface{};std::unique_ptr<NativeRdp> rdp_client;bool rdp_visible=false;float rdp_y=0,rdp_h=0;unsigned rdp_width=1024,rdp_height=768;RdpState rdp_state;std::string rdp_draft_host,rdp_draft_port="3389",rdp_draft_user;
     HWND camera_surface{};std::unique_ptr<NativeCameraPlayer> camera_player;std::atomic<bool> camera_video_posted=false;bool camera_video_visible=false;float camera_video_y=0,camera_video_h=0;
     std::mutex camera_mutex;std::shared_ptr<OnvifClient> camera_client;std::optional<OnvifDevice> camera_device;std::string camera_uri,camera_note;bool camera_busy=false;std::atomic<bool> camera_discard=false;std::size_t camera_page=0;
     std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
@@ -1526,6 +1529,7 @@ struct App {
         button("Telnet / TCP · консоль",0,y,w,40,[&]{push("console");});y+=52;
         button("UPnP / DLNA · медиасервер",0,y,w,40,[&]{push("dlna");});y+=52;
         button("ONVIF · камеры",0,y,w,40,[&]{push("onvif");});y+=52;
+        button("RDP · удалённый рабочий стол",0,y,w,40,[&]{push("rdp");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -2252,6 +2256,48 @@ struct App {
             button("Смотреть видео",0,y,half,40,[&]{camera_video_start();},true);button("Копировать адрес",half+10,y,half,40,[&]{camera_copy();});y+=48;
             label("Поток не проверен до фактического декодирования. Встроенный H.264/TCP, без звука; профиль и кодек должны быть поддержаны.",0,y,w,60,14,false,false,palette.muted);y+=66;
         }return y+10;
+    }
+    void rdp_draft_clear(){rdp_draft_host.clear();rdp_draft_port="3389";if(!rdp_draft_user.empty())SecureZeroMemory(rdp_draft_user.data(),rdp_draft_user.size());rdp_draft_user.clear();}
+    void rdp_size(unsigned w,unsigned h){rdp_draft_host=take_gateway_input(4570);rdp_draft_port=take_gateway_input(4571);rdp_draft_user=take_gateway_input(4572);rdp_width=w;rdp_height=h;build();}
+    void rdp_stop(){
+        KillTimer(hwnd,rdp_timer);if(rdp_client)rdp_client->stop();rdp_client.reset();rdp_state={};rdp_draft_clear();if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);
+    }
+    void rdp_prepare(){
+        auto host=take_gateway_input(4570),port=take_gateway_input(4571),user=take_gateway_input(4572);
+        auto endpoint=rdp_endpoint(host,port,user,rdp_width,rdp_height);rdp_stop();
+        try{
+            if(!rdp_surface){rdp_surface=CreateWindowExW(0,L"STATIC",L"RDP · удалённый экран",WS_CHILD|WS_TABSTOP|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,0,0,1,1,viewport,reinterpret_cast<HMENU>(4573),instance,nullptr);if(!rdp_surface)throw std::runtime_error("RDP: контейнер недоступен");}
+            RECT area{};GetClientRect(viewport,&area);MoveWindow(rdp_surface,0,100,std::max<LONG>(1,area.right),std::max<LONG>(1,area.bottom-100),TRUE);ShowWindow(rdp_surface,SW_SHOW);
+            rdp_client=std::make_unique<NativeRdp>(rdp_surface);rdp_client->prepare(endpoint);rdp_state=rdp_client->poll();build();
+        }catch(const std::exception& e){rdp_stop();rdp_state={RdpPhase::failed,e.what()};build();}
+    }
+    void rdp_connect(){
+        if(!rdp_client||rdp_state.phase!=RdpPhase::ready)return;
+        if(MessageBoxW(hwnd,L"Подключиться к указанному рабочему столу? Сервер должен успешно пройти проверку подлинности. Windows может показать собственный диалог входа; пароль не передаётся в Контур. Диски, буфер обмена и другие перенаправления отключены.",L"RDP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        try{rdp_client->connect();rdp_state=rdp_client->poll();SetTimer(hwnd,rdp_timer,300,nullptr);build();}
+        catch(const std::exception& e){rdp_stop();rdp_state={RdpPhase::failed,e.what()};build();}
+    }
+    void rdp_tick(){
+        if(!rdp_client)return;try{auto now=rdp_client->poll();bool changed=now.phase!=rdp_state.phase;rdp_state=std::move(now);if(rdp_state.phase==RdpPhase::failed){KillTimer(hwnd,rdp_timer);rdp_client.reset();}
+            if(changed&&root==1&&state().page=="rdp")build();
+        }catch(const std::exception& e){rdp_stop();rdp_state={RdpPhase::failed,e.what()};if(root==1&&state().page=="rdp")build();}
+    }
+    float rdp_view(float w){
+        label("Удалённый рабочий стол · RDP",0,8,w,38,22,true);float y=52;auto half=(w-10)/2;
+        label(rdp_state.note,0,y,w,60,14,false,false,palette.muted);y+=66;
+        if(rdp_state.phase==RdpPhase::off||rdp_state.phase==RdpPhase::failed){
+            label("Встроенный системный RDP-контрол Windows, без внешнего клиента. Укажите свой сервер; сертификат/подлинность проверяет Windows.",0,y,w,60,14,false,false,palette.muted);y+=68;
+            mqtt_edit(4570,L"Имя или IPv4 вашего сервера",0,y,w-110,38,false,false,rdp_draft_host);mqtt_edit(4571,L"Порт",w-102,y,102,38,false,false,rdp_draft_port);y+=46;
+            mqtt_edit(4572,L"Имя пользователя (необязательно)",0,y,w,38,false,false,rdp_draft_user);y+=46;
+            auto third=(w-12)/3;button("1024×768",0,y,third,36,[&]{rdp_size(1024,768);},rdp_width==1024);
+            button("1280×720",third+6,y,third,36,[&]{rdp_size(1280,720);},rdp_width==1280);
+            button("1920×1080",2*third+12,y,third,36,[&]{rdp_size(1920,1080);},rdp_width==1920);y+=44;
+            button("Подготовить",0,y,w,42,[&]{rdp_prepare();},true);return y+52;
+        }
+        if(rdp_state.phase==RdpPhase::ready){button("Подключиться",0,y,half,40,[&]{rdp_connect();},true);button("Отмена",half+10,y,half,40,[&]{rdp_stop();build();});y+=48;}
+        else{button("Отключиться",0,y,w,40,[&]{rdp_stop();build();},true);y+=48;}
+        rdp_visible=true;rdp_y=y;rdp_h=std::clamp(w*9/16,230.0f,420.0f);y+=rdp_h+10;
+        label("Клавиатура и мышь управляют выбранным рабочим столом. Отключение не завершает удалённую Windows-сессию.",0,y,w,52,13,false,false,palette.muted);return y+60;
     }
     float ftp_view(float w){
         std::shared_ptr<FtpClient> client;FtpListing listing;std::string note;{std::lock_guard lock(ftp_mutex);client=ftp_client;listing=ftp_listing;note=ftp_note;}
@@ -3373,7 +3419,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        capture();rebuilding=true;media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -3455,6 +3501,7 @@ struct App {
         else if(page=="dlna")end=dlna_view(contentw);
         else if(page=="onvif")end=camera_view(contentw);
         else if(page=="camera-video")end=camera_video_view(contentw);
+        else if(page=="rdp")end=rdp_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
@@ -3492,6 +3539,7 @@ struct App {
         if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();}
         if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
         if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
+        if(rdp_visible&&rdp_surface&&rdp_client){MoveWindow(rdp_surface,0,px(rdp_y+offset-state().scroll),px(contentw),px(rdp_h),TRUE);SetWindowPos(rdp_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);rdp_client->resize();}else if(root!=1||state().page!="rdp"){if(rdp_client)rdp_stop();else rdp_draft_clear();}
         if(camera_video_visible&&camera_surface){MoveWindow(camera_surface,0,px(camera_video_y+offset-state().scroll),px(contentw),px(camera_video_h),TRUE);SetWindowPos(camera_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(camera_surface,nullptr,FALSE);}else if(camera_player&&(root!=1||state().page!="camera-video"))camera_player->stop();
         if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
         if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(contentw),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(contentw),px(browser_height));refresh_browser();}
@@ -3543,7 +3591,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -3559,6 +3607,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        if(rdp_client)rdp_stop();
         if(camera_player)camera_player->stop();
         if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();
         if(console)console->stop();
@@ -3608,6 +3657,7 @@ struct App {
             return 0;
         }
         case WM_TIMER:
+            if(wp==rdp_timer){rdp_tick();return 0;}
             if(wp==restore_timer){restore_runtime();return 0;}
             if(wp==watch_timer){watch_tick();return 0;}
             if(wp==gateway_timer){refresh_gateway();return 0;}
@@ -3648,7 +3698,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }
