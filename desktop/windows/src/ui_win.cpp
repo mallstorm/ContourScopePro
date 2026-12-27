@@ -3336,7 +3336,7 @@ struct App {
     void start_gateway(const GatewayProfile& profile,bool native=false){
         if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         native=native||(native_classic_relay_supported(profile)&&native_modern_core_known_unsupported(native_windows_version()));
-        if(native&&!native_classic_relay_supported(profile))throw std::runtime_error("Нативный локальный режим: HTTP CONNECT или SOCKS4/4a/5");
+        if(native&&!native_classic_relay_supported(profile))throw std::runtime_error("Нативный локальный режим: HTTP(S) CONNECT или SOCKS4/4a/5");
         reset_gateway_health();gateway_pool_count=0;if(native)gateway.start_native_socks(profile);else gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
         if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);
         tray();build();
@@ -3344,7 +3344,7 @@ struct App {
     float gateway_view(float w){
         label("Локальный прокси",0,8,w,30,22,true);
         panel(0,46,w,72);auto status=label(gateway_status(),12,59,w-24,50,15,true,true,gateway_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,268);
-        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: "+std::string(gateway_pool_score?"выбор по рейтингу.":gateway_pool_rotation?"ротация новых соединений каждые "+std::to_string(gateway_pool_rotation/60)+" мин.":"основной, затем резервы.")+" Адрес SOCKS5 и пароль не меняются.":gateway.native_socks_active()?"Нативный TCP через выбранный HTTP CONNECT / SOCKS4/4a/5. SOCKS4 разрешает имена локально; UDP и системный VPN не используются.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
+        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: "+std::string(gateway_pool_score?"выбор по рейтингу.":gateway_pool_rotation?"ротация новых соединений каждые "+std::to_string(gateway_pool_rotation/60)+" мин.":"основной, затем резервы.")+" Адрес SOCKS5 и пароль не меняются.":gateway.native_socks_active()?"Нативный TCP через HTTP(S) CONNECT / SOCKS4/4a/5. SOCKS4 разрешает имена локально; UDP и системный VPN не используются.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
             label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks, HY2, WireGuard, TUIC, AnyTLS, SOCKS4/4a или direct",0,198,w,45,14,true);
@@ -3366,7 +3366,7 @@ struct App {
             auto note=label(profile_feedback.empty()?"Ключи защищены учётной записью Windows. На другом ПК потребуется повторный импорт.":profile_feedback,0,340,w,60,14,true,false,profile_feedback.empty()?palette.muted:palette.accent);SetWindowLongPtrW(note,GWLP_ID,269);
             button("Импорт подписок",0,407,w,36,[&]{push("gateway-import");},true);
             button("Автозамена локального прокси",0,453,w,36,[&]{push("gateway-pool");},false,nullptr,4681);
-            button("Нативный прокси (HTTP/SOCKS, без Xray)",0,497,w,36,[&]{auto raw=take_gateway_input();start_gateway(GatewayProfile::parse(raw),true);},false,nullptr,5291);
+            button("Нативный прокси (HTTP(S)/SOCKS, без Xray)",0,497,w,36,[&]{auto raw=take_gateway_input();start_gateway(GatewayProfile::parse(raw),true);},false,nullptr,5291);
             label("Сохранённые серверы",0,541,w,28,18,true);float y=578;
             if(!store){label("Хранилище недоступно.",0,y,w,36,14);return y+46;}
             try{

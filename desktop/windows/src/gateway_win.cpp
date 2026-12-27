@@ -328,6 +328,12 @@ class SmartDnsFront {
             if(tail[n-2]==0&&tail[n-1]==0){reply(raw,2,stop);return;}
             if(h[3]==3&&!public_source_hostname(std::string(reinterpret_cast<const char*>(tail.data()),n-2))){reply(raw,2,stop);return;}
             request.insert(request.end(),tail.begin(),tail.begin()+n);
+            if(upstream_->protocol=="https"){
+                auto target=destination(request);
+                if(!relay_https_connect_proxy(*upstream_,target.host,target.port,static_cast<std::uintptr_t>(raw),
+                    [&]{return reply(raw,0,stop);},[&]{return lease_->load();},stop))reply(raw,4,stop);
+                return;
+            }
             Socket backend;if(!upstream_connect(backend,request,stop)){reply(raw,4,stop);return;}
             if(reply(raw,0,stop))relay_tcp(raw,backend.s,stop,[this]{return lease_->load();});return;
         }
@@ -456,14 +462,14 @@ void NativeGateway::stop() noexcept {p_->stop();}
 void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress){
     start_core(exe,{profile},ingress);
 }
-bool native_classic_relay_supported(const GatewayProfile& p) noexcept{return p.protocol=="socks5"||p.protocol=="socks4"||p.protocol=="socks4a"||p.protocol=="http";}
+bool native_classic_relay_supported(const GatewayProfile& p) noexcept{return p.protocol=="socks5"||p.protocol=="socks4"||p.protocol=="socks4a"||p.protocol=="http"||p.protocol=="https";}
 void NativeGateway::start_native_socks(const GatewayProfile& profile){
     stop();auto& p=*p_;
     try{
         const bool v4=profile.protocol=="socks4"||profile.protocol=="socks4a";
         if(!native_classic_relay_supported(profile)||!profile.port||profile.host.empty()||profile.user.size()>255||profile.password.size()>255||
            (v4?(!profile.password.empty()||profile.user.find('\0')!=std::string::npos):(profile.user.empty()!=profile.password.empty()))||
-           (profile.protocol=="http"&&profile.user.find(':')!=std::string::npos))throw std::invalid_argument("Нативный режим: HTTP CONNECT, SOCKS4/4a/5 с допустимыми данными доступа");
+           ((profile.protocol=="http"||profile.protocol=="https")&&profile.user.find(':')!=std::string::npos))throw std::invalid_argument("Нативный режим: HTTP(S) CONNECT, SOCKS4/4a/5 с допустимыми данными доступа");
         // Validated profile from the user's saved or explicitly entered server. No core, no OS route.
         p.native_socks=std::make_unique<SmartDnsFront>(profile);p.socks_ingress=true;p.port=p.native_socks->port();p.user="contour";p.pass=p.native_socks->password();
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);

@@ -57,6 +57,9 @@ ProxyExitObservation observe_classic_exit_fixture(const GatewayProfile& profile,
  // no cleartext fallback. A selected custom saved-profile target is unchanged.
 ProfileHealth scan_source_profile(const std::filesystem::path& exe,const GatewayProfile& profile,std::stop_token stop={});
 ProfileHealth scan_source_profile_fixture(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& first,const Url& second,std::stop_token stop={});
+// Internal native local TCP relay: pinned authenticated HTTPS CONNECT using Schannel,
+ // target bytes remain opaque. Call only with an authenticated nonblocking local socket.
+bool relay_https_connect_proxy(const GatewayProfile& profile,const std::string& target_host,unsigned short target_port,std::uintptr_t local_socket,const std::function<bool()>& on_connected,const std::function<bool()>& alive,std::stop_token stop={});
 ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 }

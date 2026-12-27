@@ -341,11 +341,12 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run([sys.argv[2],"--classic" if success else "--classic-reject",uri,target],check=True,timeout=20)
     def native_socks(mode,kind):
         if len(sys.argv)<4:return
-        proxy_mode={"noauth":"socks5-native-noauth","http":"http","http-wrong":"http","http-noauth":"http-native-noauth","socks4a":"socks4a","socks4a-wrong":"socks4a","socks4":"socks4"}.get(kind,"socks5")
+        proxy_mode={"noauth":"socks5-native-noauth","http":"http","http-wrong":"http","http-noauth":"http-native-noauth","https":"https","https-wrong":"https","https-wrong-sni":"https","socks4a":"socks4a","socks4a-wrong":"socks4a","socks4":"socks4"}.get(kind,"socks5")
         proxy=proxies.get(proxy_mode) or classic_server(proxy_mode)
-        auth="" if kind in ("noauth","http-noauth") else "one:wrong@" if kind in ("wrong","http-wrong") else "bad@" if kind=="socks4a-wrong" else "one@" if kind in ("socks4","socks4a") else "one:two@"
+        auth="" if kind in ("noauth","http-noauth") else "one:wrong@" if kind in ("wrong","http-wrong","https-wrong") else "bad@" if kind=="socks4a-wrong" else "one@" if kind in ("socks4","socks4a") else "one:two@"
         scheme="socks5" if proxy_mode=="socks5-native-noauth" else "http" if proxy_mode=="http-native-noauth" else proxy_mode
         uri=f"{scheme}://{auth}127.0.0.1:{proxy.server_address[1]}"
+        if scheme=="https":uri+="?sni="+("wrong.example.com" if kind=="https-wrong-sni" else "contour-ci.example.com")
         name="127.0.0.1" if kind=="socks4" else "contour-ci.example.com"
         endpoint=f"https://{name}:{server.server_port}/native-socks"
         before=proxy.accepted
@@ -394,6 +395,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         identity("country","--classic-exit-bad")
         if len(sys.argv)>=4:subprocess.run([sys.argv[2],"--scan-controls",base,"reject"],check=True,timeout=25)
         native_socks("reject","auth")
+        native_socks("reject","https")
         assert server.native_socks_calls==0,"Untrusted target reached native relay application endpoint"
         source_pair("reject","classic")
         assert server.pair_calls==0,"Untrusted TLS reached source target"
@@ -431,6 +433,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             native_socks("success","socks4a");native_socks("reject","socks4a-wrong")
             native_socks("success","socks4")
             assert server.native_socks_calls==6,"Native HTTP CONNECT and SOCKS4/4a actual target requests mismatch"
+            native_socks("success","https");native_socks("reject","https-wrong");native_socks("reject","https-wrong-sni")
+            assert server.native_socks_calls==7,"Native HTTPS proxy nested TLS target request mismatch"
             for mode in ("http","https","socks4","socks4a","socks5"):
                 prior=proxies[mode].accepted if mode in proxies else 0
                 classic(mode,True)

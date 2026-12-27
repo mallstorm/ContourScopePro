@@ -231,7 +231,7 @@ curl_socket_t exact_peer_socket(void* data,curlsocktype purpose,struct curl_sock
     if(ctx.stop.stop_requested()||purpose!=CURLSOCKTYPE_IPCXN||!address||address->socktype!=SOCK_STREAM||!ctx.matches(&address->addr,static_cast<int>(address->addrlen))){
         ctx.denied=true;return CURL_SOCKET_BAD;
     }
-    return socket(address->family,address->socktype,address->protocol);
+    return WSASocketW(address->family,address->socktype,address->protocol,nullptr,0,WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);
 }
 int exact_peer_progress(void* data,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<ExactPeerContext*>(data)->stop.stop_requested()?1:0;}
 ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool fixture,std::stop_token stop){
@@ -504,6 +504,98 @@ std::string observe_reference_ip_fixture(const Url& owned,std::stop_token stop){
 ProxyExitObservation observe_classic_identity_fixture(const GatewayProfile& profile,const Url& owned_exit,const Url& owned_headers,const std::string& reference,std::stop_token stop){
     if(profile.host!="127.0.0.1"||!owned_exit.secure()||owned_exit.host!="contour-ci.example.com"||owned_headers.secure()||owned_headers.host!="contour-ci.example.com")return {"","","Недопустимый адрес теста"};
     return classify_identity(profile,exit_document(profile,owned_exit,stop),owned_headers,reference,stop);
+}
+// A separate easy handle per TCP stream. libcurl establishes verified TLS to
+// the pinned HTTPS proxy, authenticates CONNECT, then exposes encrypted I/O;
+// the downstream application's actual TLS to its destination stays opaque.
+bool relay_https_connect_proxy(const GatewayProfile& profile,const std::string& target_host,unsigned short target_port,std::uintptr_t local_socket,const std::function<bool()>& on_connected,const std::function<bool()>& alive,std::stop_token stop){
+    bool established=false;
+    try{
+        if(profile.protocol!="https"||!profile.port||!target_port||target_host.empty()||stop.stop_requested()||!alive()||curl_runtime().result!=CURLE_OK)return false;
+        ExactPeerContext peer;peer.stop=stop;peer.port=profile.port;
+        auto parse=[&](const std::string& literal){
+            peer.bytes.fill(0);auto ip=wide(literal);
+            if(InetPtonW(AF_INET,ip.c_str(),peer.bytes.data())==1){peer.family=AF_INET;return true;}
+            if(InetPtonW(AF_INET6,ip.c_str(),peer.bytes.data())==1){peer.family=AF_INET6;return true;}
+            peer.family=AF_UNSPEC;return false;
+        };
+        std::string literal=profile.host;
+        if(!parse(literal)){
+            auto values=resolve_source_host(profile.host,stop);literal.clear();
+            for(auto& value:values)if(parse(value)){literal=value;break;}
+            if(literal.empty())return false;
+        }
+        auto bracket=[](const std::string& value){return value.find(':')==std::string::npos?value:"["+value+"]";};
+        auto authority=profile.sni;if(authority.empty())return false;
+        struct List{curl_slist* p=nullptr;~List(){if(p)curl_slist_free_all(p);}} resolve;
+        if(authority!=literal){
+            if(authority.size()>253||!std::all_of(authority.begin(),authority.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='.';}))return false;
+            const auto rule=authority+":"+std::to_string(profile.port)+":"+bracket(literal);
+            resolve.p=curl_slist_append(nullptr,rule.c_str());if(!resolve.p)return false;
+        }
+        // The target URL is HTTP solely to establish raw CONNECT. No HTTP
+        // request is made to target here; the client's bytes are relayed after.
+        if(!public_source_hostname(target_host)){
+            IN_ADDR v4{};IN6_ADDR v6{};
+            if(InetPtonW(AF_INET,wide(target_host).c_str(),&v4)!=1&&InetPtonW(AF_INET6,wide(target_host).c_str(),&v6)!=1)return false;
+        }
+        auto url="http://"+bracket(target_host)+":"+std::to_string(target_port)+"/";
+        auto proxy="https://"+bracket(authority)+":"+std::to_string(profile.port);
+        Secret user{profile.user},pass{profile.password};Easy request;if(!request.h)return false;
+        set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,proxy.c_str());set(request.h,CURLOPT_PROXYTYPE,static_cast<long>(CURLPROXY_HTTPS));
+        set(request.h,CURLOPT_NOPROXY,"");set(request.h,CURLOPT_HTTPPROXYTUNNEL,1L);set(request.h,CURLOPT_CONNECT_ONLY,1L);
+        if(resolve.p)set(request.h,CURLOPT_RESOLVE,resolve.p);
+        if(!user.s.empty()){set(request.h,CURLOPT_PROXYAUTH,static_cast<long>(CURLAUTH_BASIC));set(request.h,CURLOPT_PROXYUSERNAME,user.s.c_str());set(request.h,CURLOPT_PROXYPASSWORD,pass.s.c_str());}
+        set(request.h,CURLOPT_OPENSOCKETFUNCTION,exact_peer_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&peer);
+        set(request.h,CURLOPT_PROTOCOLS_STR,"http");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
+        set(request.h,CURLOPT_PROXY_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_PROXY_SSL_VERIFYHOST,2L);
+        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,6000L);set(request.h,CURLOPT_TIMEOUT_MS,9000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_XFERINFOFUNCTION,exact_peer_progress);set(request.h,CURLOPT_XFERINFODATA,&peer);set(request.h,CURLOPT_NOPROGRESS,0L);
+        if(stop.stop_requested()||!alive()||curl_easy_perform(request.h)!=CURLE_OK||peer.denied||stop.stop_requested()||!alive())return false;
+        char* actual_ip=nullptr;long actual_port=0,connect_code=0;std::array<unsigned char,16> actual{};
+        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&actual_ip)!=CURLE_OK||!actual_ip||
+           curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&actual_port)!=CURLE_OK||actual_port!=profile.port||
+           InetPtonW(peer.family,wide(actual_ip).c_str(),actual.data())!=1||actual!=peer.bytes||
+           curl_easy_getinfo(request.h,CURLINFO_HTTP_CONNECTCODE,&connect_code)!=CURLE_OK||connect_code!=200)return false;
+        curl_socket_t active_socket=CURL_SOCKET_BAD;
+        if(curl_easy_getinfo(request.h,CURLINFO_ACTIVESOCKET,&active_socket)!=CURLE_OK||active_socket==CURL_SOCKET_BAD)return false;
+        established=true;if(!on_connected())return true;
+        const auto client=static_cast<SOCKET>(local_socket);
+        struct Flow{std::array<char,16384> bytes{};std::size_t begin=0,end=0;bool eof=false;};
+        Flow to_proxy,to_client;
+        using Clock=std::chrono::steady_clock;
+        auto last=Clock::now();std::optional<Clock::time_point> local_drain;
+        while(!stop.stop_requested()&&alive()&&Clock::now()-last<std::chrono::minutes(10)){
+            bool moved=false;
+            if(!to_proxy.eof&&to_proxy.begin==to_proxy.end){
+                auto n=recv(client,to_proxy.bytes.data(),static_cast<int>(to_proxy.bytes.size()),0);
+                if(n>0){to_proxy.begin=0;to_proxy.end=static_cast<std::size_t>(n);moved=true;}
+                else if(n==0){to_proxy.eof=true;moved=true;}
+                else if(WSAGetLastError()!=WSAEWOULDBLOCK)break;
+            }
+            if(to_proxy.begin<to_proxy.end){
+                std::size_t sent=0;auto code=curl_easy_send(request.h,to_proxy.bytes.data()+to_proxy.begin,to_proxy.end-to_proxy.begin,&sent);
+                if(code!=CURLE_OK&&code!=CURLE_AGAIN)break;
+                if(sent){to_proxy.begin+=sent;moved=true;}
+            }
+            if(to_proxy.eof&&to_proxy.begin==to_proxy.end&&!local_drain)local_drain=Clock::now()+std::chrono::seconds(5);
+            if(!to_client.eof&&to_client.begin==to_client.end){
+                std::size_t got=0;auto code=curl_easy_recv(request.h,to_client.bytes.data(),to_client.bytes.size(),&got);
+                if(code!=CURLE_OK&&code!=CURLE_AGAIN)break;
+                if(got){to_client.begin=0;to_client.end=got;moved=true;}
+                else if(code==CURLE_OK){to_client.eof=true;moved=true;}
+            }
+            if(to_client.begin<to_client.end){
+                auto n=send(client,to_client.bytes.data()+to_client.begin,static_cast<int>(to_client.end-to_client.begin),0);
+                if(n>0){to_client.begin+=static_cast<std::size_t>(n);moved=true;}
+                else if(n==0||WSAGetLastError()!=WSAEWOULDBLOCK)break;
+            }
+            if(to_client.eof&&to_client.begin==to_client.end){shutdown(client,SD_SEND);break;}
+            if(local_drain&&Clock::now()>=*local_drain&&to_client.begin==to_client.end)break;
+            if(moved)last=Clock::now();else std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+    }catch(...){}
+    return established;
 }
 ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
     if(classic_proxy_protocol(profile))return probe_classic_proxy(profile,target,expected_status,marker,stop);
