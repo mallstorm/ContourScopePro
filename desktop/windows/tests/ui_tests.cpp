@@ -458,6 +458,14 @@ int wmain(int argc,wchar_t** argv) {
             auto profile_field=child(hwnd,10);if(!profile_field)throw std::runtime_error("Profile field missing");
             DWORD_PTR entered=0;const wchar_t* fixture_profile=L"socks5://fixture:synthetic-secret@127.0.0.1:3128";
             if(!SendMessageTimeoutW(profile_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(fixture_profile),SMTO_ABORTIFHUNG,1000,&entered)||!entered)throw std::runtime_error("Unable to enter owned fixture profile");
+            if(!until([&]{return child(hwnd,5291)!=nullptr;}))throw std::runtime_error("Native SOCKS5 control absent");
+            invoke_id(5291);
+            if(!until([&]{auto value=status();return value.find(L"Нативный SOCKS5 TCP")!=std::wstring::npos&&value.find(L"слушатель подтверждён")!=std::wstring::npos;},20))throw std::runtime_error("Native SOCKS5 UI listener not confirmed");
+            {wchar_t text[512]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,4680),WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text).find(L"Пока не проверено")==std::wstring::npos)throw std::runtime_error("Native relay claimed upstream health without traffic");}
+            invoke_name(L"Остановить");
+            if(!until([&]{return status()==L"Выключен";}))throw std::runtime_error("Native SOCKS5 UI stop not confirmed");
+            profile_field=child(hwnd,10);entered=0;
+            if(!profile_field||!SendMessageTimeoutW(profile_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(fixture_profile),SMTO_ABORTIFHUNG,1000,&entered)||!entered)throw std::runtime_error("Unable to reenter owned fixture profile");
             invoke_name(L"Сохранить профиль");
             auto profile_status=[&]{auto control=child(hwnd,269);if(!control)return std::wstring{};wchar_t buffer[256]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,256,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
             if(!until([&]{return profile_status()==L"Профиль сохранён";})){snapshot(hwnd,evidence/L"11-profile-save-failed.png");auto seen=profile_status();std::wcerr<<L"Observed save status: "<<seen<<L"\n";throw std::runtime_error("Profile save result not confirmed in native UI");}

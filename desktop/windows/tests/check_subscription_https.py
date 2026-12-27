@@ -68,6 +68,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path=="/native-socks":
+            self.server.native_socks_calls+=1
+            body=b"owned native socks";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path.startswith("/pair-"):
             self.server.pair_calls+=1
             status=int(self.path.rsplit("-",1)[1])
@@ -211,13 +214,15 @@ class ClassicProxy(socketserver.BaseRequestHandler):
                     origin=self.server.plain_port
                 else:
                     name,port=parts[1].rsplit(":",1);host=name;port=int(port)
-            elif mode=="socks5":
+            elif mode in ("socks5","socks5-native-noauth"):
                 ver,n=exact(client,2)
-                if ver!=5 or 2 not in exact(client,n):client.sendall(b"\x05\xff");return
-                client.sendall(b"\x05\x02")
-                ver,n=exact(client,2);user=exact(client,n);password=exact(client,exact(client,1)[0])
-                if ver!=1 or user!=b"one" or password!=b"two":client.sendall(b"\x01\x01");return
-                client.sendall(b"\x01\x00")
+                method=0 if mode=="socks5-native-noauth" else 2
+                if ver!=5 or method not in exact(client,n):client.sendall(b"\x05\xff");return
+                client.sendall(bytes((5,method)))
+                if method==2:
+                    ver,n=exact(client,2);user=exact(client,n);password=exact(client,exact(client,1)[0])
+                    if ver!=1 or user!=b"one" or password!=b"two":client.sendall(b"\x01\x01");return
+                    client.sendall(b"\x01\x00")
                 ver,cmd,rsv,atyp=exact(client,4)
                 if (ver,cmd,rsv,atyp)!=(5,1,0,3):return
                 host=exact(client,exact(client,1)[0]).decode("ascii");port=int.from_bytes(exact(client,2),"big")
@@ -230,14 +235,14 @@ class ClassicProxy(socketserver.BaseRequestHandler):
                 else:host=socket.inet_ntoa(ip)
             if mode not in ("http","https") and port==self.server.plain_port:origin=port
             if port!=origin or host not in ("127.0.0.1","contour-ci.example.com"):return
-            if mode in ("socks4a","socks5") and host!="contour-ci.example.com":return
+            if mode in ("socks4a","socks5","socks5-native-noauth") and host!="contour-ci.example.com":return
             if mode=="socks4" and host!="127.0.0.1":return
             with socket.create_connection(("127.0.0.1",origin),timeout=3) as upstream:
                 upstream.settimeout(7)
                 self.server.accepted+=1
                 if forward is not None:upstream.sendall(forward)
                 elif mode in ("http","https"):client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-                elif mode=="socks5":client.sendall(b"\x05\x00\x00\x01"+b"\0"*6)
+                elif mode in ("socks5","socks5-native-noauth"):client.sendall(b"\x05\x00\x00\x01"+b"\0"*6)
                 else:client.sendall(b"\0\x5a"+b"\0"*6)
                 # A TLS-to-proxy socket may have decrypted unread bytes even after select().
                 while True:
@@ -294,7 +299,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -334,6 +339,17 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         target_host="127.0.0.1" if mode=="socks4" or down_port else "contour-ci.example.com"
         target=f"https://{target_host}:{server.server_port}/classic-fixture"
         subprocess.run([sys.argv[2],"--classic" if success else "--classic-reject",uri,target],check=True,timeout=20)
+    def native_socks(mode,kind):
+        if len(sys.argv)<4:return
+        proxy_mode="socks5-native-noauth" if kind=="noauth" else "socks5"
+        proxy=proxies.get(proxy_mode) or classic_server(proxy_mode)
+        auth="" if kind=="noauth" else "one:wrong@" if kind=="wrong" else "one:two@"
+        uri=f"socks5://{auth}127.0.0.1:{proxy.server_address[1]}"
+        endpoint=f"https://contour-ci.example.com:{server.server_port}/native-socks"
+        before=proxy.accepted
+        subprocess.run([sys.argv[2],"--native-local-socks",uri,endpoint,mode],check=True,timeout=30)
+        if mode=="success":assert proxy.accepted==before+1,"No real upstream SOCKS5 or extra connection"
+        if kind=="wrong":assert proxy.accepted==before,"Wrong upstream auth accepted"
     def source_pair(mode,kind):
         if len(sys.argv)<4:return
         if kind=="classic":
@@ -375,6 +391,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         classic("http",False);classic("https",False)
         identity("country","--classic-exit-bad")
         if len(sys.argv)>=4:subprocess.run([sys.argv[2],"--scan-controls",base,"reject"],check=True,timeout=25)
+        native_socks("reject","auth")
+        assert server.native_socks_calls==0,"Untrusted target reached native relay application endpoint"
         source_pair("reject","classic")
         assert server.pair_calls==0,"Untrusted TLS reached source target"
         assert server.control_calls==0,"Untrusted TLS reached control endpoint"
@@ -405,6 +423,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             assert server.control_calls==6,"Direct control count/redirect/cancellation mismatch"
             source_pair("success","classic");assert server.pair_calls==5,"Classic source pair short-circuit or fallback mismatch"
             source_pair("success","core");assert server.pair_calls==10,"Core source pair short-circuit or fallback mismatch"
+            native_socks("success","auth");native_socks("success","noauth");native_socks("reject","wrong")
+            assert server.native_socks_calls==2,"Native local relay actual target requests mismatch"
             for mode in ("http","https","socks4","socks4a","socks5"):
                 prior=proxies[mode].accepted if mode in proxies else 0
                 classic(mode,True)

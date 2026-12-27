@@ -54,6 +54,7 @@
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
 #include "contour/profile_scan_win.hpp"
+#include "native_os_win.hpp"
 #include "contour/dns_health.hpp"
 #include "contour/routing_cards_win.hpp"
 #include "contour/process_routes_win.hpp"
@@ -3274,8 +3275,8 @@ struct App {
     std::string gateway_status() const {
         switch(gateway_phase){
         case GatewayPhase::off:return "Выключен";
-        case GatewayPhase::starting:return "Запуск ядра Xray…";
-        case GatewayPhase::listening:return "Локальный SOCKS5 · 127.0.0.1:"+std::to_string(gateway.port())+" · слушатель подтверждён";
+        case GatewayPhase::starting:return gateway.native_socks_active()?"Запуск нативного SOCKS5…":"Запуск сетевого ядра…";
+        case GatewayPhase::listening:return std::string(gateway.native_socks_active()?"Нативный SOCKS5 TCP":"Локальный SOCKS5")+" · 127.0.0.1:"+std::to_string(gateway.port())+" · слушатель подтверждён";
         case GatewayPhase::error:return "Ошибка: "+gateway.error();
         }
         return {};
@@ -3319,7 +3320,7 @@ struct App {
     }
     void copy_gateway() {
         if(gateway.poll()!=GatewayPhase::listening)return;
-        auto value=wide("socks5://"+gateway.user()+":"+gateway.password()+"@127.0.0.1:"+std::to_string(gateway.port()));
+        auto value=wide(std::string(gateway.native_socks_active()?"socks5h://":"socks5://")+gateway.user()+":"+gateway.password()+"@127.0.0.1:"+std::to_string(gateway.port()));
         auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!memory)throw std::runtime_error("Clipboard allocation failed");
         auto data=GlobalLock(memory);if(!data){GlobalFree(memory);throw std::runtime_error("Clipboard allocation failed");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
         if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Clipboard unavailable");}EmptyClipboard();
@@ -3332,16 +3333,18 @@ struct App {
         GetWindowTextW(field,text.data(),n+1);text.resize(n);SetWindowTextW(field,L"");
         auto result=utf8(text);if(!text.empty())SecureZeroMemory(text.data(),text.size()*sizeof(wchar_t));return result;
     }
-    void start_gateway(const GatewayProfile& profile){
+    void start_gateway(const GatewayProfile& profile,bool native=false){
         if(profile.protocol=="direct"&&MessageBoxW(hwnd,L"Запустить локальный прокси с прямым выходом без VPN?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        reset_gateway_health();gateway_pool_count=0;gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
+        native=native||(profile.protocol=="socks5"&&native_modern_core_known_unsupported(native_windows_version()));
+        if(native&&profile.protocol!="socks5")throw std::runtime_error("Нативный локальный режим принимает только SOCKS5");
+        reset_gateway_health();gateway_pool_count=0;if(native)gateway.start_native_socks(profile);else gateway.start(bundled_xray(),profile);gateway_phase=gateway.poll();
         if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)SetTimer(hwnd,gateway_timer,350,nullptr);
         tray();build();
     }
     float gateway_view(float w){
-        label("Локальный прокси Xray",0,8,w,30,22,true);
+        label("Локальный прокси",0,8,w,30,22,true);
         panel(0,46,w,72);auto status=label(gateway_status(),12,59,w-24,50,15,true,true,gateway_phase==GatewayPhase::listening?palette.accent:palette.text);SetWindowLongPtrW(status,GWLP_ID,268);
-        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: "+std::string(gateway_pool_score?"выбор по рейтингу.":gateway_pool_rotation?"ротация новых соединений каждые "+std::to_string(gateway_pool_rotation/60)+" мин.":"основной, затем резервы.")+" Адрес SOCKS5 и пароль не меняются.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
+        label(gateway_pool_count?"Пул из "+std::to_string(gateway_pool_count)+" серверов: "+std::string(gateway_pool_score?"выбор по рейтингу.":gateway_pool_rotation?"ротация новых соединений каждые "+std::to_string(gateway_pool_rotation/60)+" мин.":"основной, затем резервы.")+" Адрес SOCKS5 и пароль не меняются.":gateway.native_socks_active()?"Нативный TCP через выбранный SOCKS5 без ядра Go. DNS передаётся по имени; UDP не поддерживается. Не системный VPN.":"Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
             label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks, HY2, WireGuard, TUIC, AnyTLS, SOCKS4/4a или direct",0,198,w,45,14,true);
@@ -3363,7 +3366,8 @@ struct App {
             auto note=label(profile_feedback.empty()?"Ключи защищены учётной записью Windows. На другом ПК потребуется повторный импорт.":profile_feedback,0,340,w,60,14,true,false,profile_feedback.empty()?palette.muted:palette.accent);SetWindowLongPtrW(note,GWLP_ID,269);
             button("Импорт подписок",0,407,w,36,[&]{push("gateway-import");},true);
             button("Автозамена локального прокси",0,453,w,36,[&]{push("gateway-pool");},false,nullptr,4681);
-            label("Сохранённые серверы",0,501,w,28,18,true);float y=538;
+            button("Нативный SOCKS5 (TCP, без Xray)",0,497,w,36,[&]{auto raw=take_gateway_input();start_gateway(GatewayProfile::parse(raw),true);},false,nullptr,5291);
+            label("Сохранённые серверы",0,541,w,28,18,true);float y=578;
             if(!store){label("Хранилище недоступно.",0,y,w,36,14);return y+46;}
             try{
                 auto profiles=saved_profiles(*store);

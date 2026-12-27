@@ -136,7 +136,7 @@ namespace {
 class SmartDnsFront {
     using Clock=std::chrono::steady_clock;
     struct Worker{std::shared_ptr<std::atomic_bool> done;std::jthread thread;};
-    Winsock wsa_;Socket listener_;Url endpoint_;bool fixture_=false;
+    Winsock wsa_;Socket listener_;Url endpoint_;bool fixture_=false;std::optional<GatewayProfile> upstream_;
     unsigned short port_=0;std::string password_;
     std::shared_ptr<std::atomic_bool> lease_=std::make_shared<std::atomic_bool>(false);
     std::atomic_bool done_{false};std::jthread acceptor_;
@@ -218,6 +218,35 @@ class SmartDnsFront {
             }
         }return false;
     }
+    bool upstream_connect(Socket& backend,const std::vector<unsigned char>& request,std::stop_token stop)const{
+        if(!upstream_||!active(stop))return false;
+        const auto& p=*upstream_;
+        std::vector<std::string> addresses;IN_ADDR v4{};IN6_ADDR v6{};
+        auto host=wide(p.host);
+        if(InetPtonW(AF_INET,host.c_str(),&v4)==1||InetPtonW(AF_INET6,host.c_str(),&v6)==1)addresses.push_back(p.host);
+        else addresses=resolve_source_host(p.host,stop);
+        unsigned tries=0;
+        for(const auto& ip:addresses){
+            if(!active(stop)||tries++>=2)return false;
+            if(p.port==port_&&(ip.starts_with("127.")||ip=="::1"))continue;
+            if(connect_to(backend,ip,p.port,stop))break;
+        }
+        if(backend.s==INVALID_SOCKET)return false;
+        const auto deadline=Clock::now()+std::chrono::seconds(6);
+        const unsigned char method=p.user.empty()?0:2;
+        const unsigned char greeting[]={5,1,method};unsigned char response[4]{};
+        if(!write_exact(backend.s,greeting,3,deadline,stop)||!read_exact(backend.s,response,2,deadline,stop)||response[0]!=5||response[1]!=method)return false;
+        if(method==2){
+            struct Auth{std::vector<unsigned char> bytes;~Auth(){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());}} auth;
+            auth.bytes.reserve(3+p.user.size()+p.password.size());auth.bytes.push_back(1);auth.bytes.push_back(static_cast<unsigned char>(p.user.size()));
+            auth.bytes.insert(auth.bytes.end(),p.user.begin(),p.user.end());auth.bytes.push_back(static_cast<unsigned char>(p.password.size()));auth.bytes.insert(auth.bytes.end(),p.password.begin(),p.password.end());
+            if(!write_exact(backend.s,auth.bytes.data(),auth.bytes.size(),deadline,stop)||!read_exact(backend.s,response,2,deadline,stop)||response[0]!=1||response[1]!=0)return false;
+        }
+        if(!write_exact(backend.s,request.data(),request.size(),deadline,stop)||!read_exact(backend.s,response,4,deadline,stop)||response[0]!=5||response[1]!=0||response[2]!=0)return false;
+        std::array<unsigned char,257> tail{};std::size_t n=0;
+        if(response[3]==1)n=6;else if(response[3]==4)n=18;else if(response[3]==3){unsigned char len=0;if(!read_exact(backend.s,&len,1,deadline,stop)||!len)return false;n=len+2;}else return false;
+        return read_exact(backend.s,tail.data(),n,deadline,stop)&&active(stop);
+    }
     void serve(SOCKET raw,std::stop_token stop){
         Socket client;client.s=raw;if(!nonblocking(raw))return;
         const auto deadline=Clock::now()+std::chrono::seconds(6);
@@ -225,6 +254,19 @@ class SmartDnsFront {
         unsigned char h[4]{};
         if(!read_exact(raw,h,4,deadline,stop)||h[0]!=5||h[2]!=0)return;
         if(h[1]!=1){reply(raw,7,stop);return;}
+        if(upstream_){
+            std::vector<unsigned char> request(h,h+4);std::array<unsigned char,257> tail{};std::size_t n=0;
+            if(h[3]==1)n=6;else if(h[3]==4)n=18;else if(h[3]==3){
+                unsigned char len=0;if(!read_exact(raw,&len,1,deadline,stop)||!len)return;
+                request.push_back(len);n=len+2;
+            }else{reply(raw,8,stop);return;}
+            if(!read_exact(raw,tail.data(),n,deadline,stop))return;
+            if(tail[n-2]==0&&tail[n-1]==0){reply(raw,2,stop);return;}
+            if(h[3]==3&&!public_source_hostname(std::string(reinterpret_cast<const char*>(tail.data()),n-2))){reply(raw,2,stop);return;}
+            request.insert(request.end(),tail.begin(),tail.begin()+n);
+            Socket backend;if(!upstream_connect(backend,request,stop)){reply(raw,4,stop);return;}
+            if(reply(raw,0,stop))relay_tcp(raw,backend.s,stop,[this]{return lease_->load();});return;
+        }
         if(h[3]!=3){
             // Consume a valid literal frame before reporting unsupported address type.
             std::array<unsigned char,18> literal{};const auto n=h[3]==1?6u:h[3]==4?18u:0u;
@@ -265,15 +307,17 @@ class SmartDnsFront {
         }
         done_.store(true);
     }
-public:
-    SmartDnsFront(Url endpoint,bool fixture):endpoint_(std::move(endpoint)),fixture_(fixture),password_(random_password()){
+    void start_listener(){
         listener_.s=WSASocketW(AF_INET,SOCK_STREAM,IPPROTO_TCP,nullptr,0,WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);if(listener_.s==INVALID_SOCKET)throw std::runtime_error("Smart DNS: loopback socket");
         BOOL exclusive=TRUE;if(setsockopt(listener_.s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive)))throw std::runtime_error("Smart DNS: exclusive socket");
         sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);int size=sizeof(a);
         if(bind(listener_.s,reinterpret_cast<sockaddr*>(&a),sizeof(a))||listen(listener_.s,8)||getsockname(listener_.s,reinterpret_cast<sockaddr*>(&a),&size)||!nonblocking(listener_.s))throw std::runtime_error("Smart DNS: loopback bind/listen");
         port_=ntohs(a.sin_port);lease_->store(true);acceptor_=std::jthread([this](std::stop_token stop){run(stop);});
     }
-    ~SmartDnsFront(){request_stop();if(acceptor_.joinable())acceptor_.join();if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());}
+public:
+    SmartDnsFront(Url endpoint,bool fixture):endpoint_(std::move(endpoint)),fixture_(fixture),password_(random_password()){start_listener();}
+    explicit SmartDnsFront(GatewayProfile profile):upstream_(std::move(profile)),password_(random_password()){start_listener();}
+    ~SmartDnsFront(){request_stop();if(acceptor_.joinable())acceptor_.join();if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());if(upstream_&&!upstream_->password.empty())SecureZeroMemory(upstream_->password.data(),upstream_->password.size());}
     void request_stop()noexcept{lease_->store(false);if(acceptor_.joinable())acceptor_.request_stop();}
     bool done()const noexcept{return done_.load();}
     bool healthy()const{return lease_->load()&&listener_owned(port_,GetCurrentProcessId());}
@@ -335,10 +379,11 @@ std::optional<GatewayProbeBinding> NativeSmartDnsGateway::probe_binding()const{
 
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
+    std::unique_ptr<SmartDnsFront> native_socks;
     std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;bool score_mode=false;std::vector<unsigned short> rating_ports;std::jthread rating_worker;
     struct RatingSession{std::mutex mutex;std::vector<ServerRating> stats;std::uint64_t now_ms=0;std::shared_ptr<std::atomic_int> preferred=std::make_shared<std::atomic_int>(-1);std::shared_ptr<std::atomic<std::uint64_t>> tick=std::make_shared<std::atomic<std::uint64_t>>(0);};std::shared_ptr<RatingSession> rating;
     GatewayPhase phase=GatewayPhase::off;std::chrono::steady_clock::time_point deadline;
-    void stop() noexcept {if(rating_worker.joinable())rating_worker.request_stop();rotation_front.reset();if(rating_worker.joinable())rating_worker.join();rating.reset();rating_ports.clear();score_mode=false;rotation_slots.clear();rotation_seconds=0;if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
+    void stop() noexcept {if(rating_worker.joinable())rating_worker.request_stop();native_socks.reset();rotation_front.reset();if(rating_worker.joinable())rating_worker.join();rating.reset();rating_ports.clear();score_mode=false;rotation_slots.clear();rotation_seconds=0;if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
     void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
 };
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
@@ -347,6 +392,17 @@ void NativeGateway::stop() noexcept {p_->stop();}
 void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress){
     start_core(exe,{profile},ingress);
 }
+void NativeGateway::start_native_socks(const GatewayProfile& profile){
+    stop();auto& p=*p_;
+    try{
+        if(profile.protocol!="socks5"||!profile.port||profile.host.empty()||profile.user.size()>255||profile.password.size()>255||
+           (profile.user.empty()!=profile.password.empty()))throw std::invalid_argument("Нативный режим: SOCKS5 с парой логин/пароль либо без авторизации");
+        // Validated profile from the user's saved or explicitly entered server. No core, no OS route.
+        p.native_socks=std::make_unique<SmartDnsFront>(profile);p.socks_ingress=true;p.port=p.native_socks->port();p.user="contour";p.pass=p.native_socks->password();
+        p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+bool NativeGateway::native_socks_active()const noexcept{return bool(p_->native_socks);}
 void NativeGateway::start_singbox(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles){
     if(profiles.empty()||profiles.size()>32||std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return !profile.requires_singbox();})){p_->fail("Invalid native bridge profiles");return;}
     start_core(exe,profiles,GatewayIngress::socks5);
@@ -437,6 +493,11 @@ void NativeGateway::launch_core(const std::filesystem::path& actual,bool alterna
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
 }
 GatewayPhase NativeGateway::poll(){auto& p=*p_;
+    if(p.native_socks){
+        if(p.native_socks->healthy()){p.phase=GatewayPhase::listening;return p.phase;}
+        if(p.native_socks->done()||p.phase==GatewayPhase::listening||std::chrono::steady_clock::now()>p.deadline)p.fail("Нативный SOCKS5: локальный слушатель остановлен");
+        return p.phase;
+    }
     if(!p.pending_pool.empty()){
         try{
             if(!p.pool_bridge)throw std::runtime_error("Pool bridge disappeared");
@@ -496,7 +557,15 @@ std::string NativeGateway::error()const{return p_->error;}
 std::optional<std::size_t> NativeGateway::rotation_slot()const noexcept {if(p_->phase!=GatewayPhase::listening||!p_->rotation_front)return {};return p_->rotation_front->slot();}
 std::optional<NativeGateway::RatingSnapshot> NativeGateway::rating_snapshot()const{auto state=p_->rating;if(!state)return {};std::lock_guard lock(state->mutex);RatingSnapshot snapshot;snapshot.ratings=state->stats;const auto tick=state->tick->load();const auto now=GetTickCount64();snapshot.now_ms=state->now_ms+(tick&&now>=tick?now-tick:0);auto i=state->preferred->load();if(tick&&now>=tick&&now-tick<=180000&&i>=0&&static_cast<std::size_t>(i)<snapshot.ratings.size())snapshot.preferred=static_cast<std::size_t>(i);return snapshot;}
 std::optional<GatewayProbeBinding> NativeGateway::probe_binding()const{
-    const auto& p=*p_;if(p.phase!=GatewayPhase::listening||!p.socks_ingress||p.user.empty()||p.pass.empty()||!p.process.h)return {};
+    const auto& p=*p_;if(p.phase!=GatewayPhase::listening||!p.socks_ingress||p.user.empty()||p.pass.empty())return {};
+    if(p.native_socks){
+        if(!p.native_socks->healthy())return {};
+        HANDLE handle=nullptr;if(!DuplicateHandle(GetCurrentProcess(),GetCurrentProcess(),GetCurrentProcess(),&handle,SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,0))return {};
+        std::shared_ptr<void> process(handle,[](void* h){if(h)CloseHandle(h);});
+        GatewayProbeBinding binding(p.port,GetCurrentProcessId(),p.user,p.pass,std::move(process),p.native_socks->lease());
+        if(!binding.valid())return {};return std::optional<GatewayProbeBinding>(std::move(binding));
+    }
+    if(!p.process.h)return {};
     auto owner=p.rotation_front?GetCurrentProcessId():p.pid;auto handle=p.rotation_front?GetCurrentProcess():p.process.h;
     if(!listener_owned(p.port,owner)||(p.rotation_front&&!p.rotation_front->healthy()))return {};
     HANDLE duplicate=nullptr;if(!DuplicateHandle(GetCurrentProcess(),handle,GetCurrentProcess(),&duplicate,0,FALSE,DUPLICATE_SAME_ACCESS))return {};

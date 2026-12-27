@@ -5,6 +5,34 @@
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
+    if(argc==5&&std::wstring(argv[1])==L"--native-local-socks"){
+        NativeGateway gateway;auto profile=GatewayProfile::parse(utf8(argv[2]));
+        auto target=Url::parse(utf8(argv[3]));bool good=std::wstring(argv[4])==L"success";
+        gateway.start_native_socks(profile);
+        for(int n=0;n<40&&gateway.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        need(gateway.poll()==GatewayPhase::listening&&gateway.native_socks_active(),"Native loopback listener absent");
+        auto binding=gateway.probe_binding();need(binding&&binding->valid(),"Native listener binding absent");
+        // Reject unauthenticated and bad-password clients before any upstream connection.
+        WSADATA data{};need(WSAStartup(MAKEWORD(2,2),&data)==0,"Winsock");
+        struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
+        struct Client{SOCKET s=INVALID_SOCKET;~Client(){if(s!=INVALID_SOCKET)closesocket(s);}};
+        auto connect_client=[&](Client& c){c.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);need(c.s!=INVALID_SOCKET,"client socket");DWORD ms=3000;
+            setsockopt(c.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&ms),sizeof(ms));
+            sockaddr_in address{};address.sin_family=AF_INET;address.sin_addr.s_addr=htonl(INADDR_LOOPBACK);address.sin_port=htons(gateway.port());
+            need(connect(c.s,reinterpret_cast<sockaddr*>(&address),sizeof(address))==0,"client connect");};
+        auto exchange=[&](Client& c,const std::vector<unsigned char>& request,unsigned char a,unsigned char b){
+            std::size_t offset=0;while(offset<request.size()){auto n=send(c.s,reinterpret_cast<const char*>(request.data()+offset),static_cast<int>(request.size()-offset),0);need(n>0,"client send");offset+=n;}
+            unsigned char response[2]{};offset=0;while(offset<2){auto n=recv(c.s,reinterpret_cast<char*>(response+offset),static_cast<int>(2-offset),0);need(n>0,"client recv");offset+=n;}
+            need(response[0]==a&&response[1]==b,"unexpected auth response");};
+        {Client c;connect_client(c);exchange(c,{5,1,0},5,255);}
+        {Client c;connect_client(c);exchange(c,{5,1,2},5,2);exchange(c,{1,1,'x',1,'x'},1,1);}
+        const auto result=probe_gateway_binding(*binding,target,200,"owned native socks");
+        if(good&&result.state!=ProfileHealthState::reachable)throw std::runtime_error("Native relay: "+result.detail);
+        if(!good)need(result.state!=ProfileHealthState::reachable,"Native relay accepted failed upstream");
+        gateway.stop();need(!binding->valid()&&gateway.poll()==GatewayPhase::off,"Native lease did not stop");
+        need(probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::reachable,"Stale local listener usable");
+        std::cout<<"PASS native TCP SOCKS5 relay, local auth, observed upstream, stop and stale binding refusal\n";return 0;
+    }
     if(argc==6&&std::wstring(argv[1])==L"--source-https-pair"){
         auto exe=std::filesystem::absolute(argv[2]);auto profile=GatewayProfile::parse(utf8(argv[3]));auto base=utf8(argv[4]);auto mode=std::wstring(argv[5]);
         auto url=[&](const std::string& path){return Url::parse(base+path);};

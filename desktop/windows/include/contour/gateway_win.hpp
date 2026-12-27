@@ -36,6 +36,9 @@ public:
     NativeGateway();~NativeGateway();
     NativeGateway(const NativeGateway&)=delete;NativeGateway& operator=(const NativeGateway&)=delete;
     void start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress=GatewayIngress::socks5);
+    // Explicit native TCP SOCKS5-to-SOCKS5 local relay, no Go core or system networking changes.
+    void start_native_socks(const GatewayProfile& profile);
+    bool native_socks_active()const noexcept;
     void start_singbox(const std::filesystem::path& xray,const std::vector<GatewayProfile>& profiles);
     void start_pool(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles,unsigned rotation_seconds=0,bool score_mode=false);
     // Disposable hosted CI only; owned loopback profiles, fixed .invalid probe URL.
