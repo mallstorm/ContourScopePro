@@ -1,4 +1,5 @@
 #include "loopback.hpp"
+#include "contour/store.hpp"
 #include "media_fixture.hpp"
 #include <commdlg.h>
 #include <dlgs.h>
@@ -184,8 +185,10 @@ int wmain(int argc,wchar_t** argv) {
             auto dpi_status=[&]{auto control=child(hwnd,274);if(!control)return std::wstring{};wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(buffer);};
             if(!until([&]{return dpi_status().find(L"Слушатель подтверждён")!=std::wstring::npos;},20))throw std::runtime_error("Native DPI UI did not observe verified listener");
             snapshot(hwnd,evidence/L"16-dpi-listener.png");
+            {contour::Store intent(data,true);if(!contour::Json::parse(intent.get("runtime-intent-v1")).at("dpi").get<bool>())throw std::runtime_error("Manual DPI ON not persisted");}
             invoke_name(L"Остановить");
             if(!until([&]{return dpi_status()==L"Выключен";}))throw std::runtime_error("Native DPI UI did not observe stop");
+            {contour::Store intent(data,true);if(contour::Json::parse(intent.get("runtime-intent-v1")).at("dpi").get<bool>())throw std::runtime_error("Manual DPI OFF not persisted");}
         }
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"xray"/L"xray.exe")){
             invoke_id(182);

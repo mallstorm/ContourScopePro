@@ -1,4 +1,5 @@
 #include "contour/ui.hpp"
+#include "contour/runtime_intent.hpp"
 #include "contour/platform.hpp"
 #include "contour/ip_lookup_win.hpp"
 #include "contour/lan_win.hpp"
@@ -54,7 +55,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -152,7 +153,7 @@ struct App {
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
-    NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;
+    NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::string dpi_service="YouTube";
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
     struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;};
@@ -160,7 +161,7 @@ struct App {
     NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
     NativeI2p i2p_core;GatewayPhase i2p_phase=GatewayPhase::off;
     NativeRouteHost route_host;RouteHostPhase route_phase=RouteHostPhase::off;
-    bool route_pending=false,route_attempted=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_started_dpi=false,route_started_tor=false;
+    bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_started_dpi=false,route_started_tor=false;
     std::string route_fallback="direct",route_default_profile,route_dns="google",route_feedback;
     bool route_dns_via_default=true;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false;
@@ -204,8 +205,52 @@ struct App {
         if(store){history=store->reports();try{roots[3].selected_project=std::stoll(store->get("selected-project","0"));}catch(...){}theme=store->get("theme","dark");try{zoom=std::stod(store->get("zoom","1"));}catch(...){zoom=1;}}
         if(store)try{auto selected=Json::parse(store->get("source-selection-v1","[]"));if(selected.is_array()&&selected.size()<=128)for(const auto& item:selected)if(item.is_string()&&item.get<std::string>().size()<=80)source_selected.insert(item.get<std::string>());}catch(...){}
         if(store)try{auto raw=std::stoi(store->get("dpi-strategy-v1","0"));for(const auto& [strategy,name]:dpi_strategies())if(static_cast<int>(strategy)==raw)dpi_strategy=strategy;}catch(...){}
-        if(store){route_recovery_required=store->get("system-route-pending-v1","0")=="1";route_fallback=store->get("route-fallback-v1","direct");if(route_fallback!="direct"&&route_fallback!="block"&&route_fallback!="server")route_fallback="direct";route_default_profile=store->get("route-default-profile-v1","");route_dns=store->get("route-common-dns-v1","google");if(route_dns!="cloudflare"&&route_dns!="google")route_dns="google";route_dns_via_default=store->get("route-dns-via-default-v1","1")=="1";}
+        if(store){load_runtime_intent();route_recovery_required=store->get("system-route-pending-v1","0")=="1";route_fallback=store->get("route-fallback-v1","direct");if(route_fallback!="direct"&&route_fallback!="block"&&route_fallback!="server")route_fallback="direct";route_default_profile=store->get("route-default-profile-v1","");route_dns=store->get("route-common-dns-v1","google");if(route_dns!="cloudflare"&&route_dns!="google")route_dns="google";route_dns_via_default=store->get("route-dns-via-default-v1","1")=="1";}
         zoom=std::clamp(zoom,0.85,1.15);
+    }
+    void load_runtime_intent(){
+        intent={};if(!store)return;
+        try{auto value=Json::parse(store->get("runtime-intent-v1","{}"));if(value.is_object()){intent.dpi=value.value("dpi",false);intent.routing=value.value("routing",false);intent.restore=value.value("restore",true);}}catch(...){intent={};}
+    }
+    void save_runtime_intent(){
+        if(!store||store->readonly())throw std::runtime_error("Настройки недоступны для записи");
+        store->set("runtime-intent-v1",Json({{"dpi",intent.dpi},{"routing",intent.routing},{"restore",intent.restore}}).dump());
+    }
+    void start_local_dpi(bool manual){
+        if(manual){intent.user_dpi(true);save_runtime_intent();}
+        dpi_core.start(bundled_dpi(),dpi_strategy);dpi_phase=dpi_core.poll();
+        if(dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening)SetTimer(hwnd,dpi_timer,350,nullptr);
+        tray();if(manual)build();
+    }
+    void stop_local_dpi(){
+        if(route_busy()&&route_need_dpi){MessageBoxW(hwnd,L"Сначала отключите маршрутизацию, которая использует локальный шлюз.",L"Контур",MB_OK);return;}
+        intent.user_dpi(false);bool saved=true;try{save_runtime_intent();}catch(...){saved=false;}dpi_core.stop();dpi_phase=GatewayPhase::off;KillTimer(hwnd,dpi_timer);tray();build();
+        if(!saved)MessageBoxW(hwnd,L"Шлюз остановлен, но сохранение выключенного состояния не удалось. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);
+    }
+    void restore_runtime(){
+        KillTimer(hwnd,restore_timer);if(exiting||!store||store->readonly())return;
+        if(intent.start_dpi()&&dpi_phase==GatewayPhase::off)try{start_local_dpi(false);}catch(...){dpi_phase=GatewayPhase::error;}
+        if(intent.start_routing(route_recovery_required)&&!route_busy())start_route(true);
+    }
+    std::wstring current_startup_command() const{
+        std::wstring path(32768,L'\0');auto n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));if(!n||n>=path.size())throw std::runtime_error("Не определён путь приложения");path.resize(n);
+        return startup_command(path,std::filesystem::absolute(directory).wstring());
+    }
+    std::wstring registered_startup() const{
+        DWORD bytes=0;const wchar_t* key=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";const wchar_t* value=L"ContourScopePro";
+        auto rc=RegGetValueW(HKEY_CURRENT_USER,key,value,RRF_RT_REG_SZ,nullptr,nullptr,&bytes);
+        if(rc==ERROR_FILE_NOT_FOUND||rc==ERROR_PATH_NOT_FOUND)return {};if(rc!=ERROR_SUCCESS||bytes>32768||bytes<sizeof(wchar_t))throw std::runtime_error("Не удалось прочитать автозапуск");
+        std::wstring result(bytes/sizeof(wchar_t),L'\0');if(RegGetValueW(HKEY_CURRENT_USER,key,value,RRF_RT_REG_SZ,nullptr,result.data(),&bytes)!=ERROR_SUCCESS)throw std::runtime_error("Не удалось прочитать автозапуск");
+        while(!result.empty()&&result.back()==L'\0')result.pop_back();return result;
+    }
+    void toggle_windows_startup(){
+        if(!store||store->readonly())throw std::runtime_error("Настройки недоступны");
+        auto command=current_startup_command(),existing=registered_startup();bool remove=existing==command;
+        if(!remove&&!existing.empty()&&MessageBoxW(hwnd,L"В автозапуске указана другая копия Контура. Заменить её этой копией?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        HKEY key=nullptr;auto rc=RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr);
+        if(rc!=ERROR_SUCCESS)throw std::runtime_error("Не удалось записать автозапуск Windows");
+        rc=remove?RegDeleteValueW(key,L"ContourScopePro"):RegSetValueExW(key,L"ContourScopePro",0,REG_SZ,reinterpret_cast<const BYTE*>(command.c_str()),static_cast<DWORD>((command.size()+1)*sizeof(wchar_t)));RegCloseKey(key);
+        if(rc!=ERROR_SUCCESS||registered_startup()!=(remove?L"":command))throw std::runtime_error("Автозапуск Windows не подтверждён");
     }
     void open_store() {
         store.reset();storage_error.clear();
@@ -447,7 +492,7 @@ struct App {
         MessageBoxW(hwnd,L"HTML сохранён без активного кода. Путь и параметры URL, контекст адаптера/DNS скрыты. Origin цели сохраняется.",L"Экспорт",MB_OK);
     }
     void choose_directory() {
-        if(running)throw std::runtime_error("Stop the active task before changing the data directory");
+        if(running||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
         IFileOpenDialog* dialog=nullptr;
         if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))))throw std::runtime_error("Folder dialog unavailable");
         dialog->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM);
@@ -455,7 +500,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);open_store();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);open_store();load_runtime_intent();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -1380,19 +1425,20 @@ struct App {
         label("ByeDPI 0.17.3 · SOCKS5 · "+dpi_strategy_label(dpi_strategy),0,136,w,38,15,true);
         label("Локальный шлюз доступен только на этом ПК, без пароля. Он не перехватывает трафик Windows автоматически. Для доступа к сайтам нужна отдельная проверка стратегии.",0,184,w,90,14,false,false,palette.muted);
         const bool active=dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening;
-        if(active)button("Остановить",0,286,w,42,[&]{dpi_core.stop();dpi_phase=GatewayPhase::off;KillTimer(hwnd,dpi_timer);tray();build();},true);
-        else button("Запустить локальный шлюз",0,286,w,42,[&]{dpi_core.start(bundled_dpi(),dpi_strategy);dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening)SetTimer(hwnd,dpi_timer,350,nullptr);tray();build();},true);
-        label("Подбор стратегии",0,342,w,29,20,true);
+        if(active)button("Остановить",0,286,w,42,[&]{stop_local_dpi();},true);
+        else button("Запустить локальный шлюз",0,286,w,42,[&]{start_local_dpi(true);},true);
+        if(!active&&intent.dpi)button("Не восстанавливать шлюз",0,331,w,28,[&]{stop_local_dpi();});
+        label("Подбор стратегии",0,366,w,29,20,true);
         float bw=(w-12)/3;int pos=0;
         for(std::string service:{"YouTube","Telegram","Discord"}){
-            button(service,pos*(bw+6),380,bw,37,[this,service]{if(dpi_scanning)return;dpi_service=service;{std::lock_guard lock(dpi_mutex);dpi_results.clear();dpi_feedback.clear();}build();},service==dpi_service);++pos;
+            button(service,pos*(bw+6),404,bw,37,[this,service]{if(dpi_scanning)return;dpi_service=service;{std::lock_guard lock(dpi_mutex);dpi_results.clear();dpi_feedback.clear();}build();},service==dpi_service);++pos;
         }
-        if(dpi_scanning)button("Остановить подбор",0,427,w,40,[&]{dpi_worker.request_stop();},true);
+        if(dpi_scanning)button("Остановить подбор",0,451,w,40,[&]{dpi_worker.request_stop();},true);
         else button("Подобрать стратегию",0,427,w,40,[&]{find_dpi_strategy();},true);
         std::vector<DpiResult> results;std::string feedback;
         {std::lock_guard lock(dpi_mutex);results=dpi_results;feedback=dpi_feedback;}
-        label(feedback.empty()?"Проверяется выбранная цель и контрольный HTTPS, не только соединение.":feedback,0,476,w,48,14,true,false,palette.accent);
-        float y=532;
+        label(feedback.empty()?"Проверяется выбранная цель и контрольный HTTPS, не только соединение.":feedback,0,500,w,48,14,true,false,palette.accent);
+        float y=556;
         std::stable_sort(results.begin(),results.end(),[](const auto& a,const auto& b){if(a.passed!=b.passed)return a.passed>b.passed;return a.passed&&a.latency<b.latency;});
         if(!dpi_scanning&&!results.empty()&&results.front().passed){auto best=results.front().strategy;button("Выбрать лучшую · "+std::to_string(results.front().latency)+" мс",0,y,w,38,[this,best]{select_dpi_strategy(best);},true);y+=47;}
         for(const auto& row:results){
@@ -1679,7 +1725,7 @@ struct App {
         store->set("system-route-pending-v1","1");route_attempted=true;route_pending=false;
         route_host.start(std::move(request));route_phase=route_host.phase();route_feedback.clear();
     }
-    void start_route(){
+    void start_route(bool restoring=false){
         if(route_busy()||route_recovery_required||!store||store->readonly())return;
         if(dns_registry_running){route_feedback="Дождитесь завершения обновления реестра DNS";build();return;}
         auto cards=routing_cards(*store);route_need_dpi=route_need_tor=false;unsigned enabled=0;
@@ -1691,7 +1737,9 @@ struct App {
         explanation+=route_fallback=="block"?L"Программы без карточки будут заблокированы.":route_fallback=="server"?L"Остальные программы направятся через выбранный сервер.":L"Остальные программы пойдут напрямую.";
         if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.auto_reserve&&!c.reserve.empty();}))explanation+=L" Автозамена проверяет HTTPS-соединение через выбранные серверы; если ни один не отвечает, карточка блокирует трафик.";
         explanation+=L" При остановке проверяется восстановление маршрутов. Подключение может временно изменить доступ к сети. Запустить?";
-        if(MessageBoxW(hwnd,explanation.c_str(),L"Контур · системная маршрутизация",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(intent.restore)explanation+=L" Состояние сохраняется до ручного отключения; после нового входа Windows потребуется UAC.";
+        if(!restoring&&MessageBoxW(hwnd,explanation.c_str(),L"Контур · системная маршрутизация",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        route_stop_requested=false;
         route_pending=true;route_feedback.clear();
         SetTimer(hwnd,route_timer,500,nullptr);
         try{if(route_need_dpi){dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::off||dpi_phase==GatewayPhase::error){dpi_core.start(bundled_dpi(),dpi_strategy);dpi_phase=dpi_core.poll();route_started_dpi=true;}SetTimer(hwnd,dpi_timer,350,nullptr);}
@@ -1699,6 +1747,8 @@ struct App {
         }catch(const std::exception& e){route_pending=false;stop_auto_modules();route_feedback=e.what();KillTimer(hwnd,route_timer);build();return;}refresh_route();build();
     }
     void stop_route(){
+        route_stop_requested=true;intent.user_routing(false);try{save_runtime_intent();}catch(...){MessageBoxW(hwnd,L"Остановка продолжится, но выключенное состояние не сохранено. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);}
+        if(!route_busy()){route_feedback="Восстановление маршрутизации отключено";build();return;}
         if(route_pending){route_pending=false;stop_auto_modules();route_feedback="Подключение отменено";route_phase=RouteHostPhase::off;KillTimer(hwnd,route_timer);tray();build();return;}
         route_host.request_stop();route_feedback="Остановка…";build();
     }
@@ -1712,7 +1762,7 @@ struct App {
             }catch(const std::exception& e){route_pending=false;route_feedback=e.what();stop_auto_modules();if(route_attempted&&route_host.rollback_confirmed())finish_route_attempt();changed=true;}
         }
         auto phase=route_host.phase();
-        if(phase!=route_phase&&!route_pending){route_phase=phase;changed=true;if(phase==RouteHostPhase::error)route_feedback=route_host.error();}
+        if(phase!=route_phase&&!route_pending){route_phase=phase;changed=true;if(phase==RouteHostPhase::error)route_feedback=route_host.error();if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
         if(!route_pending&&(phase==RouteHostPhase::off||phase==RouteHostPhase::error)){if(route_attempted){finish_route_attempt();changed=true;}KillTimer(hwnd,route_timer);}
         if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&state().page=="tool:keys")))build();}
     }
@@ -1742,6 +1792,7 @@ struct App {
             if(route_fallback=="server"){button(route_dns_via_default?"Общий DNS через сервер":"Общий DNS напрямую",0,y,w,34,[&]{route_dns_via_default=!route_dns_via_default;save_route_options();build();});y+=42;}
             if(route_recovery_required){label("После предыдущего запуска восстановление сети не подтверждено. Новое подключение заблокировано до диагностики.",0,y,w,60,14,false,false,palette.muted);y+=68;}
             else{button("Включить маршрутизацию",0,y,w,42,[&]{start_route();},true);y+=52;}
+            if(intent.routing){button("Не восстанавливать маршрут",0,y,w,34,[&]{stop_route();});y+=42;}
             button("Добавить карточку",0,y,w,38,[&]{RoutingCard c;c.name="Новая карточка";c.mode=CardMode::blocked;edit_card(std::move(c));},true);y+=48;
         }
         auto status=label(card_feedback.empty()?"Маршруты приложений и доменов":card_feedback,0,y,w,38,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,272);y+=50;
@@ -2261,7 +2312,11 @@ struct App {
         AppendMenuW(menu,MF_STRING,1,L"Тёмная тема");AppendMenuW(menu,MF_STRING,2,L"Светлая тема");AppendMenuW(menu,MF_STRING,3,L"Как в системе");
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,4,L"Масштаб 85%");AppendMenuW(menu,MF_STRING,5,L"Масштаб 100%");AppendMenuW(menu,MF_STRING,6,L"Масштаб 115%");
         AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,7,L"Компактное окно");AppendMenuW(menu,MF_STRING,8,L"Обычное окно");
+        AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING|(intent.restore?MF_CHECKED:MF_UNCHECKED),9,L"Восстанавливать последний режим");
+        bool startup=false;try{startup=registered_startup()==current_startup_command();}catch(...){}AppendMenuW(menu,MF_STRING|(startup?MF_CHECKED:MF_UNCHECKED),10,L"Автозапуск в трее при входе в Windows");
         POINT pos;GetCursorPos(&pos);int choice=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,pos.x,pos.y,0,hwnd,nullptr);DestroyMenu(menu);
+        if(choice==9){intent.restore=!intent.restore;save_runtime_intent();}
+        if(choice==10)toggle_windows_startup();
         if(choice>=1&&choice<=3)theme=choice==1?"dark":choice==2?"light":"system";
         if(choice>=4&&choice<=6)zoom=choice==4?0.85:choice==5?1:1.15;
         if(store){store->set("theme",theme);store->set("zoom",std::to_string(zoom));}
@@ -2442,7 +2497,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
+        KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
         exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
@@ -2481,6 +2536,7 @@ struct App {
             return 0;
         }
         case WM_TIMER:
+            if(wp==restore_timer){restore_runtime();return 0;}
             if(wp==watch_timer){watch_tick();return 0;}
             if(wp==gateway_timer){refresh_gateway();return 0;}
             if(wp==dpi_timer){refresh_dpi();return 0;}
@@ -2493,7 +2549,7 @@ struct App {
             break;
         case WM_HSCROLL:if(media&&lp){auto control=reinterpret_cast<HWND>(lp);auto id=GetDlgCtrlID(control);if(id==223){media->volume(SendMessageW(control,TBM_GETPOS,0,0)/100.0);refresh_media();return 0;}if(id==222){auto code=LOWORD(wp);seek_drag=code==TB_THUMBTRACK;if(code!=TB_THUMBTRACK&&code!=TB_ENDTRACK){media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}if(code==TB_ENDTRACK){seek_drag=false;media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}refresh_media();return 0;}}break;
         case WM_COMMAND:
-            if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_exit){tray_command(LOWORD(wp));return 0;}
+            if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_route_stop){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
             if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo"||state().page=="watch-editor")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
@@ -2558,7 +2614,7 @@ int run_ui(HINSTANCE instance,int show,const std::filesystem::path& directory) {
         wc.lpfnWndProc=viewport_proc;wc.lpszClassName=L"ContourViewport";RegisterClassExW(&wc);
         auto hwnd=CreateWindowExW(0,L"ContourScopeProWindow",L"Контур Scope Pro · Windows 0.1.5-dev",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL,CW_USEDEFAULT,CW_USEDEFAULT,660,520,nullptr,nullptr,instance,&app);
         if(!hwnd)throw std::runtime_error("Window creation failed");
-        ShowWindow(hwnd,show);UpdateWindow(hwnd);
+        ShowWindow(hwnd,show==SW_HIDE&&!app.tray_registered?SW_SHOWNORMAL:show);UpdateWindow(hwnd);SetTimer(hwnd,restore_timer,1500,nullptr);
         MSG msg{};
         while(GetMessageW(&msg,nullptr,0,0)>0) {
             if(msg.message==WM_KEYDOWN) {

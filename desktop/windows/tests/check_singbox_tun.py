@@ -29,17 +29,18 @@ class Fixture(socketserver.BaseRequestHandler):
             body=b"contour-tun-owned-fixture"
             conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "+str(len(body)).encode()+b"\r\n\r\n"+body)
         except (OSError,RuntimeError):return
-class Server(socketserver.ThreadingTCPServer):daemon_threads=True;allow_reuse_address=True
-with Server(("127.0.0.1",0),Fixture) as server,tempfile.TemporaryDirectory(prefix="contour-sing-tun-") as temp:
-    server.count=0;threading.Thread(target=server.serve_forever,daemon=True).start()
-    root=pathlib.Path(temp);allowed=root/"allowed.exe";denied=root/"denied.exe";shutil.copy2(client,allowed);shutil.copy2(client,denied)
+class Server(socketserver.ThreadingTCPServer):daemon_threads=False;allow_reuse_address=True;block_on_close=True
+def exercise(server,root):
+    allowed=root/"allowed.exe";denied=root/"denied.exe";shutil.copy2(client,allowed);shutil.copy2(client,denied)
     guid=str(uuid.uuid4());log=root/"unused.log"
     proc=subprocess.Popen([str(supervisor),str(core),"ContourLabFull-"+guid[:8],guid,str(allowed),str(denied),str(server.server_address[1]),"https://127.0.0.1:18480/dns-query",str(log),"--singbox"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
     queue_out=queue.Queue();lines=[]
     def reader():
-        for line in proc.stdout:lines.append(line.strip());queue_out.put(line.strip())
-        queue_out.put(None)
-    threading.Thread(target=reader,daemon=True).start()
+        try:
+            for line in proc.stdout:
+                line=line.strip();lines.append(line);queue_out.put(line)
+        finally:queue_out.put(None)
+    reader_thread=threading.Thread(target=reader,name="supervisor-output");reader_thread.start()
     ready=False
     try:
         while True:
@@ -59,6 +60,19 @@ with Server(("127.0.0.1",0),Fixture) as server,tempfile.TemporaryDirectory(prefi
             except OSError:pass
             try:proc.wait(55)
             except subprocess.TimeoutExpired:proc.kill();proc.wait()
+        reader_thread.join(timeout=10)
+        if reader_thread.is_alive():raise RuntimeError("Supervisor output reader failed to terminate")
+        proc.stdin.close();proc.stdout.close()
         print("\n".join(lines),flush=True)
     assert ready and proc.returncode==0 and "STOPPED" in lines,"Tunnel rollback not confirmed"
     print("PASS selected process through actual native sing-box SOCKS4, deny other process/UDP, baseline restored")
+
+with Server(("127.0.0.1",0),Fixture) as server,tempfile.TemporaryDirectory(prefix="contour-sing-tun-") as temp:
+    server.count=0
+    listener=threading.Thread(target=server.serve_forever,name="owned-socks4-fixture")
+    listener.start()
+    try:exercise(server,pathlib.Path(temp))
+    finally:
+        server.shutdown()
+        listener.join(timeout=10)
+        if listener.is_alive():raise RuntimeError("Fixture listener failed to terminate")

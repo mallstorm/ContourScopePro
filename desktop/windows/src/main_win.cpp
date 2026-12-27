@@ -1,6 +1,7 @@
 #include "contour/ui.hpp"
 #include <shellapi.h>
 #include <string>
+#include <stdexcept>
 #include <vector>
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -10,11 +11,22 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
     if(n==0||n>=path.size()){if(args)LocalFree(args);return 2;}
     std::filesystem::path directory=std::filesystem::path(std::wstring(path.data(),n)).parent_path()/L"Data";
     for(int i=1;i<count;++i) {
-        if(std::wstring(args[i])==L"--data-dir"&&i+1<count) {
+        if(std::wstring(args[i])==L"--tray"){show=SW_HIDE;}
+        else if(std::wstring(args[i])==L"--data-dir"&&i+1<count) {
             directory=args[++i];
             if(!directory.is_absolute()){LocalFree(args);MessageBoxW(nullptr,L"Каталог данных должен быть абсолютным.",L"Contour",MB_ICONERROR);return 2;}
         } else {LocalFree(args);MessageBoxW(nullptr,L"Неизвестный параметр запуска.",L"Contour",MB_ICONERROR);return 2;}
     }
     if(args)LocalFree(args);
-    return contour::run_ui(instance,show,directory);
+    try{
+        auto identity=std::filesystem::path(std::wstring(path.data(),n)).lexically_normal().wstring();
+        if(!identity.empty())CharLowerBuffW(identity.data(),static_cast<DWORD>(identity.size()));
+        unsigned long long hash=14695981039346656037ull;for(auto ch:identity){hash^=static_cast<unsigned short>(ch);hash*=1099511628211ull;}
+        auto mutex_name=L"Local\\ContourScopePro-"+std::to_wstring(hash);
+        HANDLE single=CreateMutexW(nullptr,FALSE,mutex_name.c_str());auto error=GetLastError();
+        if(!single)throw std::runtime_error("Не удалось проверить запущенный экземпляр");
+        struct Close {HANDLE h;~Close(){CloseHandle(h);}} close{single};
+        if(error==ERROR_ALREADY_EXISTS){if(show!=SW_HIDE)MessageBoxW(nullptr,L"Эта копия Контура уже запущена. Используйте значок в трее.",L"Контур",MB_OK);return 0;}
+        return contour::run_ui(instance,show,directory);
+    }catch(...){MessageBoxW(nullptr,L"Не удалось запустить Контур.",L"Контур",MB_ICONERROR);return 2;}
 }

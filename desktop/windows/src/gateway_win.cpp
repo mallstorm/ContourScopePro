@@ -12,6 +12,8 @@
 #include <set>
 #include <cwchar>
 #include <chrono>
+#include <atomic>
+#include <thread>
 #include <stdexcept>
 #include <vector>
 #include <array>
@@ -79,8 +81,14 @@ void NativeGateway::start_core(const std::filesystem::path& exe,const std::vecto
         if(!CreateProcessW(actual.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,actual.parent_path().c_str(),&start.StartupInfo,&proc))throw std::runtime_error("Network core process launch failed");
         p.process.h=proc.hProcess;p.pid=proc.dwProcessId;Handle thread;thread.h=proc.hThread;
         if(!AssignProcessToJobObject(p.job.h,p.process.h)){TerminateProcess(p.process.h,1);throw std::runtime_error("Cannot supervise network core process");}
-        input.close();DWORD written=0;const BOOL sent=WriteFile(writer.h,config.data(),static_cast<DWORD>(config.size()),&written,nullptr);SecureZeroMemory(config.data(),config.size());writer.close();
-        if(!sent||written!=config.size()||ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("Core config delivery failed");
+        input.close();if(ResumeThread(thread.h)==static_cast<DWORD>(-1)){SecureZeroMemory(config.data(),config.size());throw std::runtime_error("Core resume failed");}
+        DWORD written=0;BOOL sent=FALSE;std::atomic_bool delivered{false};
+        std::thread transfer([&]{sent=WriteFile(writer.h,config.data(),static_cast<DWORD>(config.size()),&written,nullptr);delivered=true;});
+        auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        while(!delivered&&std::chrono::steady_clock::now()<until)std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        if(!delivered)TerminateJobObject(p.job.h,1);
+        transfer.join();SecureZeroMemory(config.data(),config.size());writer.close();
+        if(!sent||written!=config.size())throw std::runtime_error("Core config delivery failed");
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);
     }catch(const std::exception& e){p.fail(e.what());}
 }
