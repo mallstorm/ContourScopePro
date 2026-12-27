@@ -13,6 +13,7 @@ enum class GatewayPhase { off, starting, listening, error };
 class GatewayProbeBinding {
     friend class NativeGateway;
     friend class NativeDpi;
+    friend class NativeSmartDnsGateway;
     unsigned short port_=0;std::uint32_t pid_=0;std::string user_,password_;std::shared_ptr<void> process_;std::shared_ptr<std::atomic_bool> lease_;bool requires_auth_=true;
     GatewayProbeBinding(unsigned short,std::uint32_t,std::string,std::string,std::shared_ptr<void>,std::shared_ptr<std::atomic_bool> lease={},bool requires_authentication=true);
 public:
@@ -67,6 +68,27 @@ public:
     unsigned short port() const;
     std::string error() const;
     // Capability for the exact supervisor-owned unauthenticated loopback listener.
+    std::optional<GatewayProbeBinding> probe_binding()const;
+};
+// Explicit per-client loopback SOCKS5 CONNECT with DNS from one selected DoH resolver.
+ // Named public destinations only, authenticated, no OS proxy/DNS/route changes.
+enum class SmartDnsGatewayPhase {off,starting,listening,stopping,error};
+class NativeSmartDnsGateway {
+    struct Impl;std::unique_ptr<Impl> p_;
+    void start_impl(const Url&,bool);
+public:
+    NativeSmartDnsGateway();~NativeSmartDnsGateway();
+    NativeSmartDnsGateway(const NativeSmartDnsGateway&)=delete;NativeSmartDnsGateway& operator=(const NativeSmartDnsGateway&)=delete;
+    void start(const Url& endpoint);
+    // Owned fixture restricted to loopback resolver and exact synthetic hostname/port.
+    void start_fixture(const Url& endpoint);
+    void request_stop() noexcept;
+    void stop() noexcept;
+    SmartDnsGatewayPhase poll();
+    unsigned short port() const;
+    std::string user() const;
+    std::string password() const;
+    std::string error() const;
     std::optional<GatewayProbeBinding> probe_binding()const;
 };
 enum class TorPhase { off, starting, bootstrapping, ready, offline_test, error };

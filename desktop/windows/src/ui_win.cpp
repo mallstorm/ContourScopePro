@@ -85,7 +85,7 @@ namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38;
 constexpr UINT_PTR rdp_timer=49;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29,smart_dns_timer=39;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -204,7 +204,7 @@ struct App {
     bool dbip_busy=false;std::mutex dbip_mutex;std::string dbip_progress,dbip_note,dbip_results_page,dbip_pending_page;DbipUiResult dbip_pending;std::vector<std::pair<DbIpKind,DbIpRow>> dbip_rows;std::optional<DbIpSearch> dbip_last_search;DbIpKind dbip_last_kind=DbIpKind::city;
     std::optional<MediaMaskPlan> mask_plan;MediaMaskResult mask_result,mask_pending;std::string mask_note;bool mask_busy=false,mask_discard=false;
     QrScanResult qr_result,qr_pending_result;std::string qr_note,qr_pending_note;bool qr_busy=false,qr_discard=false;std::jthread qr_worker;
-    NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;RuntimeIntent intent;
+    NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;NativeSmartDnsGateway smart_dns_core;SmartDnsGatewayPhase smart_dns_phase=SmartDnsGatewayPhase::off;std::string smart_dns_provider,smart_dns_provider_id,smart_dns_gateway_feedback;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::string dpi_service="YouTube";
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
     struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;};
@@ -313,7 +313,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
+    ~App(){smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -548,7 +548,7 @@ struct App {
         MessageBoxW(hwnd,L"HTML сохранён без активного кода. Путь и параметры URL, контекст адаптера/DNS скрыты. Origin цели сохраняется.",L"Экспорт",MB_OK);
     }
     void choose_directory() {
-        if(running||tv_loading||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
+        if(running||tv_loading||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||smart_dns_busy()||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
         IFileOpenDialog* dialog=nullptr;
         if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))))throw std::runtime_error("Folder dialog unavailable");
         dialog->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM);
@@ -3810,6 +3810,7 @@ struct App {
     }
     void start_route(bool restoring=false){
         if(route_busy()||route_recovery_required||!store||store->readonly())return;
+        if(smart_dns_busy()){route_feedback="Остановите локальный шлюз Smart DNS перед включением туннеля";build();return;}
         if(dns_registry_running||dns_access_running){route_feedback="Дождитесь завершения текущей операции Smart DNS";build();return;}
         auto cards=routing_cards(*store);route_need_dpi=route_need_tor=route_need_i2p=false;unsigned enabled=0;
         for(const auto& card:cards)if(card.enabled){++enabled;if(card.mode==CardMode::dpi)route_need_dpi=true;if(card.mode==CardMode::tor)route_need_tor=true;if(card.mode==CardMode::i2p)route_need_i2p=true;}
@@ -4054,13 +4055,72 @@ struct App {
             dns_done=true;PostMessageW(window,dns_message,0,0);
         });build();
     }
+
+    bool smart_dns_busy()const{return smart_dns_phase==SmartDnsGatewayPhase::starting||smart_dns_phase==SmartDnsGatewayPhase::listening||smart_dns_phase==SmartDnsGatewayPhase::stopping;}
+    std::string smart_dns_gateway_status()const{
+        switch(smart_dns_phase){
+            case SmartDnsGatewayPhase::off:return "Выключен";
+            case SmartDnsGatewayPhase::starting:return "Проверяется слушатель";
+            case SmartDnsGatewayPhase::listening:{auto port=smart_dns_core.port();return port?"Слушатель подтверждён · 127.0.0.1:"+std::to_string(port):"Проверяется слушатель";}
+            case SmartDnsGatewayPhase::stopping:return "Останавливается · ожидаем текущие запросы";
+            case SmartDnsGatewayPhase::error:return "Ошибка: "+smart_dns_core.error();
+        }return {};
+    }
+    void refresh_smart_dns_gateway(){
+        auto phase=smart_dns_core.poll();
+        if(phase!=smart_dns_phase){smart_dns_phase=phase;tray();if(root==1&&state().page=="tool:smartdns"&&IsWindowVisible(hwnd))build();}
+        if(phase==SmartDnsGatewayPhase::off)KillTimer(hwnd,smart_dns_timer);
+    }
+    void start_smart_dns_gateway(const std::string& id){
+        if(smart_dns_busy()||dns_running||route_busy())return;
+        auto registry=read_registry(L"dns-registry.json");
+        for(const auto& row:registry.at("providers"))if(row.value("id","")==id){
+            const auto endpoint=row.at("protocols").value("doh","");if(endpoint.empty())return;
+            smart_dns_provider=row.value("name",id);smart_dns_provider_id=id;
+            {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();}
+            smart_dns_core.start(Url::parse(endpoint));smart_dns_phase=smart_dns_core.poll();
+            if(smart_dns_phase!=SmartDnsGatewayPhase::off)SetTimer(hwnd,smart_dns_timer,400,nullptr);
+            tray();build();return;
+        }
+    }
+    void stop_smart_dns_gateway(){
+        smart_dns_core.request_stop();smart_dns_phase=smart_dns_core.poll();
+        {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();}
+        if(smart_dns_phase==SmartDnsGatewayPhase::off)KillTimer(hwnd,smart_dns_timer);
+        else SetTimer(hwnd,smart_dns_timer,400,nullptr);
+        tray();build();
+    }
+    void copy_smart_dns_gateway(){
+        if(smart_dns_core.poll()!=SmartDnsGatewayPhase::listening)return;
+        auto value=wide("socks5h://"+smart_dns_core.user()+":"+smart_dns_core.password()+"@127.0.0.1:"+std::to_string(smart_dns_core.port()));
+        auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!memory)throw std::runtime_error("Буфер обмена недоступен");
+        auto data=GlobalLock(memory);if(!data){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
+        if(!value.empty())SecureZeroMemory(value.data(),value.size()*sizeof(wchar_t));
+        if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}EmptyClipboard();
+        if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
+        MessageBoxW(hwnd,L"Скопирован SOCKS5 с временными логином и паролем. В клиенте включите DNS через прокси (имя домена, не IP). Удалите данные из буфера после использования.",L"Контур",MB_OK|MB_ICONINFORMATION);
+    }
+    void check_smart_dns_gateway(){
+        if(dns_running||smart_dns_phase!=SmartDnsGatewayPhase::listening)return;
+        auto bound=smart_dns_core.probe_binding();if(!bound)return;
+        auto domains=service_domains(dns_service);if(domains.empty())return;
+        auto target=Url::parse("https://"+domains.front()+"/");
+        if(dns_worker.joinable())dns_worker.join();
+        {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback="Проверка "+domains.front()+" через активный шлюз…";}
+        dns_done=false;dns_running=true;dns_access_running=true;
+        dns_worker=std::jthread([this,binding=std::move(*bound),target,window=hwnd](std::stop_token stop){
+            auto checked=probe_gateway_https_head(binding,target,stop);
+            {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback=checked.detail;}
+            dns_done=true;PostMessageW(window,dns_message,0,0);
+        });build();
+    }
     float smart_dns_view(float w){
         label("Smart DNS",0,8,w,34,23,true);
         label("Выберите сервис для проверки DNS. Успешный DNS-ответ не гарантирует доступ к сайту или учётной записи.",0,48,w,62,14,false,false,palette.muted);
         float bw=(w-12)/3;int pos=0;
         for(std::string service:{"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube"}){
             const float x=(pos%3)*(bw+6),y=118+(pos/3)*41;
-            button(service,x,y,bw,36,[this,service]{if(dns_running)return;dns_service=service;{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_feedback.clear();}build();},service==dns_service);++pos;
+            button(service,x,y,bw,36,[this,service]{if(dns_running)return;dns_service=service;{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_feedback.clear();smart_dns_gateway_feedback.clear();}build();},service==dns_service);++pos;
         }
         auto domain=service_domains(dns_service).front();
         label("Домен: "+domain,0,208,w,28,14,true);
@@ -4071,6 +4131,20 @@ struct App {
         else{const auto half=(w-8)/2;button("Проверить отмеченные",0,284,half,40,[&]{check_smart_dns();},true);button("Обновить реестр",half+8,284,half,40,[&]{update_dns_registry();});}
         label(feedback.empty()?"Проверка ещё не выполнена":feedback,0,332,w,42,14,true,false,palette.accent);
         float y=381;
+        label("Локальный шлюз Smart DNS · SOCKS5",0,y,w,29,17,true);y+=35;
+        label((smart_dns_provider.empty()?"Выберите провайдера ниже":smart_dns_provider)+" · "+smart_dns_gateway_status(),0,y,w,48,14,true,false,palette.accent);y+=55;
+        label("Только явно настроенные приложения: SOCKS5 с логином и паролем, DNS через прокси. Системный DNS не меняется.",0,y,w,56,13,false,false,palette.muted);y+=63;
+        if(smart_dns_busy()||smart_dns_phase==SmartDnsGatewayPhase::error){
+            const float half=(w-8)/2;
+            button("Остановить шлюз",0,y,half,34,[&]{stop_smart_dns_gateway();},false,nullptr,5115);
+            if(smart_dns_phase==SmartDnsGatewayPhase::listening){
+                button("Копировать SOCKS5",half+8,y,half,34,[&]{copy_smart_dns_gateway();},true,nullptr,5116);y+=42;
+                button("Проверить шлюз",0,y,w,34,[&]{check_smart_dns_gateway();},true,nullptr,5117);
+            }
+            y+=42;
+        }
+        std::string gateway_check;{std::lock_guard lock(dns_mutex);gateway_check=smart_dns_gateway_feedback;}
+        if(!gateway_check.empty()){label(gateway_check,0,y,w,60,13,false,false,palette.accent);y+=66;}
         if(!dns_running&&!results.empty()&&dns_transport=="doh"){
             button("Снять отметки у неответивших",0,y,w,38,[&]{
                 auto flags=dns_overrides();std::lock_guard lock(dns_mutex);
@@ -4080,10 +4154,10 @@ struct App {
                 PostMessageW(hwnd,dns_message,0,0);
             });y+=48;
         }
-        auto excluded=dns_excluded();
+        auto excluded=dns_excluded();bool first_doh=true;
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& row:registry.at("providers")){
             auto id=row.value("id",""),name=row.value("name",id);if(id.empty())continue;
-            const auto access=access_results.find(id);const bool do_https=dns_transport=="doh";const float row_height=do_https?(access==access_results.end()?150.f:222.f):114.f;
+            const auto access=access_results.find(id);const bool do_https=dns_transport=="doh";const float row_height=do_https?(access==access_results.end()?190.f:262.f):114.f;
             panel(0,y,w,row_height);label(name,12,y+8,w-24,24,16,true,true);
             auto it=results.find(id);const bool supported=!row.at("protocols").value(dns_transport,"").empty();
             auto summary=!supported?"Этот транспорт не заявлен":it==results.end()?"Доступность не проверена":"A: "+dns_result_text(it->second.first)+"\nAAAA: "+dns_result_text(it->second.second);
@@ -4092,8 +4166,13 @@ struct App {
             button(excluded.contains(id)?"Включить в проверку":"Отмечен · отключить",8,y+79,half,29,[this,id,off=excluded.contains(id)]{if(!dns_running)dns_exclude(id,!off);});
             if(supported)button("Проверить этот DNS",half+18,y+79,half,29,[this,id]{check_smart_dns(id);});
             if(do_https){
-                if(supported)button("DNS + HTTPS через полученный IP",8,y+114,w-16,29,[this,id]{check_smart_dns(id,true);},false,nullptr,y==381?5113:0);
-                if(access!=access_results.end())label(access->second,12,y+149,w-24,68,12,false,true,palette.muted);
+                if(supported){
+                    button("DNS + HTTPS через полученный IP",8,y+114,w-16,29,[this,id]{check_smart_dns(id,true);},false,nullptr,first_doh?5113:0);
+                    if(!smart_dns_busy()&&!route_busy())button("Запустить шлюз этого DNS",8,y+150,w-16,29,[this,id]{start_smart_dns_gateway(id);},true,nullptr,first_doh?5114:0);
+                    else if(smart_dns_provider_id==id)label("Выбран для локального шлюза",12,y+150,w-24,29,13,true,true,palette.accent);
+                    first_doh=false;
+                }
+                if(access!=access_results.end())label(access->second,12,y+189,w-24,68,12,false,true,palette.muted);
             }
             y+=row_height+10;
         }}catch(const std::exception& e){label(e.what(),0,y,w,50,14);y+=60;}
@@ -4489,7 +4568,7 @@ struct App {
         }
         button("Настройки",10,h-36,side-20,29,[&]{settings();},false,hwnd,190);
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,side+14,h-25,contentw*.55f,20,12,false,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,227);}
-        make_label(route_phase==RouteHostPhase::ready?"Маршрутизация включена":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
+        make_label(route_phase==RouteHostPhase::ready?"Маршрутизация включена":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||smart_dns_phase==SmartDnsGatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",side+14+contentw*.56f,h-25,contentw*.44f,20,12,false,palette.muted);
         float offset=0;auto page=state().page;
         if(!page.empty()){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
@@ -4608,7 +4687,7 @@ struct App {
     void tray(bool remove=false) {
         NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_SHOWTIP;
         data.uCallbackMessage=tray_message;data.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(contour_icon));if(!data.hIcon)data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
-        wcscpy_s(data.szTip,route_phase==RouteHostPhase::ready?L"Контур: системная маршрутизация включена":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?L"Контур: локальный шлюз работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":watch_busy?L"Контур: проверка сайта; туннель выключен":L"Контур: туннель выключен");
+        wcscpy_s(data.szTip,route_phase==RouteHostPhase::ready?L"Контур: системная маршрутизация включена":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||smart_dns_phase==SmartDnsGatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?L"Контур: локальный шлюз работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":watch_busy?L"Контур: проверка сайта; туннель выключен":L"Контур: туннель выключен");
         if(remove){Shell_NotifyIconW(NIM_DELETE,&data);tray_registered=false;tray_v4=false;return;}
         if(!Shell_NotifyIconW(NIM_MODIFY,&data)){
             tray_registered=Shell_NotifyIconW(NIM_ADD,&data)!=FALSE;
@@ -4660,7 +4739,7 @@ struct App {
         if(vnc)vnc->stop();
         KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
-        exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;smart_dns_core.request_stop();KillTimer(hwnd,smart_dns_timer);KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);smart_dns_core.stop();reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         clear_mask_hits(mask_pending);
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
@@ -4712,6 +4791,7 @@ struct App {
             if(wp==watch_timer){watch_tick();return 0;}
             if(wp==gateway_timer){refresh_gateway();return 0;}
             if(wp==dpi_timer){refresh_dpi();return 0;}
+            if(wp==smart_dns_timer){refresh_smart_dns_gateway();return 0;}
             if(wp==tor_timer){refresh_tor();return 0;}
             if(wp==i2p_timer){refresh_i2p();return 0;}
             if(wp==browser_timer){refresh_browser();return 0;}

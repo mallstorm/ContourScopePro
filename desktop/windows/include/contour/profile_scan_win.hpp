@@ -12,5 +12,7 @@ ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url
 ProfileHealth probe_dns_address_https(const Url& target,const std::string& address,std::stop_token stop={});
  // Disposable owned TLS fixture: only contour-ci.example.com on IPv4 loopback.
 ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop={});
+// HEAD only, reports the actual strict TLS/HTTP result through the owned listener.
+ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop={});
 ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 }

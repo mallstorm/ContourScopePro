@@ -41,6 +41,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         kind=int.from_bytes(q[-4:-2],"big")
         if kind not in (1,28):
             self.send_error(400);return
+        if self.path=="/dns-access":self.server.dns_access_calls+=1
         if self.path=="/dns-http-error":
             self.send_error(503);return
         if self.path=="/dns-redirect":
@@ -65,6 +66,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path=="/dns-service-get" and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
+            self.server.dns_get_calls+=1
+            body=b"owned smart DNS";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/epg" or self.path=="/epg-invalid" or self.path=="/epg-oversize":
             body=(b'<tv><programme start="20261227120000 +0300" stop="20261227123000 +0300" channel="first"><title>Owned EPG</title></programme></tv>' if self.path=="/epg" else b"<!DOCTYPE tv><tv/>" if self.path=="/epg-invalid" else b"x"*(4*1024*1024+1))
             self.send_response(200);self.send_header("Content-Type","application/xml");self.send_header("Content-Length",str(len(body)));self.end_headers()
@@ -172,7 +176,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -200,7 +204,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         epg("/epg","reject")
         dns("/dns","reject")
         dns("/dns-access","access-reject")
-        assert server.dns_head_calls==0,"Untrusted target received application request"
+        dns("/dns-access","gateway-reject")
+        assert server.dns_head_calls==0 and server.dns_get_calls==0 and server.dns_access_calls==0,"Untrusted target/resolver received application request"
         lookup("/lookup","reject")
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
         if os.environ.get("GITHUB_ACTIONS")!="true":
@@ -229,6 +234,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         dns("/dns","answered")
         dns("/dns-access","access")
         if len(sys.argv)>=5:assert server.dns_head_calls==1,"Expected exactly one HEAD to the address actually returned by DoH"
+        dns("/dns-access","gateway")
+        if len(sys.argv)>=5:assert server.dns_head_calls==2 and server.dns_get_calls==1 and server.dns_access_calls==3,"Native gateway target/DNS request counts differed"
         if len(sys.argv)>=5:
             h2server=socketserver.ThreadingTCPServer(("127.0.0.1",0),H2Handler);h2server.daemon_threads=True;h2server.probes=0
             h2context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);h2context.load_cert_chain(str(cert),str(key));h2context.set_alpn_protocols(["h2"])

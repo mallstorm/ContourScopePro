@@ -9,6 +9,10 @@
 #include "contour/profile_scan_win.hpp"
 #include <mutex>
 #include "contour/dns_health.hpp"
+#include "contour/subscription.hpp"
+#include "contour/platform.hpp"
+#include <cstring>
+#include <string_view>
 #include "native_integrity_win.hpp"
 #include "native_os_win.hpp"
 #include "contour_i2p_manifest.hpp"
@@ -37,6 +41,25 @@ bool listener_owned(unsigned short port,DWORD pid){
 }
 
 
+ using RelayClock=std::chrono::steady_clock;
+    struct Flow{std::array<char,32768> data{};std::size_t begin=0,end=0;bool eof=false,shut=false;~Flow(){SecureZeroMemory(data.data(),data.size());}};
+    template<class Alive> void relay_tcp(SOCKET a,SOCKET b,std::stop_token stop,Alive alive){
+        Flow ab,ba;auto last=RelayClock::now();
+        auto read=[&](SOCKET from,Flow& f){if(f.begin!=f.end||f.eof)return true;f.begin=f.end=0;auto n=recv(from,f.data.data(),static_cast<int>(f.data.size()),0);if(n==0){f.eof=true;return true;}if(n<0)return WSAGetLastError()==WSAEWOULDBLOCK;f.end=static_cast<std::size_t>(n);return true;};
+        auto write=[&](SOCKET to,Flow& f){if(f.begin==f.end)return true;auto n=send(to,f.data.data()+f.begin,static_cast<int>(f.end-f.begin),0);if(n<0)return WSAGetLastError()==WSAEWOULDBLOCK;if(n==0)return false;f.begin+=static_cast<std::size_t>(n);return true;};
+        while(!stop.stop_requested()&&alive()&&RelayClock::now()-last<std::chrono::minutes(10)){
+            if(ab.eof&&ab.begin==ab.end&&!ab.shut){shutdown(b,SD_SEND);ab.shut=true;}
+            if(ba.eof&&ba.begin==ba.end&&!ba.shut){shutdown(a,SD_SEND);ba.shut=true;}
+            if(ab.shut&&ba.shut)return;
+            fd_set rd,wr,err;FD_ZERO(&rd);FD_ZERO(&wr);FD_ZERO(&err);
+            if(!ab.eof&&ab.begin==ab.end)FD_SET(a,&rd);if(!ba.eof&&ba.begin==ba.end)FD_SET(b,&rd);
+            if(ab.begin!=ab.end)FD_SET(b,&wr);if(ba.begin!=ba.end)FD_SET(a,&wr);FD_SET(a,&err);FD_SET(b,&err);
+            timeval tv{0,100000};auto n=select(0,&rd,&wr,&err,&tv);if(n<0||FD_ISSET(a,&err)||FD_ISSET(b,&err))return;if(!n)continue;last=RelayClock::now();
+            if(FD_ISSET(a,&rd)&&!read(a,ab))return;if(FD_ISSET(b,&rd)&&!read(b,ba))return;
+            if(FD_ISSET(b,&wr)&&!write(b,ab))return;if(FD_ISSET(a,&wr)&&!write(a,ba))return;
+        }
+    }
+
  // Stable TCP ingress; forwards opaque SOCKS5 bytes only to the owned child slot.
  // No SOCKS credentials, destinations or payload are interpreted or logged here.
  class RotationFront {
@@ -61,23 +84,7 @@ bool listener_owned(unsigned short port,DWORD pid){
         }
         return alive()&&listener_owned(port,child_pid_)&&!stop.stop_requested();
     }
-    struct Flow{std::array<char,32768> data{};std::size_t begin=0,end=0;bool eof=false,shut=false;~Flow(){SecureZeroMemory(data.data(),data.size());}};
-    void relay(SOCKET a,SOCKET b,std::stop_token stop){
-        Flow ab,ba;auto last=Clock::now();
-        auto read=[&](SOCKET from,Flow& f){if(f.begin!=f.end||f.eof)return true;f.begin=f.end=0;auto n=recv(from,f.data.data(),static_cast<int>(f.data.size()),0);if(n==0){f.eof=true;return true;}if(n<0)return WSAGetLastError()==WSAEWOULDBLOCK;f.end=static_cast<std::size_t>(n);return true;};
-        auto write=[&](SOCKET to,Flow& f){if(f.begin==f.end)return true;auto n=send(to,f.data.data()+f.begin,static_cast<int>(f.end-f.begin),0);if(n<0)return WSAGetLastError()==WSAEWOULDBLOCK;if(n==0)return false;f.begin+=static_cast<std::size_t>(n);return true;};
-        while(!stop.stop_requested()&&lease_->load()&&alive()&&Clock::now()-last<std::chrono::minutes(10)){
-            if(ab.eof&&ab.begin==ab.end&&!ab.shut){shutdown(b,SD_SEND);ab.shut=true;}
-            if(ba.eof&&ba.begin==ba.end&&!ba.shut){shutdown(a,SD_SEND);ba.shut=true;}
-            if(ab.shut&&ba.shut)return;
-            fd_set rd,wr,err;FD_ZERO(&rd);FD_ZERO(&wr);FD_ZERO(&err);
-            if(!ab.eof&&ab.begin==ab.end)FD_SET(a,&rd);if(!ba.eof&&ba.begin==ba.end)FD_SET(b,&rd);
-            if(ab.begin!=ab.end)FD_SET(b,&wr);if(ba.begin!=ba.end)FD_SET(a,&wr);FD_SET(a,&err);FD_SET(b,&err);
-            timeval tv{0,100000};auto n=select(0,&rd,&wr,&err,&tv);if(n<0||FD_ISSET(a,&err)||FD_ISSET(b,&err))return;if(!n)continue;last=Clock::now();
-            if(FD_ISSET(a,&rd)&&!read(a,ab))return;if(FD_ISSET(b,&rd)&&!read(b,ba))return;
-            if(FD_ISSET(b,&wr)&&!write(b,ab))return;if(FD_ISSET(a,&wr)&&!write(a,ba))return;
-        }
-    }
+    void relay(SOCKET a,SOCKET b,std::stop_token stop){relay_tcp(a,b,stop,[this]{return lease_->load()&&alive();});}
     void serve(SOCKET raw,unsigned short port,std::stop_token stop){Socket client;client.s=raw;Socket backend;if(nonblocking(raw)&&connect_slot(backend,port,stop))relay(raw,backend.s,stop);}
     void run(std::stop_token stop)noexcept{
         std::vector<Worker> workers;
@@ -124,6 +131,208 @@ GatewayProbeBinding& GatewayProbeBinding::operator=(GatewayProbeBinding&& other)
 }
 GatewayProbeBinding::~GatewayProbeBinding(){if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());}
 bool GatewayProbeBinding::valid()const noexcept{try{return (requires_auth_?(!user_.empty()&&!password_.empty()):(user_.empty()&&password_.empty()))&&(!lease_||lease_->load())&&port_&&pid_&&process_&&WaitForSingleObject(process_.get(),0)==WAIT_TIMEOUT&&GetProcessId(process_.get())==pid_&&listener_owned(port_,pid_);}catch(...){return false;}}
+
+namespace {
+class SmartDnsFront {
+    using Clock=std::chrono::steady_clock;
+    struct Worker{std::shared_ptr<std::atomic_bool> done;std::jthread thread;};
+    Winsock wsa_;Socket listener_;Url endpoint_;bool fixture_=false;
+    unsigned short port_=0;std::string password_;
+    std::shared_ptr<std::atomic_bool> lease_=std::make_shared<std::atomic_bool>(false);
+    std::atomic_bool done_{false};std::jthread acceptor_;
+    static bool nonblocking(SOCKET s){u_long yes=1;return ioctlsocket(s,FIONBIO,&yes)==0;}
+    bool active(std::stop_token stop)const{return lease_->load()&&!stop.stop_requested();}
+    bool wait_io(SOCKET s,bool writing,Clock::time_point deadline,std::stop_token stop)const{
+        while(active(stop)&&Clock::now()<deadline){
+            fd_set rd,wr,err;FD_ZERO(&rd);FD_ZERO(&wr);FD_ZERO(&err);FD_SET(s,&err);
+            if(writing)FD_SET(s,&wr);else FD_SET(s,&rd);
+            timeval tv{0,100000};auto n=select(0,&rd,&wr,&err,&tv);
+            if(n<0||FD_ISSET(s,&err))return false;if(n>0)return true;
+        }return false;
+    }
+    bool read_exact(SOCKET s,unsigned char* p,std::size_t n,Clock::time_point deadline,std::stop_token stop)const{
+        while(n&&wait_io(s,false,deadline,stop)){
+            auto got=recv(s,reinterpret_cast<char*>(p),static_cast<int>(n),0);
+            if(got<0&&WSAGetLastError()==WSAEWOULDBLOCK)continue;
+            if(got<=0)return false;p+=got;n-=static_cast<std::size_t>(got);
+        }return n==0;
+    }
+    bool write_exact(SOCKET s,const unsigned char* p,std::size_t n,Clock::time_point deadline,std::stop_token stop)const{
+        while(n&&wait_io(s,true,deadline,stop)){
+            auto sent=send(s,reinterpret_cast<const char*>(p),static_cast<int>(n),0);
+            if(sent<0&&WSAGetLastError()==WSAEWOULDBLOCK)continue;
+            if(sent<=0)return false;p+=sent;n-=static_cast<std::size_t>(sent);
+        }return n==0;
+    }
+    bool reply(SOCKET s,unsigned char status,std::stop_token stop)const{
+        const unsigned char bytes[]={5,status,0,1,0,0,0,0,0,0};
+        return write_exact(s,bytes,sizeof(bytes),Clock::now()+std::chrono::seconds(3),stop);
+    }
+    bool authenticate(SOCKET s,Clock::time_point deadline,std::stop_token stop)const{
+        struct Secret {std::array<unsigned char,255> u{},p{};~Secret(){SecureZeroMemory(u.data(),u.size());SecureZeroMemory(p.data(),p.size());}} secret;
+        unsigned char head[2]{};
+        if(!read_exact(s,head,2,deadline,stop)||head[0]!=5||!head[1])return false;
+        if(!read_exact(s,secret.u.data(),head[1],deadline,stop))return false;
+        const bool offered=std::find(secret.u.begin(),secret.u.begin()+head[1],2)!=secret.u.begin()+head[1];
+        const unsigned char selected[]={5,static_cast<unsigned char>(offered?2:255)};
+        if(!write_exact(s,selected,2,deadline,stop)||!offered)return false;
+        if(!read_exact(s,head,2,deadline,stop)||head[0]!=1||!head[1])return false;
+        const auto ulen=head[1];unsigned char plen=0;
+        if(!read_exact(s,secret.u.data(),ulen,deadline,stop)||!read_exact(s,&plen,1,deadline,stop)||!plen||!read_exact(s,secret.p.data(),plen,deadline,stop))return false;
+        constexpr std::string_view username="contour";
+        unsigned mismatch=static_cast<unsigned>(ulen!=username.size())|static_cast<unsigned>(plen!=password_.size());
+        for(std::size_t n=0;n<username.size();++n)mismatch|=secret.u[n]^static_cast<unsigned char>(username[n]);
+        for(std::size_t n=0;n<password_.size();++n)mismatch|=secret.p[n]^static_cast<unsigned char>(password_[n]);
+        const unsigned char auth[]={1,static_cast<unsigned char>(mismatch?1:0)};
+        return write_exact(s,auth,2,deadline,stop)&&!mismatch;
+    }
+    bool connect_to(Socket& out,const std::string& ip,unsigned short port,std::stop_token stop)const{
+        if(!active(stop))return false;
+        sockaddr_storage storage{};int size=0;const auto text=wide(ip);
+        if(ip.find(':')==std::string::npos){
+            auto* a=reinterpret_cast<sockaddr_in*>(&storage);a->sin_family=AF_INET;a->sin_port=htons(port);
+            if(InetPtonW(AF_INET,text.c_str(),&a->sin_addr)!=1)return false;size=sizeof(*a);
+        }else{
+            auto* a=reinterpret_cast<sockaddr_in6*>(&storage);a->sin6_family=AF_INET6;a->sin6_port=htons(port);
+            if(InetPtonW(AF_INET6,text.c_str(),&a->sin6_addr)!=1)return false;size=sizeof(*a);
+        }
+        Socket candidate;candidate.s=WSASocketW(storage.ss_family,SOCK_STREAM,IPPROTO_TCP,nullptr,0,WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);if(candidate.s==INVALID_SOCKET||!nonblocking(candidate.s))return false;
+        if(connect(candidate.s,reinterpret_cast<const sockaddr*>(&storage),size)){
+            if(WSAGetLastError()!=WSAEWOULDBLOCK||!wait_io(candidate.s,true,Clock::now()+std::chrono::seconds(3),stop))return false;
+            int err=0,n=sizeof(err);if(getsockopt(candidate.s,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&err),&n)||err)return false;
+        }
+        if(!active(stop))return false;out.s=candidate.s;candidate.s=INVALID_SOCKET;return true;
+    }
+    bool resolve_connect(Socket& backend,const std::string& domain,unsigned short port,std::stop_token stop)const{
+        // Use only validated A/AAAA returned by the selected DoH; never local target DNS or fallback provider.
+        for(std::uint16_t type:{std::uint16_t(1),std::uint16_t(28)}){
+            if(!active(stop))return false;
+            const auto dns=probe_doh(endpoint_,domain,type,stop);
+            if(dns.state!=DnsHealthState::answered)continue;
+            unsigned tries=0;
+            for(const auto& ip:dns.values){
+                const bool allowed=fixture_?(type==1&&ip=="127.0.0.1"):(type==1?public_source_ipv4(ip):public_source_ipv6(ip));
+                if(!allowed)continue;
+                if(tries++==2)break;
+                if(connect_to(backend,ip,port,stop))return true;
+            }
+        }return false;
+    }
+    void serve(SOCKET raw,std::stop_token stop){
+        Socket client;client.s=raw;if(!nonblocking(raw))return;
+        const auto deadline=Clock::now()+std::chrono::seconds(6);
+        if(!authenticate(raw,deadline,stop))return;
+        unsigned char h[4]{};
+        if(!read_exact(raw,h,4,deadline,stop)||h[0]!=5||h[2]!=0)return;
+        if(h[1]!=1){reply(raw,7,stop);return;}
+        if(h[3]!=3){
+            // Consume a valid literal frame before reporting unsupported address type.
+            std::array<unsigned char,18> literal{};const auto n=h[3]==1?6u:h[3]==4?18u:0u;
+            if(n&&!read_exact(raw,literal.data(),n,deadline,stop))return;
+            reply(raw,8,stop);return;
+        } // caller must send the domain, not a system-resolved literal IP
+        unsigned char len=0;std::array<unsigned char,255> name{};
+        if(!read_exact(raw,&len,1,deadline,stop)||!len||!read_exact(raw,name.data(),len,deadline,stop)||!read_exact(raw,h,2,deadline,stop))return;
+        const unsigned short port=static_cast<unsigned short>((h[0]<<8)|h[1]);
+        auto host=std::string(reinterpret_cast<const char*>(name.data()),len);
+        if(!port||!public_source_hostname(host)||(fixture_&&(host!="contour-ci.example.com"||port!=endpoint_.port))){reply(raw,2,stop);return;}
+        Socket backend;
+        if(!resolve_connect(backend,host,port,stop)){reply(raw,4,stop);return;}
+        if(reply(raw,0,stop))relay_tcp(raw,backend.s,stop,[this]{return lease_->load();});
+    }
+    void run(std::stop_token stop)noexcept{
+        {
+            std::vector<Worker> workers;
+            try{
+                workers.reserve(8);
+                while(active(stop)){
+                    std::erase_if(workers,[](const Worker& w){return w.done->load();});
+                    fd_set rd;FD_ZERO(&rd);FD_SET(listener_.s,&rd);timeval tv{0,200000};auto ready=select(0,&rd,nullptr,nullptr,&tv);
+                    if(ready<0)break;if(!ready)continue;
+                    Socket accepted;accepted.s=accept(listener_.s,nullptr,nullptr);
+                    if(accepted.s==INVALID_SOCKET){if(WSAGetLastError()==WSAEWOULDBLOCK)continue;break;}
+                    if(!SetHandleInformation(reinterpret_cast<HANDLE>(accepted.s),HANDLE_FLAG_INHERIT,0))continue;
+                    if(workers.size()>=8)continue;
+                    auto done=std::make_shared<std::atomic_bool>(false);auto raw=accepted.s;
+                    std::jthread t([this,raw,done](std::stop_token st){try{serve(raw,st);}catch(...){}done->store(true);});
+                    accepted.s=INVALID_SOCKET;workers.push_back({done,std::move(t)});
+                }
+            }catch(...){}
+            lease_->store(false);
+            // Close the listener before waiting for any bounded in-flight DNS.
+            if(listener_.s!=INVALID_SOCKET){closesocket(listener_.s);listener_.s=INVALID_SOCKET;}
+            for(auto& w:workers)w.thread.request_stop();
+        }
+        done_.store(true);
+    }
+public:
+    SmartDnsFront(Url endpoint,bool fixture):endpoint_(std::move(endpoint)),fixture_(fixture),password_(random_password()){
+        listener_.s=WSASocketW(AF_INET,SOCK_STREAM,IPPROTO_TCP,nullptr,0,WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);if(listener_.s==INVALID_SOCKET)throw std::runtime_error("Smart DNS: loopback socket");
+        BOOL exclusive=TRUE;if(setsockopt(listener_.s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive)))throw std::runtime_error("Smart DNS: exclusive socket");
+        sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);int size=sizeof(a);
+        if(bind(listener_.s,reinterpret_cast<sockaddr*>(&a),sizeof(a))||listen(listener_.s,8)||getsockname(listener_.s,reinterpret_cast<sockaddr*>(&a),&size)||!nonblocking(listener_.s))throw std::runtime_error("Smart DNS: loopback bind/listen");
+        port_=ntohs(a.sin_port);lease_->store(true);acceptor_=std::jthread([this](std::stop_token stop){run(stop);});
+    }
+    ~SmartDnsFront(){request_stop();if(acceptor_.joinable())acceptor_.join();if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());}
+    void request_stop()noexcept{lease_->store(false);if(acceptor_.joinable())acceptor_.request_stop();}
+    bool done()const noexcept{return done_.load();}
+    bool healthy()const{return lease_->load()&&listener_owned(port_,GetCurrentProcessId());}
+    unsigned short port()const noexcept{return port_;}
+    const std::string& password()const noexcept{return password_;}
+    auto lease()const{return lease_;}
+};
+}
+struct NativeSmartDnsGateway::Impl {
+    std::unique_ptr<SmartDnsFront> session;
+    SmartDnsGatewayPhase phase=SmartDnsGatewayPhase::off;
+    std::chrono::steady_clock::time_point deadline;
+    std::string error;
+};
+NativeSmartDnsGateway::NativeSmartDnsGateway():p_(std::make_unique<Impl>()){}
+NativeSmartDnsGateway::~NativeSmartDnsGateway(){stop();}
+void NativeSmartDnsGateway::start(const Url& endpoint){start_impl(endpoint,false);}
+void NativeSmartDnsGateway::start_fixture(const Url& endpoint){start_impl(endpoint,true);}
+void NativeSmartDnsGateway::start_impl(const Url& endpoint,bool fixture){
+    auto& p=*p_;if(p.session)throw std::runtime_error("Остановите текущий Smart DNS шлюз");
+    p.error.clear();
+    try{
+        if(!endpoint.secure()||!endpoint.port||
+           (fixture?endpoint.host!="127.0.0.1":!(public_source_hostname(endpoint.host)||public_source_ipv4(endpoint.host)||public_source_ipv6(endpoint.host))))throw std::invalid_argument("Smart DNS: допустим только HTTPS DoH");
+        p.session=std::make_unique<SmartDnsFront>(endpoint,fixture);
+        p.phase=SmartDnsGatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    }catch(const std::exception& e){p.phase=SmartDnsGatewayPhase::error;p.error=e.what();}
+}
+void NativeSmartDnsGateway::request_stop()noexcept{
+    auto& p=*p_;if(p.session){p.session->request_stop();p.phase=SmartDnsGatewayPhase::stopping;}else{p.phase=SmartDnsGatewayPhase::off;p.error.clear();}
+}
+void NativeSmartDnsGateway::stop()noexcept{request_stop();p_->session.reset();p_->phase=SmartDnsGatewayPhase::off;p_->error.clear();}
+SmartDnsGatewayPhase NativeSmartDnsGateway::poll(){
+    auto& p=*p_;if(!p.session)return p.phase;
+    if(p.session->done()){
+        p.session.reset();
+        if(p.phase==SmartDnsGatewayPhase::stopping)p.phase=SmartDnsGatewayPhase::off;
+        else if(p.phase!=SmartDnsGatewayPhase::error){p.phase=SmartDnsGatewayPhase::error;p.error="Smart DNS: слушатель остановлен";}
+        return p.phase;
+    }
+    if(p.phase==SmartDnsGatewayPhase::stopping||p.phase==SmartDnsGatewayPhase::error)return p.phase;
+    if(p.session->healthy())p.phase=SmartDnsGatewayPhase::listening;
+    else if(p.phase==SmartDnsGatewayPhase::listening||std::chrono::steady_clock::now()>p.deadline){
+        p.session->request_stop();p.phase=SmartDnsGatewayPhase::error;p.error="Smart DNS: слушатель не подтверждён";
+    }
+    return p.phase;
+}
+unsigned short NativeSmartDnsGateway::port()const{return p_->phase==SmartDnsGatewayPhase::listening&&p_->session&&p_->session->healthy()?p_->session->port():0;}
+std::string NativeSmartDnsGateway::user()const{return port()?"contour":"";}
+std::string NativeSmartDnsGateway::password()const{return port()?p_->session->password():"";}
+std::string NativeSmartDnsGateway::error()const{return p_->error;}
+std::optional<GatewayProbeBinding> NativeSmartDnsGateway::probe_binding()const{
+    const auto local=port();if(!local)return {};
+    HANDLE handle=nullptr;if(!DuplicateHandle(GetCurrentProcess(),GetCurrentProcess(),GetCurrentProcess(),&handle,SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,0))return {};
+    std::shared_ptr<void> process(handle,[](void* h){if(h)CloseHandle(h);});
+    GatewayProbeBinding bound(local,GetCurrentProcessId(),user(),password(),std::move(process),p_->session->lease());
+    if(!bound.valid())return {};return std::optional<GatewayProbeBinding>(std::move(bound));
+}
+
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
     std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;bool score_mode=false;std::vector<unsigned short> rating_ports;std::jthread rating_worker;

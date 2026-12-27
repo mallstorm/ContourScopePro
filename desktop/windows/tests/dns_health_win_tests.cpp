@@ -1,11 +1,69 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "contour/dns_health.hpp"
 #include "contour/profile_scan_win.hpp"
 #include <iostream>
 #include <stdexcept>
+#include <thread>
+#include <chrono>
+#include <vector>
+#include <array>
 using namespace contour;
+
+namespace{
+struct Wsa{Wsa(){WSADATA d{};if(WSAStartup(MAKEWORD(2,2),&d))throw std::runtime_error("Winsock init");}~Wsa(){WSACleanup();}};
+struct TestSocket{SOCKET s=INVALID_SOCKET;~TestSocket(){if(s!=INVALID_SOCKET)closesocket(s);}};
+bool connect_local(TestSocket& sock,unsigned short port){
+    sock.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(sock.s==INVALID_SOCKET)throw std::runtime_error("fixture socket");
+    DWORD timeout=2000;setsockopt(sock.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));setsockopt(sock.s,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+    sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);a.sin_port=htons(port);
+    return connect(sock.s,reinterpret_cast<const sockaddr*>(&a),sizeof(a))==0;
+}
+void bytes(TestSocket& sock,const std::vector<unsigned char>& data){
+    std::size_t pos=0;while(pos<data.size()){auto n=send(sock.s,reinterpret_cast<const char*>(data.data()+pos),static_cast<int>(data.size()-pos),0);if(n<=0)throw std::runtime_error("fixture send");pos+=static_cast<std::size_t>(n);}
+}
+std::vector<unsigned char> response(TestSocket& sock,std::size_t size){
+    std::vector<unsigned char> data(size);std::size_t pos=0;while(pos<size){auto n=recv(sock.s,reinterpret_cast<char*>(data.data()+pos),static_cast<int>(size-pos),0);if(n<=0)throw std::runtime_error("fixture receive");pos+=static_cast<std::size_t>(n);}return data;
+}
+void auth_policy(NativeSmartDnsGateway& gateway){
+    Wsa wsa;
+    {TestSocket sock;if(!connect_local(sock,gateway.port()))throw std::runtime_error("noauth connection");bytes(sock,{5,1,0});if(response(sock,2)!=std::vector<unsigned char>{5,255})throw std::runtime_error("unauthenticated SOCKS accepted");}
+    {TestSocket sock;if(!connect_local(sock,gateway.port()))throw std::runtime_error("wrong auth connection");bytes(sock,{5,1,2});if(response(sock,2)!=std::vector<unsigned char>{5,2})throw std::runtime_error("SOCKS auth unavailable");bytes(sock,{1,1,'x',1,'y'});if(response(sock,2)!=std::vector<unsigned char>{1,1})throw std::runtime_error("wrong credentials accepted");}
+    {TestSocket sock;if(!connect_local(sock,gateway.port()))throw std::runtime_error("literal connection");bytes(sock,{5,1,2});if(response(sock,2)!=std::vector<unsigned char>{5,2})throw std::runtime_error("SOCKS auth unavailable");
+        auto user=gateway.user(),pass=gateway.password();std::vector<unsigned char> auth{1,static_cast<unsigned char>(user.size())};
+        auth.insert(auth.end(),user.begin(),user.end());auth.push_back(static_cast<unsigned char>(pass.size()));auth.insert(auth.end(),pass.begin(),pass.end());
+        bytes(sock,auth);if(response(sock,2)!=std::vector<unsigned char>{1,0})throw std::runtime_error("valid credentials rejected");
+        bytes(sock,{5,1,0,1,127,0,0,1,0,80});auto reply=response(sock,10);if(reply[0]!=5||reply[1]!=8)throw std::runtime_error("literal IP accepted");
+    }
+}
+void test_gateway(const Url& endpoint,bool trusted){
+    NativeSmartDnsGateway gateway;
+    gateway.start(endpoint);if(gateway.poll()!=SmartDnsGatewayPhase::error)throw std::runtime_error("production accepted private DoH");
+    gateway.start_fixture(endpoint);
+    for(int i=0;i<50&&gateway.poll()==SmartDnsGatewayPhase::starting;++i)std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    if(gateway.poll()!=SmartDnsGatewayPhase::listening||!gateway.port())throw std::runtime_error("Smart DNS listener not confirmed: "+gateway.error());
+    const auto port=gateway.port();auth_policy(gateway);
+    auto binding=gateway.probe_binding();if(!binding||!binding->valid())throw std::runtime_error("Smart DNS binding invalid");
+    auto target=Url::parse("https://contour-ci.example.com:"+std::to_string(endpoint.port)+"/dns-service-get");
+    auto get=probe_gateway_binding(*binding,target,200,"owned smart DNS");
+    if(trusted){
+        if(get.state!=ProfileHealthState::reachable)throw std::runtime_error("real SOCKS DNS GET failed: "+get.detail);
+        auto head=probe_gateway_https_head(*binding,Url::parse("https://contour-ci.example.com:"+std::to_string(endpoint.port)+"/dns-service"));
+        if(head.state!=ProfileHealthState::reachable||head.http_code!=403)throw std::runtime_error("SOCKS HEAD did not distinguish response: "+head.detail);
+    }else if(get.state!=ProfileHealthState::unavailable)throw std::runtime_error("untrusted resolver passed");
+    gateway.request_stop();if(binding->valid())throw std::runtime_error("stale binding remained valid after stop");
+    if(probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::unavailable)throw std::runtime_error("stale binding connected");
+    for(int n=0;n<100&&gateway.poll()==SmartDnsGatewayPhase::stopping;++n)std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    if(gateway.poll()!=SmartDnsGatewayPhase::off)throw std::runtime_error("Smart DNS stop not confirmed");
+    Wsa wsa;TestSocket closed;if(connect_local(closed,port))throw std::runtime_error("Smart DNS port still listening");
+    std::cout<<"PASS owned native Smart DNS SOCKS gateway "<<(trusted?"trusted":"untrusted")<<"\n";
+}
+}
+
 int main(int argc,char** argv){try{
     if(argc!=3)throw std::runtime_error("endpoint and expectation required");
     auto url=Url::parse(argv[1]);std::string expected=argv[2];
+    if(expected=="gateway"||expected=="gateway-reject"){test_gateway(url,expected=="gateway");return 0;}
     if(expected=="access"||expected=="access-reject"){
         auto target=Url::parse("https://contour-ci.example.com:"+std::to_string(url.port)+"/dns-service");
         auto a=probe_doh(url,target.host,1);
