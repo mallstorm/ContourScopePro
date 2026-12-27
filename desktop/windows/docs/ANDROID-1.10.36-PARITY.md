@@ -196,3 +196,7 @@ CI 56: обе Windows — 53/53 выполненных, 2 media device skips. Do
 - Встроенный read-only SNMP v2c: GET/GETNEXT, числовые ветки, до 200 значений, типы BER и первая граница OID, подтверждение незашифрованного community, локальный IPv4/loopback. 18 pure +4096 malformed PASS; native fixture ожидание CI.
 
 CI 57: обе Windows, 57/57 выполненных групп, 2 отдельных MF skips. Native WLAN API и реальный собственный HTTPS WebDAV fixture прошли обе. Физический Wi-Fi/RSSI и пользовательский WebDAV не проверялись; CI58 VNC/SNMP ожидает Windows.
+
+CI 58: обе Windows 61/61 выполненных проверок + 2 независимых media skips. Реальная собственная RFB fixture: auth/reject, Raw/CopyRect/resize, ввод; SNMP GET/GETNEXT, граница ветки и отмена. 
+### SSH/SFTP
+- Нативный статический libssh2 из официального закреплённого исправленного commit, WinCNG (Windows 10+ ECDSA/RSA-SHA2), без внешнего SSH-приложения. Обязательная независимая сверка SHA256 host key до пароля/ключа; нет старых SHA-1 режимов, Ed25519 backend не поддерживает. Командный канал по явному действию и файловый менеджер SFTP с ограничениями/без перезаписи. 20 pure, Python fixture syntax PASS; Windows native validation pending.

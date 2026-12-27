@@ -7,6 +7,7 @@
 #include "contour/dav_win.hpp"
 #include "contour/rfb_win.hpp"
 #include "contour/snmp.hpp"
+#include "contour/ssh_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -159,7 +160,8 @@ struct App {
     std::size_t tv_page=0,guide_channel_index=SIZE_MAX,record_page=0;std::filesystem::path record_directory;bool record_directory_loaded=false;std::string tv_udpxy;bool tv_udpxy_loaded=false;std::string tv_feedback,guide_feedback,guide_channel_id,guide_channel_name;Guide tv_guide;std::string guide_source;std::optional<GuideCache> tv_guide_ready;std::optional<Playlist> tv_ready;std::string tv_error;std::jthread tv_worker;std::string media_title,record_source,record_title;
     WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
-    std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
+    std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
+    std::mutex ssh_mutex;std::shared_ptr<SshClient> ssh_client;SshHostKey ssh_observed;SftpList ssh_files;std::string ssh_note,ssh_output;std::filesystem::path ssh_key_file;bool ssh_busy=false,ssh_file_mode=false;std::size_t ssh_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
@@ -477,7 +479,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1506,6 +1508,7 @@ struct App {
         button("Удалённые файлы · WebDAV",0,y,w,40,[&]{push("webdav");});y+=52;
         button("Удалённый экран · VNC",0,y,w,40,[&]{push("vnc");});y+=52;
         button("Оборудование · SNMP",0,y,w,40,[&]{push("snmp");});y+=52;
+        button("Сервер · SSH / SFTP",0,y,w,40,[&]{push("ssh");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -1832,6 +1835,135 @@ struct App {
         auto pages=std::max<std::size_t>(1,(result.rows.size()+11)/12);snmp_page=std::min(snmp_page,pages-1);
         for(std::size_t i=snmp_page*12;i<std::min(result.rows.size(),(snmp_page+1)*12);++i){const auto& row=result.rows[i];panel(0,y,w,74);label(snmp_oid_text(row.oid)+" · "+row.type,10,y+5,w-20,23,13,true,true,palette.muted);label(row.value,10,y+28,w-20,42,14,false,true);y+=80;}
         if(snmp_page>0)button("Назад",0,y,half,36,[&]{--snmp_page;build();});if(snmp_page+1<pages)button("Далее",half+10,y,half,36,[&]{++snmp_page;build();});return y+52;
+    }
+    using SshOperation=std::function<std::string(std::stop_token)>;
+    void launch_ssh(std::string title,SshOperation op){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="SSH/SFTP · "+title;initial.target="local://ssh";initial.route="Прямой TCP, SSH с проверкой ключа";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(ssh_mutex);ssh_note=title+"…";}
+        running=true;done=false;ssh_busy=true;ssh_page=0;
+        worker=std::jthread([this,op=std::move(op),initial](std::stop_token stop){
+            Report r=initial;
+            try{
+                auto note=op(stop);r.state=TaskState::completed;r.result="ssh_ok";r.facts.push_back({"SSH/SFTP","observed","Сервер подтвердил ответ; подробности только в текущем сеансе",0});
+                {std::lock_guard lock(ssh_mutex);ssh_note=std::move(note);}
+            }catch(const std::exception& e){
+                r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"ssh_cancelled":"ssh_failed";
+                r.facts.push_back({"SSH/SFTP","error",stop.stop_requested()?"Отменено":"Операция не подтверждена; команда, пути, логин и вывод не сохраняются",0});
+                {std::lock_guard lock(ssh_mutex);ssh_note=e.what();}
+            }
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    std::pair<std::string,unsigned short> ssh_endpoint(){
+        capture();auto host=trim(values()[target_id]);if(host=="localhost")host="127.0.0.1";(void)Subnet4::ip(host);
+        auto text=trim(values()[code_id]);if(text.empty())text="22";unsigned port=0;auto [end,ec]=std::from_chars(text.data(),text.data()+text.size(),port);
+        if(ec!=std::errc{}||end!=text.data()+text.size()||!port||port>65535)throw std::invalid_argument("SSH: порт 1–65535");
+        return {host,static_cast<unsigned short>(port)};
+    }
+    void probe_ssh(){
+        if(!wifi_idle())return;auto [host,port]=ssh_endpoint();
+        launch_ssh("Проверка ключа",[this,host,port](std::stop_token stop){
+            auto key=SshClient::probe(host,port,stop);std::lock_guard lock(ssh_mutex);ssh_observed=std::move(key);
+            return "Ключ получен без отправки учётных данных. Сверьте отпечаток независимо.";
+        });
+    }
+    void connect_ssh(){
+        if(!wifi_idle())return;auto [host,port]=ssh_endpoint();auto pin=trim(values()[extra_id]);if(!ssh_pin_valid(pin))throw std::invalid_argument("Введите точный SHA256: отпечаток, предварительно проверенный на сервере");
+        auto auth=std::make_shared<SshAuth>();auth->user=trim(values()[marker_id]);auth->secret=take_gateway_input(4510);auth->private_key=ssh_key_file;
+        if(MessageBoxW(hwnd,L"Подключиться к вашему SSH-серверу? Пароль или ключ будут использованы только после совпадения SHA-256 отпечатка.",L"Контур · SSH",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");values()[extra_id].clear();
+        launch_ssh("Подключение",[this,host,port,pin,auth](std::stop_token stop){
+            auto client=SshClient::connect(host,port,pin,std::move(*auth),stop);
+            std::lock_guard lock(ssh_mutex);ssh_client=std::move(client);ssh_observed=ssh_client->key();ssh_output.clear();ssh_files={};
+            return "SSH: ключ подтверждён и вход выполнен";
+        });ssh_file_mode=false;
+    }
+    void open_sftp(std::shared_ptr<SshClient> client,std::optional<std::string> path){
+        launch_ssh("Корень SFTP",[this,client,path=std::move(path)](std::stop_token stop){auto list=client->open_files(path,stop);auto count=list.entries.size();auto skipped=list.skipped;{std::lock_guard lock(ssh_mutex);ssh_files=std::move(list);}return "Каталог получен: "+std::to_string(count)+"; неподдерживаемых/ссылок пропущено "+std::to_string(skipped);});
+    }
+    void list_sftp(std::shared_ptr<SshClient> client,std::string path){
+        launch_ssh("Каталог SFTP",[this,client,path=std::move(path)](std::stop_token stop){auto list=client->list(path,stop);auto count=list.entries.size();auto skipped=list.skipped;{std::lock_guard lock(ssh_mutex);ssh_files=std::move(list);}return "Каталог получен: "+std::to_string(count)+"; пропущено "+std::to_string(skipped);});
+    }
+    using SftpChange=std::function<std::string(SshClient&,std::stop_token)>;
+    void change_sftp(std::shared_ptr<SshClient> client,std::string directory,std::string title,SftpChange action){
+        launch_ssh(std::move(title),[this,client,directory=std::move(directory),action=std::move(action)](std::stop_token stop){auto note=action(*client,stop);
+            try{auto list=client->list(directory,stop);std::lock_guard lock(ssh_mutex);ssh_files=std::move(list);}
+            catch(...){note+="; каталог не обновлён";}
+            return note;
+        });
+    }
+    float ssh_view(float w){
+        std::shared_ptr<SshClient> client;SshHostKey observed;SftpList files;std::string note,output;
+        {std::lock_guard lock(ssh_mutex);client=ssh_client;observed=ssh_observed;files=ssh_files;note=ssh_note;output=ssh_output;}
+        const bool connected=client&&client->connected();float y=8;auto half=(w-10)/2;
+        label("SSH / SFTP",0,y,w,38,23,true);y+=44;
+        if(!connected){
+            label("Нативный WinCNG SSH. Перед входом обязательно проверьте ключ сервера. Пароль и файлы ключей не сохраняются.",0,y,w,59,14,false,false,palette.muted);y+=65;
+            edit(target_id,"IPv4 вашего сервера",0,y,w-110,38);edit(code_id,"22",w-102,y,102,38);y+=46;
+            button("Получить отпечаток без входа",0,y,w,38,[&]{probe_ssh();},true);y+=46;
+            if(!observed.fingerprint.empty()){
+                label("Наблюдаемый ключ · "+observed.algorithm,0,y,w,26,14,true);y+=28;
+                auto copy=widget(L"EDIT",observed.fingerprint,4513,0,y,w,36,WS_TABSTOP|WS_BORDER|ES_READONLY|ES_AUTOHSCROLL);SendMessageW(copy,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);y+=44;
+            }
+            edit(extra_id,"Проверенный SHA256:…",0,y,w,38);y+=46;
+            edit(marker_id,"Логин",0,y,w,38);y+=46;
+            auto pwd=widget(L"EDIT","",4510,0,y,w,38,WS_TABSTOP|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL);SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,4096,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(ssh_key_file.empty()?L"Пароль":L"Пароль ключа (если есть)"));y+=46;
+            button("Выбрать RSA/ECDSA ключ",0,y,half,38,[&]{auto path=file_dialog(false,L"Файлы ключей\0*.*\0\0",nullptr);if(!path.empty()){ssh_key_file=std::move(path);build();}});
+            button("Вход с паролем",half+10,y,half,38,[&]{ssh_key_file.clear();build();});y+=46;
+            if(!ssh_key_file.empty()){label("Ключ: "+utf8(ssh_key_file.filename().wstring()),0,y,w,28,13,false,false,palette.muted);y+=32;}
+            if(ssh_busy)button("Отменить",0,y,w,40,[&]{cancel();},true);else button("Подключиться",0,y,w,40,[&]{connect_ssh();},true);y+=48;
+            label(note.empty()?"Совместимые ключи: RSA-SHA2/ECDSA. Ed25519 и старые SHA-1 режимы не используются.":note,0,y,w,65,14,false,false,palette.muted);return y+76;
+        }
+        panel(0,y,w,65);label("Сеанс подтверждён · "+observed.algorithm,12,y+6,w-24,24,15,true,true,palette.accent);label(observed.fingerprint,12,y+32,w-24,24,12,false,true,palette.muted);y+=74;
+        if(ssh_busy){button("Остановить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        else{
+            button("Команды",0,y,half,38,[&]{ssh_file_mode=false;build();},!ssh_file_mode);button("SFTP — файлы",half+10,y,half,38,[&]{ssh_file_mode=true;build();},ssh_file_mode);y+=46;
+            button("Отключиться",0,y,w,36,[&]{{std::lock_guard lock(ssh_mutex);ssh_client.reset();ssh_files={};ssh_output.clear();ssh_note="Отключено";}build();});y+=44;
+        }
+        if(!note.empty()){label(note,0,y,w,51,14,false,false,palette.muted);y+=57;}
+        if(!ssh_file_mode){
+            if(!ssh_busy){
+                auto cmd=widget(L"EDIT","",4511,0,y,w-110,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL);SendMessageW(cmd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(cmd,EM_SETLIMITTEXT,4096,0);SendMessageW(cmd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Команда для вашего сервера"));
+                button("Выполнить",w-102,y,102,38,[this,client]{auto command=take_gateway_input(4511);if(command.empty())return;
+                    if(MessageBoxW(hwnd,L"Выполнить введённую вами команду на сервере с проверенным ключом?",L"SSH",MB_YESNO|MB_ICONQUESTION)==IDYES)
+                        launch_ssh("Команда",[this,client,command=std::move(command)](std::stop_token stop) mutable {auto result=client->exec(std::move(command),stop);{std::lock_guard lock(ssh_mutex);ssh_output=std::move(result.output);}return result.exit_status?"Код завершения: "+std::to_string(*result.exit_status):"Вывод получен; сервер не передал код завершения";});
+                },true);y+=46;
+                label("Быстрые команды (вставляются, но не запускаются)",0,y,w,24,13,false,false,palette.muted);y+=28;
+                auto third=(w-12)/3;auto snippet=[&](const char* text,float x){button(text,x,y,third,32,[this,text]{if(auto input=GetDlgItem(viewport,4511))SetWindowTextW(input,wide(text).c_str());});};
+                snippet("uptime",0);snippet("df -h",third+6);snippet("uname -a",2*(third+6));y+=40;
+            }
+            auto console=widget(L"EDIT","",4514,0,y,w,258,WS_TABSTOP|WS_BORDER|WS_VSCROLL|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL);
+            SendMessageW(console,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(console,EM_SETLIMITTEXT,4*1024*1024,0);SetWindowTextW(console,wide(output).c_str());y+=267;
+            label("Вывод только в памяти. Не запускаем команды сами; лимит 60 секунд / 1 МБ необработанного вывода.",0,y,w,48,12,false,false,palette.muted);return y+58;
+        }
+        if(files.root.empty()){
+            if(!ssh_busy){auto field=widget(L"EDIT","",4512,0,y,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL);SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,4096,0);SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Корень каталога, пусто — домашний"));y+=46;
+                button("Открыть SFTP",0,y,w,40,[this,client]{auto raw=trim(take_gateway_input(4512));open_sftp(client,raw.empty()?std::nullopt:std::optional<std::string>(raw));},true);y+=48;}
+            return y+20;
+        }
+        label(files.path,0,y,w,32,14,true);y+=38;
+        if(!ssh_busy){
+            button("Вверх",0,y,half,36,[this,client,files]{list_sftp(client,ssh_parent(files.root,files.path));});button("Обновить",half+10,y,half,36,[this,client,files]{list_sftp(client,files.path);},true);y+=44;
+            edit(extra_id,"Имя новой папки / новое имя",0,y,w-120,36);
+            button("Новая папка",w-112,y,112,36,[this,client,files]{auto name=trim(value(extra_id));if(!name.empty())change_sftp(client,files.path,"Новая папка",[path=files.path,name](SshClient& c,std::stop_token stop){c.mkdir(path,name,stop);return "Папка создана";});});y+=44;
+            button("Загрузить файл",0,y,w,38,[this,client,files]{
+                auto path=file_dialog(false,L"Все файлы\0*.*\0\0",nullptr);if(path.empty())return;
+                if(MessageBoxW(hwnd,L"Передать выбранный файл на ваш сервер? Существующий файл не заменяется.",L"SFTP",MB_YESNO|MB_ICONQUESTION)==IDYES)change_sftp(client,files.path,"Загрузка",[dir=files.path,path](SshClient& c,std::stop_token stop){return "Загружено "+std::to_string(c.upload(dir,path,stop))+" байт";});
+            },true);y+=46;
+        }
+        auto pages=std::max<std::size_t>(1,(files.entries.size()+11)/12);ssh_page=std::min(ssh_page,pages-1);
+        label("Объектов: "+std::to_string(files.entries.size())+" · "+std::to_string(ssh_page+1)+"/"+std::to_string(pages),0,y,w,30,15,true);y+=36;
+        for(std::size_t i=ssh_page*12;i<std::min(files.entries.size(),(ssh_page+1)*12);++i){auto entry=files.entries[i];auto detail=entry.directory?"Папка":entry.bytes?std::to_string(*entry.bytes/1024)+" КБ":"Размер неизвестен";
+            tile(entry.name,detail,0,y,w-164,58,[this,client,entry]{if(ssh_busy)return;if(entry.directory){list_sftp(client,entry.path);return;}auto dest=file_dialog(true,L"Все файлы\0*.*\0\0",nullptr);if(!dest.empty())launch_ssh("Скачивание",[client,entry,dest](std::stop_token stop){return "Сохранено "+std::to_string(client->download(entry,dest,stop))+" байт";});});
+            if(!ssh_busy){button("Имя",w-156,y,70,58,[this,client,files,entry]{auto name=trim(value(extra_id));if(name.empty())return;if(MessageBoxW(hwnd,L"Переименовать без замены существующего объекта?",L"SFTP",MB_YESNO|MB_ICONQUESTION)==IDYES)change_sftp(client,files.path,"Переименование",[entry,name](SshClient& c,std::stop_token stop){c.rename(entry,name,stop);return "Объект переименован";});});
+            button("Удалить",w-80,y,80,58,[this,client,files,entry]{auto question=L"Удалить на сервере: "+wide(entry.name)+(entry.directory?L"? Только пустая папка.":L"? Отмена невозможна.");
+                if(MessageBoxW(hwnd,question.c_str(),L"SFTP",MB_YESNO|MB_ICONWARNING)==IDYES)change_sftp(client,files.path,"Удаление",[entry](SshClient& c,std::stop_token stop){c.remove(entry,stop);return "Объект удалён";});});}
+            y+=66;
+        }
+        if(files.entries.empty()){label("Каталог пуст или содержит только неподдерживаемые объекты.",0,y,w,44,14);y+=50;}
+        if(ssh_page>0)button("Назад",0,y,half,36,[&]{--ssh_page;build();});if(ssh_page+1<pages)button("Далее",half+10,y,half,36,[&]{++ssh_page;build();});return y+52;
     }
     float tool_view(float w,const std::string& id) {
         if(id=="channels")return channels_view(w);
@@ -2989,6 +3121,7 @@ struct App {
         else if(page=="webdav")end=dav_view(contentw);
         else if(page=="vnc")end=vnc_view(contentw);
         else if(page=="snmp")end=snmp_view(contentw);
+        else if(page=="ssh")end=ssh_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);

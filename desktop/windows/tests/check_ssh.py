@@ -1,0 +1,62 @@
+"""Independent owned SSH/SFTP fixture. No external sshd, commands or accounts."""
+import asyncio,asyncssh,os,pathlib,subprocess,sys,tempfile,threading
+test=pathlib.Path(sys.argv[1]).resolve()
+with tempfile.TemporaryDirectory(prefix="contour-owned-ssh-") as tmp:
+    base=pathlib.Path(tmp);remote=base/"remote";local=base/"local";remote.mkdir();local.mkdir()
+    (remote/"a b.txt").write_bytes(b"fixture-bytes");(remote/"folder").mkdir()
+    host_key=asyncssh.generate_private_key("ssh-rsa",key_size=2048)
+    client_key=asyncssh.generate_private_key("ssh-rsa",key_size=2048)
+    (local/"fixture-rsa.pem").write_bytes(client_key.export_private_key("pkcs1-pem"))
+    fingerprint=host_key.get_fingerprint("sha256")
+    attempts={"password":0,"key":0,"exec":0};connections=set();ready=threading.Event();info={}
+    class Server(asyncssh.SSHServer):
+        def connection_made(self,conn):
+            self.conn=conn;connections.add(conn)
+        def connection_lost(self,exc):
+            connections.discard(self.conn)
+        def begin_auth(self,username):return True
+        def password_auth_supported(self):return True
+        def public_key_auth_supported(self):return True
+        def validate_password(self,username,password):
+            attempts["password"]+=1
+            return username=="fixture-user" and password=="owned-password"
+        def validate_public_key(self,username,key):
+            attempts["key"]+=1
+            return username=="fixture-user" and key.get_fingerprint("sha256")==client_key.get_fingerprint("sha256")
+    async def process(p):
+        attempts["exec"]+=1
+        if p.command!="fixture-command":
+            p.stderr.write("unexpected fixture command\n");p.exit(99);return
+        p.stdout.write("owned-output\n");p.stderr.write("owned-stderr\n");p.exit(7)
+    async def run():
+        info["loop"]=asyncio.get_running_loop();info["done"]=asyncio.Event()
+        listener=await asyncssh.create_server(Server,"127.0.0.1",0,server_host_keys=[host_key],
+            kex_algs=["diffie-hellman-group14-sha256"],encryption_algs=["aes128-ctr"],
+            mac_algs=["hmac-sha2-256"],process_factory=process,
+            sftp_factory=lambda chan:asyncssh.SFTPServer(chan,chroot=str(remote)),sftp_version=3)
+        info["port"]=listener.get_port();ready.set()
+        try:await info["done"].wait()
+        finally:
+            listener.close();await listener.wait_closed()
+            active=list(connections)
+            for conn in active:conn.close()
+            if active:await asyncio.gather(*(conn.wait_closed() for conn in active),return_exceptions=True)
+    def thread_main():
+        try:asyncio.run(run())
+        except BaseException as e:info["error"]=e;ready.set()
+    thread=threading.Thread(target=thread_main,name="owned-ssh");thread.start()
+    try:
+        assert ready.wait(15),"SSH fixture not started"
+        if "error" in info:raise info["error"]
+        subprocess.run([str(test),str(info["port"]),str(local),fingerprint],check=True,timeout=105)
+        assert attempts["password"]==1,attempts
+        assert attempts["key"]>=1 and attempts["exec"]==2,attempts
+        assert (remote/"a b.txt").read_bytes()==b"fixture-bytes"
+        assert sorted(p.name for p in remote.iterdir())==["a b.txt","folder"]
+        assert (local/"download.txt").read_bytes()==b"fixture-bytes"
+        print("PASS independent SSH/SFTP fixture: wrong host rejected before auth, file effects and command invocations verified",flush=True)
+    finally:
+        if "done" in info:info["loop"].call_soon_threadsafe(info["done"].set)
+        thread.join(timeout=15)
+        if thread.is_alive():raise RuntimeError("SSH fixture did not stop")
+        if "error" in info:raise info["error"]
