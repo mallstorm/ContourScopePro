@@ -1,0 +1,303 @@
+"""Disposable full Wintun: two owned DoH zones, common DNS and selected media route.
+DNS travels via the real TUN peer; loopback TLS data is a separate owned check,
+not a claim of Internet or physical Windows 10 behavior. No public fixture targets.
+"""
+import base64, ctypes, hashlib, http.server, ipaddress, os, pathlib, queue
+import random, shutil, socket, socketserver, ssl, struct, subprocess, sys
+import tempfile, threading, uuid, urllib.parse
+
+if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not ctypes.windll.shell32.IsUserAnAdmin():
+    print("Requires disposable hosted elevated Windows CI")
+    sys.exit(77)
+
+core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
+openssl = shutil.which("openssl")
+if not openssl:
+    fallback = pathlib.Path(r"C:\Program Files\Git\usr\bin\openssl.exe")
+    if fallback.is_file():
+        openssl = str(fallback)
+if not openssl:
+    raise RuntimeError("OpenSSL fixture certificate tool unavailable")
+
+MEDIA_IP = "198.18.100.2"
+MEDIA_PORT = 18081
+PEER = "198.18.0.2"
+DNS_SUFFIXES = ("alpha.contour.test", "beta.contour.test", "ordinary.contour.test")
+A_MARKERS = ("198.51.100.41", "203.0.113.42", "192.0.2.43")
+AAAA_MARKERS = ("2001:db8::41", "2001:db8::42", "2001:db8::43")
+DNS_PATHS = ("/alpha", "/beta", "/common")
+
+def exact(stream, n):
+    data = b""
+    while len(data) < n:
+        block = stream.recv(n - len(data))
+        if not block:
+            raise OSError("closed before complete response")
+        data += block
+    return data
+
+def question(raw):
+    if len(raw) < 17 or struct.unpack_from("!H", raw, 4)[0] != 1:
+        raise ValueError("One DNS question required")
+    p, parts = 12, []
+    while True:
+        n = raw[p]
+        p += 1
+        if n == 0:
+            break
+        if n > 63 or p + n > len(raw):
+            raise ValueError("Invalid DNS label")
+        parts.append(raw[p:p+n].decode("ascii").lower())
+        p += n
+    typ, cls = struct.unpack_from("!HH", raw, p)
+    if cls != 1:
+        raise ValueError("Invalid DNS class")
+    return ".".join(parts), typ, p + 4
+
+def dns_reply(raw, host, typ, end, index):
+    address = None
+    rcode = 0
+    expected = host == DNS_SUFFIXES[index] or host.endswith("." + DNS_SUFFIXES[index])
+    if index == 2 and host == "media.contour.test":
+        address = MEDIA_IP if typ == 1 else None
+    elif expected and host.startswith("negative-"):
+        rcode = 3
+    elif expected and host.startswith("live-"):
+        address = "127.0.0.1" if typ == 1 else None
+    elif expected:
+        address = A_MARKERS[index] if typ == 1 else AAAA_MARKERS[index] if typ == 28 else None
+    else:
+        rcode = 3
+    packet = raw[:2] + struct.pack("!5H", 0x8180 | rcode, 1, int(address is not None), 0, 0) + raw[12:end]
+    if address:
+        ip = ipaddress.ip_address(address).packed
+        packet += b"\xc0\x0c" + struct.pack("!HHIH", typ, 1, 0, len(ip)) + ip
+    return packet
+
+class OwnedHttps(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def log_message(self, *_):
+        pass
+    def reply(self, status, mime, body):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+    def doh(self, raw, path):
+        try:
+            idx = DNS_PATHS.index(path)
+            name, typ, end = question(raw)
+            with self.server.lock:
+                self.server.dns_calls.append((idx, name, typ))
+            self.reply(200, "application/dns-message", dns_reply(raw, name, typ, end, idx))
+        except (ValueError, UnicodeError, IndexError, struct.error):
+            self.reply(400, "text/plain", b"invalid fixture DNS")
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        size = int(self.headers.get("Content-Length", "0"))
+        if path not in DNS_PATHS or not 0 < size <= 4096:
+            return self.reply(400, "text/plain", b"invalid fixture request")
+        self.doh(self.rfile.read(size), path)
+    def do_GET(self):
+        parsed = urllib.parse.urlsplit(self.path)
+        if parsed.path in DNS_PATHS:
+            try:
+                token = urllib.parse.parse_qs(parsed.query)["dns"][0]
+                raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+            except (ValueError, KeyError, IndexError):
+                return self.reply(400, "text/plain", b"invalid DNS encoding")
+            return self.doh(raw, parsed.path)
+        if parsed.path == "/owned-target":
+            name = self.headers.get("Host", "").split(":", 1)[0].lower()
+            with self.server.lock:
+                self.server.tls_calls.append(name)
+            return self.reply(200, "text/plain", ("owned-" + name).encode("ascii"))
+        self.reply(404, "text/plain", b"not found")
+
+class MediaSocks(socketserver.BaseRequestHandler):
+    def handle(self):
+        s = self.request
+        s.settimeout(5)
+        try:
+            if exact(s, 1) != b"\x05" or 0 not in exact(s, exact(s, 1)[0]):
+                return
+            s.sendall(b"\x05\x00")
+            version, command, zero, kind = exact(s, 4)
+            if kind == 1:
+                host = socket.inet_ntoa(exact(s, 4))
+            elif kind == 3:
+                host = exact(s, exact(s, 1)[0]).decode("ascii")
+            else:
+                return
+            port = int.from_bytes(exact(s, 2), "big")
+            if version != 5 or command != 1 or zero or host not in (MEDIA_IP, "media.contour.test") or port != MEDIA_PORT:
+                return
+            s.sendall(b"\x05\x00\x00\x01" + b"\x00" * 6)
+            request = b""
+            while b"\r\n\r\n" not in request and len(request) < 8192:
+                request += exact(s, 1)
+            if b"Host: media.contour.test\r\n" not in request:
+                return
+            self.server.calls += 1
+            body = b"contour-tun-owned-fixture"
+            s.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode() + b"\r\nConnection: close\r\n\r\n" + body)
+        except (OSError, UnicodeError):
+            pass
+
+class OwnedSocks(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+def query_dns(name, typ, negative=False):
+    ident = random.randint(1, 65535)
+    raw = struct.pack("!6H", ident, 0x0100, 1, 0, 0, 0) + b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\x00" + struct.pack("!HH", typ, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(8)
+        sock.connect((PEER, 53))
+        sock.send(raw)
+        reply = sock.recv(65535)
+    rid, flags, qd, an, _, _ = struct.unpack_from("!6H", reply)
+    assert rid == ident and flags & 0x8000 and qd == 1 and not flags & 0x0200, (name, rid, flags, qd, an)
+    if negative:
+        assert an == 0, ("Unexpected fallback answer for negative specific zone", name, an)
+        return None
+    assert flags & 15 == 0 and an > 0, (name, flags, an)
+    _, _, p = question(reply)
+    for _ in range(an):
+        while reply[p] and reply[p] & 0xc0 != 0xc0:
+            p += 1 + reply[p]
+        p += 2 if reply[p] & 0xc0 == 0xc0 else 1
+        kind, cls, _, size = struct.unpack_from("!HHIH", reply, p)
+        p += 10
+        if cls == 1 and kind == typ and size == (4 if typ == 1 else 16):
+            return str(ipaddress.ip_address(reply[p:p+size]))
+        p += size
+    raise AssertionError(("Missing requested answer", name, typ))
+
+def target_tls(host, tls_port, ca):
+    # Verify actual Windows DNS API lookup as well as explicit TUN peer queries.
+    addresses = {row[4][0] for row in socket.getaddrinfo(host, tls_port, socket.AF_INET, socket.SOCK_STREAM)}
+    assert addresses == {"127.0.0.1"}, (host, addresses)
+    context = ssl.create_default_context(cafile=str(ca))
+    # Loopback TLS itself is not a TUN traffic claim. Pin the returned address
+    # and authenticate the original name to prove the DNS answer is usable.
+    with socket.create_connection(("127.0.0.1", tls_port), timeout=5) as raw:
+        with context.wrap_socket(raw, server_hostname=host) as conn:
+            conn.settimeout(5)
+            conn.sendall(f"GET /owned-target HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+            response = b""
+            while len(response) < 16384:
+                part = conn.recv(4096)
+                if not part:
+                    break
+                response += part
+    assert b"200 OK" in response and ("owned-" + host).encode() in response, (host, response)
+
+with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
+    root = pathlib.Path(tmp)
+    cert, key, der = root/"cert.pem", root/"key.pem", root/"cert.cer"
+    subprocess.run([openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "1", "-subj", "/CN=Contour CI Split DNS Fixture", "-addext", "subjectAltName=IP:127.0.0.1,DNS:*.alpha.contour.test,DNS:*.beta.contour.test,DNS:*.ordinary.contour.test", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "extendedKeyUsage=serverAuth"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([openssl, "x509", "-in", str(cert), "-outform", "DER", "-out", str(der)], check=True)
+    thumb = hashlib.sha1(der.read_bytes()).hexdigest()
+    https = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OwnedHttps)
+    https.lock, https.dns_calls, https.tls_calls = threading.Lock(), [], []
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(str(cert), str(key))
+    https.socket = ctx.wrap_socket(https.socket, server_side=True)
+    media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
+    media.calls = 0
+    workers = [threading.Thread(target=server.serve_forever, daemon=True) for server in (https, media)]
+    for worker in workers:
+        worker.start()
+    trusted = False
+    proc = None
+    reader = None
+    output = []
+    try:
+        subprocess.run(["certutil", "-f", "-addstore", "Root", str(der)], check=True, timeout=15)
+        trusted = True
+        allowed, denied = root/"selected-browser.exe", root/"other-browser.exe"
+        shutil.copy2(client, allowed)
+        shutil.copy2(client, denied)
+        guid = str(uuid.uuid4())
+        log = root/"xray.log"
+        base = f"https://127.0.0.1:{https.server_port}"
+        proc = subprocess.Popen([str(supervisor), str(core), "ContourLabFull-"+guid[:8], guid, str(allowed), str(denied), str(media.server_address[1]), base+"/alpha", str(log), "--split", base+"/beta", base+"/common"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        q = queue.Queue()
+        def read():
+            try:
+                for line in proc.stdout:
+                    line = line.strip()
+                    output.append(line)
+                    q.put(line)
+            finally:
+                q.put(None)
+        reader = threading.Thread(target=read, name="smart-dns-split-supervisor-output")
+        reader.start()
+        while True:
+            line = q.get(timeout=55)
+            if line is None:
+                raise RuntimeError("Supervisor exited: " + str(output))
+            if line == "READY":
+                break
+        tag = guid[:8]
+        names = [f"probe-{tag}.{zone}" for zone in DNS_SUFFIXES]
+        for i, name in enumerate(names):
+            assert query_dns(name, 1) == A_MARKERS[i], name
+            assert query_dns(name, 28) == AAAA_MARKERS[i], name
+        negative = f"negative-{tag}.{DNS_SUFFIXES[0]}"
+        query_dns(negative, 1, negative=True)
+        # Actual media route, separate from Smart DNS, through the selected
+        # process+Host rule to owned SOCKS; DNS comes from common resolver.
+        assert query_dns("media.contour.test", 1) == MEDIA_IP
+        result = subprocess.run([str(allowed), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
+        assert result.returncode == 0 and media.calls == 1, (result.stdout, result.stderr, media.calls)
+        result = subprocess.run([str(denied), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
+        assert result.returncode != 0 and media.calls == 1, "Unselected process reached media gateway"
+        live = [f"live-{tag}.{zone}" for zone in DNS_SUFFIXES]
+        for host in live:
+            target_tls(host, https.server_port, cert)
+        with https.lock:
+            calls, tls = list(https.dns_calls), list(https.tls_calls)
+        for i, name in enumerate(names):
+            for typ in (1, 28):
+                observed = [idx for idx, hostname, kind in calls if hostname == name and kind == typ]
+                assert observed and set(observed) == {i}, (name, typ, observed)
+        assert {idx for idx, host, _ in calls if host == negative} == {0}, "Negative specific DNS leaked to common"
+        assert {idx for idx, host, _ in calls if host == "media.contour.test"} == {2}, "Media DNS did not use common resolver"
+        for i, host in enumerate(live):
+            assert {idx for idx, name, _ in calls if name == host} == {i}, (host, calls)
+        assert set(tls) == set(live), tls
+    except Exception:
+        if (root/"xray.log").exists():
+            print((root/"xray.log").read_text(errors="replace")[-6000:])
+        raise
+    finally:
+        try:
+            if proc is not None:
+                if proc.poll() is None:
+                    try:
+                        proc.stdin.write("STOP\n")
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+                    try:
+                        proc.wait(55)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                if reader is not None:
+                    reader.join(timeout=10)
+                proc.stdin.close()
+                proc.stdout.close()
+                print("\n".join(output), flush=True)
+        finally:
+            if trusted:
+                subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
+            for server, worker in zip((https, media), workers):
+                server.shutdown()
+                worker.join(timeout=5)
+                server.server_close()
+    assert proc is not None and proc.returncode == 0 and "STOPPED" in output, "Full tunnel rollback unconfirmed"
+    print("PASS full Wintun separate A/AAAA DNS zones, no negative fallback, Windows DNS + strict loopback TLS, independent media process route, rollback")

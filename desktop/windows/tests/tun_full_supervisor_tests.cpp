@@ -7,7 +7,7 @@
 using namespace contour;
 int wmain(int argc,wchar_t** argv){try{
     wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Disposable CI full-tunnel fixture only");
-    const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
+    const bool split=argc==12&&std::wstring(argv[9])==L"--split";const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score&&!split)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
     auto port=std::stoul(argv[6]);if(!port||port>65535)throw std::runtime_error("Invalid local SOCKS fixture port");
     TunnelOptions plan;plan.interface_name=utf8(argv[2]);plan.guid=utf8(argv[3]);
     if(!plan.interface_name.starts_with("ContourLabFull-"))throw std::runtime_error("Invalid full fixture name");
@@ -17,7 +17,13 @@ int wmain(int argc,wchar_t** argv){try{
     auto endpoint=Url::parse(utf8(argv[7]));if(!endpoint.secure()||endpoint.host!="127.0.0.1")throw std::runtime_error("DoH must be the owned TLS fixture");
     plan.smart_dns.push_back({"fixture",endpoint.string(),{"contour-full-fixture.test"}});
     auto allowed=normalize_process_route_path(utf8(argv[4])),denied=normalize_process_route_path(utf8(argv[5]));
-    if(private_fixture){
+    if(split){
+        auto second=Url::parse(utf8(argv[10])),ordinary=Url::parse(utf8(argv[11]));
+        if(!second.secure()||!ordinary.secure()||second.host!="127.0.0.1"||ordinary.host!="127.0.0.1"||second.string()==endpoint.string()||ordinary.string()==second.string()||ordinary.string()==endpoint.string())throw std::runtime_error("Split fixture requires three distinct owned TLS DNS endpoints");
+        plan.doh_url=ordinary.string();plan.smart_dns={{"alpha",endpoint.string(),{"alpha.contour.test"}},{"beta",second.string(),{"beta.contour.test"}}};
+        plan.cards={{allowed,GatewayProfile::parse("direct"),{"alpha.contour.test"}},{allowed,GatewayProfile::parse("direct"),{"beta.contour.test"}},
+                    {allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"media.contour.test"},true},{denied,std::nullopt,{}}};
+    }else if(private_fixture){
         auto i2p_port=std::stoul(argv[10]);if(!i2p_port||i2p_port>65535||i2p_port==port)throw std::runtime_error("Invalid owned I2P fixture");
         plan.cards={{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"onion"},true,{},"onion"},
                     {allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(i2p_port)),{"i2p"},true,{},"i2p"},
