@@ -198,6 +198,7 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);invoke_name(L"RDP · удалённый рабочий стол");if(!until([&]{return child(hwnd,4570)&&child(hwnd,4571)&&child(hwnd,4572);}))throw std::runtime_error("RDP form missing");
         if(transport_port(4571)!=L"3389")throw std::runtime_error("RDP port default");snapshot(hwnd,evidence/L"26-rdp-form.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4570);}))throw std::runtime_error("Overview did not settle after RDP");
+        invoke_id(186);invoke_name(L"Общие папки · SMB3");if(!until([&]{return child(hwnd,4580)&&child(hwnd,4581)&&child(hwnd,4582)&&child(hwnd,4583)&&child(hwnd,4584);}))throw std::runtime_error("SMB3 form missing");if(!(GetWindowLongPtrW(child(hwnd,4584),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("SMB3 password not masked");snapshot(hwnd,evidence/L"27-smb3-form.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4580);}))throw std::runtime_error("Overview did not settle after SMB3");
         if(std::filesystem::is_regular_file(std::filesystem::path(argv[1]).parent_path()/L"Modules"/L"dpi"/L"ciadpi.exe")){
             invoke_id(184);
             if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI UI absent");

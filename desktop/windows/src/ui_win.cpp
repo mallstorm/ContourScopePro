@@ -9,6 +9,7 @@
 #include "contour/snmp.hpp"
 #include "contour/ssh_win.hpp"
 #include "contour/ftp_win.hpp"
+#include "contour/smb_win.hpp"
 #include "contour/mqtt_win.hpp"
 #include "contour/telnet_win.hpp"
 #include "contour/dlna_win.hpp"
@@ -176,6 +177,7 @@ struct App {
     HWND camera_surface{};std::unique_ptr<NativeCameraPlayer> camera_player;std::atomic<bool> camera_video_posted=false;bool camera_video_visible=false;float camera_video_y=0,camera_video_h=0;
     std::mutex camera_mutex;std::shared_ptr<OnvifClient> camera_client;std::optional<OnvifDevice> camera_device;std::string camera_uri,camera_note;bool camera_busy=false;std::atomic<bool> camera_discard=false;std::size_t camera_page=0;
     std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
+    std::mutex smb_mutex;std::shared_ptr<SmbClient> smb_client;SmbListing smb_listing;std::string smb_note;bool smb_busy=false;std::atomic_bool smb_discard=false;std::size_t smb_page=0;
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
@@ -494,7 +496,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1525,6 +1527,7 @@ struct App {
         button("Оборудование · SNMP",0,y,w,40,[&]{push("snmp");});y+=52;
         button("Сервер · SSH / SFTP",0,y,w,40,[&]{push("ssh");});y+=52;
         button("Файловый сервер · FTP / FTPS",0,y,w,40,[&]{push("ftp");});y+=52;
+        button("Общие папки · SMB3",0,y,w,40,[&]{push("smb");});y+=52;
         button("MQTT · сообщения устройств",0,y,w,40,[&]{push("mqtt");});y+=52;
         button("Telnet / TCP · консоль",0,y,w,40,[&]{push("console");});y+=52;
         button("UPnP / DLNA · медиасервер",0,y,w,40,[&]{push("dlna");});y+=52;
@@ -2298,6 +2301,74 @@ struct App {
         else{button("Отключиться",0,y,w,40,[&]{rdp_stop();build();},true);y+=48;}
         rdp_visible=true;rdp_y=y;rdp_h=std::clamp(w*9/16,230.0f,420.0f);y+=rdp_h+10;
         label("Клавиатура и мышь управляют выбранным рабочим столом. Отключение не завершает удалённую Windows-сессию.",0,y,w,52,13,false,false,palette.muted);return y+60;
+    }
+    void smb_leave(){
+        if(smb_busy){smb_discard=true;if(worker.joinable())worker.request_stop();}
+        std::lock_guard lock(smb_mutex);smb_client.reset();smb_listing={};smb_note.clear();
+    }
+    using SmbOperation=std::function<std::string(std::stop_token)>;
+    void launch_smb(std::string title,SmbOperation op){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="SMB3 · "+title;initial.target="local://smb";initial.route="Прямой локальный SMB3, шифрование";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(smb_mutex);smb_note=title+"…";}
+        running=true;done=false;smb_busy=true;smb_discard=false;smb_page=0;
+        worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
+            Report r=initial;
+            try{auto note=op(stop);r.state=TaskState::completed;r.result="smb3_ok";r.facts.push_back({"SMB3","observed","Защищённая операция подтверждена; путь, учётная запись и файлы не сохраняются в отчёте",0});std::lock_guard lock(smb_mutex);if(!smb_discard)smb_note=std::move(note);}
+            catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"smb_cancelled":"smb_failed";r.facts.push_back({"SMB3","error",stop.stop_requested()?"Отменено":"Операция не подтверждена",0});std::lock_guard lock(smb_mutex);if(!smb_discard)smb_note=e.what();}
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    static std::string smb_summary(const SmbListing& value){
+        auto version=value.dialect==0x311?"3.1.1":value.dialect==0x302?"3.0.2":"3.0";
+        return std::string("SMB ")+version+" · шифрование · "+std::to_string(value.entries.size())+" объектов · пропущено "+std::to_string(value.omitted);
+    }
+    void list_smb(std::shared_ptr<SmbClient> client,std::string directory){
+        launch_smb("Чтение папки",[this,client,directory=std::move(directory)](std::stop_token stop){
+            auto listing=client->list(directory,stop);auto note=smb_summary(listing);
+            {std::lock_guard lock(smb_mutex);if(!smb_discard){smb_client=client;smb_listing=std::move(listing);}}return note;
+        });
+    }
+    void connect_smb(){
+        if(!wifi_idle())return;
+        auto host=trim(take_gateway_input(4580)),share=take_gateway_input(4581),domain=trim(take_gateway_input(4582)),user=take_gateway_input(4583),pass=take_gateway_input(4584);
+        struct Secret{std::string& value;~Secret(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} wipe{pass};
+        auto endpoint=smb_endpoint(host,"445",share,domain,user);
+        auto client=std::make_shared<SmbClient>(std::move(endpoint),std::move(pass));list_smb(client,"");
+    }
+    float smb_view(float w){
+        std::shared_ptr<SmbClient> client;SmbListing listing;std::string note;{std::lock_guard lock(smb_mutex);client=smb_client;listing=smb_listing;note=smb_note;}
+        float y=8;auto half=(w-10)/2;label("Общие папки · SMB3",0,y,w,38,23,true);y+=44;
+        if(!client){
+            label("Локальная сеть · TCP 445. Только SMB3 с шифрованием, явная учётная запись. Старый SMB1, анонимный вход и DFS не используются.",0,y,w,64,14,false,false,palette.muted);y+=72;
+            mqtt_edit(4580,L"IPv4 вашего файлового сервера",0,y,w,38);y+=46;
+            mqtt_edit(4581,L"Имя общей папки (например, Media)",0,y,w,38);y+=46;
+            mqtt_edit(4582,L"Домен или имя сервера (необязательно)",0,y,w,38);y+=46;
+            mqtt_edit(4583,L"Пользователь",0,y,w,38);y+=46;
+            mqtt_edit(4584,L"Пароль (не сохраняется)",0,y,w,38,true);y+=46;
+            if(smb_busy)button("Отменить",0,y,w,40,[&]{cancel();},true);else button("Открыть папку",0,y,w,40,[&]{connect_smb();},true);y+=48;
+            if(!note.empty()){label(note,0,y,w,54,14,false,false,palette.muted);y+=60;}return y+10;
+        }
+        panel(0,y,w,66);label(listing.path.empty()?"Корень общей папки":listing.path,12,y+7,w-24,25,15,true,true);label(smb_summary(listing),12,y+34,w-24,24,13,false,true,palette.muted);y+=74;
+        if(smb_busy){button("Отменить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        else{
+            button("Вверх",0,y,half,36,[this,client,listing]{auto parts=smb_path(listing.path);if(!parts.empty())parts.pop_back();list_smb(client,smb_join(parts));});
+            button("Обновить",half+10,y,half,36,[this,client,listing]{list_smb(client,listing.path);},true);y+=44;
+            button("Закрыть",0,y,w,36,[&]{smb_leave();build();});y+=44;
+        }
+        if(!note.empty()){label(note,0,y,w,47,14,false,false,palette.muted);y+=54;}
+        label("Просмотр и скачивание до 256 МБ. Ссылки/reparse и изменение файлов на сервере не разрешены.",0,y,w,54,13,false,false,palette.muted);y+=60;
+        auto pages=std::max<std::size_t>(1,(listing.entries.size()+11)/12);smb_page=std::min(smb_page,pages-1);
+        label("Объектов: "+std::to_string(listing.entries.size())+" · "+std::to_string(smb_page+1)+"/"+std::to_string(pages),0,y,w,28,15,true);y+=34;
+        for(std::size_t i=smb_page*12;i<std::min(listing.entries.size(),(smb_page+1)*12);++i){
+            auto entry=listing.entries[i];auto detail=entry.directory?"Папка":std::to_string(entry.size/1024)+" КБ · скачать";
+            tile(entry.name,detail,0,y,w,58,[this,client,listing,entry]{if(smb_busy)return;if(entry.directory){auto parts=smb_path(listing.path);parts.push_back(smb_component(entry.name));list_smb(client,smb_join(parts));return;}
+                auto dest=file_dialog(true,L"Все файлы\0*.*\0\0",nullptr);if(dest.empty())return;
+                launch_smb("Скачивание",[client,path=listing.path,entry,dest](std::stop_token stop){return "Сохранено "+std::to_string(client->download(path,entry,dest,stop))+" байт";});});y+=66;
+        }
+        if(listing.entries.empty()){label("Нет доступных файлов или папок.",0,y,w,42,14);y+=48;}
+        if(smb_page>0)button("Назад",0,y,half,36,[&]{--smb_page;build();});if(smb_page+1<pages)button("Далее",half+10,y,half,36,[&]{++smb_page;build();});return y+52;
     }
     float ftp_view(float w){
         std::shared_ptr<FtpClient> client;FtpListing listing;std::string note;{std::lock_guard lock(ftp_mutex);client=ftp_client;listing=ftp_listing;note=ftp_note;}
@@ -3496,6 +3567,7 @@ struct App {
         else if(page=="snmp")end=snmp_view(contentw);
         else if(page=="ssh")end=ssh_view(contentw);
         else if(page=="ftp")end=ftp_view(contentw);
+        else if(page=="smb")end=smb_view(contentw);
         else if(page=="mqtt")end=mqtt_view(contentw);
         else if(page=="console")end=console_view(contentw);
         else if(page=="dlna")end=dlna_view(contentw);
@@ -3536,6 +3608,7 @@ struct App {
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
+        if(root!=1||state().page!="smb")smb_leave();
         if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();}
         if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
         if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
@@ -3591,7 +3664,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -3609,6 +3682,7 @@ struct App {
     void shutdown() {
         if(rdp_client)rdp_stop();
         if(camera_player)camera_player->stop();
+        smb_leave();
         if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();
         if(console)console->stop();
         if(mqtt)mqtt->stop();
@@ -3698,7 +3772,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }
