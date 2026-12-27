@@ -297,3 +297,6 @@ CI78 candidate: read-only fixed RouterOS REST/OpenWrt ubus over verified HTTPS o
 
 CI78 verified: both Windows 109 actual passes, 2 audio skips, 0 failures; actual read-only RouterOS/OpenWrt native owned HTTPS and catalogue UI. Physical routers still separate.
 CI79 candidate: monotonic timed local SOCKS5 route rotation (1–60 min) through observed per-slot preferred and fallback with stable authentication/port. New TCP streams only; no unprotected control API. Native fixture pending. System-card timed/score policies, actual selected exit reporting, camera/torch and physical Win10 acceptance remain.
+
+CI79 verified both Windows 109 actual passes, 2 audio skips; stable authenticated timed local SOCKS5, actual two owned exits, persistent existing connection and failover, native UI. System-card timing remains separate.
+CI80 candidate: actual individual authenticated no-fallback probes, Android-compatible 0–100 active-session rating, verified eligible only, +15 hysteresis at 15 min and failover, current rating display, 10-minute choice, native tests pending. Country/anonymity and system-card timings still separate.

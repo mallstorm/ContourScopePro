@@ -6,6 +6,8 @@
 #include <aclapi.h>
 #include <sddl.h>
 #include "contour/gateway_win.hpp"
+#include "contour/profile_scan_win.hpp"
+#include <mutex>
 #include "contour/dns_health.hpp"
 #include "native_integrity_win.hpp"
 #include "contour_i2p_manifest.hpp"
@@ -40,7 +42,7 @@ bool listener_owned(unsigned short port,DWORD pid){
     using Clock=std::chrono::steady_clock;
     struct Worker{std::shared_ptr<std::atomic_bool> done;std::jthread thread;};
     Winsock wsa_;Socket listener_;std::vector<unsigned short> slots_;HANDLE child_;DWORD child_pid_;unsigned interval_;unsigned short port_=0;
-    Clock::time_point epoch_;std::shared_ptr<std::atomic_bool> lease_=std::make_shared<std::atomic_bool>(false);std::jthread acceptor_;
+    Clock::time_point epoch_;std::shared_ptr<std::atomic_bool> lease_=std::make_shared<std::atomic_bool>(false);std::shared_ptr<std::atomic_int> preference_;std::shared_ptr<std::atomic<std::uint64_t>> selection_tick_;std::jthread acceptor_;
     static bool nonblocking(SOCKET s){u_long yes=1;return ioctlsocket(s,FIONBIO,&yes)==0;}
     bool alive()const{return WaitForSingleObject(child_,0)==WAIT_TIMEOUT;}
     bool connect_slot(Socket& socket,unsigned short port,std::stop_token stop){
@@ -84,7 +86,7 @@ bool listener_owned(unsigned short port,DWORD pid){
                 fd_set rd;FD_ZERO(&rd);FD_SET(listener_.s,&rd);timeval tv{0,100000};auto n=select(0,&rd,nullptr,nullptr,&tv);if(n<0)break;if(!n)continue;
                 auto raw=accept(listener_.s,nullptr,nullptr);if(raw==INVALID_SOCKET){if(WSAGetLastError()==WSAEWOULDBLOCK)continue;break;}
                 if(workers.size()>=32){closesocket(raw);continue;}
-                Socket accepted;accepted.s=raw;auto done=std::make_shared<std::atomic_bool>(false);auto port=slots_[slot()];
+                Socket accepted;accepted.s=raw;auto preferred=slot();if(!preferred)continue;auto done=std::make_shared<std::atomic_bool>(false);auto port=slots_[*preferred];
                 std::jthread thread([this,raw,port,done](std::stop_token st){try{serve(raw,port,st);}catch(...){}done->store(true);});accepted.s=INVALID_SOCKET;
                 workers.push_back({done,std::move(thread)});
             }
@@ -92,8 +94,8 @@ bool listener_owned(unsigned short port,DWORD pid){
         lease_->store(false);for(auto& w:workers)w.thread.request_stop();
     }
 public:
-    RotationFront(std::vector<unsigned short> slots,HANDLE child,DWORD pid,unsigned interval):slots_(std::move(slots)),child_(child),child_pid_(pid),interval_(interval){
-        if(slots_.size()<2||slots_.size()>17||!interval_||!alive())throw std::runtime_error("Invalid rotation session");
+    RotationFront(std::vector<unsigned short> slots,HANDLE child,DWORD pid,unsigned interval,std::shared_ptr<std::atomic_int> preference={},std::shared_ptr<std::atomic<std::uint64_t>> selection_tick={}):slots_(std::move(slots)),child_(child),child_pid_(pid),interval_(interval),preference_(std::move(preference)),selection_tick_(std::move(selection_tick)){
+        if(slots_.size()<2||slots_.size()>17||(!interval_&&!preference_)||!alive())throw std::runtime_error("Invalid rotation session");
         listener_.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(listener_.s==INVALID_SOCKET)throw std::runtime_error("Rotation socket failed");
         BOOL exclusive=TRUE;if(setsockopt(listener_.s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive)))throw std::runtime_error("Rotation exclusive socket failed");
         sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);int size=sizeof(a);
@@ -105,7 +107,7 @@ public:
     bool healthy()const{return lease_->load()&&alive()&&listener_owned(port_,GetCurrentProcessId());}
     unsigned short port()const{return port_;}
     auto lease()const{return lease_;}
-    std::size_t slot()const noexcept{return static_cast<std::size_t>((std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-epoch_).count()/interval_)%slots_.size());}
+    std::optional<std::size_t> slot()const noexcept{if(preference_){const auto tick=selection_tick_?selection_tick_->load():0;const auto now=GetTickCount64();if(!tick||now<tick||now-tick>180000)return {};auto i=preference_->load();if(i<0||static_cast<std::size_t>(i)>=slots_.size())return {};return static_cast<std::size_t>(i);}return static_cast<std::size_t>((std::chrono::duration_cast<std::chrono::seconds>(Clock::now()-epoch_).count()/interval_)%slots_.size());}
  };
 
 struct Attributes {
@@ -123,9 +125,10 @@ GatewayProbeBinding::~GatewayProbeBinding(){if(!password_.empty())SecureZeroMemo
 bool GatewayProbeBinding::valid()const noexcept{try{return (!lease_||lease_->load())&&port_&&pid_&&process_&&WaitForSingleObject(process_.get(),0)==WAIT_TIMEOUT&&GetProcessId(process_.get())==pid_&&listener_owned(port_,pid_);}catch(...){return false;}}
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
-    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;
+    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;bool score_mode=false;std::vector<unsigned short> rating_ports;std::jthread rating_worker;
+    struct RatingSession{std::mutex mutex;std::vector<ServerRating> stats;std::uint64_t now_ms=0;std::shared_ptr<std::atomic_int> preferred=std::make_shared<std::atomic_int>(-1);std::shared_ptr<std::atomic<std::uint64_t>> tick=std::make_shared<std::atomic<std::uint64_t>>(0);};std::shared_ptr<RatingSession> rating;
     GatewayPhase phase=GatewayPhase::off;std::chrono::steady_clock::time_point deadline;
-    void stop() noexcept {rotation_front.reset();rotation_slots.clear();rotation_seconds=0;if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
+    void stop() noexcept {if(rating_worker.joinable())rating_worker.request_stop();rotation_front.reset();if(rating_worker.joinable())rating_worker.join();rating.reset();rating_ports.clear();score_mode=false;rotation_slots.clear();rotation_seconds=0;if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
     void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
 };
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
@@ -138,17 +141,17 @@ void NativeGateway::start_singbox(const std::filesystem::path& exe,const std::ve
     if(profiles.empty()||profiles.size()>32||std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return !profile.requires_singbox();})){p_->fail("Invalid native bridge profiles");return;}
     start_core(exe,profiles,GatewayIngress::socks5);
 }
-void NativeGateway::start_pool(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,unsigned rotation_seconds){start_pool_common(exe,std::move(profiles),false,rotation_seconds);}
-void NativeGateway::start_pool_fixture(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,unsigned rotation_seconds){
+void NativeGateway::start_pool(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,unsigned rotation_seconds,bool score_mode){start_pool_common(exe,std::move(profiles),false,rotation_seconds,score_mode);}
+void NativeGateway::start_pool_fixture(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,unsigned rotation_seconds,bool score_mode){
     wchar_t ci[8]{},environment[32]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",environment,32)!=13||std::wstring(environment)!=L"github-hosted"){p_->fail("Pool fixture requires disposable hosted CI");return;}
     if(std::any_of(profiles.begin(),profiles.end(),[](const auto& profile){return profile.host!="127.0.0.1"||(profile.protocol!="socks5"&&profile.protocol!="socks4a");})){p_->fail("Pool fixture accepts only owned loopback SOCKS profiles");return;}
-    start_pool_common(exe,std::move(profiles),true,rotation_seconds);
+    start_pool_common(exe,std::move(profiles),true,rotation_seconds,score_mode);
 }
-void NativeGateway::start_pool_common(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,bool fixture,unsigned rotation_seconds){
+void NativeGateway::start_pool_common(const std::filesystem::path& exe,std::vector<GatewayProfile> profiles,bool fixture,unsigned rotation_seconds,bool score_mode){
     stop();auto& p=*p_;
     try{
         if(!exe.is_absolute()||profiles.size()<2||profiles.size()>17)throw std::runtime_error("Pool requires primary and 1–16 distinct reserves");
-        if(rotation_seconds&&(rotation_seconds<(fixture?3u:60u)||rotation_seconds>3600))throw std::runtime_error("Rotation interval outside allowed range");p.rotation_seconds=rotation_seconds;
+        if(rotation_seconds&&(rotation_seconds<(fixture?3u:60u)||rotation_seconds>3600))throw std::runtime_error("Rotation interval outside allowed range");p.rotation_seconds=rotation_seconds;if(rotation_seconds&&score_mode)throw std::runtime_error("Score and timer modes are exclusive");p.score_mode=score_mode;
         std::set<std::string> seen;std::vector<GatewayProfile> alternate;
         for(const auto& profile:profiles){
             if(profile.protocol=="direct")throw std::runtime_error("Direct exit is not allowed in an automatic pool");
@@ -167,7 +170,7 @@ void NativeGateway::start_pool_common(const std::filesystem::path& exe,std::vect
 }
 void NativeGateway::start_pool_bound(const std::filesystem::path& exe,const std::vector<GatewayProfile>& profiles){
     auto& p=*p_;p.user="contour";p.pass=random_password();Json config;
-    if(p.rotation_seconds){std::set<unsigned short> used;for(std::size_t n=0;n<profiles.size();++n){auto port=free_port();while(!used.insert(port).second)port=free_port();p.rotation_slots.push_back(port);}p.port=p.rotation_slots.front();config=gateway_rotation_config(profiles,p.rotation_slots,p.user,p.pass);}else{p.port=free_port();config=gateway_pool_config(profiles,p.port,p.user,p.pass);}
+    if(p.rotation_seconds||p.score_mode){std::set<unsigned short> used;auto unique_port=[&]{auto port=free_port();while(!used.insert(port).second)port=free_port();return port;};for(std::size_t n=0;n<profiles.size();++n)p.rotation_slots.push_back(unique_port());p.port=p.rotation_slots.front();if(p.score_mode){for(std::size_t n=0;n<profiles.size();++n)p.rating_ports.push_back(unique_port());config=gateway_score_config(profiles,p.rotation_slots,p.rating_ports,p.user,p.pass);}else config=gateway_rotation_config(profiles,p.rotation_slots,p.user,p.pass);}else{p.port=free_port();config=gateway_pool_config(profiles,p.port,p.user,p.pass);}
     if(p.pool_fixture){config["observatory"]["probeURL"]="http://probe.contour.invalid/health";config["observatory"]["probeInterval"]="1s";}
     launch_core(exe,false,config.dump());
 }
@@ -237,8 +240,34 @@ GatewayPhase NativeGateway::poll(){auto& p=*p_;
     if(p.phase==GatewayPhase::starting||p.phase==GatewayPhase::listening){
     if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){p.fail("Network core process exited");return p.phase;}
     if(!p.rotation_slots.empty()){
-        if(std::all_of(p.rotation_slots.begin(),p.rotation_slots.end(),[&](auto port){return listener_owned(port,p.pid);})){
-            try{if(!p.rotation_front){p.rotation_front=std::make_unique<RotationFront>(p.rotation_slots,p.process.h,p.pid,p.rotation_seconds);p.port=p.rotation_front->port();}if(!p.rotation_front->healthy())throw std::runtime_error("Rotation front ownership lost");p.phase=GatewayPhase::listening;}catch(const std::exception& e){p.fail(e.what());}
+        if(std::all_of(p.rotation_slots.begin(),p.rotation_slots.end(),[&](auto port){return listener_owned(port,p.pid);})&&std::all_of(p.rating_ports.begin(),p.rating_ports.end(),[&](auto port){return listener_owned(port,p.pid);})){
+            try{if(!p.rotation_front){
+                if(p.score_mode){p.rating=std::make_shared<Impl::RatingSession>();p.rating->stats.resize(p.rating_ports.size());}
+                p.rotation_front=std::make_unique<RotationFront>(p.rotation_slots,p.process.h,p.pid,p.rotation_seconds,p.rating?p.rating->preferred:nullptr,p.rating?p.rating->tick:nullptr);
+                p.port=p.rotation_front->port();
+                if(p.rating){
+                    std::vector<GatewayProbeBinding> bindings;bindings.reserve(p.rating_ports.size());
+                    for(auto port:p.rating_ports){HANDLE duplicate=nullptr;if(!DuplicateHandle(GetCurrentProcess(),p.process.h,GetCurrentProcess(),&duplicate,0,FALSE,DUPLICATE_SAME_ACCESS))throw std::runtime_error("Rating child not bound");
+                        std::shared_ptr<void> process(duplicate,[](void* h){if(h)CloseHandle(h);});GatewayProbeBinding binding(port,p.pid,p.user,p.pass,std::move(process));if(!binding.valid())throw std::runtime_error("Rating listener invalid");bindings.push_back(std::move(binding));}
+                    const auto fixture=p.pool_fixture;auto state=p.rating;
+                    p.rating_worker=std::jthread([bindings=std::move(bindings),state,fixture](std::stop_token stop)mutable{
+                        try{
+                            const auto target=Url::parse(fixture?"http://probe.contour.invalid/health":"https://www.gstatic.com/generate_204");
+                            auto epoch=std::chrono::steady_clock::now();ScoreSelection selector;
+                            while(!stop.stop_requested()){
+                                std::vector<ProfileHealth> results(bindings.size());std::atomic_size_t next{0};std::vector<std::jthread> workers;workers.reserve(3);
+                                for(std::size_t n=0;n<std::min<std::size_t>(3,bindings.size());++n)workers.emplace_back([&](std::stop_token){for(;;){auto i=next.fetch_add(1);if(i>=bindings.size()||stop.stop_requested())break;try{results[i]=probe_gateway_binding(bindings[i],target,204,"",stop);}catch(...){results[i].state=ProfileHealthState::unavailable;}}});
+                                for(auto& worker:workers)if(worker.joinable())worker.join();
+                                if(stop.stop_requested())break;auto elapsed=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-epoch).count());
+                                {std::lock_guard lock(state->mutex);state->now_ms=elapsed;for(std::size_t i=0;i<results.size();++i){const auto& r=results[i];auto outcome=r.state==ProfileHealthState::reachable?RatingOutcome::success:r.state==ProfileHealthState::cancelled?RatingOutcome::inconclusive:RatingOutcome::failure;state->stats[i].record({outcome,elapsed,r.latency_ms,target.secure()&&outcome==RatingOutcome::success});}
+                                    auto chosen=selector.choose(state->stats,elapsed);state->preferred->store(chosen?static_cast<int>(*chosen):-1);state->tick->store(GetTickCount64());}
+                                auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(fixture?1:30);while(!stop.stop_requested()&&std::chrono::steady_clock::now()<limit)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                            }
+                        }catch(...){}
+                        state->preferred->store(-1);
+                    });
+                }
+            }if(!p.rotation_front->healthy())throw std::runtime_error("Rotation front ownership lost");p.phase=GatewayPhase::listening;}catch(const std::exception& e){p.fail(e.what());}
         }else if(p.phase==GatewayPhase::listening||std::chrono::steady_clock::now()>p.deadline)p.fail("Rotation slot ownership lost");
         return p.phase;
     }
@@ -254,6 +283,7 @@ std::string NativeGateway::user()const{return p_->user;}
 std::string NativeGateway::password()const{return p_->pass;}
 std::string NativeGateway::error()const{return p_->error;}
 std::optional<std::size_t> NativeGateway::rotation_slot()const noexcept {if(p_->phase!=GatewayPhase::listening||!p_->rotation_front)return {};return p_->rotation_front->slot();}
+std::optional<NativeGateway::RatingSnapshot> NativeGateway::rating_snapshot()const{auto state=p_->rating;if(!state)return {};std::lock_guard lock(state->mutex);RatingSnapshot snapshot;snapshot.ratings=state->stats;const auto tick=state->tick->load();const auto now=GetTickCount64();snapshot.now_ms=state->now_ms+(tick&&now>=tick?now-tick:0);auto i=state->preferred->load();if(tick&&now>=tick&&now-tick<=180000&&i>=0&&static_cast<std::size_t>(i)<snapshot.ratings.size())snapshot.preferred=static_cast<std::size_t>(i);return snapshot;}
 std::optional<GatewayProbeBinding> NativeGateway::probe_binding()const{
     const auto& p=*p_;if(p.phase!=GatewayPhase::listening||!p.socks_ingress||p.user.empty()||p.pass.empty()||!p.process.h)return {};
     auto owner=p.rotation_front?GetCurrentProcessId():p.pid;auto handle=p.rotation_front?GetCurrentProcess():p.process.h;

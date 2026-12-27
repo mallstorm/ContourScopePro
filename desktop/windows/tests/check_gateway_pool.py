@@ -158,8 +158,8 @@ try:
         # primary failure/recovery, including a real SOCKS4a sing-box reserve bridge. 
         if len(sys.argv)>3:
             native=pathlib.Path(sys.argv[3]).resolve()
-            for mode in ("--xray","--alternate","--rotate","--rotate-alternate"):
-                primary.online=reserve.online=True;initial_probe=(primary.probes,reserve.probes)
+            for mode in ("--xray","--alternate","--rotate","--rotate-alternate","--score","--score-alternate"):
+                primary.online=reserve.online=True;primary.delay=.45 if mode.startswith("--score") else .12;initial_probe=(primary.probes,reserve.probes)
                 helper=subprocess.Popen([str(native),str(xray),str(primary.server_address[1]),str(reserve.server_address[1]),mode],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
                 lines=queue.Queue()
                 def read_lines(proc=helper,dest=lines):
@@ -177,7 +177,7 @@ try:
                     raise AssertionError("Native stable pool did not select "+label)
                 try:
                     ready=lines.get(timeout=25)
-                    if mode.startswith("--rotate"):
+                    if mode.startswith(("--rotate","--score")):
                         parts=ready.split();assert len(parts)==3 and parts[0]=="READY","Native rotation listener not confirmed"
                         rotation_port=int(parts[1]);rotation_password=parts[2].encode("ascii")
                     else:assert ready=="READY","Native listener not confirmed"
@@ -195,12 +195,15 @@ try:
                         held,first=open_hold(rotation_port,rotation_password)
                         with held:
                             time.sleep(5.3);held.sendall(b"CHECK");assert take(held,len(first))==first,"Established stream moved across timer boundary"
-                    expect("PRIMARY");primary.online=False;expect("RESERVE")
-                    primary.online=True;expect("PRIMARY")
+                    if mode.startswith("--score"):
+                        expect("RESERVE");helper.stdin.write("RATING\n");helper.stdin.flush();score=lines.get(timeout=5).split();assert len(score)==4 and score[:2]==["RATING","1"] and int(score[2])>0 and int(score[3])>0,"Score mode did not independently measure both profiles and select reserve"
+                        reserve.online=False;expect("PRIMARY");reserve.online=True;time.sleep(3);expect("PRIMARY")
+                    else:
+                        expect("PRIMARY");primary.online=False;expect("RESERVE");primary.online=True;expect("PRIMARY")
                     primary.online=reserve.online=False;time.sleep(3);expect("BLOCKED")
                     helper.stdin.write("STOP\n");helper.stdin.flush()
                     assert lines.get(timeout=10)=="STOPPED";helper.wait(timeout=10);assert helper.returncode==0
-                    if mode.startswith("--rotate"):assert query(rotation_port,password=rotation_password) is None,"Rotation front survived stop"
+                    if mode.startswith(("--rotate","--score")):assert query(rotation_port,password=rotation_password) is None,"Rotation front survived stop"
                     print("PASS native stable authenticated pool including "+mode+" reserve")
                 finally:
                     if helper.poll() is None:helper.terminate();helper.wait(timeout=10)
@@ -209,3 +212,4 @@ except Exception:
     raise
 finally:
     for s in (primary,reserve):s.shutdown();s.server_close()
+

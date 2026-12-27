@@ -325,6 +325,17 @@ Json gateway_rotation_config(const std::vector<GatewayProfile>& profiles,const s
     config["observatory"]={{"subjectSelector",Json::array({"rotate-observed-"})},{"probeURL","https://www.gstatic.com/generate_204"},{"probeInterval","30s"},{"enableConcurrency",true}};
     return config;
 }
+Json gateway_score_config(const std::vector<GatewayProfile>& profiles,const std::vector<unsigned short>& slots,const std::vector<unsigned short>& probes,const std::string& user,const std::string& password){
+    if(slots.size()!=profiles.size()||probes.size()!=profiles.size())invalid();
+    auto config=gateway_rotation_config(profiles,slots,user,password);std::set<unsigned short> used(slots.begin(),slots.end());
+    for(std::size_t n=0;n<probes.size();++n){
+        if(!probes[n]||!used.insert(probes[n]).second)invalid();
+        auto inbound=config["inbounds"][n];auto label="rating-probe-"+std::to_string(n);inbound["port"]=probes[n];inbound["tag"]=label;
+        config["inbounds"].push_back(std::move(inbound));
+        config["routing"]["rules"].push_back(Json{{"type","field"},{"inboundTag",Json::array({label})},{"outboundTag","rotate-observed-"+std::to_string(n)+"-end"}});
+    }
+    return config;
+}
 Json singbox_config(const std::vector<SingBoxEndpoint>& endpoints){
     if(endpoints.empty()||endpoints.size()>32)invalid();
     Json in=Json::array(),out=Json::array({Json{{"type","block"},{"tag","deny"}}}),rules=Json::array();std::set<unsigned short> used;
