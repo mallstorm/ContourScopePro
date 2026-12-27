@@ -223,7 +223,7 @@ struct App {
     std::string blocking_service;bool blocking_trace_enabled=true,blocking_reference_enabled=false;
     bool ip_bgp_enabled=false;
     std::string profile_feedback;
-    RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;
+    RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;std::vector<InstalledBrowser> browser_choices;
     std::filesystem::path directory;
     std::unique_ptr<Store> store;
     std::string storage_error,theme="dark";
@@ -3953,13 +3953,14 @@ struct App {
         label("Карточка маршрута",0,8,w,34,22,true);
         edit(target_id,"Название",0,52,w,38,false);
         label("Приложения Windows (необязательно)",0,98,w,27,14,true);
-        edit(code_id,"Абсолютные EXE, по одному на строке",0,130,w,80,true);
+        button("Установленные браузеры",0,130,w,38,[&]{browser_choices=installed_browsers();push("card-browser");},true,nullptr,5120);
+        edit(code_id,"Абсолютные EXE, по одному на строке",0,178,w,80,true);
         const float half=(w-8)*0.5f;
-        button("Выбрать EXE",0,220,half,34,[&]{auto path=file_dialog(false,L"Программы Windows\0*.exe\0\0",L"exe");if(!path.empty()){append_card_exe(canonical_executable(path));build();}});
-        button("Запущенные приложения",half+8,220,half,34,[&]{process_choices=running_executables();push("card-process");});
-        label("Домены (необязательно, поддомены входят)",0,264,w,30,14,true);
-        edit(marker_id,"example.com",0,299,w,90,true);
-        float y=400,third=(w-12)/3;
+        button("Выбрать EXE",0,268,half,34,[&]{auto path=file_dialog(false,L"Программы Windows\0*.exe\0\0",L"exe");if(!path.empty()){append_card_exe(canonical_executable(path));build();}});
+        button("Запущенные приложения",half+8,268,half,34,[&]{process_choices=running_executables();push("card-process");});
+        label("Домены (необязательно, поддомены входят)",0,312,w,30,14,true);
+        edit(marker_id,"example.com",0,347,w,90,true);
+        float y=448,third=(w-12)/3;
         const std::string presets[]={"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube"};
         for(int i=0;i<6;++i){auto key=presets[i];button(key,(i%3)*(third+6),y+(i/3)*38,third,32,[this,key]{replace_card_field(marker_id,join_lines(service_domains(key)));build();});}
         y+=80;button("Вся .onion",0,y,half,32,[&]{replace_card_field(marker_id,"onion");build();});button("Вся .i2p",half+8,y,half,32,[&]{replace_card_field(marker_id,"i2p");build();});y+=42;label("Выход: "+mode_label(card_draft.mode),0,y,w,28,16,true);y+=34;
@@ -3989,6 +3990,18 @@ struct App {
             card_draft.name=values()[target_id];card_draft.executables=split_lines(values()[code_id]);card_draft.domains=split_lines(values()[marker_id],true);
             save_routing_card(*store,card_draft);card_feedback="Карточка сохранена";back();
         },true);return y+52;
+    }
+
+    float card_browser_view(float w){
+        label("Установленные браузеры",0,8,w,36,21,true);
+        label("Найдены реальные EXE из регистрации Windows, папок установки и запущенных процессов. Выберите браузер, запускать его не нужно.",0,50,w,66,14,false,false,palette.muted);
+        button("Обновить список",0,124,w,36,[&]{browser_choices=installed_browsers();build();},false,nullptr,5121);
+        float y=170;bool first=true;
+        for(const auto& browser:browser_choices){
+            tile(browser.name,browser.path+" · "+browser.source,0,y,w,76,[this,path=browser.path]{append_card_exe(canonical_executable(std::filesystem::path(wide(path))));back();},false,first?5122:0);first=false;y+=85;
+        }
+        if(browser_choices.empty()){label("Браузеры не найдены. Проверьте регистрацию или выберите запущенное приложение / EXE вручную.",0,y,w,72,14,false,false,palette.muted);y+=80;}
+        return y+12;
     }
     float card_process_view(float w){
         label("Запущенные приложения",0,8,w,34,21,true);float y=56;
@@ -4657,6 +4670,7 @@ struct App {
         else if(page=="dbip"||page.starts_with("dbip-"))end=dbip_view(contentw);
         else if(page=="card-editor")end=card_editor_view(contentw);
         else if(page=="card-process")end=card_process_view(contentw);
+        else if(page=="card-browser")end=card_browser_view(contentw);
         else if(page=="card-server")end=card_server_view(contentw);
         else if(page=="card-reserves")end=card_reserves_view(contentw);
         else if(page=="blocking-results")end=blocking_results_view(contentw);

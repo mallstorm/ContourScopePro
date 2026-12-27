@@ -423,6 +423,21 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{auto control=child(hwnd,5100);if(!control)return false;wchar_t value[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(control,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value)==L"Нет свежих данных карточек";}))throw std::runtime_error("Inactive card monitor fabricated observations");
             snapshot(hwnd,evidence/L"15-card-pool-monitor-inactive.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,4675);}))throw std::runtime_error("Routing monitor did not return to cards");
             invoke_name(L"Добавить карточку");
+            if(!until([&]{return child(hwnd,5120)!=nullptr;}))throw std::runtime_error("Installed browser picker entry missing");
+            invoke_id(5120);
+            if(!until([&]{return child(hwnd,5121)!=nullptr;}))throw std::runtime_error("Installed browser inventory page missing");
+            snapshot(hwnd,evidence/L"15-installed-browsers.png");
+            if(child(hwnd,5122)){
+                invoke_id(5122);
+                if(!until([&]{return child(hwnd,5120)&&!child(hwnd,5121);}))throw std::runtime_error("Browser selection did not return to card");
+                auto exe_field=child(hwnd,11);wchar_t exe[4096]{};DWORD_PTR count=0;
+                if(!exe_field||!SendMessageTimeoutW(exe_field,WM_GETTEXT,4096,reinterpret_cast<LPARAM>(exe),SMTO_ABORTIFHUNG,1000,&count)||std::wstring(exe).find(L".exe")==std::wstring::npos)throw std::runtime_error("Browser selection did not append canonical exe");
+                // Preserve the original domain-only card regression below.
+                DWORD_PTR cleared=0;if(!SendMessageTimeoutW(exe_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L""),SMTO_ABORTIFHUNG,1000,&cleared))throw std::runtime_error("Could not clear fixture card executable");
+            }else{
+                invoke_name(L"Назад");
+                if(!until([&]{return child(hwnd,5120)!=nullptr;}))throw std::runtime_error("Could not return from empty installed browser inventory");
+            }
             invoke_name(L"ChatGPT");
             invoke_name(L"Сохранить карточку");
             if(!until([&]{auto control=child(hwnd,272);if(!control)return false;wchar_t buffer[512]{};DWORD_PTR count=0;if(!SendMessageTimeoutW(control,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&count))return false;return std::wstring(buffer)==L"Карточка сохранена";}))throw std::runtime_error("Routing card was not saved in GUI");
