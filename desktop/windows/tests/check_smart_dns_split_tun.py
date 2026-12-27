@@ -116,6 +116,62 @@ class OwnedHttps(http.server.BaseHTTPRequestHandler):
             return self.reply(200, "text/plain", ("owned-" + name).encode("ascii"))
         self.reply(404, "text/plain", b"not found")
 
+class OwnedH2Dns(socketserver.BaseRequestHandler):
+    """The pinned Xray DoH client negotiates HTTP/2; an HTTP/1.1 listener
+    would return SERVFAIL from the real tunnel path before any DNS parsing."""
+    def handle(self):
+        from h2.connection import H2Connection
+        from h2.config import H2Configuration
+        from h2.events import RequestReceived, DataReceived, StreamEnded
+        from h2.exceptions import ProtocolError
+        sock = self.request
+        sock.settimeout(8)
+        if sock.selected_alpn_protocol() != "h2":
+            return
+        conn = H2Connection(config=H2Configuration(client_side=False, header_encoding="utf-8"))
+        pending = {}
+        try:
+            conn.initiate_connection()
+            sock.sendall(conn.data_to_send())
+            while True:
+                raw = sock.recv(16384)
+                if not raw:
+                    return
+                for event in conn.receive_data(raw):
+                    if isinstance(event, RequestReceived):
+                        if len(pending) >= 32:
+                            return
+                        pending[event.stream_id] = (dict(event.headers), bytearray())
+                    elif isinstance(event, DataReceived):
+                        if event.stream_id not in pending:
+                            return
+                        headers, body = pending[event.stream_id]
+                        body.extend(event.data)
+                        if len(body) > 4096:
+                            return
+                        conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
+                    elif isinstance(event, StreamEnded):
+                        headers, body = pending.pop(event.stream_id)
+                        path = headers.get(":path", "")
+                        if headers.get(":method") != "POST" or path not in DNS_PATHS or headers.get("content-type", "").split(";")[0] != "application/dns-message":
+                            conn.send_headers(event.stream_id, [(":status","400"),("content-length","0")], end_stream=True)
+                            continue
+                        try:
+                            idx = DNS_PATHS.index(path)
+                            name, typ, end = question(body)
+                            reply = dns_reply(body, name, typ, end, idx)
+                            with self.server.lock:
+                                self.server.dns_calls.append((idx, name, typ))
+                            conn.send_headers(event.stream_id, [(":status","200"),("content-type","application/dns-message"),("content-length",str(len(reply)))])
+                            conn.send_data(event.stream_id, reply, end_stream=True)
+                        except (ValueError, UnicodeError, IndexError, struct.error):
+                            conn.send_headers(event.stream_id,[(":status","400"),("content-length","0")],end_stream=True)
+                data = conn.data_to_send()
+                if data:
+                    sock.sendall(data)
+        except (OSError, KeyError, ProtocolError):
+            pass
+
 class MediaSocks(socketserver.BaseRequestHandler):
     def handle(self):
         s = self.request
@@ -205,9 +261,15 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert), str(key))
     https.socket = ctx.wrap_socket(https.socket, server_side=True)
+    dns_h2 = OwnedSocks(("127.0.0.1", 0), OwnedH2Dns)
+    dns_h2.lock, dns_h2.dns_calls = https.lock, https.dns_calls
+    h2ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    h2ctx.load_cert_chain(str(cert), str(key))
+    h2ctx.set_alpn_protocols(["h2"])
+    dns_h2.socket = h2ctx.wrap_socket(dns_h2.socket, server_side=True)
     media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
     media.calls = 0
-    workers = [threading.Thread(target=server.serve_forever, daemon=True) for server in (https, media)]
+    workers = [threading.Thread(target=server.serve_forever, daemon=True) for server in (https, dns_h2, media)]
     for worker in workers:
         worker.start()
     trusted = False
@@ -222,7 +284,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         shutil.copy2(client, denied)
         guid = str(uuid.uuid4())
         log = root/"xray.log"
-        base = f"https://127.0.0.1:{https.server_port}"
+        base = f"https://127.0.0.1:{dns_h2.server_address[1]}"
         proc = subprocess.Popen([str(supervisor), str(core), "ContourLabFull-"+guid[:8], guid, str(allowed), str(denied), str(media.server_address[1]), base+"/alpha", str(log), "--split", base+"/beta", base+"/common"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
         q = queue.Queue()
         def read():
@@ -295,7 +357,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         finally:
             if trusted:
                 subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
-            for server, worker in zip((https, media), workers):
+            for server, worker in zip((https, dns_h2, media), workers):
                 server.shutdown()
                 worker.join(timeout=5)
                 server.server_close()
