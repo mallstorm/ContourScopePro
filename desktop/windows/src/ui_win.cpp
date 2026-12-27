@@ -10,6 +10,8 @@
 #include "contour/epg_win.hpp"
 #include "contour/seo_win.hpp"
 #include "contour/search_metrics_win.hpp"
+#include "contour/site_watch_win.hpp"
+#include <ctime>
 #include "contour/protected_settings.hpp"
 #include "contour/dashboard_layout.hpp"
 #include "contour/workflow.hpp"
@@ -50,8 +52,8 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27;
-constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28;
+constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
 const UINT taskbar_created=RegisterWindowMessageW(L"TaskbarCreated");
@@ -212,7 +214,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
+    ~App(){if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -422,7 +424,7 @@ struct App {
         if(worker.joinable())worker.join();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
-    void cancel(){if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
+    void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
     void show_report(std::int64_t id){state().selected=id;state().technical=false;state().report_line=0;push("report");}
     std::optional<Report> selected_report() {
         if(running){auto s=snapshot();if(s.id==state().selected)return s;}
@@ -828,6 +830,126 @@ struct App {
         return y+10;
     }
 
+    std::vector<SiteWatch> watches;bool watches_loaded=false,watches_bad=false,watch_busy=false;
+    std::jthread watch_worker;std::optional<WatchSample> watch_result;std::optional<SiteWatch> watch_inflight;
+    std::string watch_feedback,watch_selected,watch_edit_old;int watch_edit_interval=720;bool watch_edit_content=false;
+    void load_watches(){
+        if(watches_loaded)return;watches_loaded=true;
+        try{if(store)watches=site_watches_from_json(read_protected_setting(*store,"site-watches-v1"));}
+        catch(...){watches_bad=true;watch_feedback="Не удалось открыть защищённый список; проверки не запускаются, данные сохранены.";}
+    }
+    void save_watches(std::vector<SiteWatch> next){
+        if(!store||store->readonly()||watches_bad)throw std::runtime_error("Защищённое хранилище наблюдения недоступно");
+        write_protected_setting(*store,"site-watches-v1",site_watches_json(next));watches=std::move(next);
+    }
+    std::optional<std::size_t> watch_index(const std::string& target)const{for(std::size_t j=0;j<watches.size();++j)if(watches[j].target==target)return j;return {};}
+    static std::string watch_time_string(std::int64_t value){
+        if(!value)return "Ещё не проверен";std::time_t stamp=static_cast<std::time_t>(value);std::tm tm{};if(gmtime_s(&tm,&stamp))return "Время не определено";char buf[48]{};std::strftime(buf,sizeof buf,"%d.%m.%Y %H:%M UTC",&tm);return buf;
+    }
+    void watch_alert(const SiteWatch& watch,const WatchSample& sample,const std::vector<WatchNotice>& notices){
+        if(notices.empty()||exiting)return;auto host=Url::parse(watch.target).host;std::string body=host+": ";bool warning=false;
+        for(auto notice:notices){if(body.back()!=' ')body+="; ";
+            switch(notice){case WatchNotice::unavailable:body+=watch_status_label(sample.verdict);warning=true;break;case WatchNotice::recovered:body+="снова доступен";break;
+            case WatchNotice::certificate:body+="сертификат: "+std::to_string(sample.cert_days.value_or(0))+" дн.";warning=true;break;case WatchNotice::content_changed:body+="статический текст изменился";break;}
+        }
+        if(!tray_registered)tray();if(!tray_registered)return;
+        NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_INFO;data.dwInfoFlags=warning?NIIF_WARNING:NIIF_INFO;
+        wcsncpy_s(data.szInfoTitle,L"Контур · мониторинг",_TRUNCATE);auto text=wide(body);wcsncpy_s(data.szInfo,text.c_str(),_TRUNCATE);Shell_NotifyIconW(NIM_MODIFY,&data);
+    }
+    bool start_watch(std::size_t index,bool manual){
+        load_watches();if(exiting||watches_bad||!store||store->readonly()||watch_busy||running||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready)||index>=watches.size()||(!manual&&!watches[index].enabled))return false;
+        if(watch_worker.joinable())watch_worker.join();auto next=watches;next[index].last_attempt=watch_now();save_watches(std::move(next));
+        watch_inflight=watches[index];watch_result.reset();watch_busy=true;watch_feedback="Проверка выполняется";
+        watch_worker=std::jthread([this,selected=*watch_inflight](std::stop_token stop){watch_result=probe_site_watch(selected,stop);PostMessageW(hwnd,watch_message,0,0);});
+        tray();return true;
+    }
+    void watch_tick(){
+        load_watches();if(watches_bad||watches.empty()||watch_busy||running||!store||store->readonly()||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready))return;
+        try{auto due=next_site_watch(watches,watch_now());if(due&&start_watch(*due,false)&&root==1&&(state().page=="site-monitor"||state().page=="watch-detail"))build();}
+        catch(const std::exception& e){watch_feedback=e.what();watches_bad=true;}
+    }
+    void finish_watch(){
+        if(watch_worker.joinable())watch_worker.join();watch_busy=false;
+        try{
+            if(watch_result&&watch_inflight){
+                auto index=watch_index(watch_inflight->target);
+                if(index&&watches[*index].enabled==watch_inflight->enabled&&watches[*index].rule.expected_code==watch_inflight->rule.expected_code&&watches[*index].rule.marker==watch_inflight->rule.marker&&watches[*index].watch_content==watch_inflight->watch_content&&watches[*index].last_attempt==watch_inflight->last_attempt){
+                    auto next=watches;auto notices=record_watch_sample(next[*index],*watch_result);save_watches(std::move(next));watch_alert(watches[*index],*watch_result,notices);watch_feedback="Проверка записана";
+                }
+            }else watch_feedback="Проверка остановлена";
+        }catch(const std::exception& e){watch_feedback=e.what();watches_bad=true;}
+        watch_result.reset();watch_inflight.reset();tray();if(root==1&&(state().page=="site-monitor"||state().page=="watch-detail"))build();
+    }
+    void edit_watch(std::string target={}){
+        load_watches();if(watches_bad||!store||store->readonly())throw std::runtime_error("Защищённое хранилище недоступно");
+        watch_edit_old=target;watch_edit_interval=720;watch_edit_content=false;
+        auto& input=roots[1].inputs["watch-editor"];input.clear();roots[1].consents["watch-editor"]=false;
+        if(auto index=watch_index(target)){auto& w=watches[*index];input[target_id]=w.target;input[code_id]=w.rule.expected_code?std::to_string(*w.rule.expected_code):"";input[marker_id]=w.rule.marker;watch_edit_interval=w.interval_minutes;watch_edit_content=w.watch_content;}
+        push("watch-editor");
+    }
+    void apply_watch(){
+        capture();if(!ownership_confirmed())throw std::runtime_error("Подтвердите разрешение владельца сайта на периодические проверки");
+        auto target=validate_watch_target(values()[target_id]);auto rule=SiteRule::parse(values()[code_id],values()[marker_id]);
+        if(auto existing=watch_index(target);existing&&target!=watch_edit_old)throw std::runtime_error("Этот сайт уже в наблюдении");
+        auto next=watches;SiteWatch item;if(auto index=watch_index(watch_edit_old)){item=watches[*index];next.erase(next.begin()+*index);if(item.target!=target){item.history.clear();item.last_cert_alert_day=-1;}item.reset_baseline=true;}else item.enabled=true;
+        item.target=target;item.rule=rule;item.interval_minutes=watch_edit_interval;item.watch_content=watch_edit_content;item.last_attempt=0;item.last_content_hash.clear();
+        next.push_back(std::move(item));save_watches(std::move(next));if(watch_inflight&&watch_inflight->target==watch_edit_old&&watch_worker.joinable())watch_worker.request_stop();
+        watch_feedback="Наблюдение сохранено";state().page="site-monitor";state().back.clear();state().scroll=0;build();watch_tick();
+    }
+    void toggle_watch(const std::string& target){
+        auto index=watch_index(target);if(!index)return;auto next=watches;next[*index].enabled=!next[*index].enabled;if(next[*index].enabled)next[*index].last_attempt=0;
+        const bool paused=!next[*index].enabled;save_watches(std::move(next));if(paused&&watch_inflight&&watch_inflight->target==target&&watch_worker.joinable())watch_worker.request_stop();
+        build();if(!paused)watch_tick();
+    }
+    void delete_watch(const std::string& target){
+        if(MessageBoxW(hwnd,L"Удалить наблюдение и локальную историю этого сайта?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        auto index=watch_index(target);if(!index)return;auto next=watches;next.erase(next.begin()+*index);save_watches(std::move(next));
+        if(watch_inflight&&watch_inflight->target==target&&watch_worker.joinable())watch_worker.request_stop();
+        state().page="site-monitor";state().back.clear();state().scroll=0;build();
+    }
+    float site_monitor_view(float w){
+        load_watches();label("Наблюдение за сайтами",0,8,w,36,22,true);
+        label("Проверка доступности, HTTP-кода, метки, срока TLS и изменения статического текста. Таймер действует, пока Контур открыт или находится в трее. После обычного выхода не работает.",0,53,w,105,14,false,false,palette.muted);
+        if(!watch_feedback.empty())label(watch_feedback,0,163,w,34,14,false,false,palette.accent);
+        button("Добавить сайт",0,207,w,42,[&]{edit_watch();},true);
+        float y=262;if(watches.empty()){label("Нет сайтов в наблюдении",0,y,w,30,15);return y+46;}
+        for(const auto& site:watches){
+            const auto status=site.history.empty()?"Ещё не проверен":watch_status_label(site.history.front().verdict);
+            const auto prefix=site.enabled?"Включено":"Пауза";
+            tile(site.target,std::string(prefix)+" · "+status+" · "+std::to_string(site.interval_minutes)+" мин",0,y,w,70,[this,target=site.target]{watch_selected=target;push("watch-detail");});y+=80;
+        }return y+10;
+    }
+    float watch_editor_view(float w){
+        label(watch_edit_old.empty()?"Новое наблюдение":"Настройка наблюдения",0,8,w,36,22,true);
+        edit(target_id,"https://example.com/health",0,58,w,40);
+        label("HTTP-код 2xx (пусто — любой 2xx)",0,111,w,26,14,true);edit(code_id,"200",0,142,w,38);
+        label("Буквальная метка в теле (необязательно)",0,192,w,26,14,true);edit(marker_id,"Например: ready",0,223,w,38);
+        label("Интервал проверки",0,277,w,26,15,true);float y=308;const float half=(w-10)/2;const int options[]={15,60,360,720,1440};const char* names[]={"15 минут","1 час","6 часов","12 часов","Сутки"};
+        for(int j=0;j<5;++j){int n=options[j];button(names[j],(j%2)*(half+10),y+(j/2)*47,half,38,[this,n]{watch_edit_interval=n;build();},watch_edit_interval==n);}y+=151;
+        button(watch_edit_content?"Изменение текста: ВКЛ":"Изменение текста: ВЫКЛ",0,y,w,38,[&]{watch_edit_content=!watch_edit_content;build();},watch_edit_content);y+=48;
+        auto consent=widget(L"BUTTON","Мне разрешены периодические проверки этого сайта",consent_id,0,y,w,46,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);y+=55;
+        label("Адрес и метка хранятся локально под DPAPI. Не вводите пароли или секреты. Без cookies, авторизации и внешних перенаправлений.",0,y,w,65,13,false,false,palette.muted);y+=73;
+        button(watch_edit_old.empty()?"Добавить и включить":"Сохранить",0,y,w,42,[&]{apply_watch();},true);return y+58;
+    }
+    float watch_detail_view(float w){
+        auto index=watch_index(watch_selected);if(!index){label("Наблюдение удалено",0,8,w,34,18,true);return 60;}const auto& s=watches[*index];
+        label("Состояние сайта",0,8,w,35,22,true);label(s.target,0,52,w,42,15,true,false,palette.accent);
+        label(s.enabled?"Наблюдение включено":"На паузе",0,99,w,30,15,true);label("Последняя попытка · "+watch_time_string(s.last_attempt),0,135,w,38,13,false,false,palette.muted);
+        const float half=(w-10)/2;
+        button(s.enabled?"Приостановить":"Возобновить",0,181,half,38,[this,target=s.target]{toggle_watch(target);},s.enabled);
+        button("Настроить",half+10,181,half,38,[this,target=s.target]{edit_watch(target);});
+        button("Проверить сейчас",0,229,half,38,[this,target=s.target]{auto j=watch_index(target);if(!j||!start_watch(*j,true))MessageBoxW(hwnd,L"Дождитесь текущей проверки или переключения маршрута.",L"Контур",MB_OK);build();},true);
+        button("Удалить наблюдение",half+10,229,half,38,[this,target=s.target]{delete_watch(target);});
+        if(watch_busy&&watch_inflight&&watch_inflight->target==s.target){button("Остановить проверку",0,277,w,38,[&]{watch_worker.request_stop();});}
+        float y=327;label("История · последние "+std::to_string(s.history.size())+" проверок",0,y,w,30,15,true);y+=37;
+        for(const auto& sample:s.history){
+            auto detail=(sample.http_code?"HTTP "+std::to_string(sample.http_code):"HTTP не подтверждён")+" · "+std::to_string(sample.elapsed_ms)+" мс";
+            if(sample.expected_code)detail+=" · ожидался "+std::to_string(*sample.expected_code);
+            if(sample.cert_days)detail+=" · TLS "+std::to_string(*sample.cert_days)+" дн.";
+            if(!sample.content_hash.empty())detail+=" · текст проверен";
+            panel(0,y,w,91);label(watch_status_label(sample.verdict)+" · "+watch_time_string(sample.time),10,y+8,w-20,32,14,true);label(detail+" · "+sample.detail,10,y+42,w-20,45,13,false,false,palette.muted);y+=100;
+        }return y+10;
+    }
     SearchMetricKind metrics_kind=SearchMetricKind::pagespeed_mobile;
     std::string metric_key()const{
         if(metrics_kind==SearchMetricKind::search_console)return "seo-gsc-token-v1";
@@ -1032,7 +1154,7 @@ struct App {
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
         
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
-        if(id=="audit") {button("Доступность сайта",0,128,w,44,[&]{push("probe");},true);button("SEO и обход",0,186,w,44,[&]{push("seo");},true);button("Метрики Google и Яндекс",0,244,w,44,[&]{push("search-metrics");},true);return 310;}
+        if(id=="audit") {button("Доступность сайта",0,128,w,44,[&]{push("probe");},true);button("SEO и обход",0,186,w,44,[&]{push("seo");},true);button("Метрики Google и Яндекс",0,244,w,44,[&]{push("search-metrics");},true);button("Наблюдение за сайтами",0,302,w,44,[&]{push("site-monitor");},true);return 368;}
         if(id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
         if(id=="subnets") {
             edit(target_id,"192.0.2.5/24 или 2001:db8::1/64",0,130,w,44);
@@ -2130,6 +2252,9 @@ struct App {
         else if(page=="profile-scan")end=profile_scan_view(contentw);
         else if(page=="gateway")end=gateway_view(contentw);
         else if(page=="gateway-import")end=subscription_view(contentw);
+        else if(page=="site-monitor")end=site_monitor_view(contentw);
+        else if(page=="watch-editor")end=watch_editor_view(contentw);
+        else if(page=="watch-detail")end=watch_detail_view(contentw);
         else if(page=="search-metrics")end=search_metrics_view(contentw);
         else if(page=="seo")end=seo_view(contentw);
         else if(page=="media")end=media_view(contentw);
@@ -2190,7 +2315,7 @@ struct App {
     void tray(bool remove=false) {
         NOTIFYICONDATAW data{sizeof(data)};data.hWnd=hwnd;data.uID=1;data.uFlags=NIF_MESSAGE|NIF_ICON|NIF_TIP|NIF_SHOWTIP;
         data.uCallbackMessage=tray_message;data.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(contour_icon));if(!data.hIcon)data.hIcon=LoadIconW(nullptr,IDI_APPLICATION);
-        wcscpy_s(data.szTip,route_phase==RouteHostPhase::ready?L"Контур: системная маршрутизация включена":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?L"Контур: локальный шлюз работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":L"Контур: туннель выключен");
+        wcscpy_s(data.szTip,route_phase==RouteHostPhase::ready?L"Контур: системная маршрутизация включена":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?L"Контур: локальный шлюз работает; VPN выключен":running?L"Контур: выполняется задача; туннель выключен":watch_busy?L"Контур: проверка сайта; туннель выключен":L"Контур: туннель выключен");
         if(remove){Shell_NotifyIconW(NIM_DELETE,&data);tray_registered=false;tray_v4=false;return;}
         if(!Shell_NotifyIconW(NIM_MODIFY,&data)){
             tray_registered=Shell_NotifyIconW(NIM_ADD,&data)!=FALSE;
@@ -2232,6 +2357,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
         exiting=true;KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
@@ -2247,7 +2373,7 @@ struct App {
         switch(msg) {
         case WM_CREATE:
             viewport=CreateWindowExW(WS_EX_CONTROLPARENT,L"ContourViewport",L"",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,0,0,1,1,hwnd,nullptr,instance,this);
-            colors();position();build();tray();refresh_connection();return 0;
+            colors();position();build();tray();refresh_connection();if(!SetTimer(hwnd,watch_timer,30000,nullptr)){watches_bad=true;watch_feedback="Не удалось запустить таймер Windows";}return 0;
         case WM_PAINT:background.paint(hwnd);return 0;
         case WM_ERASEBKGND:return 1;
         case WM_SIZE:if(wp==SIZE_MINIMIZED){if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
@@ -2270,6 +2396,7 @@ struct App {
             return 0;
         }
         case WM_TIMER:
+            if(wp==watch_timer){watch_tick();return 0;}
             if(wp==gateway_timer){refresh_gateway();return 0;}
             if(wp==dpi_timer){refresh_dpi();return 0;}
             if(wp==tor_timer){refresh_tor();return 0;}
@@ -2283,7 +2410,7 @@ struct App {
         case WM_COMMAND:
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_exit){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
-            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
+            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo"||state().page=="watch-editor")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{
             auto dc=reinterpret_cast<HDC>(wp);SetTextColor(dc,RGB((palette.text>>16)&255,(palette.text>>8)&255,palette.text&255));
@@ -2293,6 +2420,7 @@ struct App {
         case WM_MOUSEWHEEL:scroll(-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*60);return 0;
         case WM_VSCROLL:{int code=LOWORD(wp);if(code==SB_THUMBTRACK){SCROLLINFO s{sizeof(s),SIF_TRACKPOS};GetScrollInfo(hwnd,SB_VERT,&s);scroll(s.nTrackPos-state().scroll);}else scroll(code==SB_LINEUP?-40:code==SB_LINEDOWN?40:code==SB_PAGEUP?-240:240);return 0;}
         case progress_message:checkpoint_batch();if((root==2||(root==1&&state().page=="report"))&&!progress_pending){progress_pending=SetTimer(hwnd,progress_timer,160,nullptr)!=0;}return 0;
+        case watch_message:finish_watch();return 0;
         case done_message:finish();return 0;
         case tray_message:{
             const auto event=tray_v4?LOWORD(lp):static_cast<UINT>(lp);

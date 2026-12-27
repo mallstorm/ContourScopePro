@@ -1,3 +1,4 @@
+#include "contour/site_watch.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/subscription_win.hpp"
 #include "contour/protected_settings.hpp"
@@ -25,6 +26,9 @@ auto blob=store.get("gateway-profiles-dpapi-v1");require(!blob.empty()&&blob.fin
 }
 {Store store(dir.path);auto profiles=saved_profiles(store);require(profiles.size()==3&&profiles[0].port==1080,"Reopen lost profiles");require(load_profile(store,0).password=="private-test-secret","DPAPI roundtrip");remove_profile(store,1);require(saved_profiles(store).size()==2,"Delete failed");auto b=store.get("gateway-profiles-dpapi-v1");b[b.size()/2]=b[b.size()/2]=='a'?'b':'a';store.set("gateway-profiles-dpapi-v1",b);bool failed=false;try{save_profile(store,"http://127.0.0.1:4444");}catch(...){failed=true;}require(failed&&store.get("gateway-profiles-dpapi-v1")==b,"Damaged vault overwritten");}
 
+{Temp watches;SiteWatch w;w.target="https://example.com/";w.rule=SiteRule::parse("200","private-watch-fixture");w.enabled=false;{
+Store store(watches.path);write_protected_setting(store,"site-watches-v1",site_watches_json({w}));auto encrypted=store.get("site-watches-v1");require(!encrypted.empty()&&encrypted.find("private-watch-fixture")==std::string::npos,"Watch marker encrypted");
+}{Store store(watches.path);auto restored=site_watches_from_json(read_protected_setting(store,"site-watches-v1"));require(restored.size()==1&&!restored[0].enabled&&restored[0].rule.marker=="private-watch-fixture","Site watch DPAPI persists and remains disabled");}}
 {Temp metrics;const std::string token="metrics-test-private-synthetic";{
 Store store(metrics.path);write_protected_setting(store,"seo-gsc-token-v1",Json(token));
 auto cipher=store.get("seo-gsc-token-v1");require(!cipher.empty()&&cipher.find(token)==std::string::npos,"Metrics token encrypted");

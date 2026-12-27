@@ -17,9 +17,9 @@ void append_utf8(std::string& out,unsigned c){
     else if(c<0x10000){out+=static_cast<char>(0xe0|(c>>12));out+=static_cast<char>(0x80|((c>>6)&63));out+=static_cast<char>(0x80|(c&63));}
     else {out+=static_cast<char>(0xf0|(c>>18));out+=static_cast<char>(0x80|((c>>12)&63));out+=static_cast<char>(0x80|((c>>6)&63));out+=static_cast<char>(0x80|(c&63));}
 }
-std::string decode(std::string_view raw){
-    std::string out;out.reserve(std::min<std::size_t>(raw.size(),8192));
-    for(std::size_t i=0;i<raw.size()&&out.size()<8192;++i){
+std::string decode(std::string_view raw,std::size_t cap=8192){
+    std::string out;out.reserve(std::min<std::size_t>(raw.size(),cap));
+    for(std::size_t i=0;i<raw.size()&&out.size()<cap;++i){
         if(raw[i]=='&'){auto j=raw.find(';',i+1);if(j!=std::string_view::npos&&j-i<=12){
             auto token=raw.substr(i+1,j-i-1);unsigned cp=0;
             if(token=="amp")cp='&';else if(token=="quot")cp='"';else if(token=="apos")cp='\'';else if(token=="lt")cp='<';else if(token=="gt")cp='>';else if(token=="nbsp")cp=' ';
@@ -109,6 +109,23 @@ SeoPage inspect_html(std::string_view html){
     }
     return out;
 }
+std::string normalized_page_text(std::string_view body,bool html){
+    if(body.empty()||body.size()>2*1024*1024)return {};
+    if(!html)return clean(std::string(body));
+    std::string text;auto low=lowercase(body);std::size_t i=0;
+    while(i<body.size()){
+        auto at=body.find('<',i);if(at==std::string_view::npos){text+=decode(body.substr(i),2*1024*1024);break;}
+        text+=decode(body.substr(i,at-i),2*1024*1024);text+=' ';
+        if(body.substr(at,4)=="<!--"){auto end=body.find("-->",at+4);if(end==std::string_view::npos)break;i=end+3;continue;}
+        auto t=tag(body,at);if(!t){i=at+1;continue;}i=t->end;
+        if(!t->closing&&(t->name=="script"||t->name=="style"||t->name=="template")){
+            auto close="</"+t->name;auto end=low.find(close,i);
+            while(end!=std::string::npos&&end+close.size()<low.size()&&namechar(low[end+close.size()]))end=low.find(close,end+close.size());
+            if(end==std::string::npos)break;i=end;
+        }
+    }
+    return clean(std::move(text));
+}
 std::optional<Url> same_origin_link(const Url& from,std::string_view href){
     std::string link=trim(std::string(href));if(link.empty()||link[0]=='#'||link[0]=='?'||link.size()>2048||std::any_of(link.begin(),link.end(),[](unsigned char c){return c<=32||c==127||c=='\\'||c>=128;}))return {};
     const auto fragment=link.find('#');if(fragment!=std::string::npos)link.resize(fragment);if(link.find('?')!=std::string::npos)return {};
@@ -142,6 +159,7 @@ RobotsPolicy parse_robots(std::string_view body){
         auto end=body.find('\n');auto line=trim(std::string(body.substr(0,end)));if(end==std::string_view::npos)body={};else body.remove_prefix(end+1);
         auto comment=line.find('#');if(comment!=std::string::npos)line=trim(line.substr(0,comment));auto colon=line.find(':');if(colon==std::string::npos)continue;
         auto key=lowercase(trim(line.substr(0,colon))),value=trim(line.substr(colon+1));
+        if(key=="sitemap"){if(!value.empty()&&value.size()<=2048&&result.sitemap_urls.size()<16)result.sitemap_urls.push_back(value);continue;}
         if(key=="user-agent"){if(directives){groups.push_back(std::move(group));group={};directives=false;}if(!value.empty())group.agent.push_back(lowercase(value));}
         else if((key=="allow"||key=="disallow")&&!group.agent.empty()){
             directives=true;if(value.empty())continue;

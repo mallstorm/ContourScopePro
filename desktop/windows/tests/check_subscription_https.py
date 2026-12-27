@@ -169,6 +169,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run([str(cli),url,expect],check=True,timeout=35)
     def dns(path,expect):
         if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=30)
+    def watch(expect):
+        if len(sys.argv)>=8:subprocess.run([sys.argv[7],base+'/fixture',expect],check=True,timeout=35)
     def metrics(expect):
         if len(sys.argv)>=7:subprocess.run([sys.argv[6],base+"/",expect],check=True,timeout=120)
     def lookup(path,expect):
@@ -177,6 +179,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     try:
         run(base+"/fixture","reject")
         metrics("reject")
+        watch("reject")
         run(base+"/iptv","iptv-reject")
         dns("/dns","reject")
         lookup("/lookup","reject")
@@ -191,6 +194,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/fixture","success")
         run(base+"/source","source")
         metrics("success")
+        watch("success")
         if len(sys.argv)>=7:assert server.metric_calls==9 and server.metric_leaks==0,"Unexpected API request count or redirect leak"
         run(base+"/iptv","iptv")
         run(base+"/fixture","iptv-reject")

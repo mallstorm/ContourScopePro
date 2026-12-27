@@ -1,4 +1,5 @@
 #include "contour/seo_win.hpp"
+#include "contour/sitemap_win.hpp"
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -80,7 +81,29 @@ Report crawl_site(const SeoCrawlOptions& options,std::stop_token stop,Progress p
         struct Item{Url url;unsigned depth;};
         std::deque<Item> queue;std::set<std::string> discovered,finals;
         queue.push_back({options.root,0});discovered.insert(options.root.string());
-        unsigned blocked=0,broken=0,unknown=0,html=0;bool throttled=false,discovery_limited=false,depth_limited=false;std::map<std::string,unsigned> titles,descriptions;
+        unsigned blocked=0,broken=0,unknown=0,html=0;bool throttled=false,discovery_limited=false,depth_limited=false;
+        // A one-page check does not fetch extra sitemap documents. Otherwise,
+        // read at most four explicitly same-origin XML documents under robots policy.
+        if(options.max_pages>1&&options.max_depth>0){
+            std::deque<std::pair<Url,unsigned>> maps;std::set<std::string> seen_maps;
+            auto add_map=[&](std::string_view raw,unsigned depth){auto parsed=same_origin_link(options.root,raw);if(parsed&&policy.allowed(*parsed)&&seen_maps.size()<16&&seen_maps.insert(parsed->string()).second)maps.emplace_back(*parsed,depth);};
+            for(const auto& location:policy.sitemap_urls)add_map(location,0);
+            if(maps.empty())add_map("/sitemap.xml",0);
+            unsigned documents=0,seeds=0;
+            while(!maps.empty()&&documents<4){
+                auto [where,depth]=maps.front();maps.pop_front();++documents;
+                try{
+                    auto [final,response]=fetch.get(where,2*1024*1024,&policy);(void)final;
+                    if(response.status!=200||!response.complete||(response.type!="application/xml"&&response.type!="text/xml"&&response.type!="application/sitemap+xml")){
+                        add("Sitemap","unavailable",path_label(where)+" · HTTP "+std::to_string(response.status)+" или неподдерживаемый XML");continue;
+                    }
+                    auto doc=parse_sitemap_xml(response.body);add("Sitemap","observed",path_label(where)+" · loc: "+std::to_string(doc.locations.size()));
+                    if(doc.index){if(depth<1)for(const auto& item:doc.locations)add_map(item,depth+1);continue;}
+                    for(const auto& item:doc.locations){if(discovered.size()>=options.max_pages*4){discovery_limited=true;break;}auto next=same_origin_link(options.root,item);if(next&&policy.allowed(*next)&&discovered.insert(next->string()).second){queue.push_back({*next,1});++seeds;}}
+                }catch(const Cancelled&){throw;}catch(const Budget&){throw;}catch(const std::exception& e){add("Sitemap","unavailable",e.what());}
+            }
+            add("Sitemap","observed","Документов рассмотрено: "+std::to_string(documents)+" · новых URL: "+std::to_string(seeds)+" · только один origin; gzip не разбирается.");
+        }std::map<std::string,unsigned> titles,descriptions;
         while(!queue.empty()&&r.units_done<options.max_pages){
             fetch.check();auto item=std::move(queue.front());queue.pop_front();
             if(!policy.allowed(item.url)){++blocked;add("robots.txt","blocked",path_label(item.url));continue;}

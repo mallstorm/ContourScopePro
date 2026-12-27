@@ -35,7 +35,10 @@ struct LoopbackFixture {
                     ++requests;
                     int code=200;std::string body="status: ready.*",extra,type="text/plain";
                     auto first=text.find(' '),end=text.find(' ',first+1);auto path=text.substr(first+1,end-first-1);
-                    if(path=="/robots.txt")body="User-agent: *\nDisallow: /seo-forbidden\n";
+                    if(path=="/robots.txt")body="User-agent: *\nDisallow: /seo-forbidden\nSitemap: "+url("/sitemap.xml")+"\n";
+                    else if(path=="/sitemap.xml"){type="application/xml";body="<sitemapindex><sitemap><loc>"+url("/seo-sub-sitemap.xml")+"</loc></sitemap><sitemap><loc>https://example.com/sitemap.xml</loc></sitemap></sitemapindex>";}
+                    else if(path=="/seo-sub-sitemap.xml"){type="application/xml";body="<urlset><url><loc>"+url("/seo-sitemap-only")+"</loc></url><url><loc>"+url("/seo-child")+"</loc></url></urlset>";}
+                    else if(path=="/seo-sitemap-only"){type="text/html";body="<html><title>Unique sitemap-only test page</title><h1>Found via sitemap</h1></html>";}
                     else if(path=="/seo"){type="text/html";body="<html lang='en'><title>Owned fixture page title for testing</title><h1>Root</h1><a href='/seo-child'>Child</a><a href='/seo-missing'>Broken</a><a href='/seo-forbidden'>Blocked</a><a href='/seo-cross'>Cross</a><a href='/secret?key=test'>Ignore query</a></html>";}
                     else if(path=="/seo-child"){type="text/html";body="<html><title>Owned fixture page title for testing</title><h1>Child</h1><a href='/seo'>Loop</a></html>";}
                     else if(path=="/seo-missing")code=404;
