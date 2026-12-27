@@ -53,6 +53,10 @@ ProxyExitObservation observe_classic_identity_fixture(const GatewayProfile& prof
 ProxyExitObservation observe_classic_exit(const GatewayProfile& profile,std::stop_token stop={});
  // Controlled TLS fixture using exact caller-specified owned endpoint.
 ProxyExitObservation observe_classic_exit_fixture(const GatewayProfile& profile,const Url& owned,std::stop_token stop={});
+// Default collected-source scan: two fixed independent strict HTTPS 204 endpoints;
+ // no cleartext fallback. A selected custom saved-profile target is unchanged.
+ProfileHealth scan_source_profile(const std::filesystem::path& exe,const GatewayProfile& profile,std::stop_token stop={});
+ProfileHealth scan_source_profile_fixture(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& first,const Url& second,std::stop_token stop={});
 ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 }

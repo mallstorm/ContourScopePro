@@ -5,6 +5,20 @@
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
+    if(argc==6&&std::wstring(argv[1])==L"--source-https-pair"){
+        auto exe=std::filesystem::absolute(argv[2]);auto profile=GatewayProfile::parse(utf8(argv[3]));auto base=utf8(argv[4]);auto mode=std::wstring(argv[5]);
+        auto url=[&](const std::string& path){return Url::parse(base+path);};
+        auto good=scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-503"));
+        if(mode==L"reject"){need(good.state!=ProfileHealthState::reachable,"Untrusted source pair accepted");return 0;}
+        need(good.state==ProfileHealthState::reachable&&good.http_code==204,"First source target not confirmed");
+        auto fallback=scan_source_profile_fixture(exe,profile,url("/pair-503"),url("/pair-204"));
+        need(fallback.state==ProfileHealthState::reachable&&fallback.http_code==204,"Second source target not confirmed");
+        auto failed=scan_source_profile_fixture(exe,profile,url("/pair-429"),url("/pair-503"));
+        need(failed.state!=ProfileHealthState::reachable&&failed.http_code==429,"Both failed or rate limit lost");
+        std::stop_source cancelled;cancelled.request_stop();
+        need(scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-204"),cancelled.get_token()).state==ProfileHealthState::cancelled,"Pair cancellation not observed");
+        std::cout<<"PASS real ordered HTTPS source pair with first-success short circuit and verified fallback\n";return 0;
+    }
     if(argc==4&&std::wstring(argv[1])==L"--scan-controls"){
         auto base=std::string(utf8(argv[2]));auto mode=std::wstring(argv[3]);
         auto url=[&](const std::string& path){return Url::parse(base+path);};

@@ -4339,7 +4339,7 @@ struct App {
                         else if(public_source_hostname(p.host))literal=choose_public_source_address(resolve_source_host(p.host,stop));
                         else throw std::invalid_argument("Исключён непубличный или специальный адрес");
                         pinned=pinned_source_uri(p,literal);auto checked=GatewayProfile::parse(pinned);
-                        h=guard.filter(scan_profile(exe,checked,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop));
+                        h=guard.filter(scan_source_profile(exe,checked,stop));
                         if(h.state==ProfileHealthState::reachable)h.detail+=" · IP закреплён: "+literal;
                         else pinned.clear();
                     }catch(const std::exception& e){h.detail=e.what();pinned.clear();}

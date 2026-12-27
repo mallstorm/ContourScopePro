@@ -171,7 +171,21 @@ static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const
 
 ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){return probe_gateway_impl(binding,target,expected_status,marker,stop,false);}
 ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop){return probe_gateway_impl(binding,target,0,{},stop,true);}
-ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+namespace {
+template<class Probe>ProfileHealth try_https_targets(const Url& a,const Url& b,Probe test,std::stop_token stop){
+    auto first=test(a);
+    if(first.state==ProfileHealthState::reachable){first.detail+=" · Цель: "+a.host;return first;}
+    if(first.state==ProfileHealthState::cancelled||stop.stop_requested())return {ProfileHealthState::cancelled,0,0,"Отменено"};
+    if(first.http_code==407){first.detail+=" · Аутентификация прокси не подтверждена";return first;}
+    auto second=test(b);
+    if(second.state==ProfileHealthState::reachable){second.detail+=" · Резервная цель: "+b.host;return second;}
+    if(second.state==ProfileHealthState::cancelled||stop.stop_requested())return {ProfileHealthState::cancelled,0,0,"Отменено"};
+    second.detail=a.host+": "+first.detail+"; "+b.host+": "+second.detail;
+    if(first.http_code==429)second.http_code=429;
+    return second;
+}
+}
+static ProfileHealth probe_profile_targets(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,const Url* second=nullptr){
     ProfileHealth result;
     try{
         if(expected_status<100||expected_status>599||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
@@ -179,10 +193,16 @@ ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfil
         NativeGateway gateway;gateway.start(exe,profile);
         while(true){if(stop.stop_requested())throw Cancelled{};auto state=gateway.poll();if(state==GatewayPhase::listening)break;if(state==GatewayPhase::error||state==GatewayPhase::off)throw std::runtime_error(gateway.error().empty()?"Проверочный шлюз остановлен":gateway.error());std::this_thread::sleep_for(std::chrono::milliseconds(50));}
         auto binding=gateway.probe_binding();if(!binding)throw std::runtime_error("Проверочный шлюз не подтверждён");
-        return probe_gateway_binding(*binding,target,expected_status,marker,stop);
+        auto test=[&](const Url& url){return probe_gateway_binding(*binding,url,expected_status,marker,stop);};
+        if(second)return try_https_targets(target,*second,test,stop);
+        return test(target);
     }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
     catch(const std::exception& e){result.state=ProfileHealthState::unavailable;result.detail=e.what();}
     return result;
+}
+
+ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+    return probe_profile_targets(exe,profile,target,expected_status,marker,stop);
 }
 
 
@@ -488,6 +508,26 @@ ProxyExitObservation observe_classic_identity_fixture(const GatewayProfile& prof
 ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
     if(classic_proxy_protocol(profile))return probe_classic_proxy(profile,target,expected_status,marker,stop);
     return probe_profile(exe,profile,target,expected_status,marker,stop);
+}
+
+namespace {
+ProfileHealth scan_https_pair(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& first,const Url& second,std::stop_token stop){
+    if(!first.secure()||!second.secure())return {ProfileHealthState::unavailable,0,0,"Требуется HTTPS"};
+    if(classic_proxy_protocol(profile)){
+        auto test=[&](const Url& target){return probe_classic_proxy(profile,target,204,{},stop);};
+        return try_https_targets(first,second,test,stop);
+    }
+    return probe_profile_targets(exe,profile,first,204,{},stop,&second);
+}
+}
+ProfileHealth scan_source_profile(const std::filesystem::path& exe,const GatewayProfile& profile,std::stop_token stop){
+    return scan_https_pair(exe,profile,Url::parse("https://www.gstatic.com/generate_204"),Url::parse("https://cp.cloudflare.com/generate_204"),stop);
+}
+ProfileHealth scan_source_profile_fixture(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& first,const Url& second,std::stop_token stop){
+    const auto owned=[](const Url& u){return u.secure()&&(u.host=="127.0.0.1"||u.host=="contour-ci.example.com");};
+    if(!owned(first)||!owned(second)||first.port!=second.port||(profile.protocol!="direct"&&profile.host!="127.0.0.1"))
+        return {ProfileHealthState::unavailable,0,0,"Недопустимый адрес теста"};
+    return scan_https_pair(exe,profile,first,second,stop);
 }
 
 DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
