@@ -1,8 +1,10 @@
 #pragma once
 #include "contour/lan_plan.hpp"
+#include "contour/iptv.hpp"
 #include "contour/platform.hpp"
 namespace contour {
 std::vector<LanScope> local_lan_scopes();
+Report diagnose_multicast(const LanScope& scope,const std::vector<MulticastEndpoint>& groups,const std::string& route,std::stop_token stop={},Progress progress={});
 // Read ARP/ND cache without sending traffic.
 Report diagnose_neighbors(const std::string& route,std::stop_token stop={},Progress progress={});
 // Explicit selected on-link private IPv4 subnet, max /24: ARP/cache, not proof of active services.

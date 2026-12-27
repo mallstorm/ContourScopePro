@@ -1,4 +1,5 @@
 #include "contour/media.hpp"
+#include "contour/stream_probe.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -39,6 +40,9 @@ std::string media_container(std::string_view ext,std::span<const unsigned char> 
         auto box=(static_cast<std::uint32_t>(b[0])<<24)|(static_cast<std::uint32_t>(b[1])<<16)|(static_cast<std::uint32_t>(b[2])<<8)|b[3];
         if(box<16||box>size)throw std::invalid_argument("Invalid MP4 file-type box");return "video/mp4";
     }
+    if(ext==".ts"){
+        auto aligned=b.size()-b.size()%ts_packet_size;if(size%ts_packet_size||aligned<3*ts_packet_size||!complete_clear_ts(b.first(aligned)))throw std::invalid_argument("Повреждённый или защищённый MPEG-TS");return "video/mp2t";
+    }
     if(ext==".mp3"){
         if(match(0,"ID3")){
             if(b[3]<2||b[3]>4||b[4]==255)throw std::invalid_argument("Invalid ID3 version");
@@ -47,6 +51,6 @@ std::string media_container(std::string_view ext,std::span<const unsigned char> 
         }
         if(b[0]==255&&(b[1]&0xe0)==0xe0&&(b[1]&0x18)!=8&&(b[1]&6)!=0&&(b[2]&0xf0)!=0&&(b[2]&0xf0)!=0xf0&&(b[2]&0x0c)!=0x0c)return "audio/mpeg";
     }
-    throw std::invalid_argument("Choose a local WAV, MP3 or MP4 with a matching container signature; playlists are unsupported");
+    throw std::invalid_argument("Choose a local WAV, MP3, MP4 or TS with a matching container signature; playlists are unsupported");
 }
 }

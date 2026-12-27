@@ -86,6 +86,9 @@ std::string task_result_title(const Report& r) {
     if(r.result=="unexpected_code"||r.result=="marker_not_found"||r.result=="no_content")return "Ответ есть, условие не выполнено";
     if(r.result=="passive_snapshot")return "Сведения о сети получены";
     if(r.result=="calculated")return "Расчёт готов";
+    if(r.result=="multicast_ts")return "Медиапакеты IPTV подтверждены";
+    if(r.result=="multicast_datagrams")return "Получены UDP-пакеты";
+    if(r.result=="multicast_no_data")return "Медиаданные не наблюдались";
     if(r.result=="record_saved")return "Запись сохранена";
     if(r.result=="record_stopped")return "Запись остановлена";
     if(r.result=="record_partial")return "Неполная запись сохранена";

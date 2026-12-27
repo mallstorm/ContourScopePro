@@ -2,6 +2,7 @@
 #include "contour/batch.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mswsock.h>
 #include <windows.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
@@ -9,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <iomanip>
 #include <map>
 #include <mutex>
@@ -174,5 +176,54 @@ Report diagnose_ports(const std::string& target,const std::vector<unsigned short
         r.units_done=done.load();r.state=stop.stop_requested()?TaskState::cancelled:error?TaskState::failed:TaskState::completed;r.result=stop.stop_requested()?"Отменено":error?"network_error":"port_scan";
         append(r,progress,{"LAN","observed","Проверено TCP-портов: "+std::to_string(done.load())+"/"+std::to_string(ports.size())+" · без определения версии, паролей и прикладных команд",0});
     }catch(const std::exception& e){failure(r,progress,e);}r.finished=utc_now();return r;
+}
+Report diagnose_multicast(const LanScope& scope,const std::vector<MulticastEndpoint>& groups,const std::string& route,std::stop_token stop,Progress progress){
+    Report r=initial("Локальное multicast IPTV",scope.source,route);
+    try{
+        if(groups.empty()||groups.size()>32||!exact_scope(scope))throw std::invalid_argument("Выберите текущий физический IPv4 интерфейс и до 32 групп");
+        Wsa wsa;std::size_t ok=0,seen=0,joined=0;
+        // One group at a time; each owned socket is closed even on cancellation.
+        for(const auto& raw:groups){
+            if(stop.stop_requested())break;const auto ep=parse_multicast_url(raw.string());
+            const auto started=std::chrono::steady_clock::now();Socket sock;sock.s=socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);
+            std::string detail=ep.string();std::uint64_t bytes=0,clear_bytes=0,packets=0;
+            auto failed=[&](const char* what){append(r,progress,{"Multicast","error",detail+" · "+what+" ("+std::to_string(WSAGetLastError())+")",0});};
+            if(sock.s==INVALID_SOCKET){failed("сокет");continue;}BOOL exclusive=TRUE;
+            if(setsockopt(sock.s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive))==SOCKET_ERROR){failed("параметр сокета");continue;}
+            sockaddr_in local{};local.sin_family=AF_INET;local.sin_port=htons(ep.port);local.sin_addr.s_addr=htonl(INADDR_ANY);
+            if(bind(sock.s,reinterpret_cast<const sockaddr*>(&local),sizeof(local))==SOCKET_ERROR){failed("порт занят или недоступен");continue;}
+            ip_mreq membership{};membership.imr_multiaddr.s_addr=htonl(Subnet4::ip(ep.group));membership.imr_interface.s_addr=htonl(Subnet4::ip(scope.source));
+            if(setsockopt(sock.s,IPPROTO_IP,IP_ADD_MEMBERSHIP,reinterpret_cast<const char*>(&membership),sizeof(membership))==SOCKET_ERROR){failed("не удалось вступить в группу");continue;}
+            // IP_PKTINFO verifies both destination group and incoming physical interface; never mistake another UDP sender for IPTV.
+            DWORD enabled=1;if(setsockopt(sock.s,IPPROTO_IP,IP_PKTINFO,reinterpret_cast<const char*>(&enabled),sizeof(enabled))==SOCKET_ERROR){failed("нет сведений о входном интерфейсе");continue;}
+            GUID guid=WSAID_WSARECVMSG;LPFN_WSARECVMSG receive=nullptr;DWORD size=0;
+            if(WSAIoctl(sock.s,SIO_GET_EXTENSION_FUNCTION_POINTER,&guid,sizeof(guid),&receive,sizeof(receive),&size,nullptr,nullptr)==SOCKET_ERROR||!receive){failed("WSARecvMsg недоступен");continue;}
+            u_long nonblock=1;if(ioctlsocket(sock.s,FIONBIO,&nonblock)==SOCKET_ERROR){failed("не удалось настроить приём");continue;}
+            ++joined;
+            const auto wait=groups.size()==1?std::chrono::seconds(5):std::chrono::seconds(2);
+            std::array<unsigned char,65536> buffer{};bool broken=false;
+            while(!stop.stop_requested()&&std::chrono::steady_clock::now()-started<wait&&packets<64){
+                fd_set rs;FD_ZERO(&rs);FD_SET(sock.s,&rs);timeval timeout{0,100000};
+                auto ready=select(0,&rs,nullptr,nullptr,&timeout);if(ready<0){broken=true;break;}if(!ready)continue;
+                WSABUF data{static_cast<ULONG>(buffer.size()),reinterpret_cast<char*>(buffer.data())};
+                alignas(WSACMSGHDR) std::array<char,128> control{};WSAMSG msg{};msg.lpBuffers=&data;msg.dwBufferCount=1;msg.Control={static_cast<ULONG>(control.size()),control.data()};DWORD got=0;
+                if(receive(sock.s,&msg,&got,nullptr,nullptr)==SOCKET_ERROR){if(WSAGetLastError()==WSAEWOULDBLOCK)continue;broken=true;break;}
+                bool match=false;for(auto* cm=WSA_CMSG_FIRSTHDR(&msg);cm;cm=WSA_CMSG_NXTHDR(&msg,cm)){
+                    if(cm->cmsg_level==IPPROTO_IP&&cm->cmsg_type==IP_PKTINFO&&cm->cmsg_len>=WSA_CMSG_LEN(sizeof(IN_PKTINFO))){
+                        IN_PKTINFO info{};std::memcpy(&info,WSA_CMSG_DATA(cm),sizeof(info));match=info.ipi_addr.s_addr==membership.imr_multiaddr.s_addr&&info.ipi_ifindex==scope.interface_index;
+                    }
+                }
+                if(!match||!got||got>buffer.size()||(msg.dwFlags&(MSG_TRUNC|MSG_CTRUNC)))continue;
+                ++packets;bytes+=got;clear_bytes+=multicast_ts_payload({buffer.data(),got},ep.rtp).size();
+            }
+            setsockopt(sock.s,IPPROTO_IP,IP_DROP_MEMBERSHIP,reinterpret_cast<const char*>(&membership),sizeof(membership));
+            if(packets)++seen;if(clear_bytes)++ok;
+            auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+            append(r,progress,{"Multicast",clear_bytes?"ok":packets?"warning":"unknown",detail+" · "+(broken?"ошибка приёма; ":"")+std::to_string(packets)+" пакетов, "+std::to_string(bytes)+" Б; "+std::to_string(clear_bytes)+" Б проверенных MPEG-TS",elapsed});
+        }
+        r.state=stop.stop_requested()?TaskState::cancelled:joined?TaskState::completed:TaskState::failed;r.result=ok?"multicast_ts":seen?"multicast_datagrams":joined?"multicast_no_data":"network_error";
+        append(r,progress,{"Итог",ok?"ok":"warning","TS подтверждён: "+std::to_string(ok)+"/"+std::to_string(groups.size())+" групп; UDP наблюдался: "+std::to_string(seen)+". Отсутствие данных не доказывает блокировку.",0});
+    }catch(const std::exception& e){failure(r,progress,e);}
+    r.finished=utc_now();return r;
 }
 }

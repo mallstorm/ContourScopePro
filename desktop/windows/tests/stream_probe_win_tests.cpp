@@ -1,4 +1,5 @@
 #include "contour/stream_probe.hpp"
+#include "contour/iptv.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace contour;
@@ -15,6 +16,13 @@ int main(int argc,char** argv){try{
         else if(expect=="record-existing")need(r.state==RecordingState::failed&&r.bytes==0&&r.file.empty()&&std::filesystem::exists(path));
         else need(r.state==RecordingState::failed&&r.bytes==0&&r.file.empty()&&!std::filesystem::exists(path));
         std::cout<<"PASS native "<<expect<<"\n";return 0;
+    }
+    if(expect=="archive"){
+        TvChannel c{"owned","group","owned",url.string(),"append","?utc={utc}&duration={duration}",7};
+        auto ar=archive_url(c,1799996100,1799996400,1800000000);if(!ar)throw std::runtime_error("Archive URL generation failed");
+        auto result=probe_stream(Url::parse(*ar),"owned archive fixture");
+        if(result.state!=StreamProbeState::sample||result.bytes!=564)throw std::runtime_error(result.detail);
+        std::cout<<"PASS native archive template and request\n";return 0;
     }
     auto r=probe_stream(url,"Owned current-route fixture");
     auto need=[&](bool ok){if(!ok)throw std::runtime_error(r.detail+" / "+r.container+" / "+r.video+" / "+r.audio);};

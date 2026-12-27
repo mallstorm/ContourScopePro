@@ -30,6 +30,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         responses.update({
             "/record-vod":("#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:8\n#EXTINF:2,\nsegment.ts\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n","application/vnd.apple.mpegurl"),
             "/record-damaged":(ts+b"x","video/mp2t"),
+            "/archive/live.ts?token=owned&utc=1799996100&duration=300":(ts,"video/mp2t"),
             "/record-external-audio":("#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=100000\nrecord-vod\n","application/vnd.apple.mpegurl"),
         })
         if self.path=="/record-live":
@@ -53,6 +54,8 @@ with Server(("127.0.0.1",0),Handler) as server:
         assert server.paths==["/master.m3u8?secret=original","/high.m3u8?ticket=synthetic","/segment.ts"],server.paths
         run("/direct.ts","ts");run("/encrypted","encrypted");run("/cross-master","manifest");run("/byterange","manifest");run("/oversize","manifest");run("/html","invalid");run("/dash","encrypted");run("/r403","denied");run("/cross-redirect","denied")
         assert "/key" not in server.paths and "/locked.ts" not in server.paths and "/old.ts" not in server.paths and "/low.m3u8" not in server.paths,server.paths
+        run("/archive/live.ts?token=owned","archive")
+        assert server.paths[-1]=="/archive/live.ts?token=owned&utc=1799996100&duration=300",server.paths
         with tempfile.TemporaryDirectory(prefix="contour-record-") as temp:
             root=pathlib.Path(temp)
             def record(url,expect,name):
