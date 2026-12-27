@@ -61,12 +61,12 @@ int wmain(int argc,wchar_t** argv){
             if(browser.snapshot().phase==BrowserPhase::unavailable){std::cout<<"SKIP: "<<browser.snapshot().detail<<"\n";result=77;}
             else{
                 std::cout<<"PASS actual ordinary embedded HTML title\n"<<std::flush;
-                browser.start(root,BrowserMode::tor,static_cast<unsigned short>(proxy));browser.navigate("http://contour-fixture.onion/");
+                browser.start(root,BrowserMode::tor,static_cast<unsigned short>(proxy));browser.navigate("http://xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion/");
                 if(!reached(browser,"Contour fixture tor"))throw std::runtime_error("Tor browser proxy fixture: "+browser.snapshot().detail);
                 std::cout<<"PASS actual Tor-mode remote hostname through verified local proxy\n"<<std::flush;
                 browser.start(root,BrowserMode::i2p,static_cast<unsigned short>(proxy));browser.navigate("http://contour-fixture.i2p/");
                 if(!reached(browser,"Contour fixture i2p"))throw std::runtime_error("I2P browser proxy fixture: "+browser.snapshot().detail);
-                browser.navigate("http://contour-fixture.onion/");
+                browser.navigate("http://xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion/");
                 need(browser.snapshot().phase==BrowserPhase::error,"I2P allowed non-I2P hostname");
                 std::cout<<"PASS actual I2P-mode remote hostname and foreign host rejected\n"<<std::flush;
                 std::cout<<"STOP-SOCKS"<<std::endl;

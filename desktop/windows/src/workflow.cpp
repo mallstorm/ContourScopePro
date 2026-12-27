@@ -84,6 +84,12 @@ std::string fact_title(const Fact& f) {
     if(f.stage=="DNS")return "Разрешение адреса";
     if(f.stage=="TCP")return "Соединение";
     if(f.stage=="TLS")return "Шифрование";
+    if(f.stage=="TLS/HTTP")return "Отправка HTTPS / TLS";
+    if(f.stage=="Ping")return "Пинг";
+    if(f.stage=="Trace")return "Трассировка";
+    if(f.stage=="Body")return "Чтение ответа";
+    if(f.stage=="Assessment")return "Заключение";
+    if(f.stage=="DNS Reference")return "Сравнение с DoH";
     if(f.stage=="HTTP")return "Ответ сайта";
     if(f.stage=="Rule")return "Условие проверки";
     if(f.stage=="Adapter")return "Сетевой интерфейс";
@@ -98,6 +104,12 @@ std::string fact_status(const Fact& f) {
     if(f.state=="up")return "Активен";
     if(f.state=="down"||f.state=="disconnected")return "Не подключён";
     if(f.state=="timeout")return "Тайм-аут";
+    if(f.state=="hop")return "Переход";
+    if(f.state=="reached")return "Цель достигнута";
+    if(f.state=="incomplete")return "Не завершено";
+    if(f.state=="observed")return "Наблюдение";
+    if(f.state=="answered")return "Получен адрес";
+    if(f.state=="cancelled")return "Остановлено";
     if(f.state=="not_applicable")return "Не применяется";
     if(f.state=="snapshot")return "Сведения получены";
     if(f.state=="unavailable")return "Недоступно";

@@ -153,6 +153,7 @@ struct App {
     bool route_dns_via_default=true;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::string dns_service="ChatGPT",dns_feedback;
+    std::string blocking_service;bool blocking_trace_enabled=true,blocking_reference_enabled=false;
     std::string profile_feedback;
     RoutingCard card_draft;std::string card_feedback;std::vector<RunningExecutable> process_choices;
     std::filesystem::path directory;
@@ -366,27 +367,45 @@ struct App {
         history=store->reports();back();
     }
 
-    void start(bool local) {
+    void start(bool local,bool blocking=false) {
         capture();
         if(running){MessageBoxW(hwnd,L"Дождитесь текущей задачи или остановите её.",L"Контур",MB_OK);return;}
-        ProbeOptions options;
+        if(blocking&&route_busy()&&route_phase!=RouteHostPhase::ready){MessageBoxW(hwnd,L"Дождитесь завершения переключения маршрута.",L"Контур",MB_OK);return;}
+        ProbeOptions options;options.blocking=blocking;options.trace_network=blocking&&blocking_trace_enabled;
+        {std::lock_guard lock(connection_mutex);options.route_context=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows; HTTP-прокси отключён")+std::string(" · ")+connection+" · на момент начала";}
+        if(blocking){options.total_timeout_ms=45000;options.body_limit=64*1024;}
         if(!local) {
-            if(!ownership_confirmed()){MessageBoxW(hwnd,L"Подтвердите, что цель принадлежит вам или разрешена владельцем.",L"Подтверждение цели",MB_ICONINFORMATION);return;}
+            if(!ownership_confirmed()){MessageBoxW(hwnd,blocking?L"Подтвердите, что проверяете общедоступный или разрешённый ресурс.":L"Подтвердите, что цель принадлежит вам или разрешена владельцем.",L"Подтверждение цели",MB_ICONINFORMATION);return;}
             const auto target=parse_quick_target(values()[target_id]);
             if(target.kind!=QuickKind::http)throw std::invalid_argument("Для проверки сайта укажите URL. Для IP можно написать http:// или https://.");
-            options.target=Url::parse(target.value);options.rule=SiteRule::parse(values()[code_id],values()[marker_id]);
+            options.target=Url::parse(target.value);options.rule=blocking?SiteRule{}:SiteRule::parse(values()[code_id],values()[marker_id]);
+            const auto& host=options.target.host;if(host=="onion"||host=="i2p"||host.ends_with(".onion")||host.ends_with(".i2p"))throw std::invalid_argument("Приватные домены проверяются только во встроенном Tor / I2P, без обычного DNS");
         }
         if(worker.joinable())worker.join();
-        Report initial;initial.title=local?"Локальная диагностика":"Проверка сайта";initial.target=local?"local://adapters":redact_url(options.target.string());
+        Report initial;initial.title=local?"Локальная диагностика":blocking?"Диагностика блокировок":"Проверка сайта";initial.target=local?"local://adapters":redact_url(options.target.string());initial.route=options.route_context;
         initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
-        running=true;done=false;const auto id=initial.id;
-        worker=std::jthread([this,local,options,id](std::stop_token stop) {
+        running=true;done=false;const auto id=initial.id;const bool reference_dns=blocking&&blocking_reference_enabled;
+        worker=std::jthread([this,local,options,id,reference_dns](std::stop_token stop) {
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=local?diagnose_local(stop,update):diagnose(options,stop,update);result.id=id;
+            if(reference_dns&&!stop.stop_requested()&&public_source_hostname(options.target.host)){
+                auto endpoint=Url::parse("https://cloudflare-dns.com/dns-query");
+                for(auto type:std::array<std::uint16_t,2>{1,28}){
+                    if(stop.stop_requested())break;DnsHealth h;
+                    try{h=probe_doh(endpoint,options.target.host,type,stop);}catch(const std::exception& e){h.detail=e.what();}
+                    Fact f{"DNS Reference",h.state==DnsHealthState::answered?"answered":h.state==DnsHealthState::cancelled?"cancelled":"observed",std::string(type==1?"A: ":"AAAA: ")+dns_result_text(h)+" · Cloudflare DoH; текущая сеть",h.latency_ms};
+                    result.facts.push_back(f);update(f);
+                }
+                if(stop.stop_requested()){result.state=TaskState::cancelled;result.result="Cancelled by user";}
+                for(auto& f:result.facts)if(f.stage=="Assessment")f.detail=blocking_conclusion(result);
+                result.finished=utc_now();
+            }else if(reference_dns&&!stop.stop_requested()){
+                Fact f{"DNS Reference","not_applicable","Сравнение DoH применимо к публичному доменному имени",0};result.facts.push_back(f);update(f);
+            }
             {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
         });
-        root=2;state().selected=id;state().page.clear();state().filter="Все";state().scroll=0;build();tray();
+        if(blocking){root=1;show_report(id);}else{root=2;state().selected=id;state().page.clear();state().filter="Все";state().scroll=0;build();}tray();
     }
     void finish() {
         if(!running||!done)return;
@@ -634,10 +653,85 @@ struct App {
         panel(sx,sy,cols.second,148);
         label("Что проверяется",sx+15,sy+12,cols.second-30,26,17,true,true);
         label("DNS → TCP → TLS → HTTP",sx+15,sy+48,cols.second-30,25,14,true,true,palette.accent);
-        label("Прямое соединение. Ответ 403 или 429 сам по себе не доказывает блокировку.",sx+15,sy+88,cols.second-30,51,13,false,true,palette.muted);
+        label("Текущий маршрут Windows. HTTP 403 или 429 сами по себе не доказывают блокировку.",sx+15,sy+88,cols.second-30,51,13,false,true,palette.muted);
         return (cols.two?311:471)+12;
     }
+
+    std::vector<std::string> blocking_domains(const std::string& service){
+        auto domains=service_domains(service);if(!domains.empty())return domains;
+        if(service=="Telegram")return {"telegram.org","t.me","web.telegram.org"};
+        if(service=="Discord")return {"discord.com","discord.gg","cdn.discordapp.com"};
+        if(service=="Signal")return {"signal.org","chat.signal.org"};
+        return {};
+    }
+    void blocking_target(const std::string& host){
+        auto url="https://"+host;values()[target_id]=url;if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,wide(url).c_str());build();
+    }
+    void blocking_tab(const std::string& page){capture();state().page=page;state().back.clear();state().scroll=0;build();}
+    void blocking_tabs(float w){
+        const float third=(w-12)/3;
+        button("Проверка",0,48,third,34,[&]{blocking_tab("tool:blocking");},state().page=="tool:blocking");
+        button("Результаты",third+6,48,third,34,[&]{blocking_tab("blocking-results");},state().page=="blocking-results");
+        button("Справка",2*(third+6),48,third,34,[&]{blocking_tab("blocking-help");},state().page=="blocking-help");
+    }
+    float blocking_view(float w){
+        label("Диагностика блокировок",0,8,w,34,22,true);blocking_tabs(w);
+        float y=94;
+        label("Ресурс или домен",0,y,w,28,15,true);y+=33;
+        edit(target_id,"https://example.com",0,y,w,38);y+=47;
+        const float third=(w-12)/3;int i=0;
+        for(std::string svc:{"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube","Telegram","Discord","Signal"}){
+            button(svc,(i%3)*(third+6),y+(i/3)*38,third,32,[this,svc]{blocking_service=svc;auto domains=blocking_domains(svc);if(!domains.empty())blocking_target(domains.front());},blocking_service==svc);++i;
+        }y+=120;
+        if(!blocking_service.empty()){
+            label("Домены "+blocking_service+" (выберите отдельно)",0,y,w,27,13,true);y+=32;
+            const float half=(w-8)/2;int n=0;
+            for(const auto& host:blocking_domains(blocking_service)){button(host,(n%2)*(half+8),y+(n/2)*36,half,32,[this,host]{blocking_target(host);});++n;}y+=((n+1)/2)*36+6;
+        }
+        label(route_phase==RouteHostPhase::ready?"Маршрутизация включена: проверяется текущий путь":"Проверяется текущий маршрут Windows",0,y,w,40,14,true,false,palette.accent);y+=45;
+        button(blocking_trace_enabled?"Пинг и трассировка: включены":"Пинг и трассировка: отключены",0,y,w,36,[&]{blocking_trace_enabled=!blocking_trace_enabled;build();},blocking_trace_enabled);y+=45;
+        button(blocking_reference_enabled?"Сравнить DNS с Cloudflare: да":"Сравнить DNS с Cloudflare: нет",0,y,w,36,[&]{blocking_reference_enabled=!blocking_reference_enabled;build();},blocking_reference_enabled);y+=42;
+        label("При включении домен запрашивается у Cloudflare по HTTPS из текущей сети.",0,y,w,43,12,false,false,palette.muted);y+=49;
+        auto consent=widget(L"BUTTON","Проверяю публичный или разрешённый ресурс",consent_id,0,y,w,36,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
+        SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);y+=44;
+        button("Проверить ресурс",0,y,w,42,[&]{start(false,true);},true);y+=51;
+        label("DNS → TCP → TLS → HTTP; ICMP отдельно. Результат относится к выбранному домену и сети, а не ко всем функциям приложения. Никакие измерения не публикуются.",0,y,w,85,13,false,false,palette.muted);return y+94;
+    }
+    float blocking_results_view(float w){
+        label("Диагностика блокировок",0,8,w,34,22,true);blocking_tabs(w);float y=96;
+        std::vector<Report> items;for(const auto& r:history)if(r.title=="Диагностика блокировок"&&r.state!=TaskState::running){items.push_back(r);if(items.size()>=8)break;}
+        if(items.empty()){label("Пока нет сохранённых измерений. Выберите ресурс и нажмите «Проверить».",0,y,w,76,15);return y+90;}
+        if(items.size()>1){
+            auto prior=std::find_if(items.begin()+1,items.end(),[&](const auto& r){return r.target==items[0].target;});
+            if(prior!=items.end()){
+                label("Последние два измерения одного ресурса",0,y,w,34,15,true);y+=39;
+                for(const auto& r:std::array<Report,2>{items.front(),*prior}){
+                    panel(0,y,w,130);label(r.started+" · "+task_result_title(r),10,y+7,w-20,30,14,true,true);
+                    label(r.route,10,y+39,w-20,36,12,false,true,palette.muted);
+                    label(blocking_conclusion(r),10,y+77,w-20,48,12,false,true,palette.muted);y+=140;
+                }
+                label("Сравните этапы и выбранный маршрут. Отличие не доказывает намеренную фильтрацию.",0,y,w,58,13,false,false,palette.muted);y+=67;
+            }
+        }
+        label("История измерений",0,y,w,29,17,true);y+=35;
+        for(const auto& r:items){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,68,[this,id=r.id]{show_report(id);});y+=76;}
+        return y+12;
+    }
+    float blocking_help_view(float w){
+        label("Диагностика блокировок",0,8,w,34,22,true);blocking_tabs(w);float y=95;
+        const std::pair<const char*,const char*> notes[]={
+            {"DNS","Имя не превращается в IP. Причина может быть в резолвере, ошибке имени или фильтрации DNS."},
+            {"TCP","Адрес получен, но соединение с портом не установилось. Возможны ошибка маршрута, фильтрация порта или неработающий сервер."},
+            {"TLS / SNI","Если TCP проходит, а HTTPS не отправляется, возможны TLS-ошибка, SNI-фильтрация, DPI или отказ сервера. Проверка сертификата не отключается."},
+            {"HTTP","403/451 — получен отказ, 429 — лимит запросов, 5xx — ошибка сервера или посредника. Это не прямое доказательство блокировки провайдером."},
+            {"Пинг и трассировка","ICMP показывает ответившие переходы. Маршрутизатор может молчать, но пропускать HTTPS. Маршрут TCP может отличаться от ICMP."},
+            {"Сравнение сетей","Проверьте один и тот же адрес по Wi‑Fi и другому подключению или вручную смените маршрут. Сохранённые результаты доступны во вкладке «Результаты»."}
+        };
+        for(auto& [title,body]:notes){panel(0,y,w,110);label(title,12,y+7,w-24,27,17,true,true);label(body,12,y+38,w-24,67,14,false,true,palette.muted);y+=120;}
+        return y+10;
+    }
     float tool_view(float w,const std::string& id) {
+        if(id=="blocking")return blocking_view(w);
         if(id=="keys")return routing_cards_view(w);
         if(id=="dpi")return dpi_view(w);
         if(id=="smartdns")return smart_dns_view(w);
@@ -645,10 +739,9 @@ struct App {
         auto it=std::find_if(tools().begin(),tools().end(),[&](const auto& t){return t.id==id;});
         if(it==tools().end())throw std::runtime_error("Unknown tool");
         label(it->title,0,8,w,36,24,true);label(it->reason,0,56,w,58,15,false,false,palette.muted);
-        if(id=="keys"){button("Локальный прокси Xray",0,128,w,44,[&]{push("gateway");},true);button("Сканер серверов",0,182,w,44,[&]{push("profile-scan");});label("Системная маршрутизация ещё не подключена. Локальный прокси работает отдельно и не перехватывает приложения автоматически.",0,238,w,90,15,false,false,palette.muted);return 342;}
         if(id=="channels"){button("Открыть локальный плеер",0,128,320,44,[&]{push("media");},true);return 216;}
         if(id=="batch"){button("Открыть локальный пакет",0,128,320,44,[&]{push("batch");},true);return 216;}
-        if(id=="audit"||id=="blocking") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
+        if(id=="audit") {button("Открыть проверку",0,128,250,44,[&]{push("probe");},true);return 216;}
         if(id=="devices"||id=="myip"||id=="wifi") {button("Снять локальные показания",0,128,320,44,[&]{start(true);},true);label("Пассивное чтение IP Helper / WLAN. LAN-сканирование и внешние запросы не выполняются.",0,190,w,70);return 276;}
         if(id=="subnets") {
             edit(target_id,"192.0.2.5/24 или 2001:db8::1/64",0,130,w,44);
@@ -1266,7 +1359,7 @@ struct App {
     }
     std::string dns_result_text(const DnsHealth& result){
         switch(result.state){
-        case DnsHealthState::answered:return "Адресов "+std::to_string(result.addresses)+" · "+std::to_string(result.latency_ms)+" мс";
+        case DnsHealthState::answered:return "Адресов "+std::to_string(result.addresses)+" · "+std::to_string(result.latency_ms)+" мс"+(result.http_protocol.empty()?"":" · "+result.http_protocol);
         case DnsHealthState::no_address:return "Ответ без адресов";
         case DnsHealthState::dns_error:return result.detail;
         case DnsHealthState::transport_error:return result.detail;
@@ -1560,6 +1653,7 @@ struct App {
         if(r->state!=TaskState::running&&r->state!=TaskState::queued&&store&&!store->readonly())
             button("Удалить отчёт",2*(action+8),151,action,36,[&]{delete_selected_report();});
         float y=202;
+        if(r->title=="Диагностика блокировок"&&r->state!=TaskState::running){panel(0,y,w,120);label("Что показала проверка",12,y+8,w-24,28,17,true,true);label(blocking_conclusion(*r),12,y+40,w-24,74,14,false,true,palette.muted);y+=132;}
         if(state().technical) {
             const float size=std::clamp(available-215,200.f,440.f);
             report_box(report_text(*r),0,y,w,size);y+=size+12;
@@ -1737,6 +1831,8 @@ struct App {
         else if(page=="card-process")end=card_process_view(contentw);
         else if(page=="card-server")end=card_server_view(contentw);
         else if(page=="card-reserves")end=card_reserves_view(contentw);
+        else if(page=="blocking-results")end=blocking_results_view(contentw);
+        else if(page=="blocking-help")end=blocking_help_view(contentw);
         else if(page=="route-default-server")end=default_server_view(contentw);
         else if(page=="card-dns")end=card_dns_view(contentw);
         else if(page=="routing-sources")end=routing_sources_view(contentw);
@@ -1886,7 +1982,7 @@ struct App {
             if(wp==browser_timer){refresh_browser();return 0;}
             if(wp==route_timer){refresh_route();return 0;}
             if(wp==media_timer){refresh_media();return 0;}
-            if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&root==2)build();return 0;}
+            if(wp==progress_timer){KillTimer(hwnd,progress_timer);progress_pending=false;if(running&&(root==2||(root==1&&state().page=="report")))build();return 0;}
             break;
         case WM_HSCROLL:if(media&&lp){auto control=reinterpret_cast<HWND>(lp);auto id=GetDlgCtrlID(control);if(id==223){media->volume(SendMessageW(control,TBM_GETPOS,0,0)/100.0);refresh_media();return 0;}if(id==222){auto code=LOWORD(wp);seek_drag=code==TB_THUMBTRACK;if(code!=TB_THUMBTRACK&&code!=TB_ENDTRACK){media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}if(code==TB_ENDTRACK){seek_drag=false;media->seek(SendMessageW(control,TBM_GETPOS,0,0)/1000.0*media->state().duration);}refresh_media();return 0;}}break;
         case WM_COMMAND:
@@ -1901,7 +1997,7 @@ struct App {
         case focus_message:{auto control=reinterpret_cast<HWND>(wp);if(IsWindow(control)&&GetParent(control)==viewport){RECT bounds{},area{};GetWindowRect(control,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);GetClientRect(viewport,&area);if(bounds.top<0)scroll(static_cast<int>(bounds.top/factor())-8);else if(bounds.bottom>area.bottom)scroll(static_cast<int>((bounds.bottom-area.bottom)/factor())+8);}return 0;}
         case WM_MOUSEWHEEL:scroll(-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*60);return 0;
         case WM_VSCROLL:{int code=LOWORD(wp);if(code==SB_THUMBTRACK){SCROLLINFO s{sizeof(s),SIF_TRACKPOS};GetScrollInfo(hwnd,SB_VERT,&s);scroll(s.nTrackPos-state().scroll);}else scroll(code==SB_LINEUP?-40:code==SB_LINEDOWN?40:code==SB_PAGEUP?-240:240);return 0;}
-        case progress_message:checkpoint_batch();if(root==2&&!progress_pending){progress_pending=SetTimer(hwnd,progress_timer,160,nullptr)!=0;}return 0;
+        case progress_message:checkpoint_batch();if((root==2||(root==1&&state().page=="report"))&&!progress_pending){progress_pending=SetTimer(hwnd,progress_timer,160,nullptr)!=0;}return 0;
         case done_message:finish();return 0;
         case tray_message:{
             const auto event=tray_v4?LOWORD(lp):static_cast<UINT>(lp);

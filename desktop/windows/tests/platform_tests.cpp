@@ -8,7 +8,7 @@ int main() {
  try {
     LoopbackFixture fixture;int checks=0;
     auto require=[&](bool ok,const std::string& label){++checks;if(!ok)throw std::runtime_error(label);};
-    for(auto [path,result]:std::vector<std::pair<std::string,std::string>>{{"/200","success"},{"/403","access_denied"},{"/404","not_found"},{"/429","rate_limited"},{"/503","server_error"},{"/redirect","success"},{"/cross","redirect"},{"/loop","redirect"}}) {
+    for(auto [path,result]:std::vector<std::pair<std::string,std::string>>{{"/200","success"},{"/403","access_denied"},{"/451","access_denied"},{"/404","not_found"},{"/429","rate_limited"},{"/503","server_error"},{"/redirect","success"},{"/cross","redirect"},{"/loop","redirect"}}) {
         ProbeOptions options;options.target=Url::parse(fixture.url(path));
         auto report=diagnose(options);
         std::cout<<path<<" "<<task_state_name(report.state)<<" "<<report.result<<"\n";
@@ -29,6 +29,14 @@ int main() {
         bool secure_error=false;for(auto& f:report.facts)if(f.stage=="TLS/HTTP"&&f.state=="error")secure_error=true;
         require(secure_error,"TLS failure is a distinct observation");
     }
+
+    ProbeOptions blocking;blocking.target=Url::parse(fixture.url("/451"));blocking.blocking=true;blocking.trace_network=true;blocking.route_context="owned fixture";blocking.total_timeout_ms=45000;
+    auto denied=diagnose(blocking);require(denied.state==TaskState::completed&&denied.result=="access_denied"&&denied.route=="owned fixture","HTTP 451 separate from network failure");
+    bool ping=false,trace=false,assessment=false;for(const auto& f:denied.facts){if(f.stage=="Ping"&&f.state=="ok")ping=true;if(f.stage=="Trace"&&f.state=="reached")trace=true;if(f.stage=="Assessment"&&f.detail.find("451")!=std::string::npos)assessment=true;}
+    require(ping&&trace&&assessment,"Real Windows IPv4 ICMP ping+TTL trace and diagnosis");
+    auto six=trace_ip("::1",2);bool ping6=false,trace6=false;for(const auto& f:six){if(f.stage=="Ping"&&f.state=="ok")ping6=true;if(f.stage=="Trace"&&f.state=="reached")trace6=true;}
+    require(ping6&&trace6,"Real Windows IPv6 ICMP ping and trace");
+    require(trace_ip("127.0.0.1",2,cancelled.get_token()).empty(),"Trace pre-cancel");
     auto plan=BatchPlan::parse_loopback(fixture.url("/200")+"\n"+fixture.url("/403")+"\n"+fixture.url("/429"));
     auto batch=run_batch(plan,[](const Url& target,const SiteRule& rule,std::stop_token stop,int remaining){ProbeOptions p;p.target=target;p.rule=rule;p.total_timeout_ms=std::min(remaining,20000);return diagnose(p,stop);});
     require(batch.children.size()==3&&batch.aggregate.result=="partial_failure","real WinHTTP loopback batch");

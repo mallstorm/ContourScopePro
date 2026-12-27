@@ -76,6 +76,8 @@ struct Report {
     std::string result;
     std::vector<Fact> facts;
 };
+// Interprets observed facts only; a suspected failure stage is not proof of censorship.
+std::string blocking_conclusion(const Report& report);
 void to_json(Json& j, const Fact& fact);
 void from_json(const Json& j, Fact& fact);
 void to_json(Json& j, const Report& report);

@@ -9,6 +9,8 @@ import threading
 import sys
 import os
 import base64
+import socketserver
+import struct
 
 cli=pathlib.Path(sys.argv[1]).resolve()
 openssl=shutil.which("openssl")
@@ -63,6 +65,44 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(200);self.send_header("Content-Length",str(len(BODY)));self.end_headers();self.wfile.write(BODY)
     def log_message(self,*args):pass
 
+
+class H2Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        from h2.connection import H2Connection
+        from h2.config import H2Configuration
+        from h2.events import RequestReceived,DataReceived,StreamEnded
+        sock=self.request;sock.settimeout(6)
+        if sock.selected_alpn_protocol()!="h2":return
+        connection=H2Connection(config=H2Configuration(client_side=False,header_encoding="utf-8"))
+        connection.initiate_connection();sock.sendall(connection.data_to_send())
+        requests={}
+        try:
+            while True:
+                raw=sock.recv(16384)
+                if not raw:return
+                for event in connection.receive_data(raw):
+                    if isinstance(event,RequestReceived):
+                        requests[event.stream_id]=(dict(event.headers),bytearray())
+                    elif isinstance(event,DataReceived):
+                        entry=requests[event.stream_id];entry[1].extend(event.data)
+                        connection.acknowledge_received_data(event.flow_controlled_length,event.stream_id)
+                    elif isinstance(event,StreamEnded):
+                        headers,q=requests.pop(event.stream_id)
+                        if headers.get(":method")!="POST" or headers.get(":path")!="/dns-h2" or headers.get("content-type")!="application/dns-message" or not 17<=len(q)<=512:
+                            connection.send_headers(event.stream_id,[(":status","400"),("content-length","0")],end_stream=True);continue
+                        kind=int.from_bytes(q[-4:-2],"big");answer=bytearray(q)
+                        if kind not in (1,28):
+                            connection.send_headers(event.stream_id,[(":status","400"),("content-length","0")],end_stream=True);continue
+                        answer[2:4]=b"\x81\x80";answer[6:8]=b"\x00\x01"
+                        data=b"\xc0\x00\x02\x01" if kind==1 else bytes.fromhex("20010db8000000000000000000000001")
+                        answer.extend(b"\xc0\x0c"+struct.pack("!HHIH",kind,1,60,len(data))+data)
+                        connection.send_headers(event.stream_id,[(":status","200"),("content-type","application/dns-message"),("content-length",str(len(answer)))])
+                        connection.send_data(event.stream_id,answer,end_stream=True)
+                        self.server.probes+=1
+                response=connection.data_to_send()
+                if response:sock.sendall(response)
+        except (OSError,KeyError):return
+
 with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     tmp=pathlib.Path(tmp);cert=tmp/"cert.pem";key=tmp/"key.pem";der=tmp/"cert.cer"
     subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),"-days","1","-subj","/CN=Contour CI subscription fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
@@ -77,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run([str(cli),url,expect],check=True,timeout=35)
     def dns(path,expect):
         if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=30)
-    trusted=False
+    trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
         dns("/dns","reject")
@@ -94,6 +134,14 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
         dns("/dns","answered")
+        if len(sys.argv)>=5:
+            h2server=socketserver.ThreadingTCPServer(("127.0.0.1",0),H2Handler);h2server.daemon_threads=True;h2server.probes=0
+            h2context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);h2context.load_cert_chain(str(cert),str(key));h2context.set_alpn_protocols(["h2"])
+            h2server.socket=h2context.wrap_socket(h2server.socket,server_side=True)
+            threading.Thread(target=h2server.serve_forever,daemon=True).start()
+            subprocess.run([sys.argv[4],f"https://127.0.0.1:{h2server.server_address[1]}/dns-h2","answered_h2"],check=True,timeout=30)
+            assert h2server.probes==2,"Expected both A and AAAA via real TLS HTTP/2"
+            print("PASS real HTTP/2 ALPN native WinHTTP A and AAAA DoH")
         dns("/dns-other","no_address")
         dns("/dns-nx","dns_error")
         for path in ("/dns-bad-id","/dns-html","/dns-http-error","/dns-redirect"):dns(path,"reject")
@@ -103,6 +151,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/missing","reject")
         run("http://127.0.0.1:"+str(server.server_port)+"/fixture","reject")
     finally:
+        if h2server is not None:h2server.shutdown();h2server.server_close()
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)
         server.shutdown();server.server_close()
 print("HTTPS subscription fixture passed (certificate removed)")

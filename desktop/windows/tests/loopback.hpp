@@ -35,7 +35,7 @@ struct LoopbackFixture {
                     ++requests;
                     int code=200;std::string body="status: ready.*",extra;
                     auto first=text.find(' '),end=text.find(' ',first+1);auto path=text.substr(first+1,end-first-1);
-                    if(path=="/403")code=403;else if(path=="/404")code=404;else if(path=="/429")code=429;else if(path=="/503")code=503;
+                    if(path=="/403")code=403;else if(path=="/451")code=451;else if(path=="/404")code=404;else if(path=="/429")code=429;else if(path=="/503")code=503;
                     else if(path=="/redirect"){code=302;extra="Location: /200\r\n";}
                     else if(path=="/cross"){code=302;extra="Location: http://localhost:"+std::to_string(port)+"/200\r\n";}
                     else if(path=="/loop"){code=302;extra="Location: /loop\r\n";}

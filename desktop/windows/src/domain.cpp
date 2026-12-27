@@ -98,7 +98,7 @@ std::string html_escape(const std::string& v) {
 PageStatus page_status(int c) {
     if(c>=200 && c<=299) return PageStatus::success;
     if(c>=300 && c<=399) return PageStatus::redirect;
-    if(c==401 || c==403) return PageStatus::access_denied;
+    if(c==401 || c==403 || c==451) return PageStatus::access_denied;
     if(c==404 || c==410) return PageStatus::not_found;
     if(c==429) return PageStatus::rate_limited;
     if(c>=400 && c<=499) return PageStatus::client_error;
@@ -273,13 +273,37 @@ void from_json(const Json& j,Report& r) {
     j.at("finished").get_to(r.finished);j.at("route").get_to(r.route);j.at("dns").get_to(r.dns);j.at("interface").get_to(r.interface_name);
     r.state=task_state_from(j.at("state").get<std::string>());j.at("result").get_to(r.result);j.at("facts").get_to(r.facts);
 }
+
+std::string blocking_conclusion(const Report& report){
+    if(report.state==TaskState::cancelled||report.state==TaskState::interrupted)return "Проверка остановлена. Данных недостаточно для вывода.";
+    const auto failed=[&](const char* stage){return std::find_if(report.facts.begin(),report.facts.end(),[&](const Fact& f){return f.stage==stage&&(f.state=="error"||f.state=="timeout");});};
+    if(failed("DNS")!=report.facts.end()){
+        if(std::any_of(report.facts.begin(),report.facts.end(),[](const Fact& f){return f.stage=="DNS Reference"&&f.state=="answered";}))return "Windows DNS не получил адрес, а проверочный Cloudflare DoH ответил. Обнаружено расхождение DNS-механизмов; возможна локальная фильтрация или сбой резолвера, но причина не доказана.";
+        return "Не получен адрес DNS. Возможны сбой резолвера, ошибка домена или DNS-фильтрация. Это не доказательство блокировки.";
+    }
+    if(failed("TCP")!=report.facts.end())return "DNS ответил, но TCP-соединение не установилось. Возможны фильтрация IP/порта, проблема маршрута или недоступность сервера. ICMP не заменяет TCP.";
+    if(auto tls=failed("TLS/HTTP");tls!=report.facts.end()){
+        if(tls->detail.find("certificate")!=std::string::npos)return "TCP доступен, но HTTPS не прошёл проверку сертификата/TLS. Проверьте время, сертификат, перехват трафика и прокси. Виновник не установлен.";
+        return "TCP доступен, но отправить HTTPS-запрос не удалось. Возможны сбой TLS/SNI, DPI, промежуточного узла или сервера; причина не доказана.";
+    }
+    if(failed("HTTP")!=report.facts.end())return "Запрос не получил HTTP-ответ. Если этап TLS пройден, TLS-соединение было установлено, а ответа не дождались. Возможны фильтрация или сбой сервера.";
+    if(failed("Body")!=report.facts.end())return "HTTP-ответ получен, но передача тела прервана. Возможны сетевой сбой, ограничение передачи или удалённая ошибка; это не доказательство DPI.";
+    if(report.result=="access_denied")return "Сайт ответил отказом в доступе (401, 403 или 451). DNS и TCP работают; ограничение может быть на стороне сайта, сервера-посредника или политики доступа.";
+    if(report.result=="rate_limited")return "Сайт ответил HTTP 429: ограничение частоты запросов. Это не свидетельство сетевой блокировки.";
+    if(report.result=="not_found")return "Сервер ответил: страница не найдена. Проверьте адрес, каталог или доступ к конкретному ресурсу.";
+    if(report.result=="server_error")return "Получен HTTP 5xx: сбой сервера или промежуточного узла. Соединение установлено, блокировка провайдером не доказана.";
+    if(report.result=="redirect")return "Получено перенаправление. Проверка другого домена требует отдельной цели; доступ к конечному ресурсу не подтверждён.";
+    if(report.result=="success")return "Ресурс ответил корректным HTTP 2xx. Проверка не гарантирует вход в аккаунт, работу видео, звонков или всех доменов приложения.";
+    return "Измерение не дало однозначного результата. Сравните те же этапы на другой сети или после ручного переключения маршрута.";
+}
+
 std::string report_text(const Report& r,bool redact) {
     std::ostringstream s;
     s<<r.title<<"\r\n"<<(redact?redact_url(r.target):r.target)<<"\r\n"<<r.started<<" — "<<r.finished<<"\r\n"
         <<(r.units_total?("Progress: "+std::to_string(r.units_done)+"/"+std::to_string(r.units_total)+"\r\n"):std::string{})<<"State: "<<task_state_name(r.state)<<" / "<<r.result<<"\r\nRoute: "<<r.route<<"\r\nDNS: "<<(redact?"[local context redacted]":r.dns)
         <<"\r\nInterface: "<<(redact?"[local context redacted]":r.interface_name)<<"\r\n\r\n";
     for(auto& f:r.facts) s<<f.stage<<" ["<<f.state<<"] "<<f.elapsed_ms<<" ms\r\n"
-        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"||f.stage=="Connection"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
+        <<(redact?(f.stage=="DNS"||f.stage=="Adapter"||f.stage=="WLAN"||f.stage=="TCP"||f.stage=="Connection"||f.stage=="Ping"||f.stage=="Trace"?"[local endpoint redacted]":f.detail):f.detail)<<"\r\n\r\n";
     s<<"A server response is not proof of login, calls, QUIC or service functionality. No attribution of blocking is inferred.\r\n"; return s.str();
 }
 std::string report_html(const Report& r) {
@@ -346,11 +370,11 @@ const std::vector<Tool>& tools() {
         {"streamcheck","Проверка потоков","Телевидение","ТВ","unavailable","HTTP-ответ не равен первому кадру"},
         {"tvlan","ТВ в локальной сети","Телевидение","ТВ","unavailable","Multicast требует разрешённого LAN-стенда"},
         {"tvmask","Поиск по маске","Телевидение","ТВ","unavailable","Поиск ещё не перенесён"},
-        {"smartdns","Smart DNS","Защита и доступ","Защита и доступ","partial","Проверка A/AAAA через выбранный DoH; системная активация ещё не подключена"},
-        {"blocking","Диагностика блокировок","Защита и доступ","Защита и доступ","partial","Факты DNS / TCP / TLS / HTTP без вывода о виновнике"},
-        {"dpi","Локальный шлюз DPI","Защита и доступ","Защита и доступ","partial","Нативный ByeDPI SOCKS5; 9 профилей и подбор по цели; карточки ещё не подключены"},
-        {"anon","Веб / Tor / I2P","Защита и доступ","Защита и доступ","partial","Tor: отдельный нативный модуль; I2P и встроенный браузер в работе"},
-        {"keys","Маршрутизация","Защита и доступ","Защита и доступ","unavailable","Системный туннель выключен; нет принятого Full-комплекта"}
+        {"smartdns","Smart DNS","Защита и доступ","Защита и доступ","partial","Реестр GitHub, проверка A/AAAA, отдельный DoH на карточку; системный стенд подтверждён"},
+        {"blocking","Диагностика блокировок","Защита и доступ","Защита и доступ","partial","DNS / TCP / TLS / HTTP, ICMP-пинг, трассировка, сравнение результатов и пояснения; стенд новой трассы в проверке"},
+        {"dpi","Локальный шлюз DPI","Защита и доступ","Защита и доступ","partial","Нативный ByeDPI SOCKS5, 9 профилей, подбор по цели и TCP-карточки; проверка публичных сервисов нужна на вашей сети"},
+        {"anon","Веб / Tor / I2P","Защита и доступ","Защита и доступ","partial","Нативные Tor/I2P и обычный WebView2 проверены локально; приватная навигация в проверке"},
+        {"keys","Маршрутизация","Защита и доступ","Защита и доступ","partial","Wintun, EXE/доменные карточки, системный DNS и откат проверены на стенде; реальный ПК требует проверки"}
     }; return t;
 }
 }

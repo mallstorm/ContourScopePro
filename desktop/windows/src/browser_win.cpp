@@ -65,7 +65,7 @@ std::filesystem::path private_profile(const std::filesystem::path& base){
 struct Session:std::enable_shared_from_this<Session>{
     HWND notify{},surface{};UINT message=0;BrowserSnapshot state;BrowserProxyBridge bridge;
     std::filesystem::path profile;bool unique_profile=false,closed=false,configured=false,verified=false,probe_completed=false;
-    std::chrono::steady_clock::time_point probe_deadline;std::string queued;UINT64 probe_navigation_id=0;
+    std::chrono::steady_clock::time_point probe_deadline;std::string queued;UINT64 probe_navigation_id=0,active_navigation_id=0;
     int width=0,height=0;
     ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> web;
     void post(){if(!closed&&notify)PostMessageW(notify,message,0,0);}
@@ -85,7 +85,7 @@ struct Session:std::enable_shared_from_this<Session>{
         if(!allow(value)&&!(private_mode()&&!verified&&browser_private_host_allowed(state.mode,parse_uri(value).host)&&(parse_uri(value).scheme=="http"||parse_uri(value).scheme=="https"))){error("Адрес не разрешён в выбранном режиме");return;}
         if(!configured){if(state.phase==BrowserPhase::starting)queued=std::move(url);return;}
         if(!web||(private_mode()&&!verified)){queued=std::move(url);return;}
-        state.address=url;state.http_code=0;state.phase=BrowserPhase::loading;state.detail="Загрузка…";
+        active_navigation_id=0;state.address=url;state.http_code=0;state.phase=BrowserPhase::loading;state.detail="Загрузка…";
         if(FAILED(web->Navigate(value.c_str())))error("Не удалось открыть адрес");else post();
     }
     void geometry(){if(controller){RECT r{0,0,width,height};controller->put_Bounds(r);}}
@@ -113,6 +113,7 @@ struct Session:std::enable_shared_from_this<Session>{
             auto s=weak.lock();if(!s||s->closed){args->put_Cancel(TRUE);return S_OK;}TaskString uri;args->get_Uri(&uri.value);
             if(!uri.value||!s->allow(uri.value)){args->put_Cancel(TRUE);s->state.detail="Навигация заблокирована правилами режима";s->post();}
             else if(s->private_mode()&&!s->verified&&parse_uri(uri.value).host==s->bridge.probe_host())args->get_NavigationId(&s->probe_navigation_id);
+            else if(!s->private_mode()||s->verified)args->get_NavigationId(&s->active_navigation_id);
             return S_OK;
         }).Get(),&token))){error("Не удалось подключить контроль навигации");return;}
         if(FAILED(web->add_NavigationCompleted(Callback<ICoreWebView2NavigationCompletedEventHandler>([weak](ICoreWebView2*,ICoreWebView2NavigationCompletedEventArgs* args)->HRESULT{
@@ -123,10 +124,11 @@ struct Session:std::enable_shared_from_this<Session>{
                 if(!success||http!=200){COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->error("Проверка приватного прокси не пройдена (HTTP "+std::to_string(http)+", WebView "+std::to_string(static_cast<int>(code))+", "+s->bridge.probe_diagnostics()+")");s->configured=false;if(s->controller)s->controller->Close();s->bridge.stop();return S_OK;}
                 s->probe_completed=true;s->try_probe();return S_OK;
             }
+            UINT64 navigation=0;if(FAILED(args->get_NavigationId(&navigation))||!s->active_navigation_id||navigation!=s->active_navigation_id)return S_OK;
             TaskString source,title;s->web->get_Source(&source.value);s->web->get_DocumentTitle(&title.value);
             s->state.address=text(source.value);s->state.title=text(title.value);s->state.http_code=http;
             if(success){s->state.phase=BrowserPhase::ready;s->state.detail=http?"HTTP "+std::to_string(http):"Страница загружена";}
-            else{COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->state.phase=BrowserPhase::error;s->state.detail="Ошибка навигации ("+std::to_string(static_cast<int>(code))+")";}
+            else{COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->state.phase=BrowserPhase::error;s->state.detail="Ошибка навигации ("+std::to_string(static_cast<int>(code))+", HTTP "+std::to_string(http)+(s->private_mode()?", "+s->bridge.probe_diagnostics():"")+")";}
             s->update_nav();s->post();return S_OK;
         }).Get(),&token))){error("Контроль результата навигации недоступен");return;}
         web->add_DocumentTitleChanged(Callback<ICoreWebView2DocumentTitleChangedEventHandler>([weak](ICoreWebView2* sender,IUnknown*)->HRESULT{
@@ -208,7 +210,7 @@ void NativeBrowser::start(const std::filesystem::path& data,BrowserMode mode,uns
         if(mode!=BrowserMode::web){
             if(env_override())throw std::runtime_error("Приватный режим заблокирован: обнаружена внешняя настройка WebView2/Proxy");
             state->profile=private_profile(data);state->unique_profile=true;state->bridge.start(mode,upstream);
-            flags+=L" --proxy-server=socks5://127.0.0.1:"+std::to_wstring(state->bridge.port())+L" --proxy-bypass-list=\"<-loopback>\" --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --dns-prefetch-disable";
+            flags+=L" --proxy-server=socks5://127.0.0.1:"+std::to_wstring(state->bridge.port())+L" --proxy-bypass-list=\"<-loopback>\" --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --dns-prefetch-disable --disable-features=HttpsUpgrades,HttpsFirstModeIncognito,HttpsFirstBalancedMode";
         }else{state->profile=data/L"BrowserWeb";std::filesystem::create_directories(state->profile);}
         if(FAILED(opts->put_AdditionalBrowserArguments(flags.c_str())))throw std::runtime_error("Параметры браузера отклонены");
         auto weak=std::weak_ptr<Session>(state);

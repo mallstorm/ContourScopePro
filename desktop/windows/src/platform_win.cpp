@@ -3,6 +3,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <iphlpapi.h>
+#include <icmpapi.h>
+#include <netioapi.h>
 #include <winhttp.h>
 #include <wlanapi.h>
 #include <memory>
@@ -14,6 +16,9 @@ extern "C" WINSOCK_API_LINKAGE int WSAAPI GetAddrInfoExCancel(LPHANDLE handle);
 #endif
 #include <algorithm>
 #include <atomic>
+#include <array>
+#include <cstring>
+#include <cstddef>
 namespace contour {
 std::wstring wide(const std::string& s) {
     if(s.empty())return {};
@@ -170,8 +175,65 @@ Report diagnose_local(std::stop_token stop,Progress progress) {
       catch(const std::exception& e){r.state=TaskState::failed;r.result=e.what();}
     r.finished=utc_now();return r;
 }
+
+namespace {
+struct IcmpHandle {HANDLE handle=INVALID_HANDLE_VALUE;~IcmpHandle(){if(handle!=INVALID_HANDLE_VALUE)IcmpCloseHandle(handle);}};
+struct Echo {DWORD status=IP_REQ_TIMED_OUT,rtt=0;std::string address;};
+Echo ping_once(HANDLE handle,const sockaddr_storage& destination,unsigned ttl,DWORD timeout_ms){
+    alignas(std::max_align_t) std::array<unsigned char,1024> buffer{};
+    char payload[32]{};IP_OPTION_INFORMATION options{};options.Ttl=static_cast<UCHAR>(ttl);
+    Echo result;DWORD count=0;
+    if(destination.ss_family==AF_INET){
+        const auto* dest=reinterpret_cast<const sockaddr_in*>(&destination);
+        count=IcmpSendEcho(handle,dest->sin_addr.S_un.S_addr,payload,sizeof(payload),&options,buffer.data(),static_cast<DWORD>(buffer.size()),timeout_ms);
+        if(count){const auto* reply=reinterpret_cast<const ICMP_ECHO_REPLY*>(buffer.data());result.status=reply->Status;result.rtt=reply->RoundTripTime;
+            sockaddr_in source{};source.sin_family=AF_INET;source.sin_addr.S_un.S_addr=reply->Address;result.address=numeric(reinterpret_cast<const sockaddr*>(&source),sizeof(source));}
+    }else if(destination.ss_family==AF_INET6){
+        sockaddr_in6 dest=*reinterpret_cast<const sockaddr_in6*>(&destination),source{};source.sin6_family=AF_INET6;
+        SOCKADDR_INET selected{},target{};target.Ipv6=dest;MIB_IPFORWARD_ROW2 route{};
+        if(GetBestRoute2(nullptr,0,nullptr,&target,0,&route,&selected)==NO_ERROR&&selected.si_family==AF_INET6)source=selected.Ipv6;
+        count=Icmp6SendEcho2(handle,nullptr,nullptr,nullptr,&source,&dest,payload,sizeof(payload),&options,buffer.data(),static_cast<DWORD>(buffer.size()),timeout_ms);
+        if(count){const auto* reply=reinterpret_cast<const ICMPV6_ECHO_REPLY*>(buffer.data());result.status=reply->Status;result.rtt=reply->RoundTripTime;
+            sockaddr_in6 peer{};peer.sin6_family=AF_INET6;peer.sin6_scope_id=reply->Address.sin6_scope_id;std::memcpy(&peer.sin6_addr,reply->Address.sin6_addr,16);result.address=numeric(reinterpret_cast<const sockaddr*>(&peer),sizeof(peer));}
+    }else return {IP_BAD_DESTINATION,0,{}};
+    if(!count)result.status=GetLastError();return result;
+}
+std::vector<Fact> trace_socket(const sockaddr_storage& dest,unsigned max_hops,std::stop_token stop,const Progress& progress){
+    if(max_hops>24)throw std::invalid_argument("ICMP hop limit");
+    std::vector<Fact> result;auto add=[&](Fact f){result.push_back(f);if(progress)progress(f);};
+    if(stop.stop_requested())return result;
+    IcmpHandle icmp;icmp.handle=dest.ss_family==AF_INET?IcmpCreateFile():Icmp6CreateFile();
+    if(icmp.handle==INVALID_HANDLE_VALUE){add({"Ping","unavailable","ICMP API недоступен: "+error_text(GetLastError()),0});return result;}
+    const auto address=numeric(reinterpret_cast<const sockaddr*>(&dest),dest.ss_family==AF_INET?sizeof(sockaddr_in):sizeof(sockaddr_in6));
+    DWORD minimum=0,answers=0,last=IP_REQ_TIMED_OUT;for(unsigned i=0;i<2&&!stop.stop_requested();++i){
+        auto e=ping_once(icmp.handle,dest,128,600);last=e.status;if(e.status==IP_SUCCESS){if(!answers||e.rtt<minimum)minimum=e.rtt;++answers;}
+    }
+    if(stop.stop_requested())return result;
+    if(answers)add({"Ping","ok",address+" · "+std::to_string(answers)+"/2 · минимум "+std::to_string(minimum)+" мс",static_cast<std::int64_t>(minimum)});
+    else add({"Ping",last==IP_REQ_TIMED_OUT?"timeout":"error",address+" · 0/2"+(last==IP_REQ_TIMED_OUT?"":(" · "+error_text(last)))+"; ICMP может фильтроваться отдельно от HTTPS",0});
+    bool reached=false;
+    for(unsigned ttl=1;ttl<=max_hops&&!stop.stop_requested();++ttl){
+        auto e=ping_once(icmp.handle,dest,ttl,500);auto prefix="Переход "+std::to_string(ttl)+": ";
+        if(e.status==IP_SUCCESS){add({"Trace","reached",prefix+e.address+" · цель достигнута",e.rtt});reached=true;break;}
+        if(e.status==IP_TTL_EXPIRED_TRANSIT||e.status==IP_TTL_EXPIRED_REASSEM)add({"Trace","hop",prefix+(e.address.empty()?"адрес перехода не получен":e.address),e.rtt});
+        else if(e.status==IP_REQ_TIMED_OUT)add({"Trace","timeout",prefix+"нет ICMP-ответа",0});
+        else add({"Trace","error",prefix+(e.address.empty()?"":e.address+" · ")+error_text(e.status),e.rtt});
+    }
+    if(max_hops&&!reached&&!stop.stop_requested())add({"Trace","incomplete","Цель не подтвердилась ICMP за "+std::to_string(max_hops)+" переходов. Путь HTTPS может отличаться.",0});
+    return result;
+}
+}
+std::vector<Fact> trace_ip(const std::string& literal,unsigned max_hops,std::stop_token stop,Progress progress){
+    Wsa wsa;auto ip=wide(literal);sockaddr_storage dest{};
+    auto* v4=reinterpret_cast<sockaddr_in*>(&dest);auto* v6=reinterpret_cast<sockaddr_in6*>(&dest);
+    if(InetPtonW(AF_INET,ip.c_str(),&v4->sin_addr)==1)v4->sin_family=AF_INET;
+    else if(InetPtonW(AF_INET6,ip.c_str(),&v6->sin6_addr)==1)v6->sin6_family=AF_INET6;
+    else throw std::invalid_argument("ICMP requires an IP literal");
+    return trace_socket(dest,max_hops,stop,progress);
+}
+
 Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progress) {
-    Report r;r.title="Проверка сайта";r.target=redact_url(options.target.string());r.started=utc_now();r.state=TaskState::running;
+    Report r;r.title=options.blocking?"Диагностика блокировок":"Проверка сайта";r.target=redact_url(options.target.string());r.started=utc_now();r.state=TaskState::running;r.route=options.route_context;
     r.dns="Windows resolver; actual resolver server not exposed by this measurement";
     const auto start=std::chrono::steady_clock::now();
     auto check=[&] {
@@ -205,9 +267,11 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
         std::string addresses;int count=0;
         for(auto* p=raw;p&&count<16;p=p->ai_next,++count)addresses+=numeric(p->ai_addr,static_cast<int>(p->ai_addrlen))+" ";
         add("DNS","ok","A/AAAA candidates: "+addresses,since);check();since=std::chrono::steady_clock::now();
-        bool connected=false;DWORD last_error=0;
-        int attempted=0;for(auto* p=raw;p&&attempted<16;p=p->ai_next,++attempted) {
-            check();Socket s;s.s=socket(p->ai_family,p->ai_socktype,p->ai_protocol);
+        bool connected=false;DWORD last_error=0;sockaddr_storage trace_target{};
+        int attempted=0;for(auto* p=raw;p&&attempted<(options.blocking?4:16);p=p->ai_next,++attempted) {
+            check();
+            if(trace_target.ss_family==0&&(p->ai_family==AF_INET||p->ai_family==AF_INET6)&&p->ai_addrlen<=sizeof(trace_target))std::memcpy(&trace_target,p->ai_addr,p->ai_addrlen);
+            Socket s;s.s=socket(p->ai_family,p->ai_socktype,p->ai_protocol);
             if(s.s==INVALID_SOCKET)continue;
             u_long nonblock=1;ioctlsocket(s.s,FIONBIO,&nonblock);
             int result=connect(s.s,p->ai_addr,static_cast<int>(p->ai_addrlen));
@@ -221,10 +285,11 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
                     if(error==0){result=0;break;}last_error=static_cast<DWORD>(error);break;}
                 if(ready<0){last_error=static_cast<DWORD>(WSAGetLastError());break;}
             }
-            if(result==0){connected=true;add("TCP","ok","Independent TCP probe to "+numeric(p->ai_addr,static_cast<int>(p->ai_addrlen))+":"+std::to_string(options.target.port),since);break;}
+            if(result==0){connected=true;if(p->ai_addrlen<=sizeof(trace_target))std::memcpy(&trace_target,p->ai_addr,p->ai_addrlen);add("TCP","ok","Independent TCP probe to "+numeric(p->ai_addr,static_cast<int>(p->ai_addrlen))+":"+std::to_string(options.target.port),since);break;}
         }
-        if(!connected){add("TCP","error",last_error?error_text(last_error):"Connect timeout",since);throw std::runtime_error("TCP failed");}
-        check();
+        if(!connected)add("TCP","error",last_error?error_text(last_error):"Connect timeout",since);
+        if(options.trace_network&&trace_target.ss_family){(void)trace_socket(trace_target,16,stop,[&](const Fact& f){r.facts.push_back(f);if(progress)progress(f);});}
+        check();if(!connected)throw std::runtime_error("TCP failed");
         Internet session(WinHttpOpen(L"ContourScopePro/0.1",WINHTTP_ACCESS_TYPE_NO_PROXY,WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
         if(!session.h)throw std::runtime_error("WinHttpOpen failed");
         WinHttpSetTimeouts(session.h,options.timeout_ms,options.timeout_ms,options.timeout_ms,options.timeout_ms);
@@ -241,14 +306,17 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
             if(!WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&disable,sizeof(disable)))throw std::runtime_error("Cannot disable cookies/authentication");
             since=std::chrono::steady_clock::now();
             BOOL sent=WinHttpSendRequest(request.h,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0);
-            if(!sent || !WinHttpReceiveResponse(request.h,nullptr)) {
+            if(!sent) {
                 auto error=GetLastError();check();
                 add(current.secure()?"TLS/HTTP":"HTTP","error",error_text(error)+(error==ERROR_WINHTTP_SECURE_FAILURE?"; certificate or TLS validation failed":""),since);
-                throw std::runtime_error(error==ERROR_WINHTTP_TIMEOUT?"HTTP timeout":"HTTPS/HTTP request failed");
+                throw std::runtime_error(error==ERROR_WINHTTP_TIMEOUT?"Request send timeout":"HTTPS/HTTP send failed");
             }
             check();
-            if(current.secure())add("TLS","ok","Schannel certificate and hostname validation enabled; no validation bypass",since);
-            else add("TLS","not_applicable","Plain HTTP; no encrypted transport",since);
+            if(current.secure())add("TLS","ok","Синхронная отправка HTTPS выполнена; проверка TLS и имени Schannel не отключена",since);
+            else add("TLS","not_applicable","Обычный HTTP, без шифрования",since);
+            since=std::chrono::steady_clock::now();
+            if(!WinHttpReceiveResponse(request.h,nullptr)){auto error=GetLastError();check();if(error==ERROR_WINHTTP_SECURE_FAILURE&&current.secure())add("TLS/HTTP","error",error_text(error)+"; certificate or TLS validation failed",since);else add("HTTP","error",error_text(error)+"; запрос отправлен, ответ не получен",since);throw std::runtime_error(error==ERROR_WINHTTP_TIMEOUT?"HTTP response timeout":"HTTP response failed");}
+            check();
             DWORD status=0,length=sizeof(status);
             if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&length,WINHTTP_NO_HEADER_INDEX))
                 throw std::runtime_error("Cannot read HTTP status");
@@ -278,11 +346,11 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
             since=std::chrono::steady_clock::now();
             for(;;) {
                 check();DWORD available=0;
-                if(!WinHttpQueryDataAvailable(request.h,&available)){check();throw std::runtime_error("Response body read failed");}
+                if(!WinHttpQueryDataAvailable(request.h,&available)){auto error=GetLastError();check();add("Body","error",error_text(error)+"; чтение ответа прервано",since);throw std::runtime_error("Response body read failed");}
                 if(!available){complete=true;break;}
-                if(available>options.body_limit-body.size()){add("Body","limit","2 MiB body budget reached; marker result is incomplete",since);break;}
+                if(available>options.body_limit-body.size()){add("Body","limit","Лимит тела ответа: "+std::to_string(options.body_limit)+" байт; данные неполные",since);break;}
                 std::string chunk(available,0);DWORD read=0;
-                if(!WinHttpReadData(request.h,chunk.data(),available,&read)){check();throw std::runtime_error("Response body read failed");}
+                if(!WinHttpReadData(request.h,chunk.data(),available,&read)){auto error=GetLastError();check();add("Body","error",error_text(error)+"; чтение ответа прервано",since);throw std::runtime_error("Response body read failed");}
                 if(!read){complete=true;break;}
                 body.append(chunk.data(),read);
             }
@@ -296,6 +364,7 @@ Report diagnose(const ProbeOptions& options,std::stop_token stop,Progress progre
         r.state=TaskState::completed; // A completed measurement can truthfully contain a failed availability rule.
     } catch(const Cancelled&) {r.state=TaskState::cancelled;r.result="Cancelled by user";}
       catch(const std::exception& e) {r.state=TaskState::failed;r.result=e.what();}
+    if(options.blocking){Fact summary{"Assessment","observed",blocking_conclusion(r),0};r.facts.push_back(summary);if(progress)progress(summary);}
     r.finished=utc_now();return r;
 }
 }

@@ -26,7 +26,8 @@ class Socks(socketserver.BaseRequestHandler):
             v,cmd,r,kind=self.read(4)
             if (v,cmd,r,kind)!=(5,1,0,3):return
             domain=self.read(self.read(1)[0]).decode("ascii");port=int.from_bytes(self.read(2),"big")
-            if domain not in ("contour-fixture.onion","contour-fixture.i2p") or port!=80:
+            self.server.attempts.append((domain,port))
+            if domain not in ("xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion","contour-fixture.i2p") or port!=80:
                 self.request.sendall(b"\x05\x02\x00\x01\x00\x00\x00\x00\x00\x00");return
             self.request.sendall(b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00")
             req=b""
@@ -41,7 +42,7 @@ class Socks(socketserver.BaseRequestHandler):
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "+str(len(body)).encode()+b"\r\nConnection: close\r\n\r\n"+body)
         except OSError:pass
 web=http.server.ThreadingHTTPServer(("127.0.0.1",0),Web);web.count=0
-socks=socketserver.ThreadingTCPServer(("127.0.0.1",0),Socks);socks.daemon_threads=True;socks.domains=[]
+socks=socketserver.ThreadingTCPServer(("127.0.0.1",0),Socks);socks.daemon_threads=True;socks.domains=[];socks.attempts=[]
 threading.Thread(target=web.serve_forever,daemon=True).start()
 threading.Thread(target=socks.serve_forever,daemon=True).start()
 p=subprocess.Popen([str(exe),str(web.server_port),str(socks.server_address[1])],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace")
@@ -55,7 +56,7 @@ try:
     while True:
         line=messages.get(timeout=40);print(line,flush=True)
         if line=="STOP-SOCKS":
-            assert web.count>=1 and "contour-fixture.onion" in socks.domains and "contour-fixture.i2p" in socks.domains,(web.count,socks.domains)
+            assert web.count>=1 and "xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion" in socks.domains and "contour-fixture.i2p" in socks.domains,(web.count,socks.domains)
             socks.shutdown();socks.server_close();stopped=True
             p.stdin.write("CONTINUE\n");p.stdin.flush()
         if line=="EOF":break
@@ -64,6 +65,7 @@ try:
     assert p.returncode==0 and stopped,p.returncode
     print("PASS actual embedded WebView2 ordinary/direct and separate remote-DNS private modes, no fallback; no public traffic")
 finally:
+    if p.returncode not in (0,77):print("Owned SOCKS attempts:",socks.attempts,flush=True)
     if p.poll() is None:p.terminate();p.wait(timeout=5)
     if not stopped:socks.shutdown();socks.server_close()
     web.shutdown();web.server_close()

@@ -14,9 +14,13 @@ struct ProbeOptions {
     int timeout_ms=3000;
     int total_timeout_ms=20000;
     int redirect_limit=5;
+    bool blocking=false,trace_network=false;
+    std::string route_context="Текущая сеть Windows; системный HTTP-прокси не используется";
 };
 using Progress=std::function<void(const Fact&)>;
 Report diagnose(const ProbeOptions&,std::stop_token={},Progress={});
+// ICMP native diagnostics for an explicit IP only. Bounded, cancellable between probes.
+std::vector<Fact> trace_ip(const std::string& literal,unsigned max_hops=16,std::stop_token={},Progress={});
 Report diagnose_local(std::stop_token={},Progress={});
 std::wstring wide(const std::string&);
 std::string utf8(const std::wstring&);

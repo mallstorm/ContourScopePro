@@ -80,6 +80,18 @@ int main() {
         Report html;html.title="<script>alert(1)</script>";html.target="https://host/token?secret=x";
         require(report_html(html).find("<script>")==std::string::npos,"report active HTML is escaped");
         require(report_html(html).find("secret=x")==std::string::npos,"export drops query/path secrets");
+        html.facts.push_back({"Trace","hop","192.168.92.13",4});html.facts.push_back({"Ping","ok","10.1.2.3",3});
+        require(report_html(html).find("192.168.92.13")==std::string::npos&&report_html(html).find("10.1.2.3")==std::string::npos,"ICMP local endpoints redacted");
+        require(page_status(451)==PageStatus::access_denied,"HTTP 451 is an HTTP access denial");
+        Report diagnosis;diagnosis.state=TaskState::failed;diagnosis.facts={{"DNS","error","fixture",0}};
+        require(blocking_conclusion(diagnosis).find("DNS")!=std::string::npos,"DNS stage assessment");
+        diagnosis.facts.push_back({"DNS Reference","answered","fixture",1});require(blocking_conclusion(diagnosis).find("расхождение")!=std::string::npos,"reference DNS comparison without attribution");
+        diagnosis.facts={{"DNS","ok","fixture",1},{"TLS/HTTP","error","certificate validation failed",2}};
+        require(blocking_conclusion(diagnosis).find("сертификата")!=std::string::npos,"TLS cert assessment");
+        diagnosis.state=TaskState::completed;diagnosis.facts.clear();diagnosis.result="access_denied";
+        require(blocking_conclusion(diagnosis).find("451")!=std::string::npos,"HTTP restriction assessment");
+        diagnosis.result="success";require(blocking_conclusion(diagnosis).find("не гарантирует")!=std::string::npos,"No service availability overclaim");
+
     }
     {
         Store read(dir,true);require(read.readonly(),"read-only viewer");
