@@ -114,7 +114,7 @@ ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfil
 
 
 namespace {
-struct DnsHttpsContext {
+struct ExactPeerContext {
     std::stop_token stop;
     int family=AF_UNSPEC;
     std::array<unsigned char,16> bytes{};
@@ -133,14 +133,14 @@ struct DnsHttpsContext {
         return false;
     }
 };
-curl_socket_t dns_https_socket(void* data,curlsocktype purpose,struct curl_sockaddr* address){
-    auto& ctx=*static_cast<DnsHttpsContext*>(data);
+curl_socket_t exact_peer_socket(void* data,curlsocktype purpose,struct curl_sockaddr* address){
+    auto& ctx=*static_cast<ExactPeerContext*>(data);
     if(ctx.stop.stop_requested()||purpose!=CURLSOCKTYPE_IPCXN||!address||address->socktype!=SOCK_STREAM||!ctx.matches(&address->addr,static_cast<int>(address->addrlen))){
         ctx.denied=true;return CURL_SOCKET_BAD;
     }
     return socket(address->family,address->socktype,address->protocol);
 }
-int dns_https_progress(void* data,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<DnsHttpsContext*>(data)->stop.stop_requested()?1:0;}
+int exact_peer_progress(void* data,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<ExactPeerContext*>(data)->stop.stop_requested()?1:0;}
 ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool fixture,std::stop_token stop){
     ProfileHealth result;
     try{
@@ -150,7 +150,7 @@ ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool f
             if(target.host!="contour-ci.example.com"||address!="127.0.0.1")throw std::invalid_argument("Недопустимый тестовый адрес");
         }else if(!public_source_ipv4(address)&&!public_source_ipv6(address))throw std::invalid_argument("DNS вернул непубличный адрес; HTTPS не отправлен");
         if(curl_runtime().result!=CURLE_OK)throw std::runtime_error("Не удалось инициализировать HTTPS");
-        DnsHttpsContext ctx;ctx.stop=stop;ctx.port=target.port;
+        ExactPeerContext ctx;ctx.stop=stop;ctx.port=target.port;
         auto ip=wide(address);
         if(InetPtonW(AF_INET,ip.c_str(),ctx.bytes.data())==1)ctx.family=AF_INET;
         else if(InetPtonW(AF_INET6,ip.c_str(),ctx.bytes.data())==1)ctx.family=AF_INET6;
@@ -163,11 +163,11 @@ ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool f
         set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_RESOLVE,list.p);
         set(request.h,CURLOPT_PROXY,"");set(request.h,CURLOPT_NOPROXY,"*");
         set(request.h,CURLOPT_IPRESOLVE,static_cast<long>(ctx.family==AF_INET?CURL_IPRESOLVE_V4:CURL_IPRESOLVE_V6));
-        set(request.h,CURLOPT_OPENSOCKETFUNCTION,dns_https_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&ctx);
+        set(request.h,CURLOPT_OPENSOCKETFUNCTION,exact_peer_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&ctx);
         set(request.h,CURLOPT_PROTOCOLS_STR,"https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
         set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
         set(request.h,CURLOPT_NOBODY,1L);set(request.h,CURLOPT_CONNECTTIMEOUT_MS,4000L);set(request.h,CURLOPT_TIMEOUT_MS,8000L);set(request.h,CURLOPT_NOSIGNAL,1L);
-        set(request.h,CURLOPT_XFERINFOFUNCTION,dns_https_progress);set(request.h,CURLOPT_XFERINFODATA,&ctx);set(request.h,CURLOPT_NOPROGRESS,0L);
+        set(request.h,CURLOPT_XFERINFOFUNCTION,exact_peer_progress);set(request.h,CURLOPT_XFERINFODATA,&ctx);set(request.h,CURLOPT_NOPROGRESS,0L);
         const auto started=std::chrono::steady_clock::now();const auto code=curl_easy_perform(request.h);
         result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
         if(stop.stop_requested())throw Cancelled{};
@@ -188,6 +188,96 @@ ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool f
 }
 ProfileHealth probe_dns_address_https(const Url& target,const std::string& address,std::stop_token stop){return dns_https_impl(target,address,false,stop);}
 ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop){return dns_https_impl(target,address,true,stop);}
+
+
+bool classic_proxy_protocol(const GatewayProfile& p)noexcept{
+    return p.protocol=="http"||p.protocol=="https"||p.protocol=="socks4"||p.protocol=="socks4a"||p.protocol=="socks5";
+}
+ProfileHealth probe_classic_proxy(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+    ProfileHealth result;
+    try{
+        if(stop.stop_requested())throw Cancelled{};
+        if(!classic_proxy_protocol(profile)||!profile.port||expected_status<100||expected_status>599||marker.size()>256)throw std::invalid_argument("Недопустимый классический прокси или критерий проверки");
+        if(curl_runtime().result!=CURLE_OK)throw std::runtime_error("Не удалось инициализировать проверку");
+        ExactPeerContext peer;peer.stop=stop;peer.port=profile.port;
+        auto parse_address=[&](const std::string& value){
+            peer.bytes.fill(0);const auto ip=wide(value);
+            if(InetPtonW(AF_INET,ip.c_str(),peer.bytes.data())==1){peer.family=AF_INET;return true;}
+            if(InetPtonW(AF_INET6,ip.c_str(),peer.bytes.data())==1){peer.family=AF_INET6;return true;}
+            peer.family=AF_UNSPEC;return false;
+        };
+        std::string literal=profile.host;
+        if(!parse_address(literal)){
+            // Saved profiles can explicitly point to private/LAN proxies, whereas collected
+            // public candidates have already been validated and pinned by the source scanner.
+            const auto answers=resolve_source_host(profile.host,stop);literal.clear();
+            for(const auto& value:answers)if(parse_address(value)&&peer.family==AF_INET){literal=value;break;}
+            if(literal.empty())for(const auto& value:answers)if(parse_address(value)){literal=value;break;}
+            if(literal.empty())throw std::runtime_error("DNS прокси не вернул адрес");
+        }
+        if(stop.stop_requested())throw Cancelled{};
+        std::string authority=literal;
+        if(profile.protocol=="https")authority=profile.sni;
+        if(authority.empty())throw std::invalid_argument("HTTPS прокси: отсутствует TLS-имя");
+        auto bracket=[](const std::string& address){return address.find(':')==std::string::npos?address:"["+address+"]";};
+        struct List{curl_slist* p=nullptr;~List(){if(p)curl_slist_free_all(p);}} list;
+        if(authority!=literal){
+            // The original HTTPS proxy SNI must remain in the URL, after source pinning.
+            // curl receives a private per-request mapping, then an independent socket gate.
+            if(authority.size()>253||!std::all_of(authority.begin(),authority.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='.';}))throw std::invalid_argument("HTTPS прокси: некорректное TLS-имя для закреплённого IP");
+            const auto rule=authority+":"+std::to_string(profile.port)+":"+bracket(literal);
+            list.p=curl_slist_append(nullptr,rule.c_str());if(!list.p)throw std::runtime_error("Не удалось закрепить адрес прокси");
+        }
+        const auto scheme=profile.protocol=="socks5"?"socks5h":profile.protocol;
+        const auto proxy=scheme+"://"+bracket(authority)+":"+std::to_string(profile.port),url=target.string();
+        Easy request;if(!request.h)throw std::runtime_error("Не удалось создать запрос");
+        RequestContext context{stop,0};
+        Secret user{profile.user},pass{profile.password};
+        set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,proxy.c_str());set(request.h,CURLOPT_NOPROXY,"");
+        long kind=CURLPROXY_HTTP;
+        if(profile.protocol=="https")kind=CURLPROXY_HTTPS;
+        else if(profile.protocol=="socks5")kind=CURLPROXY_SOCKS5_HOSTNAME;
+        else if(profile.protocol=="socks4")kind=CURLPROXY_SOCKS4;
+        else if(profile.protocol=="socks4a")kind=CURLPROXY_SOCKS4A;
+        set(request.h,CURLOPT_PROXYTYPE,kind);
+        if(list.p)set(request.h,CURLOPT_RESOLVE,list.p);
+        if(profile.protocol=="http"||profile.protocol=="https"){
+            set(request.h,CURLOPT_HTTPPROXYTUNNEL,1L);
+            if(!user.s.empty())set(request.h,CURLOPT_PROXYAUTH,static_cast<long>(CURLAUTH_BASIC));
+        }else if(profile.protocol=="socks5"&&!user.s.empty())set(request.h,CURLOPT_SOCKS5_AUTH,static_cast<long>(CURLAUTH_BASIC));
+        if(!user.s.empty()){set(request.h,CURLOPT_PROXYUSERNAME,user.s.c_str());set(request.h,CURLOPT_PROXYPASSWORD,pass.s.c_str());}
+        set(request.h,CURLOPT_OPENSOCKETFUNCTION,exact_peer_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&peer);
+        set(request.h,CURLOPT_PROTOCOLS_STR,"http,https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
+        set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
+        set(request.h,CURLOPT_PROXY_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_PROXY_SSL_VERIFYHOST,2L);
+        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,5000L);set(request.h,CURLOPT_TIMEOUT_MS,9000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_WRITEFUNCTION,write_body);set(request.h,CURLOPT_WRITEDATA,&context);
+        set(request.h,CURLOPT_XFERINFOFUNCTION,progress);set(request.h,CURLOPT_XFERINFODATA,&context);set(request.h,CURLOPT_NOPROGRESS,0L);
+        const auto started=std::chrono::steady_clock::now();const auto code=curl_easy_perform(request.h);
+        if(stop.stop_requested())throw Cancelled{};
+        long status=0;curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status);
+        result.http_code=static_cast<int>(status);
+        curl_off_t first=0;if(curl_easy_getinfo(request.h,CURLINFO_STARTTRANSFER_TIME_T,&first)==CURLE_OK&&first>0)result.latency_ms=first/1000;
+        else result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        if(peer.denied)throw std::runtime_error("Попытка соединения не с закреплённым прокси заблокирована");
+        if(context.overflow)throw std::runtime_error("Ответ превышает лимит проверки");
+        if(code!=CURLE_OK)throw std::runtime_error(std::string("Нативный прокси: ")+curl_easy_strerror(code));
+        char* actual_ip=nullptr;long actual_port=0;std::array<unsigned char,16> actual{};
+        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&actual_ip)!=CURLE_OK||!actual_ip||
+            curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&actual_port)!=CURLE_OK||actual_port!=profile.port||
+            InetPtonW(peer.family,wide(actual_ip).c_str(),actual.data())!=1||actual!=peer.bytes)
+            throw std::runtime_error("Ответ получен не через выбранный прокси");
+        if(status!=expected_status){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP "+std::to_string(status)+" вместо "+std::to_string(expected_status);return result;}
+        if(!marker.empty()&&context.body.find(marker)==std::string::npos){result.state=ProfileHealthState::unexpected_http;result.detail="Маркер ответа не получен";return result;}
+        result.state=ProfileHealthState::reachable;result.detail="Нативный "+profile.protocol+" · "+(target.secure()?"HTTPS подтверждён":"HTTP подтверждён");
+    }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
+    catch(const std::exception& e){result.state=stop.stop_requested()?ProfileHealthState::cancelled:ProfileHealthState::unavailable;result.detail=stop.stop_requested()?"Отменено":e.what();}
+    return result;
+}
+ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+    if(classic_proxy_protocol(profile))return probe_classic_proxy(profile,target,expected_status,marker,stop);
+    return probe_profile(exe,profile,target,expected_status,marker,stop);
+}
 
 DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
     DnsHealth result;const auto started=std::chrono::steady_clock::now();

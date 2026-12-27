@@ -5,6 +5,17 @@
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
+    if(argc==4&&(std::wstring(argv[1])==L"--classic"||std::wstring(argv[1])==L"--classic-reject")){
+        const auto proxy=GatewayProfile::parse(utf8(argv[2]));const auto endpoint=Url::parse(utf8(argv[3]));
+        need(classic_proxy_protocol(proxy),"classic protocol recognizer");
+        const bool good=std::wstring(argv[1])==L"--classic";
+        // Deliberately nonexistent executable: native classic scan must not launch any Go core.
+        auto measured=scan_profile(std::filesystem::absolute(L"must-not-start-xray.exe"),proxy,endpoint,200,"owned classic proxy");
+        if(good){if(measured.state!=ProfileHealthState::reachable)throw std::runtime_error(proxy.protocol+" native classic probe: "+measured.detail);}
+        else need(measured.state!=ProfileHealthState::reachable,"native classic negative accepted");
+        std::stop_source stop;stop.request_stop();need(scan_profile({},proxy,endpoint,200,{},stop.get_token()).state==ProfileHealthState::cancelled,"classic cancellation");
+        std::cout<<"PASS native classic "<<proxy.protocol<<(good?" success":" refusal")<<"\n";return 0;
+    }
     need(argc==2||argc==4,"Xray path");auto exe=std::filesystem::absolute(argv[1]);
     if(argc==4){need(std::wstring(argv[2])==L"--https","HTTPS argument");auto endpoint=Url::parse(utf8(argv[3]));need(endpoint.secure(),"HTTPS target required");auto result=probe_profile(exe,GatewayProfile::parse("direct"),endpoint,200);
         if(result.state!=ProfileHealthState::reachable)throw std::runtime_error("HTTPS via verified peer failed: "+result.detail);std::cout<<"PASS trusted HTTPS via actual owned proxy TCP peer\n";return 0;}

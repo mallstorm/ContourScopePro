@@ -14,5 +14,10 @@ ProfileHealth probe_dns_address_https(const Url& target,const std::string& addre
 ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop={});
 // HEAD only, reports the actual strict TLS/HTTP result through the owned listener.
 ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop={});
+// Native classic proxy scanner (HTTP CONNECT / HTTPS proxy / SOCKS4/4a/5).
+ // Exact literal peer pinned; no child core or direct fallback.
+bool classic_proxy_protocol(const GatewayProfile& profile) noexcept;
+ProfileHealth probe_classic_proxy(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
+ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 ProfileHealth probe_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
 }

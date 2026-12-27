@@ -10,6 +10,8 @@ import sys
 import os
 import base64
 import socketserver
+import socket
+import select
 import struct
 import json
 import urllib.parse
@@ -66,6 +68,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path=="/classic-fixture":
+            self.server.classic_get_calls+=1
+            body=b"owned classic proxy";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/dns-service-get" and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
             self.server.dns_get_calls+=1
             body=b"owned smart DNS";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
@@ -133,6 +138,77 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self,*args):pass
 
 
+
+def exact(sock,n):
+    data=bytearray()
+    while len(data)<n:
+        chunk=sock.recv(n-len(data))
+        if not chunk:raise EOFError("proxy input closed")
+        data.extend(chunk)
+    return bytes(data)
+
+def nulstr(sock):
+    data=bytearray()
+    while len(data)<255:
+        c=exact(sock,1)
+        if c==b"\0":return bytes(data)
+        data.extend(c)
+    raise ValueError("proxy string too long")
+
+class ClassicProxy(socketserver.BaseRequestHandler):
+    def handle(self):
+        client=self.request;client.settimeout(7)
+        origin=self.server.target_port;mode=self.server.mode
+        host=""
+        try:
+            if mode in ("http","https"):
+                header=bytearray()
+                while not header.endswith(b"\r\n\r\n") and len(header)<8192:header.extend(exact(client,1))
+                lines=header.decode("ascii").split("\r\n")
+                parts=lines[0].split()
+                if len(parts)!=3 or parts[0]!="CONNECT":return
+                fields={a.lower():b.strip() for a,b in (line.split(":",1) for line in lines[1:] if ":" in line)}
+                if fields.get("proxy-authorization")!="Basic "+base64.b64encode(b"one:two").decode():
+                    client.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return
+                name,port=parts[1].rsplit(":",1);host=name;port=int(port)
+            elif mode=="socks5":
+                ver,n=exact(client,2)
+                if ver!=5 or 2 not in exact(client,n):client.sendall(b"\x05\xff");return
+                client.sendall(b"\x05\x02")
+                ver,n=exact(client,2);user=exact(client,n);password=exact(client,exact(client,1)[0])
+                if ver!=1 or user!=b"one" or password!=b"two":client.sendall(b"\x01\x01");return
+                client.sendall(b"\x01\x00")
+                ver,cmd,rsv,atyp=exact(client,4)
+                if (ver,cmd,rsv,atyp)!=(5,1,0,3):return
+                host=exact(client,exact(client,1)[0]).decode("ascii");port=int.from_bytes(exact(client,2),"big")
+            else:
+                ver,cmd,port=struct.unpack("!BBH",exact(client,4));ip=exact(client,4);user=nulstr(client)
+                if ver!=4 or cmd!=1 or user!=b"one":client.sendall(b"\0\x5b"+b"\0"*6);return
+                if mode=="socks4a":
+                    if ip[:3]!=b"\0\0\0" or not ip[3]:return
+                    host=nulstr(client).decode("ascii")
+                else:host=socket.inet_ntoa(ip)
+            if port!=origin or host not in ("127.0.0.1","contour-ci.example.com"):return
+            if mode in ("socks4a","socks5") and host!="contour-ci.example.com":return
+            if mode=="socks4" and host!="127.0.0.1":return
+            with socket.create_connection(("127.0.0.1",origin),timeout=3) as upstream:
+                upstream.settimeout(7)
+                self.server.accepted+=1
+                if mode in ("http","https"):client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                elif mode=="socks5":client.sendall(b"\x05\x00\x00\x01"+b"\0"*6)
+                else:client.sendall(b"\0\x5a"+b"\0"*6)
+                # A TLS-to-proxy socket may have decrypted unread bytes even after select().
+                while True:
+                    pending=isinstance(client,ssl.SSLSocket) and client.pending()
+                    readable,_,_=select.select([client,upstream],[],[],0.0 if pending else 7)
+                    if pending and client not in readable:readable.append(client)
+                    if not readable:return
+                    for source in readable:
+                        chunk=source.recv(16384)
+                        if not chunk:return
+                        (upstream if source is client else client).sendall(chunk)
+        except (OSError,EOFError,ValueError):return
+
 class H2Handler(socketserver.BaseRequestHandler):
     def handle(self):
         from h2.connection import H2Connection
@@ -176,7 +252,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -194,6 +270,26 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=9:subprocess.run([sys.argv[8],"--https",base+path,expect],check=True,timeout=35)
     def dpi_tls(expect):
         if len(sys.argv)>=11:subprocess.run([sys.argv[9],"--dpi-https",sys.argv[10],base+"/fixture",expect],check=True,timeout=30)
+    proxies={}
+    def classic_server(mode):
+        proxy=socketserver.ThreadingTCPServer(("127.0.0.1",0),ClassicProxy)
+        proxy.daemon_threads=True;proxy.mode=mode;proxy.target_port=server.server_port;proxy.accepted=0
+        if mode=="https":
+            proxy_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);proxy_context.load_cert_chain(str(cert),str(key))
+            proxy.socket=proxy_context.wrap_socket(proxy.socket,server_side=True)
+        threading.Thread(target=proxy.serve_forever,daemon=True).start()
+        proxies[mode]=proxy
+        return proxy
+    def classic(mode,success,wrong=False,wrong_sni=False,down_port=None):
+        if len(sys.argv)<4:return
+        proxy=proxies.get(mode) or classic_server(mode)
+        port=down_port or proxy.server_address[1]
+        auth=("bad" if wrong else "one") if mode in ("socks4","socks4a") else ("one:wrong" if wrong else "one:two")
+        uri=f"{mode}://{auth}@127.0.0.1:{port}"
+        if mode=="https":uri+="?sni="+("wrong.example.com" if wrong_sni else "contour-ci.example.com")
+        target_host="127.0.0.1" if mode=="socks4" or down_port else "contour-ci.example.com"
+        target=f"https://{target_host}:{server.server_port}/classic-fixture"
+        subprocess.run([sys.argv[2],"--classic" if success else "--classic-reject",uri,target],check=True,timeout=20)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
@@ -207,6 +303,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         dns("/dns-access","gateway-reject")
         assert server.dns_head_calls==0 and server.dns_get_calls==0 and server.dns_access_calls==0,"Untrusted target/resolver received application request"
         lookup("/lookup","reject")
+        classic("http",False);classic("https",False)
+        assert server.classic_get_calls==0,"Untrusted TLS reached application endpoint"
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
         if os.environ.get("GITHUB_ACTIONS")!="true":
             print("Untrusted TLS rejected; positive fixture trust is CI-only")
@@ -227,6 +325,18 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/oversize","iptv-reject")
         if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
+        if len(sys.argv)>=4:
+            for mode in ("http","https","socks4","socks4a","socks5"):
+                prior=proxies[mode].accepted if mode in proxies else 0
+                classic(mode,True)
+                assert proxies[mode].accepted==prior+1,f"Missing actual {mode} CONNECT"
+            assert server.classic_get_calls==5,"Native classic requests incorrect"
+            for mode in ("http","https","socks4","socks4a","socks5"):classic(mode,False,wrong=True)
+            classic("https",False,wrong_sni=True)
+            closed=proxies["http"];port=closed.server_address[1];closed.shutdown();closed.server_close()
+            classic("http",False,down_port=port)
+            del proxies["http"]
+            assert server.classic_get_calls==5,"Classic negative request bypassed proxy"
         lookup("/lookup","ip")
         lookup("/lookup-rdap","rdap")
         lookup("/lookup-redirect","redirect")
@@ -253,6 +363,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run(base+"/missing","reject")
         run("http://127.0.0.1:"+str(server.server_port)+"/fixture","reject")
     finally:
+        for proxy in proxies.values():proxy.shutdown();proxy.server_close()
         if h2server is not None:h2server.shutdown();h2server.server_close()
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)
         server.shutdown();server.server_close()

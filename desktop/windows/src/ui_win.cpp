@@ -3576,7 +3576,7 @@ struct App {
             for(std::size_t i=0;;++i){
                 GatewayProfile p;
                 {std::lock_guard lock(scan_mutex);if(i>=scan_rows.size()||stop.stop_requested())break;p=scan_rows[i].profile;}
-                auto health=probe_profile(exe,p,target,code,{},stop);
+                auto health=scan_profile(exe,p,target,code,{},stop);
                 {std::lock_guard lock(scan_mutex);scan_rows[i].health=std::move(health);}
                 PostMessageW(window,scan_message,0,0);
                 if(stop.stop_requested())break;
@@ -4245,7 +4245,7 @@ struct App {
     void check_source(std::vector<std::size_t> indexes){
         if(source_running||indexes.empty())return;
         if(source_worker.joinable())source_worker.join();
-        source_running=true;source_done=false;{std::lock_guard lock(source_mutex);source_feedback="Проверка через изолированные шлюзы · 0 / "+std::to_string(indexes.size());}
+        source_running=true;source_done=false;{std::lock_guard lock(source_mutex);source_feedback="Нативные прокси / изолированные ядра · 0 / "+std::to_string(indexes.size());}
         auto exe=bundled_xray();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd](std::stop_token stop){
             std::atomic_size_t next{0},done{0};
             auto work=[&]{
@@ -4260,7 +4260,7 @@ struct App {
                         else if(public_source_hostname(p.host))literal=choose_public_source_address(resolve_source_host(p.host,stop));
                         else throw std::invalid_argument("Исключён непубличный или специальный адрес");
                         pinned=pinned_source_uri(p,literal);auto checked=GatewayProfile::parse(pinned);
-                        h=probe_profile(exe,checked,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
+                        h=scan_profile(exe,checked,Url::parse("https://www.gstatic.com/generate_204"),204,{},stop);
                         if(h.state==ProfileHealthState::reachable)h.detail+=" · IP закреплён: "+literal;
                         else pinned.clear();
                     }catch(const std::exception& e){h.detail=e.what();pinned.clear();}
@@ -4279,7 +4279,7 @@ struct App {
     float routing_sources_view(float w){
         restore_source_cache();
         label("Источники серверов",0,8,w,36,21,true);
-        label("Выберите списки Android, соберите кандидатов и проверьте HTTPS. Непроверенные серверы не подключаются автоматически.",0,48,w,53,14,false,false,palette.muted);
+        label("Выберите списки Android и проверьте HTTPS. HTTP(S)/SOCKS проверяются без ядра; остальные протоколы используют комплектные ядра.",0,48,w,53,14,false,false,palette.muted);
         if(source_running)button("Остановить",0,112,w,36,[&]{source_worker.request_stop();},true);
         else {
             button("Собрать",0,112,w*0.37f,36,[&]{collect_sources();},true);
