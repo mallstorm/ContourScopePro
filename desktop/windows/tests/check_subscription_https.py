@@ -68,6 +68,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path.startswith("/identity-"):
+            self.server.identity_calls+=1
+            body={"ip":"8.8.4.4","country":"us"}
+            if self.path=="/identity-unknown":body.pop("country")
+            elif self.path=="/identity-bad":body={"ip":"127.0.0.1","country":"US"}
+            payload=json.dumps(body).encode()
+            self.send_response(200);self.send_header("Content-Type","text/html" if self.path=="/identity-mime" else "application/json");self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload);return
         if self.path=="/classic-fixture":
             self.server.classic_get_calls+=1
             body=b"owned classic proxy";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
@@ -252,7 +259,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -290,6 +297,12 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         target_host="127.0.0.1" if mode=="socks4" or down_port else "contour-ci.example.com"
         target=f"https://{target_host}:{server.server_port}/classic-fixture"
         subprocess.run([sys.argv[2],"--classic" if success else "--classic-reject",uri,target],check=True,timeout=20)
+    def identity(path,expect):
+        if len(sys.argv)<4:return
+        proxy=proxies.get("http") or classic_server("http")
+        uri=f"http://one:two@127.0.0.1:{proxy.server_address[1]}"
+        target=f"https://contour-ci.example.com:{server.server_port}/identity-{path}"
+        subprocess.run([sys.argv[2],expect,uri,target],check=True,timeout=20)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
@@ -304,6 +317,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         assert server.dns_head_calls==0 and server.dns_get_calls==0 and server.dns_access_calls==0,"Untrusted target/resolver received application request"
         lookup("/lookup","reject")
         classic("http",False);classic("https",False)
+        identity("country","--classic-exit-bad")
+        assert server.identity_calls==0,"Untrusted exit endpoint received an HTTP request"
         assert server.classic_get_calls==0,"Untrusted TLS reached application endpoint"
         # Never alter a developer or user PC trust store. Only the disposable, elevated GitHub VM.
         if os.environ.get("GITHUB_ACTIONS")!="true":
@@ -331,6 +346,9 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
                 classic(mode,True)
                 assert proxies[mode].accepted==prior+1,f"Missing actual {mode} CONNECT"
             assert server.classic_get_calls==5,"Native classic requests incorrect"
+            identity("country","--classic-exit");identity("unknown","--classic-exit-unknown")
+            identity("bad","--classic-exit-bad");identity("mime","--classic-exit-bad")
+            assert server.identity_calls==4,"Exit observation did not use actual HTTPS proxy requests"
             for mode in ("http","https","socks4","socks4a","socks5"):classic(mode,False,wrong=True)
             classic("https",False,wrong_sni=True)
             closed=proxies["http"];port=closed.server_address[1];closed.shutdown();closed.server_close()

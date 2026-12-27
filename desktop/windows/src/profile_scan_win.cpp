@@ -1,6 +1,7 @@
 #include "contour/profile_scan_win.hpp"
 #include "contour/dns_health.hpp"
 #include "contour/subscription.hpp"
+#include "contour/ip_lookup.hpp"
 #include <cstring>
 #include "contour/platform.hpp"
 #include <winsock2.h>
@@ -193,7 +194,9 @@ ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::strin
 bool classic_proxy_protocol(const GatewayProfile& p)noexcept{
     return p.protocol=="http"||p.protocol=="https"||p.protocol=="socks4"||p.protocol=="socks4a"||p.protocol=="socks5";
 }
-ProfileHealth probe_classic_proxy(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+namespace {
+struct ClassicDocument{std::string body,mime;~ClassicDocument(){if(!body.empty())SecureZeroMemory(body.data(),body.size());}};
+ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,ClassicDocument* document){
     ProfileHealth result;
     try{
         if(stop.stop_requested())throw Cancelled{};
@@ -269,10 +272,55 @@ ProfileHealth probe_classic_proxy(const GatewayProfile& profile,const Url& targe
             throw std::runtime_error("Ответ получен не через выбранный прокси");
         if(status!=expected_status){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP "+std::to_string(status)+" вместо "+std::to_string(expected_status);return result;}
         if(!marker.empty()&&context.body.find(marker)==std::string::npos){result.state=ProfileHealthState::unexpected_http;result.detail="Маркер ответа не получен";return result;}
+        if(document){
+            char* mime=nullptr;if(curl_easy_getinfo(request.h,CURLINFO_CONTENT_TYPE,&mime)!=CURLE_OK||!mime)throw std::runtime_error("Ответ JSON без Content-Type");
+            document->mime=mime;document->body=std::move(context.body);
+        }
         result.state=ProfileHealthState::reachable;result.detail="Нативный "+profile.protocol+" · "+(target.secure()?"HTTPS подтверждён":"HTTP подтверждён");
     }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
     catch(const std::exception& e){result.state=stop.stop_requested()?ProfileHealthState::cancelled:ProfileHealthState::unavailable;result.detail=stop.stop_requested()?"Отменено":e.what();}
     return result;
+}
+
+ProxyExitObservation exit_document(const GatewayProfile& profile,const Url& endpoint,std::stop_token stop){
+    ProxyExitObservation result;
+    if(!endpoint.secure()){result.detail="Требуется HTTPS";return result;}
+    ClassicDocument document;auto health=probe_classic_impl(profile,endpoint,200,{},stop,&document);
+    if(health.state!=ProfileHealthState::reachable){result.detail=health.detail;return result;}
+    try{
+        auto mime=trim(document.mime);std::transform(mime.begin(),mime.end(),mime.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        const auto semi=mime.find(';');if(semi!=std::string::npos)mime=trim(mime.substr(0,semi));
+        if(mime!="application/json"||document.body.empty()||document.body.size()>16*1024)throw std::runtime_error("Недопустимый JSON ответа сервиса IP");
+        std::size_t nodes=0;
+        auto j=Json::parse(document.body,[&](int depth,Json::parse_event_t,const Json&){if(depth>12||++nodes>256)throw std::runtime_error("Лимит JSON");return true;});
+        if(!j.is_object()||!j.contains("ip")||!j.at("ip").is_string())throw std::runtime_error("Нет IP в ответе");
+        const auto raw=j.at("ip").get<std::string>();if(raw.size()>64)throw std::runtime_error("Некорректный IP");
+        auto parsed=parse_lookup_target(raw);
+        if(parsed.kind!=LookupKind::ipv4&&parsed.kind!=LookupKind::ipv6)throw std::runtime_error("Не IP");
+        if(!public_source_ipv4(parsed.canonical)&&!public_source_ipv6(parsed.canonical))throw std::runtime_error("Сервис вернул непубличный IP");
+        result.ip=parsed.canonical;
+        if(j.contains("country")&&j.at("country").is_string()){
+            auto c=j.at("country").get<std::string>();
+            std::transform(c.begin(),c.end(),c.begin(),[](unsigned char ch){return static_cast<char>(std::toupper(ch));});
+            if(c.size()==2&&std::all_of(c.begin(),c.end(),[](char ch){return ch>='A'&&ch<='Z';}))result.country=c;
+        }
+        result.detail="Наблюдаемый выход: "+result.ip+(result.country.empty()?" · Страна неизвестна":" · "+result.country);
+    }catch(const std::exception& e){result={};result.detail=e.what();}
+    return result;
+}
+}
+ProfileHealth probe_classic_proxy(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
+    return probe_classic_impl(profile,target,expected_status,marker,stop,nullptr);
+}
+ProxyExitObservation observe_classic_exit(const GatewayProfile& profile,std::stop_token stop){
+    auto first=exit_document(profile,Url::parse("https://api.country.is/"),stop);
+    if(!first.ip.empty()||stop.stop_requested())return first;
+    auto fallback=exit_document(profile,Url::parse("https://api.ipify.org/?format=json"),stop);
+    return fallback;
+}
+ProxyExitObservation observe_classic_exit_fixture(const GatewayProfile& profile,const Url& owned,std::stop_token stop){
+    if(owned.host!="contour-ci.example.com"||profile.host!="127.0.0.1"||!owned.secure())return {"","","Недопустимый адрес теста"};
+    return exit_document(profile,owned,stop);
 }
 ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
     if(classic_proxy_protocol(profile))return probe_classic_proxy(profile,target,expected_status,marker,stop);

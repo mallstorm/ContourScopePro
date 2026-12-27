@@ -5,6 +5,13 @@
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
+    if(argc==4&&std::wstring(argv[1]).starts_with(L"--classic-exit")){
+        auto kind=std::wstring(argv[1]);auto result=observe_classic_exit_fixture(GatewayProfile::parse(utf8(argv[2])),Url::parse(utf8(argv[3])));
+        if(kind==L"--classic-exit"){need(result.ip=="8.8.4.4"&&result.country=="US","observed IP/country mismatch");}
+        else if(kind==L"--classic-exit-unknown"){need(result.ip=="8.8.4.4"&&result.country.empty(),"unknown country invented");}
+        else need(result.ip.empty()&&result.country.empty(),"invalid or untrusted exit accepted");
+        std::cout<<"PASS native classic exit observation\n";return 0;
+    }
     if(argc==4&&(std::wstring(argv[1])==L"--classic"||std::wstring(argv[1])==L"--classic-reject")){
         const auto proxy=GatewayProfile::parse(utf8(argv[2]));const auto endpoint=Url::parse(utf8(argv[3]));
         need(classic_proxy_protocol(proxy),"classic protocol recognizer");
