@@ -51,6 +51,7 @@ std::vector<std::string> service_domains(const std::string& preset){
     if(preset=="Grok")return {"grok.com","x.ai"};
     if(preset=="Copilot")return {"copilot.microsoft.com","githubcopilot.com"};
     if(preset=="YouTube")return {"youtube.com","youtu.be","googlevideo.com","ytimg.com","youtube-nocookie.com","youtubei.googleapis.com","youtube.googleapis.com"};
+    if(preset=="RuTube")return {"rutube.ru"};
     return {};
 }
 bool valid_card_rotation(unsigned seconds) noexcept {

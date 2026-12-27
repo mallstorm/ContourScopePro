@@ -1,3 +1,4 @@
+#include <array>
 #include "loopback.hpp"
 #include "resource_memory.hpp"
 #include "contour/store.hpp"
@@ -593,6 +594,32 @@ int wmain(int argc,wchar_t** argv) {
         HANDLE processes=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(processes==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot observe processes");
         PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);bool children=false;if(Process32FirstW(processes,&entry))do{if(entry.th32ParentProcessID==process.dwProcessId)children=true;}while(Process32NextW(processes,&entry));CloseHandle(processes);
         if(children)throw std::runtime_error("Diagnostic path unexpectedly launched a child process");
+        // Exercise the actual native shell in both approved expanded and compact layouts.
+        // Heading receipt avoids racing a posted UIA click against destroyed and recreated HWNDs.
+        const std::array<std::pair<int,const wchar_t*>,12> design_pages={{{100,L"Обзор сети"},{181,L"Сканер серверов"},{182,L"Маршрутизация"},{183,L"Smart DNS"},{184,L"Локальный шлюз"},{185,L"Диагностика сети"},{186,L"Моя сеть"},{187,L"Браузер"},{101,L"Инструменты"},{102,L"Задачи"},{103,L"Данные и проекты"},{190,L"Настройки"}}};
+        auto heading=[&](const wchar_t* expected){auto ctl=child(hwnd,5370);if(!ctl)return false;wchar_t name[160]{};DWORD_PTR count=0;return SendMessageTimeoutW(ctl,WM_GETTEXT,160,reinterpret_cast<LPARAM>(name),SMTO_ABORTIFHUNG,1000,&count)&&std::wstring(name)==expected;};
+        for(bool compact:{false,true}){
+            SetWindowPos(hwnd,HWND_TOP,10,10,compact?680:1280,compact?550:760,SWP_SHOWWINDOW);
+            for(std::size_t i=0;i<design_pages.size();++i){
+                auto [id,title]=design_pages[i];invoke_id(id);
+                if(!until([&]{return heading(title);}))throw std::runtime_error("Unified design page did not open: "+std::to_string(id));
+                // Overview may retain the previous diagnostic draft as intended; return to its actual root for the screen capture.
+                if(id==100&&!child(hwnd,5352)){invoke_name(L"Назад");if(!until([&]{return child(hwnd,5352)!=nullptr;}))throw std::runtime_error("Measured overview chart missing");}
+                if(id==190&&(!child(hwnd,5361)||!child(hwnd,5363)||!child(hwnd,5367)))throw std::runtime_error("Native integrated settings controls missing");
+                if(id==182&&!child(hwnd,5360))throw std::runtime_error("Explicit default traffic row missing");
+                if(id==184&&(!child(hwnd,5340)||!child(hwnd,5344)||!child(hwnd,274)))throw std::runtime_error("Native DPI workspace tabs/status absent");
+                HWND viewport=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);
+                if(!viewport)throw std::runtime_error("Unified design viewport missing");RECT area{};GetClientRect(viewport,&area);
+                for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)){
+                    if(!IsWindowVisible(control))continue;RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);
+                    if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))throw std::runtime_error("Unified screen horizontal overflow: "+std::to_string(id));
+                }
+                snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
+            }
+        }
+        invoke_id(184);if(!until([&]{return heading(L"Локальный шлюз")&&child(hwnd,274);}))throw std::runtime_error("DPI Start panel missing");
+        invoke_id(5342);if(!until([&]{return child(hwnd,5342)&&!child(hwnd,274);}))throw std::runtime_error("DPI strategy panel did not open");
+        invoke_id(5340);if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI Start panel did not restore");
         PostMessageW(hwnd,WM_COMMAND,9103,0);
         if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("App did not exit");
         DWORD exit=1;GetExitCodeProcess(process.hProcess,&exit);if(exit!=0)throw std::runtime_error("App exit was not clean");

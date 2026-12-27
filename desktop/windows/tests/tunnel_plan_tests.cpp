@@ -19,6 +19,7 @@ int main(int argc,char** argv){try{
     need(conf["routing"]["rules"].back()["outboundTag"]=="deny");
     need(conf["outbounds"][0]["settings"]["firewall"][0]["action"]=="block");
     auto global=o;global.default_exit=o.dns_exit;need(tunnel_config(global)["routing"]["rules"].back()["outboundTag"]=="default-exit");
+    need(service_domains("RuTube")==std::vector<std::string>{"rutube.ru"});
     auto with_domains=o;with_domains.cards.push_back({"",GatewayProfile::parse("direct"),service_domains("ChatGPT")});
     with_domains.smart_dns.push_back({"magicdns-ru","https://ru.magicdns.ru/dns-query",service_domains("ChatGPT")});
     auto dc=tunnel_config(with_domains);
