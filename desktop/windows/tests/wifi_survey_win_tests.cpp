@@ -1,9 +1,11 @@
 #include "contour/wifi_survey.hpp"
+#include "../src/optional_wlan_win.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace contour;
 int main(){
     try{
+        OptionalWlanApi missing(false);HANDLE absent=reinterpret_cast<HANDLE>(1);DWORD version=0;if(missing.available()||missing.open_handle(2,&version,&absent)!=ERROR_MOD_NOT_FOUND||absent)throw std::runtime_error("Missing optional WLAN must not fabricate a handle");
         std::stop_source stop;stop.request_stop();if(!wifi_snapshot(true,stop.get_token()).cancelled)throw std::runtime_error("pre-cancel");
         auto bad=wifi_signal("not-a-guid");if(bad.rssi||bad.quality||bad.detail.empty())throw std::runtime_error("invalid adapter fabricated");
         auto list=wifi_snapshot(false,{});

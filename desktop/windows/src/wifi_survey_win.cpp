@@ -1,6 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <wlanapi.h>
+#include "optional_wlan_win.hpp"
 #include <objbase.h>
 #include "contour/platform.hpp"
 #include "contour/wifi_survey.hpp"
@@ -14,10 +14,10 @@
 #include <tuple>
 namespace contour {
 namespace {
-struct Wlan {HANDLE handle=nullptr;DWORD error=0;Wlan(){DWORD version=0;error=WlanOpenHandle(2,nullptr,&version,&handle);}~Wlan(){if(handle)WlanCloseHandle(handle,nullptr);}Wlan(const Wlan&)=delete;};
-struct Memory {void* p=nullptr;~Memory(){if(p)WlanFreeMemory(p);}Memory(const Memory&)=delete;Memory()=default;};
+struct Wlan {HANDLE handle=nullptr;DWORD error=0;Wlan(){DWORD version=0;error=wlan_api().open_handle(2,&version,&handle);}~Wlan(){if(handle)wlan_api().close(handle,nullptr);}Wlan(const Wlan&)=delete;};
+struct Memory {void* p=nullptr;~Memory(){if(p)wlan_api().free_memory(p);}Memory(const Memory&)=delete;Memory()=default;};
 struct Event {HANDLE h=CreateEventW(nullptr,TRUE,FALSE,nullptr);~Event(){if(h)CloseHandle(h);}};
-std::string code(DWORD c){return c==ERROR_ACCESS_DENIED?"Доступ к Wi-Fi/местоположению запрещён Windows (5)":c==ERROR_SERVICE_NOT_ACTIVE?"Служба WLAN не запущена (1062)":"Windows WLAN: "+std::to_string(c);}
+std::string code(DWORD c){return c==ERROR_MOD_NOT_FOUND||c==ERROR_PROC_NOT_FOUND?"WLAN недоступен: системный компонент Wi-Fi отсутствует":c==ERROR_ACCESS_DENIED?"Доступ к Wi-Fi/местоположению запрещён Windows (5)":c==ERROR_SERVICE_NOT_ACTIVE?"Служба WLAN не запущена (1062)":"Windows WLAN: "+std::to_string(c);}
 std::string guid_text(const GUID& g){wchar_t b[40]{};auto n=StringFromGUID2(g,b,40);return n?utf8(b):"";}
 std::string ssid(const DOT11_SSID& id){return wifi_ssid({id.ucSSID,std::min<std::size_t>(id.uSSIDLength,DOT11_SSID_MAX_LENGTH)});}
 std::string bssid(const DOT11_MAC_ADDRESS& id){return wifi_bssid({id,6});}
@@ -27,7 +27,7 @@ std::string auth(unsigned a,unsigned cipher,bool enabled){
 }
 bool connection(HANDLE handle,const GUID& id,WifiAdapter& row){
     DWORD bytes=0;WLAN_OPCODE_VALUE_TYPE type{};Memory m;
-    auto status=WlanQueryInterface(handle,&id,wlan_intf_opcode_current_connection,nullptr,&bytes,&m.p,&type);
+    auto status=wlan_api().query(handle,&id,wlan_intf_opcode_current_connection,nullptr,&bytes,&m.p,&type);
     if(status!=ERROR_SUCCESS||!m.p||bytes<sizeof(WLAN_CONNECTION_ATTRIBUTES)){row.detail=status==ERROR_INVALID_STATE?"Нет активного соединения":code(status);return false;}
     auto& v=*static_cast<WLAN_CONNECTION_ATTRIBUTES*>(m.p);
     if(v.isState!=wlan_interface_state_connected){row.detail="Нет активного соединения";return false;}
@@ -56,10 +56,10 @@ DWORD request_scan(const GUID& id,std::stop_token stop,std::chrono::steady_clock
     // Dedicated handle is destroyed before the callback context; even when
     // unregister fails, no callback can outlive its own WLAN client handle.
     Wlan scan;if(scan.error!=ERROR_SUCCESS)return scan.error;auto handle=scan.handle;
-    auto rc=WlanRegisterNotification(handle,WLAN_NOTIFICATION_SOURCE_ACM,FALSE,scan_notification,&ctx,nullptr,&previous);
+    auto rc=wlan_api().notifications(handle,WLAN_NOTIFICATION_SOURCE_ACM,FALSE,scan_notification,&ctx,nullptr,&previous);
     if(rc!=ERROR_SUCCESS)return rc;
-    struct Unregister {HANDLE h;~Unregister(){WlanRegisterNotification(h,WLAN_NOTIFICATION_SOURCE_NONE,TRUE,nullptr,nullptr,nullptr,nullptr);}} unregister{handle};
-    rc=WlanScan(handle,&id,nullptr,nullptr,nullptr);if(rc!=ERROR_SUCCESS)return rc;
+    struct Unregister {HANDLE h;~Unregister(){wlan_api().notifications(h,WLAN_NOTIFICATION_SOURCE_NONE,TRUE,nullptr,nullptr,nullptr,nullptr);}} unregister{handle};
+    rc=wlan_api().scan(handle,&id,nullptr,nullptr,nullptr);if(rc!=ERROR_SUCCESS)return rc;
     auto until=std::min(deadline,std::chrono::steady_clock::now()+std::chrono::seconds(8));
     for(;;){
         if(stop.stop_requested())return ERROR_CANCELLED;
@@ -74,7 +74,7 @@ WifiSnapshot wifi_snapshot(bool active,std::stop_token stop){
     WifiSnapshot result;if(stop.stop_requested()){result.cancelled=true;return result;}
     Wlan wlan;auto deny=[&](DWORD error){if(error==ERROR_ACCESS_DENIED)result.access_denied=true;};
     if(wlan.error!=ERROR_SUCCESS){deny(wlan.error);result.notes.push_back(code(wlan.error));return result;}
-    PWLAN_INTERFACE_INFO_LIST list=nullptr;auto rc=WlanEnumInterfaces(wlan.handle,nullptr,&list);Memory interfaces;interfaces.p=list;
+    PWLAN_INTERFACE_INFO_LIST list=nullptr;auto rc=wlan_api().enumerate(wlan.handle,nullptr,&list);Memory interfaces;interfaces.p=list;
     if(rc!=ERROR_SUCCESS||!list){deny(rc);result.notes.push_back(code(rc));return result;}
     if(!list->dwNumberOfItems){result.notes.push_back("Windows не сообщает ни одного WLAN-интерфейса");return result;}
     if(list->dwNumberOfItems>64){result.notes.push_back("Некорректное число WLAN-интерфейсов");return result;}
@@ -96,7 +96,7 @@ WifiSnapshot wifi_snapshot(bool active,std::stop_token stop){
         // Re-read association after scanning, since roaming may have occurred.
         if(active){WifiAdapter after;after.id=adapter.id;after.name=adapter.name;connection(wlan.handle,item.InterfaceGuid,after);adapter=std::move(after);}
         result.adapters.push_back(adapter);
-        PWLAN_BSS_LIST bss=nullptr;rc=WlanGetNetworkBssList(wlan.handle,&item.InterfaceGuid,nullptr,dot11_BSS_type_any,FALSE,nullptr,&bss);Memory data;data.p=bss;
+        PWLAN_BSS_LIST bss=nullptr;rc=wlan_api().bss(wlan.handle,&item.InterfaceGuid,nullptr,dot11_BSS_type_any,FALSE,nullptr,&bss);Memory data;data.p=bss;
         if(rc!=ERROR_SUCCESS||!bss){complete=false;deny(rc);result.notes.push_back(adapter.name+": "+code(rc));continue;}
         auto total=std::size_t(bss->dwTotalSize),num=std::size_t(bss->dwNumberOfItems),start=offsetof(WLAN_BSS_LIST,wlanBssEntries);
         if(total<start||total>64*1024*1024||num>4096||num>(total-start)/sizeof(WLAN_BSS_ENTRY)){complete=false;result.notes.push_back(adapter.name+": некорректные границы WLAN BSS");continue;}
@@ -124,7 +124,7 @@ WifiSignal wifi_signal(std::string adapter_id){
     WifiSignal out;out.adapter_id=std::move(adapter_id);GUID guid{};try{auto text=wide(out.adapter_id);if(FAILED(CLSIDFromString(text.c_str(),&guid))){out.detail="Некорректный WLAN интерфейс";return out;}}catch(...){out.detail="Некорректный WLAN интерфейс";return out;}
     Wlan wlan;if(wlan.error!=ERROR_SUCCESS){out.detail=code(wlan.error);return out;}
     WifiAdapter before;if(!connection(wlan.handle,guid,before)){out.detail=before.detail;return out;}
-    Memory m;DWORD bytes=0;WLAN_OPCODE_VALUE_TYPE type{};auto rc=WlanQueryInterface(wlan.handle,&guid,wlan_intf_opcode_rssi,nullptr,&bytes,&m.p,&type);std::optional<int> rssi;
+    Memory m;DWORD bytes=0;WLAN_OPCODE_VALUE_TYPE type{};auto rc=wlan_api().query(wlan.handle,&guid,wlan_intf_opcode_rssi,nullptr,&bytes,&m.p,&type);std::optional<int> rssi;
     if(rc==ERROR_SUCCESS&&m.p&&bytes>=sizeof(LONG)){auto x=*static_cast<LONG*>(m.p);if(x>=-127&&x<=-1)rssi=static_cast<int>(x);}
     WifiAdapter after;if(!connection(wlan.handle,guid,after)||before.connected_bssid!=after.connected_bssid){out.detail="Соединение изменилось во время измерения";return out;}
     out.bssid=after.connected_bssid;out.ssid=after.connected_ssid;out.rssi=rssi;if(after.quality>=0)out.quality=after.quality;

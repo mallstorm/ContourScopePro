@@ -4,7 +4,7 @@
 #include <stdexcept>
 #include <vector>
 int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show) {
-    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // The embedded manifest already selects PerMonitorV2, with a DPI-aware fallback on older Windows.
     int count=0;auto** args=CommandLineToArgvW(GetCommandLineW(),&count);
     std::vector<wchar_t> path(32768);
     auto n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));

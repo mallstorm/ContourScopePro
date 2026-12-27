@@ -1,4 +1,5 @@
 #include "loopback.hpp"
+#include "resource_memory.hpp"
 #include "contour/gateway_win.hpp"
 #include <iostream>
 #include <filesystem>
@@ -55,6 +56,18 @@ int wmain(int argc,wchar_t** argv){try{require(argc==2||argc==3||argc==5,"Xray p
         }
         std::cout<<"PASS direct supervisor HTTP, testing Xray chain\n"<<std::flush;
         b.start(path,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)));ready(b);check_gateway(b,fixture.port);
+        {
+            auto xray=memory_owned_child(GetCurrentProcessId(),path);
+            auto byedpi=memory_owned_child(GetCurrentProcessId(),module);
+            Json samples=Json::array();
+            for(int n=0;n<8;++n){
+                check_gateway(b,fixture.port);
+                samples.push_back({{"xray",memory_sample(xray.handle)},{"byedpi",memory_sample(byedpi.handle)}});
+                std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            }
+            save_memory_receipt(std::filesystem::current_path()/L"resource-memory-gateway.json",{{"phase","owned-http-after-each-sequential-xray-byedpi-request"},{"requests",8},{"samples",samples}});
+        }
+
         dpi.stop();require(dpi.poll()==GatewayPhase::off,"DPI stop failed");
         bool stopped=false;try{Sock socket;connect_local(socket,port);}catch(...){stopped=true;}require(stopped,"DPI listener remains after stop");
         bool fallback=false;try{check_gateway(b,fixture.port);}catch(...){fallback=true;}require(fallback,"DPI outage silently fell back");

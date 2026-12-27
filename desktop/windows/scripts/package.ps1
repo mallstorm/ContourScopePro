@@ -44,6 +44,9 @@ $dumpbin = Get-ChildItem (Join-Path $vs "VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin
 $imports = & $dumpbin.FullName /dependents $exe
 if ($LASTEXITCODE) { throw "dumpbin failed" }
 $imports | Set-Content (Join-Path $out "pe-imports.txt")
+if (($imports -join "`n") -match "(?i)\bwlanapi\.dll\b") { throw "Optional WLAN DLL became a mandatory import" }
+$importSymbols = & $dumpbin.FullName /imports $exe
+if ($LASTEXITCODE -or (($importSymbols -join "`n") -match "\b(?:GetDpiForWindow|SetProcessDpiAwarenessContext)\b")) { throw "Unexpected static modern DPI symbol" }
 if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll") {
   throw "Unexpected non-system runtime dependency"
 }
@@ -51,6 +54,7 @@ $hostExe=Join-Path $stage "ContourRouteHost.exe"
 $hostImports=& $dumpbin.FullName /dependents $hostExe
 if($LASTEXITCODE){throw "Route host PE inspection failed"}
 $hostImports | Set-Content (Join-Path $out "route-host-pe-imports.txt")
+if(($hostImports -join "`n") -match "(?i)\bwlanapi\.dll\b"){throw "Route host has mandatory WLAN dependency"}
 if(($hostImports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll"){throw "Unexpected route host dependency"}
 $zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
@@ -70,3 +74,14 @@ $hashes | Set-Content (Join-Path $out "SHA256SUMS.txt")
   target_os_acceptance="Windows 10 22H2 and Windows 11 remain pending; hosted Windows Server is not equivalent"
 } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $out "build-environment.json")
 Copy-Item (Join-Path $build "ctest-results.xml") $out -ErrorAction SilentlyContinue
+
+# Local owned memory observations from actual normal-entry UI and supervised DPI chain.
+foreach($measurement in @((Join-Path $build "ui-evidence/resource-memory-ui.json"),(Join-Path $build "resource-memory-gateway.json"))){
+  if(Test-Path -LiteralPath $measurement){
+    $raw=Get-Content -LiteralPath $measurement -Raw
+    $parsed=$raw | ConvertFrom-Json
+    if(!$parsed.samples -or $parsed.samples.Count -lt 5){throw "Incomplete resource memory observation"}
+    Copy-Item -LiteralPath $measurement -Destination $out
+    Write-Host ("RESOURCE_MEMORY "+($parsed | ConvertTo-Json -Depth 8 -Compress))
+  }
+}

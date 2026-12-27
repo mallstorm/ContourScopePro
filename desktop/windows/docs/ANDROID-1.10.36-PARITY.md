@@ -310,3 +310,6 @@ CI82 verified on both hosted Windows: 111 actual passes +2 audio skips, 0 failur
 CI83 candidate: opaque card ID, private bounded current-session pool telemetry, timer preferred ordinal vs real score/RTT/success checks and freshness. Live monitoring screen with no fabricated egress or persisted secrets; native owned status fixture and inactive GUI pending. Country/anonymity, camera/hardware and per-flow egress remain separate.
 
 CI83: Server 2022 111 actual passes + 2 audio skips, live owned card telemetry passed; separate full lab passed. Server 2025 hit MSVC C1128 COFF section limit before tests. CI84 uses /bigobj on ui_win.cpp only; native matrix pending.
+
+CI84 verified: both hosted Windows 111 actual passes, 2 audio skips, live pool telemetry native full TUN and UI, zero failures.
+CI85 candidate: fix real VPS missing WLAN DLL via lazy system-only optional binding, eliminate static modern DPI API startup imports, package import gates, native absent-loader regression. User clarified Server 2012 R2; full old-OS support not established (current Go cores have later OS requirement). Actual memory observations for GUI/DPI and the real Xray→DPI owned HTTP chain pending Windows CI; no user system changes.

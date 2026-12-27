@@ -6,7 +6,7 @@
 #include <icmpapi.h>
 #include <netioapi.h>
 #include <winhttp.h>
-#include <wlanapi.h>
+#include "optional_wlan_win.hpp"
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -136,19 +136,19 @@ std::string local_connection_label() {
 }
 std::vector<Fact> wlan_status() {
     HANDLE h{};DWORD version{};
-    auto code=WlanOpenHandle(2,nullptr,&version,&h);
-    if(code!=ERROR_SUCCESS)return {{"WLAN","unavailable","WLAN API: "+error_text(code),0}};
-    struct Close {HANDLE h;~Close(){WlanCloseHandle(h,nullptr);}} close{h};
+    auto code=wlan_api().open_handle(2,&version,&h);
+    if(code!=ERROR_SUCCESS)return {{"WLAN","unavailable",!wlan_api().available()?"Optional Windows WLAN component unavailable":"WLAN API: "+error_text(code),0}};
+    struct Close {HANDLE h;~Close(){wlan_api().close(h,nullptr);}} close{h};
     PWLAN_INTERFACE_INFO_LIST list=nullptr;
-    code=WlanEnumInterfaces(h,nullptr,&list);
+    code=wlan_api().enumerate(h,nullptr,&list);
     if(code!=ERROR_SUCCESS)return {{"WLAN","unavailable","WlanEnumInterfaces: "+error_text(code),0}};
-    struct Free {void* p;~Free(){if(p)WlanFreeMemory(p);}} free{list};
+    struct Free {void* p;~Free(){if(p)wlan_api().free_memory(p);}} free{list};
     std::vector<Fact> out;
     for(DWORD i=0;i<list->dwNumberOfItems;++i) {
         auto& item=list->InterfaceInfo[i];std::string label=utf8(item.strInterfaceDescription);
         if(item.isState!=wlan_interface_state_connected){out.push_back({"WLAN","disconnected",label+"; no active connection",0});continue;}
         DWORD bytes=0;void* raw=nullptr;WLAN_OPCODE_VALUE_TYPE type{};
-        code=WlanQueryInterface(h,&item.InterfaceGuid,wlan_intf_opcode_current_connection,nullptr,&bytes,&raw,&type);
+        code=wlan_api().query(h,&item.InterfaceGuid,wlan_intf_opcode_current_connection,nullptr,&bytes,&raw,&type);
         Free f{raw};
         if(code!=ERROR_SUCCESS){out.push_back({"WLAN","unavailable",label+"; "+error_text(code),0});continue;}
         const auto* attr=static_cast<WLAN_CONNECTION_ATTRIBUTES*>(raw);

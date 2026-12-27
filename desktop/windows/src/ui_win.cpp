@@ -45,6 +45,7 @@
 #include "contour/browser_win.hpp"
 #include "contour/route_host_win.hpp"
 #include "contour/route_monitor_win.hpp"
+#include "optional_dpi_win.hpp"
 #include "contour/qr_scan_win.hpp"
 #include "contour/media_mask.hpp"
 #include "contour/dbip_win.hpp"
@@ -106,7 +107,7 @@ struct Skin {
     ~Skin(){release(brush);release(target);release(format);release(detail_format);}
     void paint(HWND hwnd) {
         PAINTSTRUCT ps;BeginPaint(hwnd,&ps);RECT rc{};GetClientRect(hwnd,&rc);
-        auto dpi=static_cast<float>(GetDpiForWindow(hwnd))*zoom;
+        auto dpi=static_cast<float>(window_dpi_compatible(hwnd))*zoom;
         if(!target && rc.right>0&&rc.bottom>0) {
             auto properties=D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,D2D1::PixelFormat(),dpi,dpi);
             auto result=factory->CreateHwndRenderTarget(properties,D2D1::HwndRenderTargetProperties(hwnd,D2D1::SizeU(static_cast<UINT>(rc.right),static_cast<UINT>(rc.bottom))),&target);
@@ -316,7 +317,7 @@ struct App {
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
-    float factor()const{return static_cast<float>(GetDpiForWindow(hwnd))/96.0f*static_cast<float>(zoom);}
+    float factor()const{return static_cast<float>(window_dpi_compatible(hwnd))/96.0f*static_cast<float>(zoom);}
     int px(float dip)const{return static_cast<int>(dip*factor()+0.5f);}
     void colors() {
         palette={};bool light=theme=="light";
@@ -4397,7 +4398,7 @@ struct App {
         if(store){store->set("theme",theme);store->set("zoom",std::to_string(zoom));}
         if(choice==7||choice==8) {
             MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);auto wa=mi.rcWork;
-            const int dpi=static_cast<int>(GetDpiForWindow(hwnd));
+            const int dpi=static_cast<int>(window_dpi_compatible(hwnd));
             int width=choice==7?std::min<LONG>(MulDiv(660,dpi,96),wa.right-wa.left):static_cast<int>((wa.right-wa.left)*0.8),height=choice==7?std::min<LONG>(MulDiv(520,dpi,96),wa.bottom-wa.top):static_cast<int>((wa.bottom-wa.top)*0.8);
             SetWindowPos(hwnd,nullptr,wa.left+(wa.right-wa.left-width)/2,wa.top+(wa.bottom-wa.top-height)/2,width,height,SWP_NOZORDER);
         }
@@ -4598,10 +4599,10 @@ struct App {
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
     void position() {
         MONITORINFO mi{sizeof(mi)};GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi);
-        auto work=mi.rcWork;auto dpi=static_cast<int>(GetDpiForWindow(hwnd));int width=std::min<LONG>(MulDiv(660,dpi,96),work.right-work.left),height=std::min<LONG>(MulDiv(520,dpi,96),work.bottom-work.top);
+        auto work=mi.rcWork;auto dpi=static_cast<int>(window_dpi_compatible(hwnd));int width=std::min<LONG>(MulDiv(660,dpi,96),work.right-work.left),height=std::min<LONG>(MulDiv(520,dpi,96),work.bottom-work.top);
         int left=work.left+(work.right-work.left-width)/2,top=work.top+(work.bottom-work.top-height)/2;
         if(store)try {
-            auto saved=store->get("placement-compact-v2");if(!saved.empty()){auto p=Json::parse(saved);auto f=GetDpiForWindow(hwnd)/96.0;
+            auto saved=store->get("placement-compact-v2");if(!saved.empty()){auto p=Json::parse(saved);auto f=window_dpi_compatible(hwnd)/96.0;
                 width=std::clamp<LONG>(static_cast<int>(p.at("w").get<double>()*f),400,work.right-work.left);height=std::clamp<LONG>(static_cast<int>(p.at("h").get<double>()*f),360,work.bottom-work.top);
                 left=std::clamp<LONG>(static_cast<int>(p.at("x").get<double>()*f),work.left,work.right-width);top=std::clamp<LONG>(static_cast<int>(p.at("y").get<double>()*f),work.top,work.bottom-height);}
         }catch(...){}
@@ -4622,7 +4623,7 @@ struct App {
         clear_mask_hits(mask_pending);
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
         if(store&&!IsIconic(hwnd))try {
-            WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=GetDpiForWindow(hwnd)/96.0;auto r=p.rcNormalPosition;
+            WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=window_dpi_compatible(hwnd)/96.0;auto r=p.rcNormalPosition;
             store->set("placement-compact-v2",Json({{"x",r.left/f},{"y",r.top/f},{"w",(r.right-r.left)/f},{"h",(r.bottom-r.top)/f}}).dump());
         }catch(...){}
         KillTimer(hwnd,media_timer);media.reset();MSG pending{};while(PeekMessageW(&pending,hwnd,media_message,media_message,PM_REMOVE)){}
