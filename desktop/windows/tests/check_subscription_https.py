@@ -194,14 +194,14 @@ class ClassicProxy(socketserver.BaseRequestHandler):
         origin=self.server.target_port;mode=self.server.mode
         host="";forward=None
         try:
-            if mode in ("http","https"):
+            if mode in ("http","https","http-native-noauth"):
                 header=bytearray()
                 while not header.endswith(b"\r\n\r\n") and len(header)<8192:header.extend(exact(client,1))
                 lines=header.decode("ascii").split("\r\n")
                 parts=lines[0].split()
                 if len(parts)!=3 or parts[0] not in ("CONNECT","GET"):return
                 fields={a.lower():b.strip() for a,b in (line.split(":",1) for line in lines[1:] if ":" in line)}
-                if fields.get("proxy-authorization")!="Basic "+base64.b64encode(b"one:two").decode():
+                if (mode=="http-native-noauth" and "proxy-authorization" in fields) or (mode!="http-native-noauth" and fields.get("proxy-authorization")!="Basic "+base64.b64encode(b"one:two").decode()):
                     client.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return
                 if parts[0]=="GET":
                     target=urllib.parse.urlsplit(parts[1]);host=target.hostname;port=target.port
@@ -233,7 +233,7 @@ class ClassicProxy(socketserver.BaseRequestHandler):
                     if ip[:3]!=b"\0\0\0" or not ip[3]:return
                     host=nulstr(client).decode("ascii")
                 else:host=socket.inet_ntoa(ip)
-            if mode not in ("http","https") and port==self.server.plain_port:origin=port
+            if mode not in ("http","https","http-native-noauth") and port==self.server.plain_port:origin=port
             if port!=origin or host not in ("127.0.0.1","contour-ci.example.com"):return
             if mode in ("socks4a","socks5","socks5-native-noauth") and host!="contour-ci.example.com":return
             if mode=="socks4" and host!="127.0.0.1":return
@@ -241,7 +241,7 @@ class ClassicProxy(socketserver.BaseRequestHandler):
                 upstream.settimeout(7)
                 self.server.accepted+=1
                 if forward is not None:upstream.sendall(forward)
-                elif mode in ("http","https"):client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                elif mode in ("http","https","http-native-noauth"):client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 elif mode in ("socks5","socks5-native-noauth"):client.sendall(b"\x05\x00\x00\x01"+b"\0"*6)
                 else:client.sendall(b"\0\x5a"+b"\0"*6)
                 # A TLS-to-proxy socket may have decrypted unread bytes even after select().
@@ -341,15 +341,17 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         subprocess.run([sys.argv[2],"--classic" if success else "--classic-reject",uri,target],check=True,timeout=20)
     def native_socks(mode,kind):
         if len(sys.argv)<4:return
-        proxy_mode="socks5-native-noauth" if kind=="noauth" else "socks5"
+        proxy_mode={"noauth":"socks5-native-noauth","http":"http","http-wrong":"http","http-noauth":"http-native-noauth","socks4a":"socks4a","socks4a-wrong":"socks4a","socks4":"socks4"}.get(kind,"socks5")
         proxy=proxies.get(proxy_mode) or classic_server(proxy_mode)
-        auth="" if kind=="noauth" else "one:wrong@" if kind=="wrong" else "one:two@"
-        uri=f"socks5://{auth}127.0.0.1:{proxy.server_address[1]}"
-        endpoint=f"https://contour-ci.example.com:{server.server_port}/native-socks"
+        auth="" if kind in ("noauth","http-noauth") else "one:wrong@" if kind in ("wrong","http-wrong") else "bad@" if kind=="socks4a-wrong" else "one@" if kind in ("socks4","socks4a") else "one:two@"
+        scheme="socks5" if proxy_mode=="socks5-native-noauth" else "http" if proxy_mode=="http-native-noauth" else proxy_mode
+        uri=f"{scheme}://{auth}127.0.0.1:{proxy.server_address[1]}"
+        name="127.0.0.1" if kind=="socks4" else "contour-ci.example.com"
+        endpoint=f"https://{name}:{server.server_port}/native-socks"
         before=proxy.accepted
         subprocess.run([sys.argv[2],"--native-local-socks",uri,endpoint,mode],check=True,timeout=30)
-        if mode=="success":assert proxy.accepted==before+1,"No real upstream SOCKS5 or extra connection"
-        if kind=="wrong":assert proxy.accepted==before,"Wrong upstream auth accepted"
+        if mode=="success":assert proxy.accepted==before+1,"No real upstream or extra connection"
+        if "wrong" in kind:assert proxy.accepted==before,"Wrong upstream auth accepted"
     def source_pair(mode,kind):
         if len(sys.argv)<4:return
         if kind=="classic":
@@ -425,6 +427,10 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             source_pair("success","core");assert server.pair_calls==10,"Core source pair short-circuit or fallback mismatch"
             native_socks("success","auth");native_socks("success","noauth");native_socks("reject","wrong")
             assert server.native_socks_calls==2,"Native local relay actual target requests mismatch"
+            native_socks("success","http");native_socks("success","http-noauth");native_socks("reject","http-wrong")
+            native_socks("success","socks4a");native_socks("reject","socks4a-wrong")
+            native_socks("success","socks4")
+            assert server.native_socks_calls==6,"Native HTTP CONNECT and SOCKS4/4a actual target requests mismatch"
             for mode in ("http","https","socks4","socks4a","socks5"):
                 prior=proxies[mode].accepted if mode in proxies else 0
                 classic(mode,True)

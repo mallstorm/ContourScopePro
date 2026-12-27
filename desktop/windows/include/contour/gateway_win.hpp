@@ -26,6 +26,7 @@ public:
     bool requires_authentication()const noexcept{return requires_auth_;}
     bool valid()const noexcept;
 };
+bool native_classic_relay_supported(const GatewayProfile& p) noexcept;
 class NativeGateway {
     struct Impl;std::unique_ptr<Impl> p_;
     void start_core(const std::filesystem::path&,const std::vector<GatewayProfile>&,GatewayIngress);
@@ -36,7 +37,7 @@ public:
     NativeGateway();~NativeGateway();
     NativeGateway(const NativeGateway&)=delete;NativeGateway& operator=(const NativeGateway&)=delete;
     void start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress=GatewayIngress::socks5);
-    // Explicit native TCP SOCKS5-to-SOCKS5 local relay, no Go core or system networking changes.
+    // Explicit native TCP SOCKS5-to-classic-proxy local relay, no Go core or system networking changes.
     void start_native_socks(const GatewayProfile& profile);
     bool native_socks_active()const noexcept;
     void start_singbox(const std::filesystem::path& xray,const std::vector<GatewayProfile>& profiles);

@@ -218,6 +218,68 @@ class SmartDnsFront {
             }
         }return false;
     }
+    // Request is the already validated SOCKS5 CONNECT frame. Downstream
+    // credentials must never be copied into an upstream authentication header.
+    struct Destination {std::string host;unsigned short port=0;unsigned char type=0;};
+    Destination destination(const std::vector<unsigned char>& request) const{
+        Destination out;out.type=request[3];out.port=static_cast<unsigned short>((request[request.size()-2]<<8)|request.back());
+        if(out.type==3)out.host.assign(reinterpret_cast<const char*>(request.data()+5),request[4]);
+        else if(out.type==1||out.type==4){
+            wchar_t address[INET6_ADDRSTRLEN]{};
+            if(InetNtopW(out.type==1?AF_INET:AF_INET6,const_cast<unsigned char*>(request.data()+4),address,INET6_ADDRSTRLEN))out.host=utf8(address);
+        }return out;
+    }
+    static std::string auth_base64(std::string_view input){
+        constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        std::string result;result.reserve(((input.size()+2)/3)*4);
+        for(std::size_t n=0;n<input.size();n+=3){
+            unsigned a=static_cast<unsigned char>(input[n]),b=n+1<input.size()?static_cast<unsigned char>(input[n+1]):0,c=n+2<input.size()?static_cast<unsigned char>(input[n+2]):0;
+            const auto v=(a<<16)|(b<<8)|c;result+=alphabet[(v>>18)&63];result+=alphabet[(v>>12)&63];result+=n+1<input.size()?alphabet[(v>>6)&63]:'=';result+=n+2<input.size()?alphabet[v&63]:'=';
+        }return result;
+    }
+    bool http_connect(SOCKET backend,const GatewayProfile& p,const Destination& d,Clock::time_point deadline,std::stop_token stop)const{
+        if(d.host.empty()||!d.port)return false;
+        const auto authority=(d.type==4?"["+d.host+"]":d.host)+":"+std::to_string(d.port);
+        struct Secret{std::string value;~Secret(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} request,auth,encoded;
+        request.value.reserve(2048);request.value="CONNECT "+authority+" HTTP/1.1\r\nHost: "+authority+"\r\n";
+        if(!p.user.empty()){
+            auth.value.reserve(p.user.size()+p.password.size()+1);auth.value=p.user;auth.value+=':';auth.value+=p.password;
+            encoded.value=auth_base64(auth.value);
+            request.value+="Proxy-Authorization: Basic ";request.value+=encoded.value;request.value+="\r\n";
+        }
+        request.value+="\r\n";
+        if(!write_exact(backend,reinterpret_cast<const unsigned char*>(request.value.data()),request.value.size(),deadline,stop))return false;
+        // Byte-exact header read avoids eating any bytes from the established stream.
+        std::string header;header.reserve(8192);unsigned char next=0;
+        while(header.size()<8192){
+            if(!read_exact(backend,&next,1,deadline,stop))return false;
+            header.push_back(static_cast<char>(next));
+            if(header.ends_with("\r\n\r\n"))break;
+        }
+        if(!header.ends_with("\r\n\r\n"))return false;
+        auto end=header.find("\r\n");auto line=header.substr(0,end);
+        return (line.starts_with("HTTP/1.1 200")||line.starts_with("HTTP/1.0 200"))&&(line.size()==12||line[12]==' ')&&active(stop);
+    }
+    bool socks4_connect(SOCKET backend,const GatewayProfile& p,const Destination& d,Clock::time_point deadline,std::stop_token stop)const{
+        if(d.host.empty()||!d.port||d.type==4)return false;
+        std::array<unsigned char,4> ipv4{};bool named=p.protocol=="socks4a"&&d.type==3;
+        if(named)ipv4={0,0,0,1};
+        else {
+            auto parse=[&](const std::string& ip){return InetPtonW(AF_INET,wide(ip).c_str(),ipv4.data())==1;};
+            bool valid=parse(d.host);
+            if(!valid&&d.type==3&&p.protocol=="socks4"){
+                // SOCKS4 cannot carry a hostname; explicit mode performs target DNS
+                // locally, but the only TCP connection remains the chosen upstream.
+                for(const auto& ip:resolve_source_host(d.host,stop))if(parse(ip)){valid=true;break;}
+            }
+            if(!valid||(ipv4[0]==0&&ipv4[1]==0&&ipv4[2]==0))return false;
+        }
+        std::vector<unsigned char> request{4,1,static_cast<unsigned char>(d.port>>8),static_cast<unsigned char>(d.port&255)};
+        request.insert(request.end(),ipv4.begin(),ipv4.end());request.insert(request.end(),p.user.begin(),p.user.end());request.push_back(0);
+        if(named){request.insert(request.end(),d.host.begin(),d.host.end());request.push_back(0);}
+        unsigned char response[8]{};
+        return write_exact(backend,request.data(),request.size(),deadline,stop)&&read_exact(backend,response,sizeof(response),deadline,stop)&&response[0]==0&&response[1]==90&&active(stop);
+    }
     bool upstream_connect(Socket& backend,const std::vector<unsigned char>& request,std::stop_token stop)const{
         if(!upstream_||!active(stop))return false;
         const auto& p=*upstream_;
@@ -233,6 +295,8 @@ class SmartDnsFront {
         }
         if(backend.s==INVALID_SOCKET)return false;
         const auto deadline=Clock::now()+std::chrono::seconds(6);
+        if(p.protocol=="http")return http_connect(backend.s,p,destination(request),deadline,stop);
+        if(p.protocol=="socks4"||p.protocol=="socks4a")return socks4_connect(backend.s,p,destination(request),deadline,stop);
         const unsigned char method=p.user.empty()?0:2;
         const unsigned char greeting[]={5,1,method};unsigned char response[4]{};
         if(!write_exact(backend.s,greeting,3,deadline,stop)||!read_exact(backend.s,response,2,deadline,stop)||response[0]!=5||response[1]!=method)return false;
@@ -392,11 +456,14 @@ void NativeGateway::stop() noexcept {p_->stop();}
 void NativeGateway::start(const std::filesystem::path& exe,const GatewayProfile& profile,GatewayIngress ingress){
     start_core(exe,{profile},ingress);
 }
+bool native_classic_relay_supported(const GatewayProfile& p) noexcept{return p.protocol=="socks5"||p.protocol=="socks4"||p.protocol=="socks4a"||p.protocol=="http";}
 void NativeGateway::start_native_socks(const GatewayProfile& profile){
     stop();auto& p=*p_;
     try{
-        if(profile.protocol!="socks5"||!profile.port||profile.host.empty()||profile.user.size()>255||profile.password.size()>255||
-           (profile.user.empty()!=profile.password.empty()))throw std::invalid_argument("Нативный режим: SOCKS5 с парой логин/пароль либо без авторизации");
+        const bool v4=profile.protocol=="socks4"||profile.protocol=="socks4a";
+        if(!native_classic_relay_supported(profile)||!profile.port||profile.host.empty()||profile.user.size()>255||profile.password.size()>255||
+           (v4?(!profile.password.empty()||profile.user.find('\0')!=std::string::npos):(profile.user.empty()!=profile.password.empty()))||
+           (profile.protocol=="http"&&profile.user.find(':')!=std::string::npos))throw std::invalid_argument("Нативный режим: HTTP CONNECT, SOCKS4/4a/5 с допустимыми данными доступа");
         // Validated profile from the user's saved or explicitly entered server. No core, no OS route.
         p.native_socks=std::make_unique<SmartDnsFront>(profile);p.socks_ingress=true;p.port=p.native_socks->port();p.user="contour";p.pass=p.native_socks->password();
         p.phase=GatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);

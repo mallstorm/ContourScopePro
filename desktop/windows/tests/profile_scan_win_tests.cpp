@@ -31,7 +31,7 @@ int wmain(int argc,wchar_t** argv){try{
         if(!good)need(result.state!=ProfileHealthState::reachable,"Native relay accepted failed upstream");
         gateway.stop();need(!binding->valid()&&gateway.poll()==GatewayPhase::off,"Native lease did not stop");
         need(probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::reachable,"Stale local listener usable");
-        std::cout<<"PASS native TCP SOCKS5 relay, local auth, observed upstream, stop and stale binding refusal\n";return 0;
+        std::cout<<"PASS native classic TCP relay, local auth, observed upstream, stop and stale binding refusal\n";return 0;
     }
     if(argc==6&&std::wstring(argv[1])==L"--source-https-pair"){
         auto exe=std::filesystem::absolute(argv[2]);auto profile=GatewayProfile::parse(utf8(argv[3]));auto base=utf8(argv[4]);auto mode=std::wstring(argv[5]);
