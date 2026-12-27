@@ -23,6 +23,8 @@ int main(){
  auto d=parse_camera_digest("Digest realm=\"camera\", nonce=\"nonce\", algorithm=SHA-256, qop=\"auth,auth-int\", opaque=\"opaque\"");
  auto auth=camera_digest_header(d,"POST","/onvif/device_service?x=1","fixture","secret","0123456789abcdef",hash);
  require(auth.find("response=\"9a3a018b4545c371fd084ad4017d3d177ead2355b030d2532d61b9bdf0fbfbda\"")!=std::string::npos&&auth.find("nc=00000001")!=std::string::npos&&auth.find("opaque=\"opaque\"")!=std::string::npos,"SHA256 auth");
+ auto rtsp=camera_digest_header(d,"DESCRIBE","rtsp://127.0.0.1:8554/live","fixture","secret","0123456789abcdef",hash,2);require(rtsp.find("82dc728522cbf5b6cc5ab47b2c42a03c787d255147ec5da916a2f8ab555bc743")!=std::string::npos&&rtsp.find("nc=00000002")!=std::string::npos,"RTSP digest absolute URI and nonce count");
+ reject([&]{camera_digest_header(d,"RECORD","rtsp://127.0.0.1/live","fixture","secret","0123456789abcdef",hash,2);},"RTSP record forbidden");
  d=parse_camera_digest("Digest realm=\"camera\", nonce=\"nonce\", algorithm=MD5-sess,qop=auth");auth=camera_digest_header(d,"POST","/onvif/device_service?x=1","fixture","secret","0123456789abcdef",hash);require(auth.find("3e6f1b4faa46aff0705efa4c367030c6")!=std::string::npos,"MD5-sess");
  d=parse_camera_digest("Digest realm=\"camera\",nonce=\"nonce\"");auth=camera_digest_header(d,"POST","/onvif/device_service?x=1","fixture","secret","0123456789abcdef",hash);require(auth.find("eb075c617fc8659f7a6f8e4e2c4d61b5")!=std::string::npos&&auth.find("qop=")==std::string::npos,"legacy no-qop");
  CameraBytes nonce(16);for(unsigned i=0;i<nonce.size();++i)nonce[i]=static_cast<std::uint8_t>(i);

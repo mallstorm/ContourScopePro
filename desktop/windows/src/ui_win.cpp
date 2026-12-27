@@ -13,6 +13,7 @@
 #include "contour/telnet_win.hpp"
 #include "contour/dlna_win.hpp"
 #include "contour/onvif_win.hpp"
+#include "contour/camera_player_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -66,7 +67,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -169,6 +170,7 @@ struct App {
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
     std::mutex ssh_mutex;std::shared_ptr<SshClient> ssh_client;SshHostKey ssh_observed;SftpList ssh_files;std::string ssh_note,ssh_output;std::filesystem::path ssh_key_file;bool ssh_busy=false,ssh_file_mode=false;std::size_t ssh_page=0;
+    HWND camera_surface{};std::unique_ptr<NativeCameraPlayer> camera_player;std::atomic<bool> camera_video_posted=false;bool camera_video_visible=false;float camera_video_y=0,camera_video_h=0;
     std::mutex camera_mutex;std::shared_ptr<OnvifClient> camera_client;std::optional<OnvifDevice> camera_device;std::string camera_uri,camera_note;bool camera_busy=false;std::atomic<bool> camera_discard=false;std::size_t camera_page=0;
     std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
@@ -2193,6 +2195,36 @@ struct App {
         if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
         MessageBoxW(hwnd,L"Адрес скопирован. Вход и воспроизведение не выполнялись.",L"ONVIF",MB_OK);if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());
     }
+    static LRESULT CALLBACK camera_video_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);if(!app||!app->camera_player)return DefSubclassProc(surface,msg,wp,lp);
+        if(msg==WM_PAINT){
+            auto state=app->camera_player->state();PAINTSTRUCT paint{};auto dc=BeginPaint(surface,&paint);RECT client{};GetClientRect(surface,&client);FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            if(state.frame&&state.frame->width&&state.frame->height&&client.right>0&&client.bottom>0){
+                auto& f=*state.frame;auto dw=client.right,dh=static_cast<LONG>(std::int64_t(dw)*f.height/f.width);
+                if(dh>client.bottom){dh=client.bottom;dw=static_cast<LONG>(std::int64_t(dh)*f.width/f.height);}
+                if(dw>0&&dh>0){BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bitmap.bmiHeader.biWidth=static_cast<LONG>(f.width);bitmap.bmiHeader.biHeight=-static_cast<LONG>(f.height);bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
+                    SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,(client.right-dw)/2,(client.bottom-dh)/2,dw,dh,0,0,f.width,f.height,f.bgra.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);}
+            }EndPaint(surface,&paint);return 0;
+        }
+        if(msg==WM_ERASEBKGND)return 1;return DefSubclassProc(surface,msg,wp,lp);
+    }
+    void camera_video_start(){
+        if(camera_busy)return;std::shared_ptr<OnvifClient> client;std::optional<OnvifDevice> dev;std::string uri;
+        {std::lock_guard lock(camera_mutex);client=camera_client;dev=camera_device;uri=camera_uri;}
+        if(!client||!dev||uri.empty())throw std::runtime_error("Выберите подтверждённый профиль камеры");
+        if(MessageBoxW(hwnd,L"Запустить выбранное видео собственной камеры? RTSP/TCP без шифрования, Digest при необходимости. Только H.264 видео до 1920×1088, без звука и записи.",L"RTSP · просмотр",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        if(!camera_player)camera_player=std::make_unique<NativeCameraPlayer>();auto owner=hwnd;
+        client->play(*camera_player,*dev,uri,[this,owner]{if(!camera_video_posted.exchange(true))PostMessageW(owner,camera_video_message,0,0);});
+        if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());push("camera-video");
+    }
+    float camera_video_view(float w){
+        if(!camera_player)camera_player=std::make_unique<NativeCameraPlayer>();auto s=camera_player->state();
+        label("Камера · RTSP / H.264",0,8,w,36,22,true);auto status=label(s.note,0,50,w,48,14,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,4564);
+        if(!camera_surface){camera_surface=CreateWindowExW(0,L"STATIC",L"Изображение камеры",WS_CHILD|SS_NOTIFY,0,0,1,1,viewport,reinterpret_cast<HMENU>(4565),instance,nullptr);if(!camera_surface)throw std::runtime_error("Окно видео недоступно");SetWindowSubclass(camera_surface,camera_video_proc,4,reinterpret_cast<DWORD_PTR>(this));}
+        camera_video_visible=true;camera_video_y=105;camera_video_h=std::clamp(w*9/16,180.0f,360.0f);float y=camera_video_y+camera_video_h+12;
+        button("Остановить и вернуться",0,y,w,40,[&]{camera_player->stop();back();},true);y+=48;
+        label("Кадры появляются только после реального декодирования. При потере связи окно очищается. Видео и пароли не записываются.",0,y,w,58,13,false,false,palette.muted);return y+66;
+    }
     float camera_view(float w){
         std::shared_ptr<OnvifClient> client;std::optional<OnvifDevice> dev;std::string uri,note;
         {std::lock_guard lock(camera_mutex);client=camera_client;dev=camera_device;uri=camera_uri;note=camera_note;}
@@ -2217,8 +2249,8 @@ struct App {
         if(last<dev->profiles.size())button("Следующие",half+10,y,half,36,[&]{++camera_page;build();});y+=44;
         if(!uri.empty()){label("Адрес RTSP подтверждён",0,y,w,30,16,true);y+=36;
             auto edit=widget(L"EDIT",uri,4563,0,y,w,38,WS_TABSTOP|WS_BORDER|ES_READONLY|ES_AUTOHSCROLL);SendMessageW(edit,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);y+=46;
-            button("Копировать адрес",0,y,w,38,[&]{camera_copy();},true);y+=46;
-            label("Это адрес потока, не подтверждённое видео. Встроенное RTSP-воспроизведение ещё не готово.",0,y,w,60,14,false,false,palette.muted);y+=66;
+            button("Смотреть видео",0,y,half,40,[&]{camera_video_start();},true);button("Копировать адрес",half+10,y,half,40,[&]{camera_copy();});y+=48;
+            label("Поток не проверен до фактического декодирования. Встроенный H.264/TCP, без звука; профиль и кодек должны быть поддержаны.",0,y,w,60,14,false,false,palette.muted);y+=66;
         }return y+10;
     }
     float ftp_view(float w){
@@ -3341,7 +3373,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        capture();rebuilding=true;media_visible=false;browser_visible=false;vnc_visible=false;if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
+        capture();rebuilding=true;media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -3422,6 +3454,7 @@ struct App {
         else if(page=="console")end=console_view(contentw);
         else if(page=="dlna")end=dlna_view(contentw);
         else if(page=="onvif")end=camera_view(contentw);
+        else if(page=="camera-video")end=camera_video_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
@@ -3456,9 +3489,10 @@ struct App {
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
         SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
-        if(root!=1||state().page!="onvif"){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();}
+        if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();}
         if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
         if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
+        if(camera_video_visible&&camera_surface){MoveWindow(camera_surface,0,px(camera_video_y+offset-state().scroll),px(contentw),px(camera_video_h),TRUE);SetWindowPos(camera_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(camera_surface,nullptr,FALSE);}else if(camera_player&&(root!=1||state().page!="camera-video"))camera_player->stop();
         if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
         if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(contentw),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(contentw),px(browser_height));refresh_browser();}
         rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
@@ -3509,7 +3543,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -3525,6 +3559,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        if(camera_player)camera_player->stop();
         if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();
         if(console)console->stop();
         if(mqtt)mqtt->stop();
@@ -3562,6 +3597,7 @@ struct App {
         case tv_message:finish_tv_download();return 0;
         case console_message:{console_posted=false;if(root==1&&state().page=="console"&&console){auto s=console->state();if(s.phase!=console_rendered)build();else if(auto view=GetDlgItem(viewport,400)){auto text=wide(console_log(s));SetWindowTextW(view,text.c_str());SendMessageW(view,EM_SETSEL,-1,-1);SendMessageW(view,EM_SCROLLCARET,0,0);}}return 0;}
         case mqtt_message:{mqtt_posted=false;if(root==1&&state().page=="mqtt"&&mqtt){auto s=mqtt->state();if(s.phase!=mqtt_rendered)build();else if(auto view=GetDlgItem(viewport,400)){auto text=wide(mqtt_log(s));SetWindowTextW(view,text.c_str());SendMessageW(view,EM_SETSEL,-1,-1);SendMessageW(view,EM_SCROLLCARET,0,0);}}return 0;}
+        case camera_video_message:{camera_video_posted=false;if(camera_player&&root==1&&state().page=="camera-video"){auto s=camera_player->state();if(auto status=GetDlgItem(viewport,4564)){SetWindowTextW(status,wide(s.note).c_str());InvalidateRect(status,nullptr,FALSE);}if(camera_surface)InvalidateRect(camera_surface,nullptr,FALSE);}return 0;}
         case vnc_message:{if(root==1&&state().page=="vnc"&&vnc){auto v=vnc->state();if(v.phase!=vnc_rendered_phase||bool(v.frame)!=vnc_rendered_frame)build();else{if(auto status=GetDlgItem(viewport,4501))SetWindowTextW(status,wide(v.note).c_str());if(vnc_surface)InvalidateRect(vnc_surface,nullptr,FALSE);}}return 0;}
         case wifi_message:if(root==1&&(state().page=="tool:wifi"||state().page=="webdav")&&IsWindowVisible(hwnd))build();return 0;
         case connection_message:{
@@ -3612,7 +3648,7 @@ struct App {
         case WM_QUERYENDSESSION:cancel();return TRUE;
         case WM_ENDSESSION:if(wp)shutdown();return 0;
         case WM_CLOSE:
-            if(tray_registered){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered){if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:PostQuitMessage(0);return 0;
         }

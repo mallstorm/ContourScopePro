@@ -3,6 +3,7 @@
 #include <map>
 #include <stdexcept>
 #include <cctype>
+#include <cstdio>
 namespace contour {
 namespace{
 [[noreturn]] void invalid(){throw std::invalid_argument("ONVIF: неподдерживаемые или неверные параметры авторизации");}
@@ -54,15 +55,17 @@ DigestChallenge parse_camera_digest(std::string_view s){
     return d;
 }
 std::string camera_hex(std::span<const std::uint8_t> b){constexpr char hex[]="0123456789abcdef";std::string out;out.reserve(b.size()*2);for(auto c:b){out+=hex[c>>4];out+=hex[c&15];}return out;}
-std::string camera_digest_header(const DigestChallenge& d,std::string_view method,std::string_view target,std::string_view user,std::string_view pass,std::string_view cnonce,const CameraHasher& h){
-    if(user.empty()||user.size()>256||pass.size()>4096||!ascii(user)||user.find(':')!=std::string_view::npos||target.empty()||target.front()!='/'||target.size()>2048||!ascii(target)||!ascii(d.realm)||!ascii(d.nonce)||d.nonce.empty()||!ascii(d.opaque)||!h||(method!="POST"&&method!="GET")||cnonce.size()<8||cnonce.size()>128||!ascii(cnonce))invalid();
+std::string camera_digest_header(const DigestChallenge& d,std::string_view method,std::string_view target,std::string_view user,std::string_view pass,std::string_view cnonce,const CameraHasher& h,unsigned nonce_count){
+    bool http_method=method=="POST"||method=="GET";
+    bool rtsp_method=method=="OPTIONS"||method=="DESCRIBE"||method=="SETUP"||method=="PLAY"||method=="GET_PARAMETER"||method=="TEARDOWN";
+    if(user.empty()||user.size()>256||pass.size()>4096||!ascii(user)||user.find(':')!=std::string_view::npos||target.empty()||target.size()>2048||!ascii(target)||target.find(' ')!=std::string_view::npos||!ascii(d.realm)||!ascii(d.nonce)||d.nonce.empty()||!ascii(d.opaque)||!h||(!http_method&&!rtsp_method)||(http_method&&target.front()!='/')||(rtsp_method&&!target.starts_with("rtsp://"))||cnonce.size()<8||cnonce.size()>128||!ascii(cnonce)||nonce_count==0)invalid();
     if(d.algorithm!="MD5"&&d.algorithm!="MD5-sess"&&d.algorithm!="SHA-256"&&d.algorithm!="SHA-256-sess")invalid();
     if(d.hash!=(d.algorithm.starts_with("SHA-256")?CameraHash::sha256:CameraHash::md5)||d.session!=d.algorithm.ends_with("-sess"))invalid();
     auto encoded=d.utf8?std::string(pass):latin1(pass);Secret enc{encoded};
     auto a1=hash_hex(d.hash,std::string(user)+":"+d.realm+":"+encoded,h);Secret ha1{a1};
     if(d.session){auto next=hash_hex(d.hash,a1+":"+d.nonce+":"+std::string(cnonce),h);wipe(a1);a1=std::move(next);}
     auto a2=hash_hex(d.hash,std::string(method)+":"+std::string(target),h);Secret ha2{a2};
-    constexpr std::string_view nc="00000001";
+    char nc_buffer[9]{};if(std::snprintf(nc_buffer,sizeof(nc_buffer),"%08x",nonce_count)!=8)invalid();std::string_view nc(nc_buffer,8);
     auto response=hash_hex(d.hash,a1+":"+d.nonce+":"+(d.qop?std::string(nc)+":"+std::string(cnonce)+":auth:":std::string{})+a2,h);Secret hr{response};
     std::string out="Digest username="+quote(user)+", realm="+quote(d.realm)+", nonce="+quote(d.nonce)+", uri="+quote(target)+", response="+quote(response)+", algorithm="+d.algorithm;
     if(d.qop)out+=", qop=auth, nc="+std::string(nc)+", cnonce="+quote(cnonce);else if(d.session)out+=", cnonce="+quote(cnonce);

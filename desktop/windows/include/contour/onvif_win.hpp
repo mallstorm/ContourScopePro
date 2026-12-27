@@ -4,7 +4,9 @@
 #include <memory>
 #include <stop_token>
 #include <vector>
+#include <functional>
 namespace contour {
+class NativeCameraPlayer;
 struct OnvifProfile {std::string token,name;};
 struct OnvifDevice {
     DeviceUrl base,media;std::string media_ns;std::map<std::string,std::string> info;std::vector<OnvifProfile> profiles;std::string network;
@@ -19,5 +21,6 @@ public:
     OnvifClient(const OnvifClient&)=delete;
     OnvifDevice inspect(std::stop_token={})const;
     std::string stream_uri(const OnvifDevice&,std::string_view token,std::stop_token={})const;
+    void play(NativeCameraPlayer&,const OnvifDevice&,std::string_view uri,std::function<void()> notify)const;
 };
 }

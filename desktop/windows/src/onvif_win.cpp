@@ -1,4 +1,5 @@
 #include "contour/onvif_win.hpp"
+#include "contour/camera_player_win.hpp"
 #include "contour/device_xml_win.hpp"
 #include "contour/device_http_win.hpp"
 #include "contour/onvif_crypto_win.hpp"
@@ -127,5 +128,10 @@ std::string OnvifClient::stream_uri(const OnvifDevice& d,std::string_view token,
     if(auto m=xml.child(r,d.media_ns,"MediaUri"))uri=field(xml,*m,schema,"Uri",2048);else uri=field(xml,r,d.media_ns,"Uri",2048);
     if(uri.empty())throw std::runtime_error("ONVIF: камера не вернула адрес потока");
     check(stop,deadline);if(d.network!=route(base_))throw std::runtime_error("ONVIF: маршрут изменился, повторите опрос");return camera_rtsp_uri(base_,uri);
+}
+void OnvifClient::play(NativeCameraPlayer& player,const OnvifDevice& dev,std::string_view uri,std::function<void()> notify)const{
+    if(dev.base.string()!=base_.string()||dev.network!=route(base_))throw std::runtime_error("ONVIF: маршрут изменился, повторите опрос камеры");
+    auto validated=camera_rtsp_uri(base_,uri);auto parsed=rtsp::parse_uri(validated);
+    player.start(std::move(parsed),user_,password_,std::move(notify));
 }
 }

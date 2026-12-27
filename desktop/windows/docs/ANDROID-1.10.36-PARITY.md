@@ -225,3 +225,8 @@ CI 63: обе Windows — 71/71 выполненных групп, 2 незав�
 
 ### ONVIF (read-only metadata and profiles, playback still missing)
 - Нативная SOAP1.2 Media1/Media2, UsernameToken CNG + HTTP Digest SHA-256/MD5(/sess), без Basic/redirect/proxy; строгие XML namespace/DTD, тот же частный IP, route snapshot, профиль и RTSP URI без встроенных данных входа. Пароль и данные только в сеансе, маска/отмена, подтверждение plain HTTP. 16 независимых Linux auth проверок, Windows CNG/owned HTTP/TLS camera fixture и UIA ожидают CI. **Видеопоток ещё не запущен: встроенное RTSP-воспроизведение остаётся обязательным отдельным этапом.**
+
+CI 64: обе Windows — 73/73 выполненных групп, 2 независимых Media Foundation skips (75 зарегистрировано). Реальный CNG/HTTP(S) ONVIF Media1/2, авторизация/Digest/UsernameToken, профили/URI и защитные отказы, UIA форма прошли. Не проверка камеры/видео.
+
+### RTSP/H.264 (native playback in CI validation)
+- Из выбранного ONVIF-профиля: явное согласие, только собственный частный IPv4, прямой RTSP/TCP, Digest, реальные OPTIONS/DESCRIBE/SETUP/PLAY/TEARDOWN, SDP, interleaved RTP/H264, FU-A/STAP-A/IDR после потерь, ограничение буферов. Декодер Windows Media Foundation H.264 Annex-B до1920×1088, NV12→BGRA, встроенная поверхность, без внешнего приложения или симуляции, кадр только после actual decode. **Звук/HEVC и физическая камера не проверены/не реализованы**. Linux pure/owned wire проверки прошли, Windows transport/decode/live-worker fixtures ожидаются; успех URI или RTP не считается успехом видео.
