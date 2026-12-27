@@ -86,6 +86,9 @@ std::string task_result_title(const Report& r) {
     if(r.result=="unexpected_code"||r.result=="marker_not_found"||r.result=="no_content")return "Ответ есть, условие не выполнено";
     if(r.result=="passive_snapshot")return "Сведения о сети получены";
     if(r.result=="calculated")return "Расчёт готов";
+    if(r.result=="ftp_ok")return "FTP/FTPS: сервер подтвердил ответ";
+    if(r.result=="ftp_failed")return "FTP/FTPS: операция не подтверждена";
+    if(r.result=="ftp_cancelled")return "FTP/FTPS: отменено";
     if(r.result=="ssh_ok")return "SSH/SFTP: получен ответ сервера";
     if(r.result=="ssh_failed")return "SSH/SFTP: операция не подтверждена";
     if(r.result=="ssh_cancelled")return "SSH/SFTP: отменено";

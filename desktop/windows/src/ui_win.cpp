@@ -8,6 +8,7 @@
 #include "contour/rfb_win.hpp"
 #include "contour/snmp.hpp"
 #include "contour/ssh_win.hpp"
+#include "contour/ftp_win.hpp"
 #include "contour/batch.hpp"
 #include "contour/store.hpp"
 #include "contour/import.hpp"
@@ -161,7 +162,8 @@ struct App {
     WifiSnapshot wifi_data;std::vector<WifiSignal> wifi_samples;std::mutex wifi_mutex;bool wifi_started=false,wifi_busy=false,wifi_meter=false;
     std::mutex dav_mutex;std::shared_ptr<DavClient> dav_client;std::vector<DavEntry> dav_entries;std::string dav_directory,dav_note;bool dav_busy=false;std::size_t dav_page=0;
     std::mutex snmp_mutex;SnmpScan snmp_result;bool snmp_busy=false;std::size_t snmp_page=0;
-    std::mutex ssh_mutex;std::shared_ptr<SshClient> ssh_client;SshHostKey ssh_observed;SftpList ssh_files;std::string ssh_note,ssh_output;std::filesystem::path ssh_key_file;bool ssh_busy=false,ssh_file_mode=false;std::size_t ssh_page=0;int wifi_filter=0;std::size_t wifi_page=0;
+    std::mutex ssh_mutex;std::shared_ptr<SshClient> ssh_client;SshHostKey ssh_observed;SftpList ssh_files;std::string ssh_note,ssh_output;std::filesystem::path ssh_key_file;bool ssh_busy=false,ssh_file_mode=false;std::size_t ssh_page=0;
+    std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
     HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;
@@ -479,7 +481,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;
+        if(worker.joinable())worker.join();wifi_busy=false;wifi_meter=false;dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
@@ -1509,6 +1511,7 @@ struct App {
         button("Удалённый экран · VNC",0,y,w,40,[&]{push("vnc");});y+=52;
         button("Оборудование · SNMP",0,y,w,40,[&]{push("snmp");});y+=52;
         button("Сервер · SSH / SFTP",0,y,w,40,[&]{push("ssh");});y+=52;
+        button("Файловый сервер · FTP / FTPS",0,y,w,40,[&]{push("ftp");});y+=52;
         return y+10;
     }
     float port_scanner_view(float w){
@@ -1964,6 +1967,77 @@ struct App {
         }
         if(files.entries.empty()){label("Каталог пуст или содержит только неподдерживаемые объекты.",0,y,w,44,14);y+=50;}
         if(ssh_page>0)button("Назад",0,y,half,36,[&]{--ssh_page;build();});if(ssh_page+1<pages)button("Далее",half+10,y,half,36,[&]{++ssh_page;build();});return y+52;
+    }
+    using FtpOperation=std::function<std::string(std::stop_token)>;
+    void launch_ftp(std::string title,FtpOperation op){
+        if(!wifi_idle()){MessageBoxW(hwnd,L"Дождитесь завершения текущей задачи.",L"Контур",MB_OK);return;}
+        if(worker.joinable())worker.join();
+        Report initial;initial.title="FTP/FTPS · "+title;initial.target="local://ftp";initial.route="Пассивный FTP, прямое соединение";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(ftp_mutex);ftp_note=title+"…";}
+        running=true;done=false;ftp_busy=true;ftp_page=0;
+        worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
+            Report r=initial;
+            try{auto note=op(stop);r.state=TaskState::completed;r.result="ftp_ok";r.facts.push_back({"FTP/FTPS","observed","Сервер подтвердил операцию; имена и данные не сохраняются в отчёте",0});std::lock_guard lock(ftp_mutex);ftp_note=std::move(note);}
+            catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"ftp_cancelled":"ftp_failed";r.facts.push_back({"FTP/FTPS","error",stop.stop_requested()?"Отменено":"Операция не подтверждена",0});std::lock_guard lock(ftp_mutex);ftp_note=e.what();}
+            r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });tray();build();
+    }
+    static std::string ftp_summary(const FtpListing& r){return std::to_string(r.entries.size())+" объектов · "+(r.mlsd?"MLSD":"LIST, только просмотр")+" · пропущено "+std::to_string(r.skipped);}
+    void connect_ftp(){
+        if(!wifi_idle())return;capture();auto host=trim(values()[target_id]);auto port_text=trim(values()[code_id]);if(port_text.empty())port_text=ftp_security==FtpSecurity::implicit_tls?"990":"21";
+        unsigned port=0;auto [end,ec]=std::from_chars(port_text.data(),port_text.data()+port_text.size(),port);if(ec!=std::errc{}||end!=port_text.data()+port_text.size()||!port||port>65535)throw std::invalid_argument("FTP: порт 1–65535");
+        auto root=trim(values()[extra_id]);if(root.empty())root="/";
+        if(ftp_security==FtpSecurity::plain&&MessageBoxW(hwnd,L"FTP передаёт пароль и файлы незашифрованными. Подключить выбранный вами локальный сервер?",L"Контур",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
+        auto pass=take_gateway_input(4520);auto client=std::make_shared<FtpClient>(ftp_security,host,static_cast<unsigned short>(port),trim(values()[marker_id]),std::move(pass),root);
+        if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");values()[extra_id].clear();
+        launch_ftp("Подключение",[this,client](std::stop_token stop){auto listing=client->list(client->root(),stop);auto note=ftp_summary(listing);{std::lock_guard lock(ftp_mutex);ftp_client=client;ftp_listing=std::move(listing);}return note;});
+    }
+    void list_ftp(std::shared_ptr<FtpClient> client,std::string directory){
+        launch_ftp("Каталог",[this,client,directory=std::move(directory)](std::stop_token stop){auto listing=client->list(directory,stop);auto note=ftp_summary(listing);{std::lock_guard lock(ftp_mutex);ftp_listing=std::move(listing);}return note;});
+    }
+    using FtpChange=std::function<std::string(const FtpClient&,std::stop_token)>;
+    void change_ftp(std::shared_ptr<FtpClient> client,std::string directory,std::string title,FtpChange change){
+        launch_ftp(std::move(title),[this,client,directory=std::move(directory),change=std::move(change)](std::stop_token stop){auto note=change(*client,stop);
+            try{auto listing=client->list(directory,stop);std::lock_guard lock(ftp_mutex);ftp_listing=std::move(listing);}catch(...){note+="; список не обновлён";}return note;});
+    }
+    float ftp_view(float w){
+        std::shared_ptr<FtpClient> client;FtpListing listing;std::string note;{std::lock_guard lock(ftp_mutex);client=ftp_client;listing=ftp_listing;note=ftp_note;}
+        float y=8;auto half=(w-10)/2;label("FTP / FTPS",0,y,w,38,23,true);y+=44;
+        if(!client){
+            label("Пассивный встроенный клиент. FTPS проверяет сертификат и шифрует управление и файлы; FTP — только локальная сеть.",0,y,w,58,14,false,false,palette.muted);y+=65;
+            auto third=(w-12)/3;button("FTP",0,y,third,38,[&]{ftp_security=FtpSecurity::plain;build();},ftp_security==FtpSecurity::plain);
+            button("FTPS явный",third+6,y,third,38,[&]{ftp_security=FtpSecurity::explicit_tls;build();},ftp_security==FtpSecurity::explicit_tls);
+            button("FTPS 990",2*(third+6),y,third,38,[&]{ftp_security=FtpSecurity::implicit_tls;build();},ftp_security==FtpSecurity::implicit_tls);y+=46;
+            edit(target_id,"Адрес FTP-сервера",0,y,w-110,38);edit(code_id,ftp_security==FtpSecurity::implicit_tls?"990":"21",w-102,y,102,38);y+=46;
+            edit(marker_id,"Логин (пусто — anonymous)",0,y,w,38);y+=46;
+            auto pwd=widget(L"EDIT","",4520,0,y,w,38,WS_TABSTOP|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL);SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,4096,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Пароль (не сохраняется)"));y+=46;
+            edit(extra_id,"Корень от папки входа, / по умолчанию",0,y,w,38);y+=46;
+            if(ftp_busy)button("Отменить",0,y,w,40,[&]{cancel();},true);else button("Подключиться",0,y,w,40,[&]{connect_ftp();},true);y+=48;
+            if(!note.empty()){label(note,0,y,w,54,14,false,false,palette.muted);y+=60;}return y+10;
+        }
+        panel(0,y,w,66);label(client->origin(),12,y+7,w-24,25,15,true,true);label(listing.directory+" · "+(listing.mlsd?"MLSD":"LIST (только просмотр)"),12,y+34,w-24,24,13,false,true,palette.muted);y+=74;
+        if(ftp_busy){button("Отменить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        else{
+            button("Вверх",0,y,half,36,[this,client,listing]{list_ftp(client,ssh_parent(client->root(),listing.directory));});button("Обновить",half+10,y,half,36,[this,client,listing]{list_ftp(client,listing.directory);},true);y+=44;
+            button("Отключиться",0,y,w,36,[&]{{std::lock_guard lock(ftp_mutex);ftp_client.reset();ftp_listing={};ftp_note="Отключено";}build();});y+=44;
+            if(listing.mlsd){
+                edit(extra_id,"Имя новой папки / новое имя",0,y,w-120,36);button("Новая папка",w-112,y,112,36,[this,client,listing]{auto name=trim(value(extra_id));if(!name.empty())change_ftp(client,listing.directory,"Создание папки",[dir=listing.directory,name](const FtpClient& c,std::stop_token stop){c.mkdir(dir,name,stop);return "Папка создана";});});y+=44;
+                button("Загрузить новый файл",0,y,w,38,[this,client,listing]{auto file=file_dialog(false,L"Все файлы\0*.*\0\0",nullptr);if(file.empty())return;
+                    if(MessageBoxW(hwnd,L"Загрузить файл на ваш сервер? FTP проверяет отсутствие цели, но не гарантирует атомарную защиту от параллельного переименования. Не используйте одновременно изменяемый каталог.",L"FTP/FTPS",MB_YESNO|MB_ICONWARNING)==IDYES)change_ftp(client,listing.directory,"Загрузка",[dir=listing.directory,file](const FtpClient& c,std::stop_token stop){return "Загружено "+std::to_string(c.upload(dir,file,stop))+" байт";});
+                },true);y+=46;
+            }
+        }
+        if(!note.empty()){label(note,0,y,w,47,14,false,false,palette.muted);y+=54;}
+        if(!listing.mlsd){label("Сервер не предоставил однозначные факты MLSD. LIST показываем без изменения и скачивания файлов.",0,y,w,54,13,false,false,palette.muted);y+=60;}
+        auto pages=std::max<std::size_t>(1,(listing.entries.size()+11)/12);ftp_page=std::min(ftp_page,pages-1);label("Объектов: "+std::to_string(listing.entries.size())+" · "+std::to_string(ftp_page+1)+"/"+std::to_string(pages),0,y,w,28,15,true);y+=34;
+        for(std::size_t i=ftp_page*12;i<std::min(listing.entries.size(),(ftp_page+1)*12);++i){auto entry=listing.entries[i];auto detail=entry.directory?"Папка":entry.bytes?std::to_string(*entry.bytes/1024)+" КБ":"Размер неизвестен";
+            tile(entry.name,detail,0,y,listing.mlsd?w-164:w,58,[this,client,entry,mlsd=listing.mlsd]{if(ftp_busy)return;if(entry.directory){list_ftp(client,entry.path);return;}if(!mlsd)return;auto dest=file_dialog(true,L"Все файлы\0*.*\0\0",nullptr);if(!dest.empty())launch_ftp("Скачивание",[client,entry,dest](std::stop_token stop){return "Сохранено "+std::to_string(client->download(entry,dest,stop))+" байт";});});
+            if(listing.mlsd&&!ftp_busy){button("Имя",w-156,y,70,58,[this,client,listing,entry]{auto name=trim(value(extra_id));if(name.empty())return;if(MessageBoxW(hwnd,L"Переименовать объект? FTP не гарантирует защиту от параллельных изменений, существующее имя проверяется перед командой.",L"FTP",MB_YESNO|MB_ICONWARNING)==IDYES)change_ftp(client,listing.directory,"Переименование",[entry,name](const FtpClient& c,std::stop_token stop){c.rename(entry,name,stop);return "Переименование подтверждено";});});
+                button("Удалить",w-80,y,80,58,[this,client,listing,entry]{auto question=L"Удалить на сервере: "+wide(entry.name)+(entry.directory?L"? Только пустая папка.":L"? Отмена невозможна.");if(MessageBoxW(hwnd,question.c_str(),L"FTP/FTPS",MB_YESNO|MB_ICONWARNING)==IDYES)change_ftp(client,listing.directory,"Удаление",[entry](const FtpClient& c,std::stop_token stop){c.remove(entry,stop);return "Удаление подтверждено";});});}
+            y+=66;
+        }
+        if(listing.entries.empty()){label("Каталог пуст или не получены однозначные сведения.",0,y,w,42,14);y+=48;}
+        if(ftp_page>0)button("Назад",0,y,half,36,[&]{--ftp_page;build();});if(ftp_page+1<pages)button("Далее",half+10,y,half,36,[&]{++ftp_page;build();});return y+52;
     }
     float tool_view(float w,const std::string& id) {
         if(id=="channels")return channels_view(w);
@@ -3122,6 +3196,7 @@ struct App {
         else if(page=="vnc")end=vnc_view(contentw);
         else if(page=="snmp")end=snmp_view(contentw);
         else if(page=="ssh")end=ssh_view(contentw);
+        else if(page=="ftp")end=ftp_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
