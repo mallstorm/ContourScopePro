@@ -5,6 +5,12 @@
 #include <stdexcept>
 using namespace contour;
 int main(int argc,char** argv){try{
+    if(argc==4&&std::string(argv[1])=="--emit-wg"){
+        std::ifstream in(std::filesystem::path(argv[2]),std::ios::binary);if(!in)throw std::runtime_error("Owned WG fixture missing");
+        std::string content((std::istreambuf_iterator<char>(in)),{});auto p=GatewayProfile::parse(content);
+        if(p.protocol!="wireguard")throw std::runtime_error("WG fixture profile required");
+        std::ofstream out(std::filesystem::path(argv[3]),std::ios::binary);out<<gateway_config(p,12345,"contour","synthetic-password").dump();if(!out)throw std::runtime_error("WG fixture write failed");return 0;
+    }
     auto need=[](bool value){if(!value)throw std::runtime_error("Gateway invariant");};
     auto direct=GatewayProfile::parse("direct");auto socks=GatewayProfile::parse("socks5://user:pass@127.0.0.1:1080");need(socks.port==1080&&socks.user=="user"&&socks.password=="pass");
     auto vless=GatewayProfile::parse("vless://12345678-1234-1234-1234-123456789abc@example.com:443?security=tls&type=tcp&sni=example.com&encryption=none&flow=xtls-rprx-vision");
@@ -66,5 +72,15 @@ int main(int argc,char** argv){try{
         "security=tls&type=tcp&security=reality",
         "security=tls&type=tcp&allowInsecure=1"
     }){bool rejected=false;try{(void)GatewayProfile::parse(base+invalid);}catch(...){rejected=true;}need(rejected);}
+    const std::string wg_ini="[Interface]\nPrivateKey = mP+o4jHWOAtKB6sXJe8NY0EUCVSBrhFWkVgm8fKCtlA=\nAddress = 10.66.0.2/32, fd00::2/128\nDNS = 1.1.1.1, 2606:4700::1111\nMTU = 1400\nReserved = 1,2,3\n[Peer]\nPublicKey = EMHSWpFPwmvg6Th869cJZKKVH5Wy9Nb3FWXECBQDZBA=\nPresharedKey = FAkJIR3pZjXpKWXmA102XiGrGqwl7Dwko5pCmHsLBX8=\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = example.com:51820\nPersistentKeepalive = 25\n";
+    auto wg=GatewayProfile::parse(wg_ini);auto wg_out=wg.outbound();
+    need(wg.protocol=="wireguard"&&wg.port==51820&&wg_out["settings"]["noKernelTun"]==true&&wg_out["settings"]["address"][0]=="10.66.0.2"&&wg_out["settings"]["mtu"]==1400);
+    need(wg_out["settings"]["peers"][0]["endpoint"]=="example.com:51820"&&wg_out["settings"]["peers"][0]["keepAlive"]==25&&wg_out["settings"]["reserved"][2]==3);
+    need(GatewayProfile::parse(wireguard_ini_uri(wg_ini)).outbound()==wg_out);
+    need(GatewayProfile::parse("wg://mP%2Bo4jHWOAtKB6sXJe8NY0EUCVSBrhFWkVgm8fKCtlA%3D@example.com:51820?address=10.66.0.2%2F32&publickey=EMHSWpFPwmvg6Th869cJZKKVH5Wy9Nb3FWXECBQDZBA%3D&allowedips=0.0.0.0%2F0").protocol=="wireguard");
+    auto bad_wg=wg_ini;bad_wg.insert(bad_wg.find("[Peer]"),"PostUp = arbitrary\n");for(const auto& bad:std::vector<std::string>{bad_wg,wg_ini+"\n[Peer]\nPublicKey=x\n","wg://bad@example.com:51820?address=10.0.0.1&publickey=bad"}){
+        bool rejected=false;try{(void)GatewayProfile::parse(bad);}catch(...){rejected=true;}need(rejected);
+    }
+    if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream file(std::filesystem::path(argv[2])/"wireguard-ini.json",std::ios::binary);file<<gateway_config(wg,12345,"contour","synthetic-password").dump();if(!file)throw std::runtime_error("Fixture write failed");}
     std::cout<<"Gateway config and rejection tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what();return 1;}}

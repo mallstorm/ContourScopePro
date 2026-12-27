@@ -22,7 +22,7 @@ void write_profiles(Store& store,const std::vector<std::string>& profiles){
 std::string profile_id(const GatewayProfile& p){
     // Logical profile identity is stable across Xray JSON schema updates. This ID is not exported.
     auto fields=Json::array({p.protocol,p.host,p.port,p.user,p.password,p.sni,p.flow,p.transport,p.security,p.fingerprint,p.server_key,p.short_id,p.spider_path,p.transport_host,p.transport_path,p.service,p.mode,p.alpn});
-    if(p.protocol=="hysteria2")fields.push_back(p.obfs_password);auto secret=fields.dump();
+    if(p.protocol=="hysteria2")fields.push_back(p.obfs_password);if(p.protocol=="wireguard")fields.push_back(p.wireguard);auto secret=fields.dump();
     BCRYPT_ALG_HANDLE alg{};std::array<BYTE,32> digest{};
     auto status=BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0);
     if(status>=0)status=BCryptHash(alg,nullptr,0,reinterpret_cast<PUCHAR>(secret.data()),static_cast<ULONG>(secret.size()),digest.data(),static_cast<ULONG>(digest.size()));

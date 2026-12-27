@@ -3,6 +3,8 @@
 #include <charconv>
 #include <cctype>
 #include <map>
+#include <set>
+#include <sstream>
 #include <stdexcept>
 namespace contour {
 namespace {
@@ -24,10 +26,102 @@ std::string decode_b64(std::string s){
     if(out.empty()||out.size()>4096)invalid();return out;
 }
 
+std::string wg_b64(std::string_view s){
+    static constexpr char alphabet[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    unsigned acc=0,bits=0;std::string out;for(unsigned char ch:s){acc=(acc<<8)|ch;bits+=8;while(bits>=6){bits-=6;out+=alphabet[(acc>>bits)&63];}}if(bits)out+=alphabet[(acc<<(6-bits))&63];while(out.size()%4)out+='=';return out;
+}
+std::string wg_key(std::string raw){
+    std::string bytes;
+    if(raw.size()==64&&std::all_of(raw.begin(),raw.end(),[](unsigned char c){return std::isxdigit(c)!=0;})){
+        for(std::size_t i=0;i<raw.size();i+=2){unsigned n=0;auto r=std::from_chars(raw.data()+i,raw.data()+i+2,n,16);if(r.ec!=std::errc{})invalid();bytes+=static_cast<char>(n);}
+    }else bytes=decode_b64(raw);
+    if(bytes.size()!=32||std::all_of(bytes.begin(),bytes.end(),[](char c){return c==0;}))invalid();
+    return wg_b64(bytes);
+}
+unsigned wg_number(const std::string& value,unsigned least,unsigned greatest){
+    unsigned n=0;auto r=std::from_chars(value.data(),value.data()+value.size(),n);
+    if(value.empty()||r.ec!=std::errc{}||r.ptr!=value.data()+value.size()||n<least||n>greatest)invalid();return n;
+}
+std::vector<std::string> wg_list(std::string value,std::size_t max){
+    std::vector<std::string> out;while(!value.empty()){auto sep=value.find(',');auto part=trim(value.substr(0,sep));if(part.empty()||out.size()>=max)invalid();out.push_back(std::move(part));if(sep==std::string::npos)break;value.erase(0,sep+1);if(value.empty())invalid();}if(out.empty())invalid();return out;
+}
+std::string wg_ip(std::string value,bool subnet,bool local){
+    if(!bounded(value,128)||value.find('%')!=std::string::npos)invalid();
+    auto have_prefix=value.find('/')!=std::string::npos;
+    if(subnet&&!have_prefix)invalid();
+    if(!subnet&&!local&&have_prefix)invalid();
+    if(have_prefix){
+        auto slash=value.find('/');if(value.find('/',slash+1)!=std::string::npos)invalid();
+        (void)wg_number(value.substr(slash+1),0,value.find(':')==std::string::npos?32:128);
+    }
+    if(value.find(':')!=std::string::npos){
+        auto net=Subnet6::parse(value);if(subnet)return Subnet6::text(net.network)+"/"+std::to_string(net.prefix);
+        if(net.address[0]==0xff||std::all_of(net.address.begin(),net.address.end(),[](unsigned char c){return c==0;}))invalid();
+        return Subnet6::text(net.address);
+    }
+    auto net=Subnet4::parse(value);if(subnet)return net.cidr();if(net.address==0||(net.address>>24)>=224)invalid();return Subnet4::text(net.address);
+}
+std::vector<std::string> wg_ips(const std::string& value,std::size_t max,bool subnet,bool local){
+    auto raw=wg_list(value,max);std::vector<std::string> out;std::set<std::string> seen;
+    for(auto& s:raw){auto canonical=wg_ip(s,subnet,local);if(!seen.insert(canonical).second)invalid();out.push_back(std::move(canonical));}return out;
+}
+std::string wg_lower(std::string s){std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return s;}
+std::string wg_take(std::map<std::string,std::string>& opts,const std::string& key,const std::string& fallback={}){
+    auto it=opts.find(key);if(it==opts.end())return fallback;auto val=std::move(it->second);opts.erase(it);return val;
+}
+void wg_endpoint(GatewayProfile& p,std::string authority){
+    auto colon=authority.rfind(':');if(colon==std::string::npos)invalid();
+    p.host=authority.substr(0,colon);if(p.host.starts_with("[")&&p.host.ends_with("]"))p.host=p.host.substr(1,p.host.size()-2);else if(p.host.find(':')!=std::string::npos)invalid();
+    if(!host_ok(p.host))invalid();if(p.host.find(':')!=std::string::npos)p.host=Subnet6::text(Subnet6::parse(p.host).address);
+    p.port=port_of(authority.substr(colon+1));p.host=wg_lower(p.host);
+}
+GatewayProfile wg_profile(std::string endpoint,std::string private_key,std::map<std::string,std::string> opts){
+    GatewayProfile p;p.protocol="wireguard";p.transport="wireguard";p.security="wireguard";wg_endpoint(p,std::move(endpoint));
+    auto addr=wg_ips(wg_take(opts,"address"),4,false,true);
+    auto allowed=wg_ips(wg_take(opts,"allowedips","0.0.0.0/0,::/0"),32,true,false);
+    bool ipv6=std::any_of(addr.begin(),addr.end(),[](const std::string& s){return s.find(':')!=std::string::npos;}),ipv4=std::any_of(addr.begin(),addr.end(),[](const std::string& s){return s.find(':')==std::string::npos;});
+    if(!std::any_of(allowed.begin(),allowed.end(),[&](const std::string& s){return s.find(':')!=std::string::npos?ipv6:ipv4;}))invalid();
+    auto pub=wg_key(wg_take(opts,"publickey")),psk=wg_take(opts,"presharedkey");
+    Json peer={{"publicKey",pub},{"allowedIPs",allowed},{"keepAlive",wg_number(wg_take(opts,"keepalive","0"),0,65535)}};
+    if(!psk.empty())peer["preSharedKey"]=wg_key(psk);
+    auto mtu=wg_number(wg_take(opts,"mtu","1420"),ipv6?1280:576,1500);
+    p.wireguard={{"secretKey",wg_key(private_key)},{"address",addr},{"peers",Json::array({peer})},{"noKernelTun",true},{"mtu",mtu}};
+    auto dns=wg_take(opts,"dns");if(!dns.empty())p.wireguard["remoteDNS"]=wg_ips(dns,8,false,false);
+    auto reserved=wg_take(opts,"reserved");if(!reserved.empty()){
+        auto values=wg_list(reserved,3);if(values.size()!=3)invalid();p.wireguard["reserved"]=Json::array();
+        for(auto& v:values)p.wireguard["reserved"].push_back(wg_number(v,0,255));
+    }
+    if(!opts.empty())invalid();return p;
+}
+GatewayProfile wg_ini(std::string config){
+    if(config.empty()||config.size()>2800||config.find('\0')!=std::string::npos)invalid();
+    std::istringstream in(config);std::string line,section;std::map<std::string,std::string> iface,peer;
+    unsigned interfaces=0,peers=0;
+    while(std::getline(in,line)){
+        auto hash=line.find('#');if(hash!=std::string::npos)line.resize(hash);line=trim(std::move(line));if(line.empty()||line.front()==';')continue;
+        if(line=="[Interface]"){if(++interfaces!=1||peers)invalid();section="interface";continue;}
+        if(line=="[Peer]"){if(++peers!=1||interfaces!=1)invalid();section="peer";continue;}
+        auto eq=line.find('=');if(section.empty()||eq==std::string::npos)invalid();
+        auto key=wg_lower(trim(line.substr(0,eq))),value=trim(line.substr(eq+1));auto& map=section=="interface"?iface:peer;
+        if(key.empty()||value.empty()||!map.emplace(key,value).second)invalid();
+    }
+    if(interfaces!=1||peers!=1)invalid();
+    auto private_key=wg_take(iface,"privatekey"),endpoint=wg_take(peer,"endpoint");
+    std::map<std::string,std::string> opts;
+    for(const char* name:{"address","dns","mtu","reserved"})if(iface.contains(name))opts[name]=wg_take(iface,name);
+    for(const char* name:{"publickey","presharedkey","allowedips"})if(peer.contains(name))opts[name]=wg_take(peer,name);
+    if(!opts.contains("allowedips"))invalid();
+    if(peer.contains("persistentkeepalive"))opts["keepalive"]=wg_take(peer,"persistentkeepalive");
+    if(!iface.empty()||!peer.empty())invalid();
+    return wg_profile(std::move(endpoint),std::move(private_key),std::move(opts));
+}
+
 }
 GatewayProfile GatewayProfile::parse(std::string input){
     input=trim(std::move(input));if(input=="direct")return {"direct"};
+    if(input.starts_with("[Interface]"))return wg_ini(input);
     if(input.size()>4096)invalid();auto fragment=input.find('#');if(fragment!=std::string::npos)input.resize(fragment);
+    if(input.starts_with("wireguard://profile/")||input.starts_with("wg://profile/"))return wg_ini(decode_b64(input.substr(input.find("/profile/")+9)));
     if(input.starts_with("vmess://")){
         Json j=Json::parse(decode_b64(input.substr(8)));if(!j.is_object())invalid();
         auto field=[&](const char* key,const std::string& fallback=std::string{}){auto it=j.find(key);if(it==j.end()||it->is_null())return fallback;if(it->is_string())return it->get<std::string>();if(it->is_number_integer())return it->dump();invalid();};
@@ -47,10 +141,16 @@ GatewayProfile GatewayProfile::parse(std::string input){
         auto p=GatewayProfile::parse(uri);p.protocol="vmess";p.password=cipher;return p;
     }
     if(!bounded(input,4096))invalid();const auto split=input.find("://");if(split==std::string::npos)invalid();
-    GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol=="socks5h"||p.protocol=="socks")p.protocol="socks5";if(p.protocol=="hy2")p.protocol="hysteria2";if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="https"&&p.protocol!="vless"&&p.protocol!="trojan"&&p.protocol!="ss"&&p.protocol!="hysteria2")invalid();
+    GatewayProfile p;p.protocol=input.substr(0,split);if(p.protocol=="socks5h"||p.protocol=="socks")p.protocol="socks5";if(p.protocol=="hy2")p.protocol="hysteria2";if(p.protocol=="wg")p.protocol="wireguard";if(p.protocol!="socks5"&&p.protocol!="http"&&p.protocol!="https"&&p.protocol!="vless"&&p.protocol!="trojan"&&p.protocol!="ss"&&p.protocol!="hysteria2"&&p.protocol!="wireguard")invalid();
     auto authority=input.substr(split+3);auto hash=authority.find('#');if(hash!=std::string::npos)authority.resize(hash);
     std::map<std::string,std::string> opts;auto q=authority.find('?');
     if(q!=std::string::npos){auto tail=authority.substr(q+1);authority.resize(q);while(!tail.empty()){auto amp=tail.find('&');auto e=tail.substr(0,amp);auto eq=e.find('=');if(eq==std::string::npos||!opts.emplace(decode(e.substr(0,eq)),decode(e.substr(eq+1))).second)invalid();if(amp==std::string::npos)break;tail.erase(0,amp+1);}}
+    if(p.protocol=="wireguard"){
+        if(authority.ends_with("/"))authority.pop_back();auto at=authority.rfind('@');if(at==std::string::npos)invalid();
+        auto key=decode(authority.substr(0,at));auto endpoint=authority.substr(at+1);std::map<std::string,std::string> normalized;
+        for(auto& [k,v]:opts){auto name=wg_lower(k);if(name=="persistentkeepalive")name="keepalive";if(!normalized.emplace(std::move(name),v).second)invalid();}
+        return wg_profile(std::move(endpoint),std::move(key),std::move(normalized));
+    }
     if((p.protocol=="ss"||p.protocol=="hysteria2")&&authority.find('@')!=std::string::npos&&authority.ends_with("/"))authority.pop_back();
     const bool legacy_ss=p.protocol=="ss"&&authority.find('@')==std::string::npos;if(legacy_ss)authority=decode_b64(authority);
     if(p.protocol!="ss"&&authority.find('/')!=std::string::npos)invalid();
@@ -118,6 +218,7 @@ GatewayProfile GatewayProfile::parse(std::string input){
 Json GatewayProfile::outbound()const{
     if(protocol=="direct")return {{"tag","selected"},{"protocol","freedom"},{"settings",Json::object()}};
     if(protocol=="socks5"||protocol=="http"||protocol=="https"){Json server={{"address",host},{"port",port}};if(!user.empty()){server["user"]=user;server["pass"]=password;}Json out={{"tag","selected"},{"protocol",protocol=="socks5"?"socks":"http"},{"settings",server}};if(protocol=="https")out["streamSettings"]={{"security","tls"},{"tlsSettings",{{"serverName",sni},{"alpn",Json::array({"http/1.1"})}}}};return out;}
+    if(protocol=="wireguard"){auto settings=wireguard;settings["peers"][0]["endpoint"]=(host.find(':')!=std::string::npos?"["+host+"]":host)+":"+std::to_string(port);return {{"tag","selected"},{"protocol","wireguard"},{"settings",settings}};}
     if(protocol=="hysteria2"){
         Json stream={{"network","hysteria"},{"security","tls"},{"tlsSettings",{{"serverName",sni},{"alpn",Json::array({"h3"})}}},{"hysteriaSettings",{{"version",2},{"auth",password},{"udpIdleTimeout",60}}}};
         if(!obfs_password.empty())stream["finalmask"]={{"udp",Json::array({Json{{"type","salamander"},{"settings",{{"password",obfs_password}}}}})}};
@@ -142,6 +243,7 @@ Json GatewayProfile::outbound()const{
     }
     invalid();
 }
+std::string wireguard_ini_uri(std::string input){(void)wg_ini(input);return "wireguard://profile/"+wg_b64(input);}
 Json gateway_config(const GatewayProfile& p,unsigned short port,const std::string& u,const std::string& pass,GatewayIngress ingress){
     if(!port||!bounded(u,255)||!bounded(pass,255)||pass.size()<16)invalid();
     Json inbound={{"tag","local"},{"listen","127.0.0.1"},{"port",port},{"protocol","socks"},{"settings",{{"auth","password"},{"accounts",Json::array({Json{{"user",u},{"pass",pass}}})},{"udp",false}}}};

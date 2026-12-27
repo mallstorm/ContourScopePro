@@ -26,6 +26,16 @@ auto blob=store.get("gateway-profiles-dpapi-v1");require(!blob.empty()&&blob.fin
 }
 {Store store(dir.path);auto profiles=saved_profiles(store);require(profiles.size()==3&&profiles[0].port==1080,"Reopen lost profiles");require(load_profile(store,0).password=="private-test-secret","DPAPI roundtrip");remove_profile(store,1);require(saved_profiles(store).size()==2,"Delete failed");auto b=store.get("gateway-profiles-dpapi-v1");b[b.size()/2]=b[b.size()/2]=='a'?'b':'a';store.set("gateway-profiles-dpapi-v1",b);bool failed=false;try{save_profile(store,"http://127.0.0.1:4444");}catch(...){failed=true;}require(failed&&store.get("gateway-profiles-dpapi-v1")==b,"Damaged vault overwritten");}
 
+{Temp protocol_vault;const std::string wg="[Interface]\nPrivateKey = mP+o4jHWOAtKB6sXJe8NY0EUCVSBrhFWkVgm8fKCtlA=\nAddress = 10.66.0.2/32\n[Peer]\nPublicKey = EMHSWpFPwmvg6Th869cJZKKVH5Wy9Nb3FWXECBQDZBA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = server.example.com:51820\n";
+const std::string masked="hy2://fixture-secret@example.com:443?obfs=salamander&obfs-password=fixture-mask";
+{
+Store store(protocol_vault.path);auto plan=parse_subscription(wg);require(plan.uris.size()==1&&import_profiles(store,plan).added==1,"WG profile INI imported");require(import_profiles(store,plan).duplicates==1,"WG repeat dedup");
+auto distinct=wg;distinct.replace(distinct.find("0.0.0.0/0"),9,"10.0.0.0/8");require(import_profiles(store,parse_subscription(distinct)).added==1,"different allowed IPs distinct profile");
+require(save_profile(store,masked),"Hysteria2 DPAPI profile");require(save_profile(store,"hy2://fixture-secret@example.com:443?obfs=salamander&obfs-password=other-mask"),"different obfs distinct profile");
+auto encrypted=store.get("gateway-profiles-dpapi-v1");require(encrypted.find("mP+o4jHWOAtKB6")==std::string::npos&&encrypted.find("wireguard://")==std::string::npos&&encrypted.find("fixture-mask")==std::string::npos,"WG/HY2 keys not plaintext");
+}{Store store(protocol_vault.path);auto profiles=saved_profiles(store);require(profiles.size()==4,"WG/HY2 reopened");
+auto p=load_profile(store,0);require(p.protocol=="wireguard"&&p.wireguard["noKernelTun"]==true&&p.wireguard["peers"][0]["allowedIPs"][0]=="0.0.0.0/0","WG settings persisted");
+require(load_profile(store,2).obfs_password=="fixture-mask","HY2 obfs persisted");}}
 {Temp watches;SiteWatch w;w.target="https://example.com/";w.rule=SiteRule::parse("200","private-watch-fixture");w.enabled=false;{
 Store store(watches.path);write_protected_setting(store,"site-watches-v1",site_watches_json({w}));auto encrypted=store.get("site-watches-v1");require(!encrypted.empty()&&encrypted.find("private-watch-fixture")==std::string::npos,"Watch marker encrypted");
 }{Store store(watches.path);auto restored=site_watches_from_json(read_protected_setting(store,"site-watches-v1"));require(restored.size()==1&&!restored[0].enabled&&restored[0].rule.marker=="private-watch-fixture","Site watch DPAPI persists and remains disabled");}}

@@ -23,10 +23,14 @@ std::string decode_base64(const std::string& input){
 }
 std::string strip_bom(std::string s){if(s.starts_with("\xef\xbb\xbf"))s.erase(0,3);return s;}
 }
+static bool is_wg_ini(std::string_view text){
+    while(!text.empty()){auto end=text.find('\n');auto line=trim(std::string(text.substr(0,end)));if(end==std::string_view::npos)text={};else text.remove_prefix(end+1);if(line.empty()||line[0]=='#'||line[0]==';')continue;return line=="[Interface]";}return false;
+}
 static SubscriptionPlan parse_list(std::string text,const std::string& protocol,bool source){
     if(text.size()>limit)throw std::invalid_argument("Подписка превышает 1 МБ");
     text=trim(strip_bom(std::move(text)));if(text.empty())throw std::invalid_argument("Подписка пуста");
-    if(text.find("://")==std::string::npos&&protocol.empty())text=strip_bom(decode_base64(text));
+    if(protocol.empty()&&is_wg_ini(text))text=wireguard_ini_uri(std::move(text));
+    else if(text.find("://")==std::string::npos&&protocol.empty()){text=trim(strip_bom(decode_base64(text)));if(is_wg_ini(text))text=wireguard_ini_uri(std::move(text));}
     if(text.size()>limit)throw std::invalid_argument("Подписка превышает 1 МБ");
     SubscriptionPlan plan;std::unordered_set<std::string> seen;
     std::size_t pos=0,lines=0;
@@ -130,7 +134,16 @@ std::string pinned_source_uri(GatewayProfile p,const std::string& literal){
     };
     std::string alpn;for(auto& name:p.alpn){if(!alpn.empty())alpn+=",";alpn+=name;}
     std::string uri;
-    if(p.protocol=="vmess"){
+    if(p.protocol=="wireguard"){
+        auto join=[](const Json& values){std::string out;for(const auto& item:values){if(!out.empty())out+=",";out+=item.is_string()?item.get<std::string>():item.dump();}return out;};
+        const auto& device=p.wireguard;const auto& peer=device.at("peers")[0];
+        std::string ini="[Interface]\nPrivateKey = "+device.at("secretKey").get<std::string>()+"\nAddress = "+join(device.at("address"))+"\nMTU = "+device.at("mtu").dump()+"\n";
+        if(device.contains("remoteDNS"))ini+="DNS = "+join(device.at("remoteDNS"))+"\n";
+        if(device.contains("reserved"))ini+="Reserved = "+join(device.at("reserved"))+"\n";
+        ini+="[Peer]\nPublicKey = "+peer.at("publicKey").get<std::string>()+"\nAllowedIPs = "+join(peer.at("allowedIPs"))+"\nPersistentKeepalive = "+peer.at("keepAlive").dump()+"\nEndpoint = "+(p.host.find(':')!=std::string::npos?"["+p.host+"]":p.host)+":"+std::to_string(p.port)+"\n";
+        if(peer.contains("preSharedKey"))ini+="PresharedKey = "+peer.at("preSharedKey").get<std::string>()+"\n";
+        uri=wireguard_ini_uri(std::move(ini));
+    }else if(p.protocol=="vmess"){
         Json j={{"v","2"},{"add",p.host},{"port",p.port},{"id",p.user},{"aid","0"},{"scy",p.password},{"net",p.transport},{"type",p.transport=="grpc"?p.mode:"none"},{"tls","tls"},{"sni",p.sni}};
         if(!p.fingerprint.empty())j["fp"]=p.fingerprint;if(!alpn.empty())j["alpn"]=alpn;
         if(p.transport=="grpc"){j["host"]=p.transport_host;j["path"]=p.service;}

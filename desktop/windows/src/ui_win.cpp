@@ -1443,7 +1443,7 @@ struct App {
         label("Подключает только клиентов с явно указанным SOCKS5. Это не системный VPN и не маршрут по приложениям.",0,130,w,64,14,false,false,palette.muted);
         const bool active=gateway_phase==GatewayPhase::listening||gateway_phase==GatewayPhase::starting;
         if(!active){
-            label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks, Hysteria2 или direct",0,198,w,45,14,true);
+            label("Профиль: SOCKS5, HTTP/HTTPS, VLESS, VMess TLS, Trojan TLS, Shadowsocks, Hysteria2, WireGuard или direct",0,198,w,45,14,true);
             auto field=widget(L"EDIT","direct",target_id,0,246,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
             input=field;SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
             SendMessageW(field,EM_SETLIMITTEXT,4096,0);SendMessageW(field,EM_SETPASSWORDCHAR,L'●',0);
@@ -1513,9 +1513,20 @@ struct App {
         subscription_ready.reset();subscription_error.clear();
         if(root==1&&state().page=="gateway-import")build();
     }
+    void import_profile_file(){
+        auto path=file_dialog(false,L"Профили WireGuard и списки\0*.conf;*.txt\0\0",nullptr);if(path.empty())return;
+        std::string raw;
+        try{
+            std::ifstream in(path,std::ios::binary);if(!in)throw std::runtime_error("Не удалось открыть файл");
+            raw.resize(1024*1024+1);in.read(raw.data(),static_cast<std::streamsize>(raw.size()));auto n=in.gcount();
+            if(in.bad()||n<0||n>1024*1024)throw std::runtime_error("Файл превышает 1 МБ или не читается");
+            raw.resize(static_cast<std::size_t>(n));apply_subscription(parse_subscription(raw));
+        }catch(const std::exception& e){subscription_feedback=e.what();}
+        if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
+    }
     float subscription_view(float w){
         label("Импорт подписок",0,8,w,32,22,true);
-        label("Вставьте HTTPS-ссылку либо содержимое подписки (список строк или Base64). Ключи защищаются DPAPI, дубликаты не добавляются.",0,50,w,68,14,false,false,palette.muted);
+        label("HTTPS-ссылка, список строк/Base64 или WireGuard .conf. Ключи защищаются DPAPI; повторы не добавляются.",0,50,w,68,14,false,false,palette.muted);
         if(!subscription_running){
             auto field=widget(L"EDIT","",target_id,0,128,w,36,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
             SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,4096,0);
@@ -1530,12 +1541,13 @@ struct App {
                 catch(const std::exception& e){subscription_feedback=e.what();}
                 if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
             },true);
+            button("Импорт .conf / .txt",0,428,w,38,[&]{import_profile_file();});
         }else{
             button("Отменить загрузку",0,128,w,40,[&]{subscription_worker.request_stop();subscription_feedback="Отмена загрузки…";build();});
         }
-        auto status=label(subscription_feedback.empty()?"Подписка не запрашивается автоматически. Серверы нужно проверять отдельно перед использованием.":subscription_feedback,0,432,w,70,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,270);
-        if(!subscription_running)button("К сохранённым серверам",0,511,w,38,[&]{back();});
-        return 560;
+        auto status=label(subscription_feedback.empty()?"Подписка не запрашивается автоматически. Серверы нужно проверять отдельно перед использованием.":subscription_feedback,0,480,w,70,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,270);
+        if(!subscription_running)button("К сохранённым серверам",0,559,w,38,[&]{back();});
+        return 608;
     }
     void start_profile_scan(){
         if(scan_running)return;
@@ -2038,9 +2050,9 @@ struct App {
         float y=200;
         if(total){
             label("Кандидаты: "+std::to_string(total)+" · Рабочие: "+std::to_string(worked),0,y,w,29,16,true);y+=33;
-            const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","Рабочие"};
+            const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","wireguard","Рабочие"};
             auto fw=(w-16)/5;
-            for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=76;
+            for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=static_cast<float>(((filters.size()+4)/5)*36+4);
             constexpr std::size_t page_size=25;if(source_page*page_size>=rows.size())source_page=0;
             auto first=std::min(source_page*page_size,rows.size()),last=std::min(first+page_size,rows.size());std::vector<std::size_t> checks;
             for(auto i=first;i<last;++i)checks.push_back(rows[i].first);

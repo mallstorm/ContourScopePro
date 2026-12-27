@@ -49,6 +49,11 @@ int main(){try{
         if(original.protocol=="hysteria2")need(pinned.obfs_password==original.obfs_password&&pinned.outbound()["streamSettings"]["hysteriaSettings"]["auth"]==original.password,"HY2 pin preserves authentication and obfs");
         if(original.transport=="ws"&&original.transport_host.empty())need(pinned.transport_host==original.host,"preserve implicit WS authority");
     }
+    const std::string config="# fixture\n[Interface]\nPrivateKey = mP+o4jHWOAtKB6sXJe8NY0EUCVSBrhFWkVgm8fKCtlA=\nAddress = 10.66.0.2/32\nDNS = 1.1.1.1\n[Peer]\nPublicKey = EMHSWpFPwmvg6Th869cJZKKVH5Wy9Nb3FWXECBQDZBA=\nAllowedIPs = 0.0.0.0/0\nEndpoint = server.example.com:51820\n";
+    auto plan=parse_subscription(config);need(plan.uris.size()==1,"raw WireGuard INI subscription");
+    auto b64plan=parse_subscription(encode(config));need(b64plan.uris.size()==1,"Base64 WireGuard INI");
+    auto wg=GatewayProfile::parse(plan.uris[0]);auto wg_pinned=GatewayProfile::parse(pinned_source_uri(wg,"1.1.1.1"));
+    need(wg_pinned.protocol=="wireguard"&&wg_pinned.host=="1.1.1.1"&&wg_pinned.wireguard==wg.wireguard,"WireGuard source pin preserves all peer parameters");
     bool rejected=false;try{(void)pinned_source_uri(GatewayProfile::parse(pin_cases[0]),"127.0.0.1");}catch(...){rejected=true;}need(rejected,"no private pinned URI");
     std::cout<<"Subscription format and rejection tests passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
