@@ -156,6 +156,8 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{return has_text(L"owned.example");}))throw std::runtime_error("Saved target not restored");
             invoke_name(L"Убрать");if(!until([&]{return !has_text(L"owned.example · 80,443");}))throw std::runtime_error("Saved target not removed");
 
+            verify_route(L"Моя сеть",L"Роутеры · Частично",L"Прочитать RouterOS");
+            if(!has_text(L"Прочитать OpenWrt")||!has_text(L"Выбрать сертификат PEM")||!child(hwnd,4952)||!child(hwnd,4953)||(GetWindowLongPtrW(child(hwnd,4953),GWL_STYLE)&ES_PASSWORD)==0)throw std::runtime_error("Router form or protected password missing");
             verify_route(L"Телевидение",L"Источники · Доступно",L"Импорт M3U из файла");
             verify_route(L"Телевидение",L"Проверка потоков · Доступно",L"Проверить поток");
             auto stream=child(hwnd,10);if(!stream||!(GetWindowLongPtrW(stream,GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("Stream URL must be masked");
@@ -168,7 +170,7 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{return child(hwnd,4931)&&has_text(L"Подготовлено: 2 вариантов. Сервер: http://127.0.0.1:12345. Запросы не отправлены.");}))throw std::runtime_error("Mask offline preview not observed");
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Catalog window did not close");
             CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();
-            std::cout<<"PASS eight localized catalog routes open actual controls; no network actions"<<std::endl;return 0;
+            std::cout<<"PASS nine localized catalog routes open actual controls; no network actions"<<std::endl;return 0;
         }
         if(qr_only){
             // Exact small upstream ZXing 3.2.2 Aztec test image (same Apache-2.0 fixture as native decoder test).

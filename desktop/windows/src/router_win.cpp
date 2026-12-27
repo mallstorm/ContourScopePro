@@ -1,0 +1,92 @@
+#include "contour/router_win.hpp"
+#include "contour/lan_win.hpp"
+#include <winsock2.h>
+#include <windows.h>
+#include <bcrypt.h>
+#include <array>
+#include <curl/curl.h>
+#include <algorithm>
+#include <chrono>
+#include <stdexcept>
+namespace contour {
+namespace {
+using Clock=std::chrono::steady_clock;
+constexpr std::size_t max_body=1024*1024;
+struct Runtime{Runtime(){if(curl_global_init(CURL_GLOBAL_DEFAULT)!=CURLE_OK)throw std::runtime_error("HTTPS: libcurl недоступен");}~Runtime(){curl_global_cleanup();}};
+struct Curl{CURL* p=nullptr;Curl(){static Runtime r;p=curl_easy_init();if(!p)throw std::runtime_error("HTTPS: не удалось создать соединение");}~Curl(){curl_easy_cleanup(p);}Curl(const Curl&)=delete;};
+struct Headers{curl_slist* p=nullptr;~Headers(){curl_slist_free_all(p);}void add(const char* text){auto* next=curl_slist_append(p,text);if(!next)throw std::runtime_error("HTTPS: заголовки недоступны");p=next;}};
+template<class T>void opt(CURL* p,CURLoption key,T value){if(curl_easy_setopt(p,key,value)!=CURLE_OK)throw std::runtime_error("HTTPS: не удалось установить политику");}
+struct Sink{std::string body;bool overflow=false;~Sink(){if(!body.empty())SecureZeroMemory(body.data(),body.size());}};
+std::size_t receive(char* data,std::size_t size,std::size_t n,void* opaque){
+ auto& s=*static_cast<Sink*>(opaque);if(size&&n>max_body/size){s.overflow=true;return 0;}auto count=size*n;
+ if(count>max_body-s.body.size()){s.overflow=true;return 0;}try{s.body.append(data,count);}catch(...){s.overflow=true;return 0;}return count;
+}
+int progress(void* opaque,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<const std::stop_token*>(opaque)->stop_requested()?1:0;}
+bool path_allowed(RouterKind kind,const std::string& path,bool auth,const std::string& body){
+ if(kind==RouterKind::routeros)return auth&&body.empty()&&(path=="/rest/system/identity"||path=="/rest/system/resource"||path=="/rest/interface"||path=="/rest/ip/dhcp-server/lease");
+ if(kind!=RouterKind::openwrt||auth||path!="/ubus"||body.empty()||body.size()>4096)return false;
+ // Transport defense in depth: only the same fixed read/session operations.
+ try{auto j=Json::parse(body);if(j.value("jsonrpc",std::string{})!="2.0"||j.value("id",0)!=1||j.value("method",std::string{})!="call")return false;const auto& p=j.at("params");
+    if(!p.is_array()||p.size()!=4||!p[0].is_string()||!p[1].is_string()||!p[2].is_string()||!p[3].is_object())return false;
+    auto object=p[1].get<std::string>(),method=p[2].get<std::string>();const auto& args=p[3];
+    if(object=="session"&&method=="login")return p[0]=="00000000000000000000000000000000"&&args.size()==3&&args.contains("username")&&args["username"].is_string()&&args.contains("password")&&args["password"].is_string()&&args.contains("timeout")&&args["timeout"]==60;
+    if(object=="session"&&method=="destroy")return args.size()==1&&args.contains("ubus_rpc_session")&&args["ubus_rpc_session"]==p[0];
+    if(object=="luci-rpc"&&method=="getDHCPLeases")return args.size()==1&&args.contains("family")&&args["family"]==4;
+    return args.empty()&&((object=="system"&&(method=="board"||method=="info"))||(object=="network.interface"&&method=="dump")||(object=="dhcp"&&method=="ipv4leases"));
+ }catch(...){return false;}
+}
+std::string cert_digest(const std::string& pem){
+ struct Algorithm{BCRYPT_ALG_HANDLE h=nullptr;~Algorithm(){if(h)BCryptCloseAlgorithmProvider(h,0);}} alg;
+ struct Hash{BCRYPT_HASH_HANDLE h=nullptr;~Hash(){if(h)BCryptDestroyHash(h);}} hash;
+ if(BCryptOpenAlgorithmProvider(&alg.h,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0)throw std::runtime_error("SHA-256 недоступен");
+ if(BCryptCreateHash(alg.h,&hash.h,nullptr,0,nullptr,0,0)<0||BCryptHashData(hash.h,reinterpret_cast<PUCHAR>(const_cast<char*>(pem.data())),static_cast<ULONG>(pem.size()),0)<0)throw std::runtime_error("Не удалось вычислить SHA-256 PEM");
+ std::array<unsigned char,32> bytes{};if(BCryptFinishHash(hash.h,bytes.data(),static_cast<ULONG>(bytes.size()),0)<0)throw std::runtime_error("Не удалось вычислить SHA-256 PEM");
+ std::string out;for(auto b:bytes){out+="0123456789abcdef"[b>>4];out+="0123456789abcdef"[b&15];}return out;
+}
+RouterHttpReply transfer(const RouterEndpoint& endpoint,const std::string& source,const std::string& user,const std::string& secret,const std::string& path,bool auth,const std::string& body,const std::string& trusted_pem,Clock::time_point deadline,std::stop_token stop){
+ if(stop.stop_requested())throw std::runtime_error("Опрос отменён");if(!path_allowed(endpoint.kind,path,auth,body))throw std::runtime_error("Недопустимая операция API");
+ if(router_local_source(endpoint.origin.host)!=source)throw std::runtime_error("Локальная сеть изменилась; опрос остановлен");
+ auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();if(remaining<=0)throw std::runtime_error("Истекло время опроса роутера");
+ Curl curl;Headers headers;Sink sink;auto* p=curl.p;auto url=endpoint.origin.origin()+path;
+ headers.add("Accept: application/json");headers.add("Accept-Encoding: identity");
+ opt(p,CURLOPT_URL,url.c_str());opt(p,CURLOPT_PROTOCOLS_STR,"https");opt(p,CURLOPT_REDIR_PROTOCOLS_STR,"https");
+ opt(p,CURLOPT_PROXY,"");opt(p,CURLOPT_NOPROXY,"*");opt(p,CURLOPT_FOLLOWLOCATION,0L);opt(p,CURLOPT_MAXREDIRS,0L);opt(p,CURLOPT_UNRESTRICTED_AUTH,0L);
+ opt(p,CURLOPT_INTERFACE,source.c_str());opt(p,CURLOPT_IPRESOLVE,static_cast<long>(CURL_IPRESOLVE_V4));
+ opt(p,CURLOPT_SSL_VERIFYPEER,1L);opt(p,CURLOPT_SSL_VERIFYHOST,2L);opt(p,CURLOPT_SSLVERSION,static_cast<long>(CURL_SSLVERSION_TLSv1_2));
+ if(!trusted_pem.empty()){curl_blob trust{const_cast<char*>(trusted_pem.data()),trusted_pem.size(),CURL_BLOB_COPY};opt(p,CURLOPT_CAINFO_BLOB,&trust);}
+ opt(p,CURLOPT_NOSIGNAL,1L);opt(p,CURLOPT_VERBOSE,0L);opt(p,CURLOPT_FRESH_CONNECT,1L);opt(p,CURLOPT_FORBID_REUSE,1L);
+ const auto budget=static_cast<long>(std::min<long long>(remaining,6000));opt(p,CURLOPT_CONNECTTIMEOUT_MS,budget);opt(p,CURLOPT_TIMEOUT_MS,budget);
+ opt(p,CURLOPT_XFERINFOFUNCTION,progress);opt(p,CURLOPT_XFERINFODATA,&stop);opt(p,CURLOPT_NOPROGRESS,0L);
+ opt(p,CURLOPT_WRITEFUNCTION,receive);opt(p,CURLOPT_WRITEDATA,&sink);opt(p,CURLOPT_MAXFILESIZE_LARGE,static_cast<curl_off_t>(max_body));
+ if(auth){opt(p,CURLOPT_HTTPAUTH,static_cast<long>(CURLAUTH_BASIC));opt(p,CURLOPT_USERNAME,user.c_str());opt(p,CURLOPT_PASSWORD,secret.c_str());}
+ if(!body.empty()){headers.add("Content-Type: application/json");opt(p,CURLOPT_POST,1L);opt(p,CURLOPT_POSTFIELDS,body.data());opt(p,CURLOPT_POSTFIELDSIZE_LARGE,static_cast<curl_off_t>(body.size()));}
+ opt(p,CURLOPT_HTTPHEADER,headers.p);
+ auto code=curl_easy_perform(p);if(stop.stop_requested())throw std::runtime_error("Опрос отменён");
+ if(sink.overflow||code==CURLE_FILESIZE_EXCEEDED)throw std::runtime_error("Ответ API превышает 1 МиБ");
+ if(code!=CURLE_OK){if(code==CURLE_PEER_FAILED_VERIFICATION||code==CURLE_SSL_CERTPROBLEM||code==CURLE_SSL_CONNECT_ERROR)throw std::runtime_error("HTTPS: сертификат или TLS не подтверждены. Нужен доверенный сертификат с IP роутера.");if(code==CURLE_OPERATION_TIMEDOUT)throw std::runtime_error("Роутер не ответил вовремя");throw std::runtime_error("Соединение с API не подтверждено");}
+ char* remote=nullptr;char* local=nullptr;long status=0;
+ if(curl_easy_getinfo(p,CURLINFO_PRIMARY_IP,&remote)!=CURLE_OK||!remote||endpoint.origin.host!=remote||curl_easy_getinfo(p,CURLINFO_LOCAL_IP,&local)!=CURLE_OK||!local||source!=local||curl_easy_getinfo(p,CURLINFO_RESPONSE_CODE,&status)!=CURLE_OK||status<100||status>599||router_local_source(endpoint.origin.host)!=source)throw std::runtime_error("Маршрут или статус API изменился; результат не подтверждён");
+ return {static_cast<int>(status),std::move(sink.body)};
+}
+}
+Report diagnose_router(const RouterEndpoint& raw,const std::string& user,const std::string& secret,std::stop_token stop,const std::string& trusted_pem){
+ Report r;r.title=raw.kind==RouterKind::routeros?"Роутер · RouterOS":"Роутер · OpenWrt";r.target="local://router";r.started=utc_now();r.state=TaskState::running;r.route="HTTPS · собственная LAN";
+ try{
+    if(stop.stop_requested())throw std::runtime_error("Опрос отменён");auto endpoint=router_endpoint(raw.kind,raw.origin.string());r.target=endpoint.origin.origin();validate_router_credentials(user,secret);auto source=router_local_source(endpoint.origin.host);r.route+=" · исходный IPv4 "+source;auto deadline=Clock::now()+std::chrono::seconds(35);auto pem=trusted_pem.empty()?std::string{}:router_ca_pem(trusted_pem);if(!pem.empty())r.route+=" · PEM SHA-256 "+cert_digest(pem);
+    auto data=read_router(endpoint.kind,user,secret,[&](const std::string& path,bool auth,const std::string& body,std::stop_token token){return transfer(endpoint,source,user,secret,path,auth,body,pem,deadline,token);},stop);
+    r.facts=std::move(data.facts);r.facts.push_back({"Снимок","observed","Система: "+std::to_string(data.systems)+" · интерфейсы: "+std::to_string(data.interfaces)+" · аренды: "+std::to_string(data.leases)+(data.partial?" · неполный":""),0});r.state=TaskState::completed;r.result=data.partial?"router_partial":"router_read";
+ }catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"router_cancelled":"router_failed";r.facts.push_back({"Роутер","error",stop.stop_requested()?"Отменено":std::string(e.what()),0});}
+ r.finished=utc_now();return r;
+}
+std::string read_router_ca_file(const std::filesystem::path& path){
+ if(!path.is_absolute()||path.root_name().native().size()!=2)throw std::invalid_argument("Выберите локальный PEM-файл");
+ auto type=GetDriveTypeW(path.root_path().c_str());if(type!=DRIVE_FIXED&&type!=DRIVE_REMOVABLE)throw std::invalid_argument("Требуется локальный PEM-файл");
+ struct File{HANDLE h;~File(){if(h!=INVALID_HANDLE_VALUE)CloseHandle(h);}} file{CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr)};
+ if(file.h==INVALID_HANDLE_VALUE)throw std::runtime_error("Не удалось открыть PEM-файл");
+ std::wstring final(32768,0);DWORD length=GetFinalPathNameByHandleW(file.h,final.data(),static_cast<DWORD>(final.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);if(!length||length>=final.size())throw std::runtime_error("Не удалось подтвердить локальный путь PEM");final.resize(length);if(final.size()<7||!final.starts_with(L"\\\\?\\")||final[5]!=L':'||final[6]!=L'\\')throw std::runtime_error("PEM: конечный путь не локальный");auto final_type=GetDriveTypeW(final.substr(4,3).c_str());if(final_type!=DRIVE_FIXED&&final_type!=DRIVE_REMOVABLE)throw std::runtime_error("PEM: конечный диск не локальный");
+ BY_HANDLE_FILE_INFORMATION info{};if(!GetFileInformationByHandle(file.h,&info)||GetFileType(file.h)!=FILE_TYPE_DISK||(info.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT))||info.nFileSizeHigh||!info.nFileSizeLow||info.nFileSizeLow>256*1024)throw std::runtime_error("Неверный или слишком большой PEM-файл");
+ std::string bytes(info.nFileSizeLow,0);DWORD got=0;if(!ReadFile(file.h,bytes.data(),static_cast<DWORD>(bytes.size()),&got,nullptr)||got!=bytes.size())throw std::runtime_error("Не удалось полностью прочитать PEM");
+ return router_ca_pem(std::move(bytes));
+}
+
+}

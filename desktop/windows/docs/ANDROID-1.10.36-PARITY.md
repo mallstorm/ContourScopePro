@@ -290,3 +290,7 @@ CI76 candidate DB-IP Lite: optional City/ASN CSV/GZIP, atomic independent SQLite
 
 CI76 verified: both Windows 2022/2025 107 executed pass +2 audio skips of 109; real native owned HTTPS/GZIP/staging/SQLite/search and offline GUI passed. Optional DB-IP Lite local/official explicit monthly update. No public dataset or device test.
 CI77 candidate: current-network owned service TCP diagnostics, saved targets/history, separate open/refused/timeout and actual latency; strict single target and consent; no independent external vantage claim. Native CI pending. RouterOS/OpenWrt, confirmed cellular/remote point, timed/score rotation, camera/torch, user hardware acceptance remain.
+
+CI77 verified: 107 actual groups +2 audio skips on both Windows, no failures; exposure current-network only, owned test and target history. External independent point remains unverified.
+
+CI78 candidate: read-only fixed RouterOS REST/OpenWrt ubus over verified HTTPS on owned local IPv4, system/interface/DHCP observations, protected credential input and local comparison; real Windows fixture pending. No actual router or config writes. Timed/score rotation, camera/torch, external vantage and physical Win10/11 acceptance remain.

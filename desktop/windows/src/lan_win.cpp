@@ -105,6 +105,19 @@ std::vector<LanScope> local_lan_scopes(){
     }
     return result;
 }
+std::string router_local_source(const std::string& host){
+    auto ip=Subnet4::ip(host);
+    if(Subnet4::text(ip)!=host)throw std::invalid_argument("Нужен канонический IPv4");
+    if(host=="127.0.0.1")return host;
+    if(!private_lan_ipv4(ip))throw std::invalid_argument("Только собственная частная LAN");
+    auto scopes=local_lan_scopes();SOCKADDR_INET dest{},selected{};dest.Ipv4.sin_family=AF_INET;dest.Ipv4.sin_addr.S_un.S_addr=htonl(ip);
+    MIB_IPFORWARD_ROW2 route{};
+    if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&route,&selected)!=NO_ERROR||selected.si_family!=AF_INET||route.NextHop.si_family!=AF_INET||route.NextHop.Ipv4.sin_addr.S_un.S_addr!=0)throw std::runtime_error("Роутер не находится в текущей локальной сети");
+    auto source=Subnet4::text(ntohl(selected.Ipv4.sin_addr.S_un.S_addr));unsigned matches=0;
+    for(const auto& scope:scopes)if(scope.source==source){if(scope.interface_index!=route.InterfaceIndex||!onlink(scope,host))throw std::runtime_error("Неоднозначный локальный адрес");++matches;}
+    if(matches!=1)throw std::runtime_error("Локальный интерфейс роутера не подтверждён");
+    return source;
+}
 Report diagnose_neighbors(const std::string& route,std::stop_token stop,Progress progress){
     auto r=initial("Соседи LAN","local://neighbors",route);
     try{

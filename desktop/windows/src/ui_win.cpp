@@ -3,6 +3,7 @@
 #include "contour/platform.hpp"
 #include "contour/ip_lookup_win.hpp"
 #include "contour/lan_win.hpp"
+#include "contour/router_win.hpp"
 #include "contour/lan_services_win.hpp"
 #include "contour/radio_win.hpp"
 #include "contour/radio_survey.hpp"
@@ -1922,6 +1923,7 @@ struct App {
         for(const auto& r:history)if(r.title=="Проверка TCP-портов"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==5)break;}
         return y+12;
     }
+    std::string router_pem,router_pem_endpoint;
     struct ExposureSaved {std::string host,ports;};
     static std::string exposure_port_text(const std::vector<unsigned short>& list){std::string out;for(auto port:list){if(!out.empty())out+=",";out+=std::to_string(port);}return out;}
     std::vector<ExposureSaved> exposure_saved(){
@@ -1978,6 +1980,49 @@ struct App {
             button("Выбрать",8,y+55,(w-24)/2,37,[this,entry]{exposure_choose(entry);});button("Убрать",w/2+4,y+55,(w-24)/2,37,[this,entry]{exposure_remove(entry);});y+=111;}
         label("История проверок",0,y,w,30,16,true);y+=38;unsigned n=0;
         for(const auto& r:history)if(r.title=="Доступ извне · текущая сеть"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==10)break;}
+        return y+12;
+    }
+    void select_router_ca(){
+        capture();auto endpoint=router_endpoint(RouterKind::routeros,values()[target_id]);
+        auto path=file_dialog(false,L"Публичный сертификат PEM\0*.pem;*.crt\0\0",nullptr);if(path.empty())return;
+        auto pem=read_router_ca_file(path);router_pem=std::move(pem);router_pem_endpoint=endpoint.origin.origin();build();
+    }
+    struct RouterCredentials{std::string user,pass;~RouterCredentials(){if(!user.empty())SecureZeroMemory(user.data(),user.size());if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());}};
+    void start_router(RouterKind kind){
+        capture();if(!wifi_idle())throw std::runtime_error("Дождитесь текущей задачи.");
+        auto endpoint=router_endpoint(kind,values()[target_id]);auto key=std::make_shared<RouterCredentials>();
+        key->user=take_gateway_input(4952);key->pass=take_gateway_input(4953);validate_router_credentials(key->user,key->pass);
+        auto pem=router_pem_endpoint==endpoint.origin.origin()?router_pem:std::string{};
+        auto question=L"Прочитать систему, интерфейсы и DHCP своего роутера через HTTPS? Снимок будет сохранён в локальной истории. Конфигурация не изменяется.";
+        if(MessageBoxW(hwnd,question,L"Подтверждение владельца",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(worker.joinable())worker.join();
+        Report initial;initial.title=kind==RouterKind::routeros?"Роутер · RouterOS":"Роутер · OpenWrt";initial.target=endpoint.origin.origin();initial.route="HTTPS · собственная LAN";initial.started=utc_now();initial.state=TaskState::running;
+        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        worker=std::jthread([this,endpoint=std::move(endpoint),key=std::move(key),pem=std::move(pem),id](std::stop_token stop) mutable{
+            auto result=diagnose_router(endpoint,key->user,key->pass,stop,pem);key.reset();result.id=id;
+            {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+        });root=1;show_report(id);tray();
+    }
+    std::optional<Report> earlier_router_snapshot(const Report& r){
+        if(r.result!="router_read")return {};
+        for(const auto& old:history)if(old.id!=r.id&&old.id<r.id&&old.started<=r.started&&old.result=="router_read"&&old.state==TaskState::completed&&old.target==r.target&&old.title==r.title&&old.route==r.route)return old;
+        return {};
+    }
+    float router_view(float w){
+        label("Роутеры · только чтение",0,8,w,36,22,true);
+        label("RouterOS v7 REST / OpenWrt ubus. Только свой локальный IPv4 и HTTPS. Нужны разрешение владельца, включённый API и доверенный сертификат. Логин и пароль не сохраняются.",0,50,w,105,14,false,false,palette.muted);
+        edit(target_id,"https://192.168.1.1",0,160,w,38);
+        auto credential=[&](int id,const wchar_t* cue,bool mask){auto field=widget(L"EDIT","",id,0,mask?252:206,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|(mask?ES_PASSWORD:0));SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,mask?512:128,0);SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(cue));};
+        credential(4952,L"Логин",false);credential(4953,L"Пароль",true);
+        button("Выбрать сертификат PEM",0,300,w-96,38,[this]{select_router_ca();});button("Сбросить",w-88,300,88,38,[this]{router_pem.clear();router_pem_endpoint.clear();build();});
+        label(router_pem.empty()?"Доверие: системное хранилище Windows":"Собственный сертификат выбран для "+router_pem_endpoint,0,344,w,47,13,false,false,palette.muted);
+        auto half=(w-8)/2;button("Прочитать RouterOS",0,397,half,42,[this]{start_router(RouterKind::routeros);},true);button("Прочитать OpenWrt",half+8,397,half,42,[this]{start_router(RouterKind::openwrt);},true);
+        float y=450;label("Локальная история снимков",0,y,w,30,16,true);y+=37;unsigned n=0;
+        for(const auto& r:history)if((r.title=="Роутер · RouterOS"||r.title=="Роутер · OpenWrt")&&r.state!=TaskState::running){
+            tile(r.title+" · "+r.target,task_result_title(r)+" · "+r.started,0,y,w,67,[this,id=r.id]{show_report(id);});y+=73;
+            if(auto old=earlier_router_snapshot(r)){button("Сравнить с предыдущим полным снимком",0,y,w,38,[this,before=*old,after=r]{auto report=compare_router_reports(before,after);persist(report);show_report(report.id);});y+=45;}
+            if(++n==10)break;
+        }
         return y+12;
     }
     bool wifi_idle()const{return !running&&!watch_busy&&!scan_running&&!source_running&&!subscription_running&&!dpi_scanning&&!dns_running&&!tv_loading&&!route_recovery_required&&(!route_busy()||route_phase==RouteHostPhase::ready);}
@@ -3014,6 +3059,7 @@ struct App {
         if(id=="connections")return connections_view(w);
         if(id=="scanner")return port_scanner_view(w);
         if(id=="external")return exposure_view(w);
+        if(id=="routers")return router_view(w);
         if(id=="ipsearch")return ip_lookup_view(w);
         if(id=="myip")return my_ip_view(w);
         if(id=="blocking")return blocking_view(w);
