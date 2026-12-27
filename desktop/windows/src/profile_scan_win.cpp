@@ -2,11 +2,16 @@
 #include "contour/dns_health.hpp"
 #include "contour/subscription.hpp"
 #include "contour/ip_lookup.hpp"
+#include "contour/ip_lookup_win.hpp"
+#include <set>
+#include <map>
+#include <string_view>
 #include <cstring>
 #include "contour/platform.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 #include <curl/curl.h>
 #include <chrono>
@@ -196,7 +201,7 @@ bool classic_proxy_protocol(const GatewayProfile& p)noexcept{
 }
 namespace {
 struct ClassicDocument{std::string body,mime;~ClassicDocument(){if(!body.empty())SecureZeroMemory(body.data(),body.size());}};
-ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,ClassicDocument* document){
+ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,ClassicDocument* document,const std::string& echo_nonce={}){
     ProfileHealth result;
     try{
         if(stop.stop_requested())throw Cancelled{};
@@ -233,6 +238,11 @@ ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target
         }
         const auto scheme=profile.protocol=="socks5"?"socks5h":profile.protocol;
         const auto proxy=scheme+"://"+bracket(authority)+":"+std::to_string(profile.port),url=target.string();
+        List headers;
+        if(!echo_nonce.empty()){
+            if(target.secure()||echo_nonce.size()!=32||!std::all_of(echo_nonce.begin(),echo_nonce.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))throw std::invalid_argument("Недопустимый тест заголовков");
+            headers.p=curl_slist_append(nullptr,("X-Contour-Probe: "+echo_nonce).c_str());if(!headers.p)throw std::runtime_error("Не удалось создать заголовок проверки");
+        }
         Easy request;if(!request.h)throw std::runtime_error("Не удалось создать запрос");
         RequestContext context{stop,0};
         Secret user{profile.user},pass{profile.password};
@@ -243,9 +253,10 @@ ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target
         else if(profile.protocol=="socks4")kind=CURLPROXY_SOCKS4;
         else if(profile.protocol=="socks4a")kind=CURLPROXY_SOCKS4A;
         set(request.h,CURLOPT_PROXYTYPE,kind);
+        if(headers.p){set(request.h,CURLOPT_HTTPHEADER,headers.p);set(request.h,CURLOPT_HEADEROPT,static_cast<long>(CURLHEADER_SEPARATE));}
         if(list.p)set(request.h,CURLOPT_RESOLVE,list.p);
         if(profile.protocol=="http"||profile.protocol=="https"){
-            set(request.h,CURLOPT_HTTPPROXYTUNNEL,1L);
+            set(request.h,CURLOPT_HTTPPROXYTUNNEL,echo_nonce.empty()?1L:0L);
             if(!user.s.empty())set(request.h,CURLOPT_PROXYAUTH,static_cast<long>(CURLAUTH_BASIC));
         }else if(profile.protocol=="socks5"&&!user.s.empty())set(request.h,CURLOPT_SOCKS5_AUTH,static_cast<long>(CURLAUTH_BASIC));
         if(!user.s.empty()){set(request.h,CURLOPT_PROXYUSERNAME,user.s.c_str());set(request.h,CURLOPT_PROXYPASSWORD,pass.s.c_str());}
@@ -282,30 +293,92 @@ ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target
     return result;
 }
 
+
+Json classic_json(const ClassicDocument& document){
+    auto mime=trim(document.mime);std::transform(mime.begin(),mime.end(),mime.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+    const auto semi=mime.find(';');if(semi!=std::string::npos)mime=trim(mime.substr(0,semi));
+    if(mime!="application/json"||document.body.empty()||document.body.size()>16*1024)throw std::runtime_error("Недопустимый JSON ответа");
+    std::size_t nodes=0;
+    return Json::parse(document.body,[&](int depth,Json::parse_event_t,const Json&){if(depth>12||++nodes>256)throw std::runtime_error("Лимит JSON");return true;});
+}
+std::string canonical_public_ip(const std::string& raw){
+    if(raw.empty()||raw.size()>64)return {};
+    try{
+        auto parsed=parse_lookup_target(raw);if(parsed.kind!=LookupKind::ipv4&&parsed.kind!=LookupKind::ipv6)return {};
+        if(!public_source_ipv4(parsed.canonical)&&!public_source_ipv6(parsed.canonical))return {};
+        return parsed.canonical;
+    }catch(...){return {};}
+}
+ProxyExitObservation parse_exit_document(const Json& j){
+    ProxyExitObservation result;
+    if(!j.is_object()||!j.contains("ip")||!j.at("ip").is_string())throw std::runtime_error("Нет IP в ответе");
+    result.ip=canonical_public_ip(j.at("ip").get<std::string>());if(result.ip.empty())throw std::runtime_error("Сервис не вернул публичный IP");
+    if(j.contains("country")&&j.at("country").is_string()){
+        auto c=j.at("country").get<std::string>();
+        std::transform(c.begin(),c.end(),c.begin(),[](unsigned char ch){return static_cast<char>(std::toupper(ch));});
+        if(c.size()==2&&std::all_of(c.begin(),c.end(),[](char ch){return ch>='A'&&ch<='Z';}))result.country=c;
+    }
+    result.detail="Наблюдаемый выход: "+result.ip+(result.country.empty()?" · Страна неизвестна":" · "+result.country);
+    return result;
+}
 ProxyExitObservation exit_document(const GatewayProfile& profile,const Url& endpoint,std::stop_token stop){
     ProxyExitObservation result;
     if(!endpoint.secure()){result.detail="Требуется HTTPS";return result;}
     ClassicDocument document;auto health=probe_classic_impl(profile,endpoint,200,{},stop,&document);
     if(health.state!=ProfileHealthState::reachable){result.detail=health.detail;return result;}
+    try{return parse_exit_document(classic_json(document));}catch(const std::exception& e){result.detail=e.what();return result;}
+}
+std::string reference_document(const Url& endpoint,std::stop_token stop){
+    try{auto response=lookup_document(endpoint,16*1024,stop);if(response.status==200)return parse_exit_document(response.body).ip;}catch(...){}
+    return {};
+}
+std::string new_echo_nonce(){
+    std::array<unsigned char,16> bytes{};
+    if(BCryptGenRandom(nullptr,bytes.data(),static_cast<ULONG>(bytes.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)throw std::runtime_error("Недоступен генератор случайных чисел");
+    constexpr char hex[]="0123456789abcdef";std::string out;out.reserve(32);
+    for(auto byte:bytes){out.push_back(hex[byte>>4]);out.push_back(hex[byte&15]);}
+    return out;
+}
+bool contains_reference(const std::string& text,const std::string& reference){
+    auto token=[](unsigned char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')||c=='.'||c==':';};
+    for(std::size_t i=0;i<text.size();){
+        while(i<text.size()&&!token(static_cast<unsigned char>(text[i])))++i;
+        const auto start=i;while(i<text.size()&&token(static_cast<unsigned char>(text[i])))++i;
+        if(i==start)continue;auto raw=text.substr(start,i-start);if(raw.size()>64)continue;
+        if(canonical_public_ip(raw)==reference)return true;
+        if(raw.find('.')!=std::string::npos&&std::count(raw.begin(),raw.end(),':')==1&&canonical_public_ip(raw.substr(0,raw.find(':')))==reference)return true;
+        std::transform(raw.begin(),raw.end(),raw.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+        if(raw.starts_with("::ffff:")&&canonical_public_ip(raw.substr(7))==reference)return true;
+    }return false;
+}
+ProxyExitObservation classify_identity(const GatewayProfile& profile,ProxyExitObservation result,const Url& headers,const std::string& raw_reference,std::stop_token stop){
+    if(result.ip.empty()||stop.stop_requested())return result;
+    auto reference=canonical_public_ip(raw_reference);
+    if(reference.empty()){result.detail+=" · Анонимность не проверена: нет IP текущей сети";return result;}
+    if(reference==result.ip){
+        result.anonymity=ProxyAnonymity::transparent;result.detail+=" · Transparent (IP совпадает с текущей сетью)";return result;
+    }
     try{
-        auto mime=trim(document.mime);std::transform(mime.begin(),mime.end(),mime.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
-        const auto semi=mime.find(';');if(semi!=std::string::npos)mime=trim(mime.substr(0,semi));
-        if(mime!="application/json"||document.body.empty()||document.body.size()>16*1024)throw std::runtime_error("Недопустимый JSON ответа сервиса IP");
-        std::size_t nodes=0;
-        auto j=Json::parse(document.body,[&](int depth,Json::parse_event_t,const Json&){if(depth>12||++nodes>256)throw std::runtime_error("Лимит JSON");return true;});
-        if(!j.is_object()||!j.contains("ip")||!j.at("ip").is_string())throw std::runtime_error("Нет IP в ответе");
-        const auto raw=j.at("ip").get<std::string>();if(raw.size()>64)throw std::runtime_error("Некорректный IP");
-        auto parsed=parse_lookup_target(raw);
-        if(parsed.kind!=LookupKind::ipv4&&parsed.kind!=LookupKind::ipv6)throw std::runtime_error("Не IP");
-        if(!public_source_ipv4(parsed.canonical)&&!public_source_ipv6(parsed.canonical))throw std::runtime_error("Сервис вернул непубличный IP");
-        result.ip=parsed.canonical;
-        if(j.contains("country")&&j.at("country").is_string()){
-            auto c=j.at("country").get<std::string>();
-            std::transform(c.begin(),c.end(),c.begin(),[](unsigned char ch){return static_cast<char>(std::toupper(ch));});
-            if(c.size()==2&&std::all_of(c.begin(),c.end(),[](char ch){return ch>='A'&&ch<='Z';}))result.country=c;
+        auto nonce=new_echo_nonce();ClassicDocument document;
+        auto health=probe_classic_impl(profile,headers,200,{},stop,&document,nonce);
+        if(health.state!=ProfileHealthState::reachable)throw std::runtime_error("нет подтверждённого ответа заголовков");
+        auto j=classic_json(document);if(!j.is_object()||!j.contains("headers")||!j.at("headers").is_object()||j.at("headers").size()>64)throw std::runtime_error("нет набора HTTP-заголовков");
+        std::map<std::string,std::string> values;
+        struct Wipe{std::map<std::string,std::string>& values;~Wipe(){for(auto& [key,value]:values)if(!value.empty())SecureZeroMemory(value.data(),value.size());}} wipe{values};
+        for(auto it=j.at("headers").begin();it!=j.at("headers").end();++it){
+            auto key=it.key();if(key.empty()||key.size()>100||!it.value().is_string()||it.value().get_ref<const std::string&>().size()>2048)throw std::runtime_error("некорректный набор заголовков");
+            std::transform(key.begin(),key.end(),key.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
+            if(!values.emplace(key,it.value().get<std::string>()).second)throw std::runtime_error("дубли заголовков");
         }
-        result.detail="Наблюдаемый выход: "+result.ip+(result.country.empty()?" · Страна неизвестна":" · "+result.country);
-    }catch(const std::exception& e){result={};result.detail=e.what();}
+        if(!values.contains("host")||!values.contains("x-contour-probe")||values["x-contour-probe"]!=nonce)throw std::runtime_error("нет точного эха одноразового маркера");
+        constexpr std::string_view indicators[]={"forwarded","via","x-forwarded-for","x-forwarded-host","x-forwarded-proto","x-real-ip","client-ip","x-client-ip","true-client-ip","proxy-connection","proxy-agent","x-proxy-id","x-bluecoat-via","cf-connecting-ip"};
+        bool marked=false,leaked=false;
+        for(auto field:indicators){auto it=values.find(std::string(field));if(it!=values.end()){marked=true;if(contains_reference(it->second,reference))leaked=true;}}
+        if(leaked){result.anonymity=ProxyAnonymity::transparent;result.detail+=" · Transparent (IP текущей сети в заголовке)";}
+        else if((reference.find(':')==std::string::npos)!=(result.ip.find(':')==std::string::npos))result.detail+=" · Анонимность неизвестна: разные семейства IP";
+        else if(marked){result.anonymity=ProxyAnonymity::anonymous;result.detail+=" · Anonymous (признаки прокси, IP текущей сети не найден)";}
+        else{result.anonymity=ProxyAnonymity::elite;result.detail+=" · Elite (по одному тесту, не гарантия)";}
+    }catch(const std::exception&){result.detail+=" · Анонимность неизвестна: ответ заголовков не подтверждён";}
     return result;
 }
 }
@@ -321,6 +394,29 @@ ProxyExitObservation observe_classic_exit(const GatewayProfile& profile,std::sto
 ProxyExitObservation observe_classic_exit_fixture(const GatewayProfile& profile,const Url& owned,std::stop_token stop){
     if(owned.host!="contour-ci.example.com"||profile.host!="127.0.0.1"||!owned.secure())return {"","","Недопустимый адрес теста"};
     return exit_document(profile,owned,stop);
+}
+
+std::string proxy_anonymity_label(ProxyAnonymity value){
+    switch(value){case ProxyAnonymity::transparent:return "Transparent";case ProxyAnonymity::anonymous:return "Anonymous";case ProxyAnonymity::elite:return "Elite (тест)";default:return "Неизвестно";}
+}
+std::string observe_current_reference_ip(std::stop_token stop){
+    auto first=reference_document(Url::parse("https://api.country.is/"),stop);
+    if(!first.empty()||stop.stop_requested())return first;
+    return reference_document(Url::parse("https://api.ipify.org/?format=json"),stop);
+}
+ProxyExitObservation observe_classic_identity(const GatewayProfile& profile,const std::string& reference,std::stop_token stop){
+    auto base=observe_classic_exit(profile,stop);
+    auto observed=classify_identity(profile,base,Url::parse("http://httpbin.org/headers"),reference,stop);
+    if(observed.anonymity!=ProxyAnonymity::unknown||base.ip.empty()||reference.empty()||stop.stop_requested())return observed;
+    return classify_identity(profile,std::move(base),Url::parse("http://postman-echo.com/headers"),reference,stop);
+}
+std::string observe_reference_ip_fixture(const Url& owned,std::stop_token stop){
+    if(!owned.secure()||owned.host!="127.0.0.1")return {};
+    return reference_document(owned,stop);
+}
+ProxyExitObservation observe_classic_identity_fixture(const GatewayProfile& profile,const Url& owned_exit,const Url& owned_headers,const std::string& reference,std::stop_token stop){
+    if(profile.host!="127.0.0.1"||!owned_exit.secure()||owned_exit.host!="contour-ci.example.com"||owned_headers.secure()||owned_headers.host!="contour-ci.example.com")return {"","","Недопустимый адрес теста"};
+    return classify_identity(profile,exit_document(profile,owned_exit,stop),owned_headers,reference,stop);
 }
 ProfileHealth scan_profile(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){
     if(classic_proxy_protocol(profile))return probe_classic_proxy(profile,target,expected_status,marker,stop);

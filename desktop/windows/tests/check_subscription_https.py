@@ -71,7 +71,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path.startswith("/identity-"):
             self.server.identity_calls+=1
             body={"ip":"8.8.4.4","country":"us"}
-            if self.path=="/identity-unknown":body.pop("country")
+            if self.path in ("/identity-reference","/identity-same"):body={"ip":"1.1.1.1","country":"AU"}
+            elif self.path=="/identity-reference-v6":body={"ip":"2606:4700:4700::1111","country":"AU"}
+            elif self.path=="/identity-unknown":body.pop("country")
             elif self.path=="/identity-bad":body={"ip":"127.0.0.1","country":"US"}
             payload=json.dumps(body).encode()
             self.send_response(200);self.send_header("Content-Type","text/html" if self.path=="/identity-mime" else "application/json");self.send_header("Content-Length",str(len(payload)));self.end_headers();self.wfile.write(payload);return
@@ -161,22 +163,44 @@ def nulstr(sock):
         data.extend(c)
     raise ValueError("proxy string too long")
 
+class EchoHeaders(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if not self.path.startswith("/headers-"):self.send_error(404);return
+        self.server.calls+=1
+        data=dict(self.headers.items())
+        if self.path=="/headers-bad":
+            data={k:v for k,v in data.items() if k.lower()!="x-contour-probe"};data["X-Contour-Probe"]="stale-or-false"
+        if self.path=="/headers-no-marker":data={k:v for k,v in data.items() if k.lower()!="x-contour-probe"}
+        body=json.dumps({"headers":data}).encode()
+        self.send_response(200);self.send_header("Content-Type","application/json");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+    def log_message(self,*args):pass
+
 class ClassicProxy(socketserver.BaseRequestHandler):
     def handle(self):
         client=self.request;client.settimeout(7)
         origin=self.server.target_port;mode=self.server.mode
-        host=""
+        host="";forward=None
         try:
             if mode in ("http","https"):
                 header=bytearray()
                 while not header.endswith(b"\r\n\r\n") and len(header)<8192:header.extend(exact(client,1))
                 lines=header.decode("ascii").split("\r\n")
                 parts=lines[0].split()
-                if len(parts)!=3 or parts[0]!="CONNECT":return
+                if len(parts)!=3 or parts[0] not in ("CONNECT","GET"):return
                 fields={a.lower():b.strip() for a,b in (line.split(":",1) for line in lines[1:] if ":" in line)}
                 if fields.get("proxy-authorization")!="Basic "+base64.b64encode(b"one:two").decode():
                     client.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"fixture\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");return
-                name,port=parts[1].rsplit(":",1);host=name;port=int(port)
+                if parts[0]=="GET":
+                    target=urllib.parse.urlsplit(parts[1]);host=target.hostname;port=target.port
+                    if target.scheme!="http" or host!="contour-ci.example.com" or port!=self.server.plain_port or not target.path.startswith("/headers-"):return
+                    forward_fields={k:v for k,v in fields.items() if k not in ("proxy-authorization","proxy-connection","connection")}
+                    if target.path=="/headers-anonymous":forward_fields["via"]="1.1 owned.proxy.invalid"
+                    elif target.path=="/headers-transparent":forward_fields["x-forwarded-for"]="1.1.1.1, 8.8.4.4"
+                    forward_fields["connection"]="close"
+                    forward=("GET "+target.path+" HTTP/1.1\r\n"+"".join(k+": "+v+"\r\n" for k,v in forward_fields.items())+"\r\n").encode("ascii")
+                    origin=self.server.plain_port
+                else:
+                    name,port=parts[1].rsplit(":",1);host=name;port=int(port)
             elif mode=="socks5":
                 ver,n=exact(client,2)
                 if ver!=5 or 2 not in exact(client,n):client.sendall(b"\x05\xff");return
@@ -194,13 +218,15 @@ class ClassicProxy(socketserver.BaseRequestHandler):
                     if ip[:3]!=b"\0\0\0" or not ip[3]:return
                     host=nulstr(client).decode("ascii")
                 else:host=socket.inet_ntoa(ip)
+            if mode not in ("http","https") and port==self.server.plain_port:origin=port
             if port!=origin or host not in ("127.0.0.1","contour-ci.example.com"):return
             if mode in ("socks4a","socks5") and host!="contour-ci.example.com":return
             if mode=="socks4" and host!="127.0.0.1":return
             with socket.create_connection(("127.0.0.1",origin),timeout=3) as upstream:
                 upstream.settimeout(7)
                 self.server.accepted+=1
-                if mode in ("http","https"):client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                if forward is not None:upstream.sendall(forward)
+                elif mode in ("http","https"):client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 elif mode=="socks5":client.sendall(b"\x05\x00\x00\x01"+b"\0"*6)
                 else:client.sendall(b"\0\x5a"+b"\0"*6)
                 # A TLS-to-proxy socket may have decrypted unread bytes even after select().
@@ -276,10 +302,12 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=9:subprocess.run([sys.argv[8],"--https",base+path,expect],check=True,timeout=35)
     def dpi_tls(expect):
         if len(sys.argv)>=11:subprocess.run([sys.argv[9],"--dpi-https",sys.argv[10],base+"/fixture",expect],check=True,timeout=30)
+    plain=http.server.ThreadingHTTPServer(("127.0.0.1",0),EchoHeaders);plain.calls=0
+    threading.Thread(target=plain.serve_forever,daemon=True).start()
     proxies={}
     def classic_server(mode):
         proxy=socketserver.ThreadingTCPServer(("127.0.0.1",0),ClassicProxy)
-        proxy.daemon_threads=True;proxy.mode=mode;proxy.target_port=server.server_port;proxy.accepted=0
+        proxy.daemon_threads=True;proxy.mode=mode;proxy.target_port=server.server_port;proxy.plain_port=plain.server_port;proxy.accepted=0
         if mode=="https":
             proxy_context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);proxy_context.load_cert_chain(str(cert),str(key))
             proxy.socket=proxy_context.wrap_socket(proxy.socket,server_side=True)
@@ -302,6 +330,15 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         uri=f"http://one:two@127.0.0.1:{proxy.server_address[1]}"
         target=f"https://contour-ci.example.com:{server.server_port}/identity-{path}"
         subprocess.run([sys.argv[2],expect,uri,target],check=True,timeout=20)
+    def anonymity(exit_path,header_path,ref_path,expect,mode="http"):
+        if len(sys.argv)<4:return
+        proxy=proxies.get(mode) or classic_server(mode)
+        uri=f"{mode}://one:two@127.0.0.1:{proxy.server_address[1]}"
+        if mode=="https":uri+="?sni=contour-ci.example.com"
+        exit_url=f"https://contour-ci.example.com:{server.server_port}/identity-{exit_path}"
+        headers=f"http://contour-ci.example.com:{plain.server_port}/headers-{header_path}"
+        reference=base+"/identity-"+ref_path
+        subprocess.run([sys.argv[2],"--classic-identity",uri,exit_url,headers,reference,expect],check=True,timeout=25)
     trusted=False;h2server=None
     try:
         run(base+"/fixture","reject")
@@ -348,6 +385,15 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             identity("country","--classic-exit");identity("unknown","--classic-exit-unknown")
             identity("bad","--classic-exit-bad");identity("mime","--classic-exit-bad")
             assert server.identity_calls==4,"Exit observation did not use actual HTTPS proxy requests"
+            anonymity("country","elite","reference","elite")
+            anonymity("country","anonymous","reference","anonymous")
+            anonymity("country","transparent","reference","transparent")
+            anonymity("country","bad","reference","unknown")
+            anonymity("country","no-marker","reference","unknown")
+            anonymity("country","elite","reference-v6","unknown")
+            anonymity("same","elite","reference","transparent")
+            anonymity("country","elite","reference","elite","socks5")
+            assert plain.calls==7 and server.identity_calls==20,"Native identity requests or same-IP short-circuit incorrect"
             for mode in ("http","https","socks4","socks4a","socks5"):classic(mode,False,wrong=True)
             classic("https",False,wrong_sni=True)
             closed=proxies["http"];port=closed.server_address[1];closed.shutdown();closed.server_close()
@@ -381,6 +427,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         run("http://127.0.0.1:"+str(server.server_port)+"/fixture","reject")
     finally:
         for proxy in proxies.values():proxy.shutdown();proxy.server_close()
+        plain.shutdown();plain.server_close()
         if h2server is not None:h2server.shutdown();h2server.server_close()
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)
         server.shutdown();server.server_close()

@@ -242,9 +242,9 @@ struct App {
     std::jthread worker,connection_worker,subscription_worker,scan_worker,source_worker;
     struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; std::optional<ProxyExitObservation> exit; };
     std::mutex source_mutex; std::vector<SourceRow> source_rows; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;
-    std::atomic<bool> source_done=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false; std::string source_feedback,source_filter="Все",source_country; std::size_t source_page=0;
+    std::atomic<bool> source_done=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false; std::string source_feedback,source_filter="Все",source_country;int source_anonymity=-1; std::size_t source_page=0;
     struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;};
-    std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false,scan_exit_running=false;std::string scan_feedback,scan_country;
+    std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false,scan_exit_running=false;std::string scan_feedback,scan_country;int scan_anonymity=-1;
     bool subscription_running=false;
     std::optional<SubscriptionPlan> subscription_ready;
     std::string subscription_error,subscription_feedback;
@@ -3567,6 +3567,17 @@ struct App {
         if(!observed||observed->ip.empty())return false;
         return filter=="??"?observed->country.empty():observed->country==filter;
     }
+    static bool anonymity_matches(const std::optional<ProxyExitObservation>& observed,int filter){
+        return filter<0||(observed&&!observed->ip.empty()&&static_cast<int>(observed->anonymity)==filter);
+    }
+    float anonymity_controls(float w,float y,int& filter,bool source){
+        label("Анонимность · наблюдение, не гарантия",0,y,w,28,14,true);y+=32;
+        const int codes[]={-1,static_cast<int>(ProxyAnonymity::elite),static_cast<int>(ProxyAnonymity::anonymous),static_cast<int>(ProxyAnonymity::transparent),static_cast<int>(ProxyAnonymity::unknown)};
+        const std::string labels[]={"Все","Elite","Anonymous","Transparent","Неизвестно"};
+        auto* target=&filter;float third=(w-8)/3;
+        for(int i=0;i<5;++i){const auto code=codes[i];button(labels[i],(i%3)*(third+4),y+(i/3)*36,third,31,[this,target,code,source]{*target=code;if(source)source_page=0;build();},filter==code);}
+        return y+76;
+    }
     void apply_country_filter(std::string& field,int input,bool source){
         auto code=trim(value(input));std::transform(code.begin(),code.end(),code.begin(),[](unsigned char ch){return static_cast<char>(std::toupper(ch));});
         if(!code.empty()&&code!="??"&&(code.size()!=2||!std::all_of(code.begin(),code.end(),[](char ch){return ch>='A'&&ch<='Z';})))throw std::runtime_error("Введите код страны (например, US), ?? или оставьте пустым");
@@ -3584,7 +3595,7 @@ struct App {
     }
     bool confirm_exit_observation(){
         if(route_busy())return false;
-        return MessageBoxW(hwnd,L"Проверить текущий выход выбранных прокси через HTTPS api.country.is и при необходимости api.ipify.org? Эти сервисы увидят IP выхода. Страна — по ответу сервиса, не физическое местоположение и не гарантия анонимности.",L"Контур · выходной IP",MB_YESNO|MB_ICONQUESTION)==IDYES;
+        return MessageBoxW(hwnd,L"Проверить выход, страну и признаки анонимности? api.country.is / api.ipify.org увидят IP текущей сети и выбранных прокси. Через прокси отправляется тест HTTP-заголовков в httpbin.org или postman-echo.com (без TLS). IP текущей сети сравнивается только внутри Контура. Elite — результат теста, не гарантия анонимности.",L"Контур · выходной IP",MB_YESNO|MB_ICONQUESTION)==IDYES;
     }
     void check_saved_exit(std::size_t index){
         if(scan_running||!confirm_exit_observation())return;
@@ -3593,7 +3604,7 @@ struct App {
         {std::lock_guard lock(scan_mutex);if(index>=scan_rows.size()||!scan_rows[index].health||scan_rows[index].health->state!=ProfileHealthState::reachable||!classic_proxy_protocol(scan_rows[index].profile))return;p=scan_rows[index].profile;scan_rows[index].exit.reset();}
         scan_done=false;scan_running=true;scan_exit_running=true;scan_feedback="Проверка выхода через выбранный прокси";
         scan_worker=std::jthread([this,index,p=std::move(p),window=hwnd](std::stop_token stop){
-            auto observation=observe_classic_exit(p,stop);
+            auto reference=observe_current_reference_ip(stop);auto observation=observe_classic_identity(p,reference,stop);
             {std::lock_guard lock(scan_mutex);scan_rows[index].exit=std::move(observation);}
             scan_done=true;PostMessageW(window,scan_message,0,0);
         });build();
@@ -3608,7 +3619,7 @@ struct App {
         std::vector<ScanRow> rows;rows.reserve(saved.size());
         for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});
         {std::lock_guard lock(scan_mutex);scan_rows=std::move(rows);}
-        scan_country.clear();state().inputs[state().page][marker_id].clear();scan_done=false;scan_running=true;scan_feedback=std::string(target.secure()?"HTTPS · ":"HTTP без TLS · ")+target.host+" · "+std::to_string(*rule.expected_code);
+        scan_country.clear();scan_anonymity=-1;state().inputs[state().page][marker_id].clear();scan_done=false;scan_running=true;scan_feedback=std::string(target.secure()?"HTTPS · ":"HTTP без TLS · ")+target.host+" · "+std::to_string(*rule.expected_code);
         const auto window=hwnd;const auto code=*rule.expected_code;auto exe=bundled_xray();
         scan_worker=std::jthread([this,window,target,code,exe](std::stop_token stop){
             for(std::size_t i=0;;++i){
@@ -3644,11 +3655,11 @@ struct App {
         });
         float y=342;
         if(rows.empty()){label("Результаты появятся после проверки. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
-        y=country_filter_controls(w,y,marker_id,scan_country,false);
+        y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);
         for(const auto& row:rows){
-            if(!observed_country_matches(row.exit,scan_country))continue;
+            if(!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity))continue;
             const bool classic=classic_proxy_protocol(row.profile)&&row.health&&row.health->state==ProfileHealthState::reachable;
-            const float extra=classic?(row.exit?81.f:35.f):0.f;
+            const float extra=classic?(row.exit?106.f:35.f):0.f;
             panel(0,y,w,116+extra);
             label(row.profile.protocol+" · "+row.profile.host+":"+std::to_string(row.profile.port),10,y+8,w-20,33,15,true,true);
             const auto h=row.health;auto detail=h?h->detail:"Ожидает проверки";if(h&&h->state==ProfileHealthState::reachable)detail+=" · "+std::to_string(h->latency_ms)+" мс";
@@ -3660,8 +3671,8 @@ struct App {
                 start_gateway(p);push("gateway");
             },true);}
             if(classic){
-                if(!scan_running&&!route_busy())button("Проверить выход и страну",10,y+112,w-20,30,[this,index=row.index]{check_saved_exit(index);});
-                if(row.exit)label(row.exit->detail,10,y+145,w-20,46,12,false,true,palette.muted);
+                if(!scan_running&&!route_busy())button("IP, страна и анонимность",10,y+112,w-20,30,[this,index=row.index]{check_saved_exit(index);});
+                if(row.exit)label(row.exit->detail,10,y+145,w-20,70,12,false,true,palette.muted);
             }
             y+=126+extra;
         }
@@ -4272,7 +4283,7 @@ struct App {
         if(selected.empty()){source_feedback="Выберите источники";build();return;}
         if(source_worker.joinable())source_worker.join();
         {std::lock_guard lock(source_mutex);source_rows.clear();source_reports.clear();source_feedback="Скачивание выбранных списков…";}
-        source_page=0;source_country.clear();state().inputs[state().page][code_id].clear();source_running=true;source_done=false;
+        source_page=0;source_country.clear();source_anonymity=-1;state().inputs[state().page][code_id].clear();source_running=true;source_done=false;
         source_worker=std::jthread([this,selected=std::move(selected),window=hwnd,dir=directory,write_cache=store&&!store->readonly()](std::stop_token stop){
             std::set<std::string> known;std::size_t skipped=0;
             for(const auto& row:selected){
@@ -4341,17 +4352,17 @@ struct App {
         if(source_running||indexes.empty()||indexes.size()>25||!confirm_exit_observation())return;
         if(source_worker.joinable())source_worker.join();
         source_running=true;source_exit_running=true;source_done=false;
-        {std::lock_guard lock(source_mutex);source_feedback="Выходной IP и страна · 0 / "+std::to_string(indexes.size());}
+        {std::lock_guard lock(source_mutex);source_feedback="IP, страна и анонимность · 0 / "+std::to_string(indexes.size());}
         source_worker=std::jthread([this,indexes=std::move(indexes),window=hwnd](std::stop_token stop){
-            std::size_t count=0;
+            std::size_t count=0;auto reference=observe_current_reference_ip(stop);
             for(auto i:indexes){
                 if(stop.stop_requested())break;
                 std::string uri;
                 {std::lock_guard lock(source_mutex);if(i>=source_rows.size())continue;const auto& r=source_rows[i];if(r.health&&r.health->state==ProfileHealthState::reachable&&classic_proxy_protocol(r.profile))uri=r.pinned_uri;}
                 ProxyExitObservation exit;
-                try{if(uri.empty())throw std::runtime_error("Сначала проверьте классический прокси");exit=observe_classic_exit(GatewayProfile::parse(uri),stop);}
+                try{if(uri.empty())throw std::runtime_error("Сначала проверьте классический прокси");exit=observe_classic_identity(GatewayProfile::parse(uri),reference,stop);}
                 catch(const std::exception& e){exit.detail=e.what();}
-                {std::lock_guard lock(source_mutex);source_rows[i].exit=std::move(exit);source_feedback="Выходной IP и страна · "+std::to_string(++count)+" / "+std::to_string(indexes.size());}
+                {std::lock_guard lock(source_mutex);source_rows[i].exit=std::move(exit);source_feedback="IP, страна и анонимность · "+std::to_string(++count)+" / "+std::to_string(indexes.size());}
                 PostMessageW(window,source_message,0,0);
                 for(int n=0;n<5&&!stop.stop_requested();++n)std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
@@ -4373,7 +4384,7 @@ struct App {
         {std::lock_guard lock(source_mutex);reports=source_reports;feedback=source_feedback;total=source_rows.size();
          for(std::size_t i=0;i<source_rows.size();++i){auto& r=source_rows[i];
              bool good=r.health&&r.health->state==ProfileHealthState::reachable;if(good)++worked;
-             if(observed_country_matches(r.exit,source_country)&&(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol))rows.emplace_back(i,r);
+             if(observed_country_matches(r.exit,source_country)&&anonymity_matches(r.exit,source_anonymity)&&(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol))rows.emplace_back(i,r);
          }}
         if(source_filter=="Рабочие")std::stable_sort(rows.begin(),rows.end(),[](const auto& a,const auto& b){return a.second.health->latency_ms<b.second.health->latency_ms;});
         auto info=label(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback,0,154,w,36,14,true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);
@@ -4383,7 +4394,7 @@ struct App {
             const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","wireguard","tuic","anytls","socks4","socks4a","Рабочие"};
             auto fw=(w-16)/5;
             for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=static_cast<float>(((filters.size()+4)/5)*36+4);
-            y=country_filter_controls(w,y,code_id,source_country,true);
+            y=country_filter_controls(w,y,code_id,source_country,true);y=anonymity_controls(w,y,source_anonymity,true);
             constexpr std::size_t page_size=25;if(source_page*page_size>=rows.size())source_page=0;
             auto first=std::min(source_page*page_size,rows.size()),last=std::min(first+page_size,rows.size());std::vector<std::size_t> checks;
             for(auto i=first;i<last;++i)checks.push_back(rows[i].first);
@@ -4396,13 +4407,13 @@ struct App {
             y+=40;
             if(!source_running&&!route_busy()){
                 std::vector<std::size_t> exits;for(auto i=first;i<last;++i){const auto& r=rows[i].second;if(r.health&&r.health->state==ProfileHealthState::reachable&&classic_proxy_protocol(r.profile)&&!r.pinned_uri.empty())exits.push_back(rows[i].first);}
-                if(!exits.empty()){button("Выходной IP и страна страницы ("+std::to_string(exits.size())+")",0,y,w,34,[this,exits]{check_source_exits(exits);});y+=40;}
+                if(!exits.empty()){button("Выход и анонимность страницы ("+std::to_string(exits.size())+")",0,y,w,34,[this,exits]{check_source_exits(exits);});y+=40;}
             }
             button("←",0,y,50,30,[&]{if(source_page){--source_page;build();}});
             label(std::to_string(rows.empty()?0:first+1)+"–"+std::to_string(last)+" из "+std::to_string(rows.size()),60,y,w-120,30,14,true);
             button("→",w-50,y,50,30,[this,last,count=rows.size()]{if(last<count){++source_page;build();}});y+=38;
             for(auto i=first;i<last;++i){auto index=rows[i].first;const auto& r=rows[i].second;const bool good=r.health&&r.health->state==ProfileHealthState::reachable;
-                const bool classic=good&&classic_proxy_protocol(r.profile);const float extra=classic?(r.exit?76.f:36.f):0.f;
+                const bool classic=good&&classic_proxy_protocol(r.profile);const float extra=classic?(r.exit?106.f:36.f):0.f;
                 panel(0,y,w,(good?120.f:90.f)+extra);
                 label(r.profile.protocol+" · "+r.profile.host+":"+std::to_string(r.profile.port),10,y+4,w-20,29,15,true,true);
                 label(r.name,10,y+33,w-20,21,12,false,true,palette.muted);
@@ -4412,7 +4423,7 @@ struct App {
                     {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||r.pinned_uri.empty())throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.pinned_uri);}
                     auto receipt=import_profiles(*store,plan);{std::lock_guard lock(source_mutex);source_feedback=receipt.added?"Сервер сохранён":"Сервер уже есть или хранилище заполнено";}build();
                 },true);
-                if(classic){if(!source_running&&!route_busy())button("Проверить выход и страну",10,y+119,w-20,29,[this,index]{check_source_exits({index});});if(r.exit)label(r.exit->detail,10,y+151,w-20,40,12,false,true,palette.muted);}
+                if(classic){if(!source_running&&!route_busy())button("IP, страна и анонимность",10,y+119,w-20,29,[this,index]{check_source_exits({index});});if(r.exit)label(r.exit->detail,10,y+151,w-20,70,12,false,true,palette.muted);}
                 y+=(good?128.f:98.f)+extra;
             }
         }

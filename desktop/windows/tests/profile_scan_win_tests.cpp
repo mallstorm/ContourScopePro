@@ -5,6 +5,19 @@
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
+    if(argc==7&&std::wstring(argv[1])==L"--classic-identity"){
+        auto profile=GatewayProfile::parse(utf8(argv[2]));
+        auto reference=observe_reference_ip_fixture(Url::parse(utf8(argv[5])));
+        need(!reference.empty(),"owned reference IP not confirmed");
+        auto result=observe_classic_identity_fixture(profile,Url::parse(utf8(argv[3])),Url::parse(utf8(argv[4])),reference);
+        std::string expected=utf8(argv[6]);need(!result.ip.empty(),"owned exit IP absent");
+        ProxyAnonymity category=ProxyAnonymity::unknown;
+        if(expected=="elite")category=ProxyAnonymity::elite;
+        else if(expected=="anonymous")category=ProxyAnonymity::anonymous;
+        else if(expected=="transparent")category=ProxyAnonymity::transparent;
+        if(result.anonymity!=category)throw std::runtime_error("Identity category mismatch: "+result.detail);
+        std::cout<<"PASS native owned proxy reference/header observation "<<expected<<"\n";return 0;
+    }
     if(argc==4&&std::wstring(argv[1]).starts_with(L"--classic-exit")){
         auto kind=std::wstring(argv[1]);auto result=observe_classic_exit_fixture(GatewayProfile::parse(utf8(argv[2])),Url::parse(utf8(argv[3])));
         if(kind==L"--classic-exit"){need(result.ip=="8.8.4.4"&&result.country=="US","observed IP/country mismatch");}

@@ -18,7 +18,14 @@ ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const 
  // Exact literal peer pinned; no child core or direct fallback.
 bool classic_proxy_protocol(const GatewayProfile& profile) noexcept;
 ProfileHealth probe_classic_proxy(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker={},std::stop_token stop={});
-struct ProxyExitObservation {std::string ip,country,detail;};
+enum class ProxyAnonymity {unknown,transparent,anonymous,elite};
+struct ProxyExitObservation {std::string ip,country,detail;ProxyAnonymity anonymity=ProxyAnonymity::unknown;};
+ // This is a limited observation, not a guarantee of anonymity.
+std::string proxy_anonymity_label(ProxyAnonymity value);
+std::string observe_current_reference_ip(std::stop_token stop={});
+ProxyExitObservation observe_classic_identity(const GatewayProfile& profile,const std::string& reference,std::stop_token stop={});
+std::string observe_reference_ip_fixture(const Url& owned,std::stop_token stop={});
+ProxyExitObservation observe_classic_identity_fixture(const GatewayProfile& profile,const Url& owned_exit,const Url& owned_headers,const std::string& reference,std::stop_token stop={});
  // Explicit separate external IP/country query, never inferred from host geography.
 ProxyExitObservation observe_classic_exit(const GatewayProfile& profile,std::stop_token stop={});
  // Controlled TLS fixture using exact caller-specified owned endpoint.
