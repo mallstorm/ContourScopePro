@@ -211,8 +211,12 @@ Json tunnel_config(const TunnelOptions& o){
     // local /30 or /126 address can be consumed by the host stack instead of Wintun.
     auto dns4=addr4(o.gateway4),dns6=addr6(o.gateway6);
     // Do not allow plain DNS unless it is a separate explicitly configured feature.
-    const auto dns=Url::parse(o.doh_url);
-    if(!dns.secure()||o.doh_url.find('#')!=std::string::npos||dns.path=="/")invalid("An explicit HTTPS DoH endpoint is required");
+    if(o.system_common_dns){
+        if(!o.doh_url.empty()||!o.default_exit||o.default_exit->protocol!="direct"||!o.allow_direct_default||o.dns_exit.protocol!="direct"||!o.allow_direct_dns)invalid("System DNS only for explicit direct defaults");
+    }else{
+        const auto dns=Url::parse(o.doh_url);
+        if(!dns.secure()||o.doh_url.find('#')!=std::string::npos||dns.path=="/")invalid("An explicit HTTPS DoH endpoint is required");
+    }
     if(o.dns_exit.protocol=="direct"&&!o.allow_direct_dns)invalid("Explicit confirmation required for direct common DNS");
     if(o.cards.size()>128)invalid("Too many application routes");
     Json out=Json::array({Json{{"tag","deny"},{"protocol","freedom"},{"settings",{{"firewall",Json::array({Json{{"action","block"},{"delay","0"}}})}}}},tagged(o.dns_exit,"dns-exit"),Json{{"tag","system-dns"},{"protocol","dns"}}});
@@ -240,7 +244,9 @@ Json tunnel_config(const TunnelOptions& o){
         dns_servers.push_back(Json{{"address",policy.doh_url},{"domains",match},{"skipFallback",true},{"tag",tag}});
         out.push_back(tagged(GatewayProfile::parse("direct"),exit));rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({tag})},{"outboundTag",exit}});
     }
-    dns_servers.push_back(o.doh_url);
+    // Pinned Xray autoOutboundsInterface resolves local DNS via the other interfaces, not the TUN peer.
+    // Match-specific Smart DNS takes priority; disableFallbackIfMatch prevents fallback to ordinary DNS.
+    dns_servers.push_back(o.system_common_dns?"localhost":o.doh_url);
     std::map<std::string,std::vector<std::string>> claims;
     Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::size_t observed_count=0;
     struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered,private_ordered;std::size_t index=0;

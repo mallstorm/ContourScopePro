@@ -20,6 +20,7 @@ struct TunnelOptions {
     std::string doh_url;
     GatewayProfile dns_exit;
     bool allow_direct_default=false,allow_direct_dns=false;
+    bool system_common_dns=false; // Only explicitly direct default; no generic encrypted DNS bypass.
     std::optional<GatewayProfile> default_exit; // unknown process: block by default
     std::vector<ProcessRouteCard> cards;
     std::vector<SmartDnsDomainPolicy> smart_dns;

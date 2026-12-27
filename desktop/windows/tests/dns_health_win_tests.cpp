@@ -66,6 +66,9 @@ int main(int argc,char** argv){try{
     if(expected=="matrix"||expected=="matrix-reject"){
         auto target=[&](const char* path){return Url::parse("https://contour-ci.example.com:"+std::to_string(url.port)+path);};
         std::vector<DnsMatrixTarget> targets{{"First",target("/matrix-200")},{"Second",target("/matrix-403")}};
+        // Strict per-control retention: a different newly responding host cannot
+        // hide loss of all previously successful controls, and HTTP 403 is not success.
+        if(!route_connectivity_healthy(RouteConnectivity{{200,0,403}})||route_connectivity_healthy(RouteConnectivity{{0,403,0}})||!route_connectivity_retained(RouteConnectivity{{200,0,403}},RouteConnectivity{{204,0,0}})||route_connectivity_retained(RouteConnectivity{{200,0,0}},RouteConnectivity{{0,204,403}}))throw std::runtime_error("Route connectivity retention classification");
         auto row=probe_dns_matrix_fixture(url,targets);
         if(expected=="matrix-reject"){
             if(!row.complete||row.https_ok||row.http_response||row.dns_answered)throw std::runtime_error("Untrusted matrix reported success");

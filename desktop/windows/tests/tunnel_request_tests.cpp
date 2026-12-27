@@ -31,6 +31,13 @@ int main(int argc,char** argv){try{
     need(udp&&tcp,"TCP-only local gateway must deny UDP explicitly");
     need(!cfg["dns"]["hosts"].contains("domain:onion")&&cfg["dns"]["hosts"].contains("domain:i2p")&&cfg["dns"]["servers"][0]["address"]=="fakedns"&&cfg["dns"]["servers"][0]["domains"]==Json::array({"domain:onion"}),"Private network uses only synthetic local DNS");
     auto rejects=[&](Json bad){bool failed=false;try{parse(bad);}catch(...){failed=true;}need(failed,"Malformed or unsafe plan accepted");};
+    auto system_req=req;system_req["fallback"]="direct";system_req["dns"]="system";
+    auto system_opts=parse(system_req);auto system_cfg=tunnel_config(system_opts);
+    need(system_opts.system_common_dns&&system_cfg["dns"]["servers"].back()=="localhost","Direct common DNS uses active system network");
+    need(system_cfg["dns"]["servers"][1]["domains"]==Json::array({"domain:chatgpt.com"})&&system_cfg["dns"]["servers"][1]["skipFallback"]==true&&system_cfg["dns"]["disableFallbackIfMatch"]==true,"Smart DNS remains specific and cannot fall back to ordinary DNS");
+    auto system_block=system_req;system_block["fallback"]="block";rejects(system_block);
+    auto system_server=system_req;system_server["fallback"]="server";system_server["fallback_profile"]="socks5://127.0.0.1:3128";rejects(system_server);
+    auto system_wrong=system_req;system_wrong["dns_via_default"]=true;rejects(system_wrong);
     auto bad=req;bad["command"]="run";rejects(bad);
     bad=req;bad["cards"][1]["port"]=1081u;rejects(bad);
     bad=req;bad["cards"][1]["domains"]=Json::array({"abc.onion"});rejects(bad);
@@ -101,6 +108,6 @@ int main(int argc,char** argv){try{
     auto bridge_cfg=tunnel_config(bound);bool blocked=false;for(const auto& rule:bridge_cfg["routing"]["rules"])if(rule.value("network","")=="udp"&&rule.value("outboundTag","")=="deny"&&rule.contains("domain")&&rule["domain"]==Json::array({"domain:example.net"}))blocked=true;need(blocked,"Alternate TCP-only UDP denied");
     bad=alt;bad["fallback"]="server";bad["fallback_profile"]="socks4://127.0.0.1:11080";rejects(bad);
     bad=alt;bad["cards"].back()["reserves"]=Json::array({"socks5://127.0.0.1:11083"});rejects(bad);
-    if(argc==3&&std::string(argv[1])=="--emit"){std::ofstream f(argv[2],std::ios::binary);f<<cfg.dump(2);need(bool(f),"Config fixture write");}
+    if(argc==3&&(std::string(argv[1])=="--emit"||std::string(argv[1])=="--emit-system")){std::ofstream f(argv[2],std::ios::binary);f<<(std::string(argv[1])=="--emit-system"?system_cfg:cfg).dump(2);need(bool(f),"Config fixture write");}
     std::cout<<"PASS semantic tunnel plan, verified modules, TCP-only deny, private DNS and fail-closed validation\n";return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL tunnel request: "<<e.what()<<"\n";return 1;}}

@@ -8,6 +8,7 @@
 #include <objbase.h>
 #include "contour/tunnel_run_win.hpp"
 #include "contour/gateway_win.hpp"
+#include "contour/profile_scan_win.hpp"
 #include "contour/process_routes_win.hpp"
 #include "contour/platform.hpp"
 #include "native_integrity_win.hpp"
@@ -136,6 +137,7 @@ bool best_route(NET_LUID luid,const Prefix& target){
 struct NativeTunnelRun::Impl {
     Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> card_pools;std::vector<CardPoolTelemetry> card_meta;
     std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline;std::set<std::wstring> guard_baseline;
+    std::optional<RouteConnectivity> direct_control_before;unsigned direct_control_mask=0;
     bool full=false,started=false,pending_restore=false;TunnelRunPhase phase=TunnelRunPhase::off;std::string error;
     std::chrono::steady_clock::time_point deadline;
     bool readiness(){
@@ -150,6 +152,7 @@ struct NativeTunnelRun::Impl {
         return default_routes()==baseline&&xray_sublayers()==guard_baseline;
     }
     bool stop() noexcept{
+        direct_control_before.reset();direct_control_mask=0;
         if(!started&&!pending_restore){process.close();job.close();bridge.reset();card_pools.clear();card_meta.clear();phase=TunnelRunPhase::off;return true;}
         bool graceful=true;
         if(process.h&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
@@ -306,8 +309,22 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
                 resolved_local.push_back(GatewayProfile::parse("socks5://"+binding->user()+":"+binding->password()+"@127.0.0.1:"+std::to_string(binding->port())));}
             bound=tunnel_bind_card_pools(bound,resolved_local,internal_paths);
         }
+        // On a selective Smart DNS route with explicit direct fallback, prove
+        // ordinary connectivity before changing routes. Do not probe any host
+        // covered by the user's domain policy. Fixtures never contact public sites.
+        std::optional<RouteConnectivity> before;unsigned mask=0;
+        if(!fixture&&plan.allow_direct_default&&plan.default_exit&&plan.default_exit->protocol=="direct"&&!plan.smart_dns.empty()){
+            mask=7;const auto& hosts=route_control_hosts();
+            for(unsigned i=0;i<hosts.size();++i)for(const auto& card:plan.cards)for(const auto& raw:card.domains){
+                const auto domain=normalize_card_domain(raw);
+                if(hosts[i]==domain||hosts[i].ends_with("."+domain))mask&=~(1u<<i);
+            }
+            if(!mask)throw std::runtime_error("No independent ordinary Internet control domain outside the selected cards; tunnel not started");
+            before=probe_route_connectivity(mask);
+            if(!route_connectivity_healthy(*before))throw std::runtime_error("Ordinary HTTPS connectivity could not be verified before Smart DNS; system routes unchanged");
+        }
         auto cfg=tunnel_config(bound);if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
-        if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);}
+        if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);p_->direct_control_before=std::move(before);p_->direct_control_mask=mask;}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log){
@@ -334,7 +351,17 @@ void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const Tunne
 TunnelRunPhase NativeTunnelRun::poll(){
     auto& p=*p_;if(p.phase!=TunnelRunPhase::starting&&p.phase!=TunnelRunPhase::ready)return p.phase;
     try{Winsock w;for(auto& pool:p.card_pools)if(pool->poll()!=GatewayPhase::listening){p.fail("Owned card rotation pool disconnected; tunnel stopped");return p.phase;}if(p.bridge&&p.bridge->poll()!=GatewayPhase::listening){p.fail("Owned alternate core disconnected; tunnel stopped");return p.phase;}if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){DWORD code=0;GetExitCodeProcess(p.process.h,&code);p.fail("Tunnel process exited: "+std::to_string(code));return p.phase;}
-        if(p.readiness())p.phase=TunnelRunPhase::ready;
+        if(p.readiness()){
+            if(p.phase==TunnelRunPhase::starting&&p.direct_control_before){
+                const auto after=probe_route_connectivity(p.direct_control_mask);
+                if(!route_connectivity_retained(*p.direct_control_before,after)){
+                    p.fail("Ordinary Internet connectivity lost after enabling Smart DNS; automatic tunnel rollback");
+                    return p.phase;
+                }
+                p.direct_control_before.reset();p.direct_control_mask=0;
+            }
+            p.phase=TunnelRunPhase::ready;
+        }
         else if(p.phase==TunnelRunPhase::ready||std::chrono::steady_clock::now()>p.deadline)p.fail("Tunnel interface, routes, DNS or WFP readiness not confirmed");
     }catch(const std::exception& e){p.fail(e.what());}return p.phase;
 }

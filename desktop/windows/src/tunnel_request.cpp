@@ -36,10 +36,11 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
     auto dns=field(request,"dns",20);
     if(dns=="cloudflare")result.doh_url="https://cloudflare-dns.com/dns-query";
     else if(dns=="google")result.doh_url="https://dns.google/dns-query";
+    else if(dns=="system"){require(fallback=="direct","System DNS requires direct defaults");result.system_common_dns=true;}
     else throw std::invalid_argument("Unknown common DNS provider");
     require(request.contains("dns_via_default")&&request.at("dns_via_default").is_boolean(),"Common DNS route required");
     if(request.at("dns_via_default").get<bool>()){
-        require(fallback=="server"&&result.default_exit.has_value(),"Common DNS requires selected default server");result.dns_exit=*result.default_exit;
+        require(!result.system_common_dns&&fallback=="server"&&result.default_exit.has_value(),"Common DNS requires selected default server");result.dns_exit=*result.default_exit;
     }else{result.dns_exit=GatewayProfile::parse("direct");result.allow_direct_dns=true;}
     require(request.contains("cards")&&request.at("cards").is_array()&&request.at("cards").size()>0&&request.at("cards").size()<=128,"No enabled routing cards or card limit");
     std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;std::set<std::string> card_ids;

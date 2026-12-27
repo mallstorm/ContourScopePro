@@ -1,4 +1,7 @@
-execute_process(COMMAND "${GENERATOR}" --emit "${FIXTURE}" RESULT_VARIABLE result)
+if(NOT DEFINED EMIT)
+  set(EMIT --emit)
+endif()
+execute_process(COMMAND "${GENERATOR}" "${EMIT}" "${FIXTURE}" RESULT_VARIABLE result)
 if(NOT result EQUAL 0)
   message(FATAL_ERROR "TUN fixture generation failed")
 endif()

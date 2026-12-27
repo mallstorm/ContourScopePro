@@ -51,7 +51,7 @@ int wmain(int argc,wchar_t** argv){try{
         auto base=std::string(utf8(argv[2]));auto mode=std::wstring(argv[3]);
         auto url=[&](const std::string& path){return Url::parse(base+path);};
         auto good=probe_scan_controls_fixture(url("/control-204"),url("/control-204"));
-        if(mode==L"reject"){need(good.first==0&&good.second==0,"Untrusted control accepted");return 0;}
+        if(mode==L"reject"){need(good.first==0&&good.second==0,"Untrusted control accepted");need(!route_connectivity_healthy(probe_route_connectivity_fixture({url("/control-204"),url("/control-204"),url("/control-204")},7)),"Untrusted route connectivity accepted");return 0;}
         need(good.first==204&&good.second==204,"Trusted controls not observed");
         auto limited=probe_scan_controls_fixture(url("/control-204"),url("/control-429"));
         need(limited.first==204&&limited.second==429,"Control rate limit not observed");
@@ -59,6 +59,13 @@ int wmain(int argc,wchar_t** argv){try{
         need(redirect.first==302&&redirect.second==204,"Control redirect followed");
         std::stop_source cancelled;cancelled.request_stop();
         need(probe_scan_controls_fixture(url("/control-204"),url("/control-204"),cancelled.get_token()).cancelled,"Control cancellation not observed");
+        auto before=probe_route_connectivity_fixture({url("/control-204"),url("/control-429"),url("/control-redirect")},3);
+        need(before.code==std::array<int,3>{204,429,0}&&route_connectivity_healthy(before),"Baseline masked control");
+        auto after_loss=probe_route_connectivity_fixture({url("/control-429"),url("/control-204"),url("/control-redirect")},7);
+        need(after_loss.code==std::array<int,3>{429,204,302}&&!route_connectivity_retained(before,after_loss),"Changed control cannot hide loss of previously working site");
+        auto after_good=probe_route_connectivity_fixture({url("/control-204"),url("/control-429"),url("/control-redirect")},1);
+        need(route_connectivity_retained(before,after_good),"Retained ordinary connection not observed");
+        need(!route_connectivity_healthy(probe_route_connectivity_fixture({url("/control-204"),url("/control-204"),url("/control-204")},7,cancelled.get_token())),"Cancelled route controls marked healthy");
         int calls=0;ScanFailureGuard guard([&]{++calls;return calls==1?good:limited;},2);guard.prepare();
         ProfileHealth failed;failed.state=ProfileHealthState::unavailable;failed.detail="Owned failure";
         need(guard.filter(failed).state==ProfileHealthState::unavailable,"Confirmed control incorrectly withheld first result");

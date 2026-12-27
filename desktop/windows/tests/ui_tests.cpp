@@ -389,6 +389,8 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(5323);
         if(!until([&]{return child(hwnd,5113)&&child(hwnd,5114)&&!child(hwnd,5320);}))throw std::runtime_error("Smart DNS distinct catalog or exact HTTPS control unavailable");
         invoke_id(5114);
+        // Invoke posts a click; wait for the visible selected state and reconstructed controls before the next click.
+        if(!until([&]{auto ctl=child(hwnd,5114);if(!ctl)return false;wchar_t text[128]{};DWORD_PTR count=0;return SendMessageTimeoutW(ctl,WM_GETTEXT,128,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,1000,&count)&&std::wstring(text)==L"✓ Выбран DoH";}))throw std::runtime_error("Provider selection did not settle");
         invoke_id(5322);if(!until([&]{return child(hwnd,5321)&&!child(hwnd,5114);}))throw std::runtime_error("Selected provider did not return to comparison");
         invoke_id(5324);if(!until([&]{auto ctl=child(hwnd,5325);return ctl&&IsWindowEnabled(ctl);}))throw std::runtime_error("Selected native DoH provider unavailable on connection tab");
         invoke_id(5325);
@@ -455,7 +457,7 @@ int wmain(int argc,wchar_t** argv) {
             invoke_id(5303);
             if(!until([&]{return child(hwnd,5310)&&!child(hwnd,268)&&child(hwnd,5307);}))throw std::runtime_error("Distinct server library not established");
             snapshot(hwnd,evidence/L"15-uce-server-library.png");
-            invoke_id(5306);if(!until([&]{return child(hwnd,5303)&&!child(hwnd,5310);}))throw std::runtime_error("UCE settings tab inaccessible");
+            invoke_id(5306);if(!until([&]{return child(hwnd,5303)&&child(hwnd,5330)&&child(hwnd,5331)&&!child(hwnd,5310);}))throw std::runtime_error("UCE settings tab inaccessible");
             invoke_id(5307);
             if(!until([&]{return child(hwnd,268)!=nullptr;}))throw std::runtime_error("Gateway UI absent");
             invoke_name(L"Запустить прокси");

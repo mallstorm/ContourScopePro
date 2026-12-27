@@ -217,7 +217,7 @@ struct App {
     std::map<std::string,RoutePoolDisplay> route_pool_display;std::string route_pool_shape;
     NativeRouteHost route_host;NativeRouteMonitor route_monitor;RouteHostPhase route_phase=RouteHostPhase::off;std::string route_last_event;std::vector<std::pair<std::string,std::string>> route_events;
     bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_need_i2p=false,route_started_dpi=false,route_started_tor=false,route_started_i2p=false;
-    std::string route_fallback="direct",route_default_profile,route_dns="google",route_feedback;
+    std::string route_fallback="direct",route_default_profile,route_dns="auto",route_feedback;
     bool route_dns_via_default=true;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false,dns_access_running=false;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::map<std::string,std::string> dns_access_results;std::string dns_service="ChatGPT",dns_transport="doh",dns_feedback;
@@ -261,7 +261,7 @@ struct App {
         if(store){history=store->reports();try{roots[3].selected_project=std::stoll(store->get("selected-project","0"));}catch(...){}theme=store->get("theme","dark");try{zoom=std::stod(store->get("zoom","1"));}catch(...){zoom=1;}}
         if(store)try{auto selected=Json::parse(store->get("source-selection-v1","[]"));if(selected.is_array()&&selected.size()<=128)for(const auto& item:selected)if(item.is_string()&&item.get<std::string>().size()<=80)source_selected.insert(item.get<std::string>());}catch(...){}
         if(store)try{auto raw=std::stoi(store->get("dpi-strategy-v1","0"));for(const auto& [strategy,name]:dpi_strategies())if(static_cast<int>(strategy)==raw)dpi_strategy=strategy;}catch(...){}
-        if(store){load_runtime_intent();route_recovery_required=store->get("system-route-pending-v1","0")=="1";route_fallback=store->get("route-fallback-v1","direct");if(route_fallback!="direct"&&route_fallback!="block"&&route_fallback!="server")route_fallback="direct";route_default_profile=store->get("route-default-profile-v1","");route_dns=store->get("route-common-dns-v1","google");if(route_dns!="cloudflare"&&route_dns!="google")route_dns="google";route_dns_via_default=store->get("route-dns-via-default-v1","1")=="1";}
+        if(store){load_runtime_intent();route_recovery_required=store->get("system-route-pending-v1","0")=="1";route_fallback=store->get("route-fallback-v1","direct");if(route_fallback!="direct"&&route_fallback!="block"&&route_fallback!="server")route_fallback="direct";route_default_profile=store->get("route-default-profile-v1","");route_dns=store->get("route-common-dns-v1","auto");if(route_dns!="cloudflare"&&route_dns!="google"&&route_dns!="system"&&route_dns!="auto")route_dns="auto";if(route_dns=="system"&&route_fallback!="direct")route_dns="auto";route_dns_via_default=store->get("route-dns-via-default-v1","1")=="1";}
         zoom=std::clamp(zoom,0.85,1.15);
     }
     void load_runtime_intent(){
@@ -3858,9 +3858,24 @@ struct App {
         if(route_attempted&&route_host.rollback_confirmed()){if(store&&!store->readonly())store->set("system-route-pending-v1","0");route_attempted=false;route_recovery_required=false;stop_auto_modules();}
         else if(route_attempted){route_recovery_required=true;}
     }
+    std::string effective_route_dns(){
+        if(route_dns!="auto")return route_dns;
+        if(route_fallback!="direct"||!store)return "google";
+        const auto cards=routing_cards(*store);bool smart=false;
+        for(const auto& card:cards)if(card.enabled){
+            smart|=card.mode==CardMode::smart_dns;
+            if(card.mode==CardMode::server||card.mode==CardMode::tor||card.mode==CardMode::i2p)return "google";
+        }
+        return smart?"system":"google";
+    }
+    std::string route_dns_label(){
+        auto mode=effective_route_dns();
+        std::string label=mode=="system"?"Системный DNS":mode=="cloudflare"?"Cloudflare DoH":"Google DoH";
+        return route_dns=="auto"?"Авто · "+label:label;
+    }
     void launch_route_host(){
         if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");
-        auto request=make_tunnel_request(*store,route_fallback,route_default_profile,route_dns,route_fallback=="server"&&route_dns_via_default,dpi_core.port(),tor_core.port(),i2p_core.port());
+        auto request=make_tunnel_request(*store,route_fallback,route_default_profile,effective_route_dns(),route_fallback=="server"&&route_dns_via_default,dpi_core.port(),tor_core.port(),i2p_core.port());
         // Preflight before elevation; the elevated host independently verifies the same semantic request and actual listener owners.
         auto process=[](const std::string& raw){return canonical_executable(std::filesystem::path(wide(raw)));};
         auto module=[&](const std::string& type,unsigned short port){if(type=="dpi"&&dpi_core.poll()==GatewayPhase::listening&&dpi_core.port()==port)return canonical_executable(bundled_dpi());if(type=="tor"&&tor_core.poll()==TorPhase::ready&&tor_core.port()==port)return canonical_executable(bundled_tor());if(type=="i2p"&&i2p_core.poll()==GatewayPhase::listening&&i2p_core.port()==port)return canonical_executable(bundled_i2p());throw std::runtime_error("Локальный шлюз не подтверждён");};
@@ -3891,6 +3906,8 @@ struct App {
         explanation+=route_fallback=="block"?L"Программы без карточки будут заблокированы.":route_fallback=="server"?L"Остальные программы направятся через выбранный сервер.":L"Остальные программы пойдут напрямую.";
         if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.auto_reserve&&!c.reserve.empty();}))explanation+=L" Автозамена проверяет HTTPS-соединение через выбранные серверы; если ни один не отвечает, карточка блокирует трафик.";
         if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&(c.rotation_seconds||c.score_best);}))explanation+=L" Для карточек с ротацией или рейтингом поддерживаются только новые TCP-соединения; UDP и QUIC блокируются. Уже открытые соединения не переносятся.";
+        if(effective_route_dns()=="system")explanation+=L" Для обычных доменов останется DNS текущей сети (без дополнительного DoH); выбранные зоны Smart DNS используют свои провайдеры.";
+        if(route_fallback=="direct"&&std::any_of(cards.begin(),cards.end(),[](const auto& card){return card.enabled&&card.mode==CardMode::smart_dns;}))explanation+=L" Контроль обычной связи HTTPS до и после включения; при подтверждённой потере связи туннель будет остановлен.";
         explanation+=L" При остановке проверяется восстановление маршрутов. Подключение может временно изменить доступ к сети. Запустить?";
         if(route_need_tor||route_need_i2p)explanation+=L" Для частных зон используется синтетический локальный DNS; обычный DNS их не получает. После отключения может понадобиться заново открыть браузер. Это не Tor Browser."; 
         if(intent.restore)explanation+=L" Состояние сохраняется до ручного отключения; после нового входа Windows потребуется UAC.";
@@ -3934,11 +3951,14 @@ struct App {
         label(route_busy()?"Маршрутизация активна. Остановите её для изменения параметров.":"Общие правила для программ без карточек и DNS по умолчанию.",0,52,w,58,14,false,false,palette.muted);
         float y=115;const float third=(w-12)/3,half=(w-8)/2;const bool idle=!route_busy();
         label("Программы без карточек",0,y,w,28,16,true);y+=35;
-        for(int i=0;i<3;++i){const std::string mode=i==0?"direct":i==1?"block":"server";const std::string title=i==0?"Напрямую":i==1?"Блок":"Сервер";auto ctl=button(title,i*(third+6),y,third,35,[this,mode]{if(!route_busy()){route_fallback=mode;save_route_options();build();}},route_fallback==mode);EnableWindow(ctl,idle);}
+        for(int i=0;i<3;++i){const std::string mode=i==0?"direct":i==1?"block":"server";const std::string title=i==0?"Напрямую":i==1?"Блок":"Сервер";auto ctl=button(title,i*(third+6),y,third,35,[this,mode]{if(!route_busy()){route_fallback=mode;if(mode!="direct"&&route_dns=="system")route_dns="auto";save_route_options();build();}},route_fallback==mode);EnableWindow(ctl,idle);}
         y+=45;if(route_fallback=="server"){auto ctl=button("Сервер: "+selected_server_label(route_default_profile),0,y,w,38,[&]{if(!route_busy())push("route-default-server");});EnableWindow(ctl,idle);y+=45;}
         label("Общий DNS",0,y,w,28,16,true);y+=35;
+        auto automatic=button("Авто",0,y,half,34,[&]{if(!route_busy()){route_dns="auto";save_route_options();build();}},route_dns=="auto",nullptr,5330);
+        auto system=button("Системный DNS",half+8,y,half,34,[&]{if(!route_busy()&&route_fallback=="direct"){route_dns="system";save_route_options();build();}},route_dns=="system",nullptr,5331);EnableWindow(automatic,idle);EnableWindow(system,idle&&route_fallback=="direct");y+=40;
         auto google=button("Google DoH",0,y,half,34,[&]{if(!route_busy()){route_dns="google";save_route_options();build();}},route_dns=="google");
         auto cloudflare=button("Cloudflare DoH",half+8,y,half,34,[&]{if(!route_busy()){route_dns="cloudflare";save_route_options();build();}},route_dns=="cloudflare");EnableWindow(google,idle);EnableWindow(cloudflare,idle);y+=44;
+        label(route_dns_label()+" · Системный DNS применим только при прямом выходе. Выбранные зоны Smart DNS не меняются.",0,y,w,62,13,false,false,palette.muted);y+=68;
         if(route_fallback=="server"){auto ctl=button(route_dns_via_default?"Общий DNS через сервер":"Общий DNS напрямую",0,y,w,36,[&]{if(!route_busy()){route_dns_via_default=!route_dns_via_default;save_route_options();build();}});EnableWindow(ctl,idle);y+=45;}
         label("Smart DNS и отдельные провайдеры назначаются в карточках. Настройка не запускает туннель автоматически.",0,y,w,65,14,false,false,palette.muted);return y+75;
     }
@@ -4006,7 +4026,7 @@ struct App {
         float y=134;
         if(route_busy()){button("Отключить маршрутизацию",0,y,w,42,[&]{stop_route();},true);y+=50;}
         else{
-            label("Остальные приложения: "+std::string(route_fallback=="direct"?"Напрямую":route_fallback=="block"?"Блокировать":selected_server_label(route_default_profile))+" · "+(route_dns=="google"?"Google DoH":"Cloudflare DoH"),0,y,w,36,14,false,false,palette.muted);y+=42;
+            label("Остальные приложения: "+std::string(route_fallback=="direct"?"Напрямую":route_fallback=="block"?"Блокировать":selected_server_label(route_default_profile))+" · "+route_dns_label(),0,y,w,36,14,false,false,palette.muted);y+=42;
             if(route_recovery_required){label("После предыдущего запуска восстановление сети не подтверждено. Новое подключение заблокировано до диагностики.",0,y,w,60,14,false,false,palette.muted);y+=68;}
             else{button("Включить маршрутизацию",0,y,w,42,[&]{start_route();},true);y+=50;}
             if(intent.routing){button("Не восстанавливать маршрут",0,y,w,34,[&]{stop_route();});y+=42;}

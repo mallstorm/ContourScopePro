@@ -430,7 +430,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             subprocess.run([sys.argv[2],sys.argv[3],"--https",base+"/fixture"],check=True,timeout=30)
         if len(sys.argv)>=4:
             subprocess.run([sys.argv[2],"--scan-controls",base,"success"],check=True,timeout=30)
-            assert server.control_calls==6,"Direct control count/redirect/cancellation mismatch"
+            assert server.control_calls==12,"Direct and route control count/mask/redirect/cancellation mismatch"
             source_pair("success","classic");assert server.pair_calls==5,"Classic source pair short-circuit or fallback mismatch"
             source_pair("success","core");assert server.pair_calls==10,"Core source pair short-circuit or fallback mismatch"
             native_socks("success","auth");native_socks("success","noauth");native_socks("reject","wrong")

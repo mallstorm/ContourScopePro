@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <array>
+#include <future>
 namespace contour {
 namespace {
 struct CurlRuntime {CURLcode result=curl_global_init(CURL_GLOBAL_DEFAULT);~CurlRuntime(){if(result==CURLE_OK)curl_global_cleanup();}};
@@ -92,6 +93,35 @@ ScanControl probe_scan_controls(std::stop_token stop){
 ScanControl probe_scan_controls_fixture(const Url& first,const Url& second,std::stop_token stop){
     if(first.host!="127.0.0.1"||second.host!="127.0.0.1"||!first.secure()||!second.secure())return {};
     return controls(first,second,stop);
+}
+namespace {
+bool route_http_ok(int code){return code>=200&&code<400;}
+RouteConnectivity route_connectivity(const std::array<Url,3>& targets,unsigned mask,std::stop_token stop){
+    RouteConnectivity result;
+    std::array<std::future<ControlStatus>,3> work;
+    for(unsigned i=0;i<3;++i)if(mask&(1u<<i))work[i]=std::async(std::launch::async,[&,i]{return direct_control(targets[i],stop);});
+    for(unsigned i=0;i<3;++i)if(work[i].valid()){auto row=work[i].get();if(!row.cancelled)result.code[i]=row.code;}
+    if(stop.stop_requested())return {};
+    return result;
+}
+}
+const std::array<std::string,3>& route_control_hosts(){
+    static const std::array<std::string,3> hosts={"www.gstatic.com","cp.cloudflare.com","www.microsoft.com"};
+    return hosts;
+}
+RouteConnectivity probe_route_connectivity(unsigned mask,std::stop_token stop){
+    return route_connectivity({Url::parse("https://www.gstatic.com/generate_204"),Url::parse("https://cp.cloudflare.com/generate_204"),Url::parse("https://www.microsoft.com/robots.txt")},mask,stop);
+}
+RouteConnectivity probe_route_connectivity_fixture(const std::array<Url,3>& targets,unsigned mask,std::stop_token stop){
+    for(const auto& url:targets)if(!url.secure()||url.host!="127.0.0.1")return {};
+    return route_connectivity(targets,mask,stop);
+}
+bool route_connectivity_healthy(const RouteConnectivity& value)noexcept{
+    return std::any_of(value.code.begin(),value.code.end(),route_http_ok);
+}
+bool route_connectivity_retained(const RouteConnectivity& before,const RouteConnectivity& after)noexcept{
+    for(unsigned i=0;i<3;++i)if(route_http_ok(before.code[i])&&route_http_ok(after.code[i]))return true;
+    return false;
 }
 std::string scan_control_label(const ScanControl& c){
     if(c.cancelled)return "Контроль отменён";
