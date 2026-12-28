@@ -1,12 +1,15 @@
 #include <array>
 #include <cmath>
 #include <atomic>
+#include <mutex>
+#include <map>
 #include <thread>
 #include <climits>
 #include "contour/runtime_intent.hpp"
 #include "loopback.hpp"
 #include "resource_memory.hpp"
 #include "contour/store.hpp"
+#include "contour/platform.hpp"
 #include "contour/routing_cards_win.hpp"
 #include "media_fixture.hpp"
 #include <commdlg.h>
@@ -63,7 +66,20 @@ struct CiReferenceDisplay {
     bool restore(std::ostream* receipt=nullptr){if(!changed){if(receipt)*receipt<<"No display mode change to restore.\n";return true;}const auto rc=ChangeDisplaySettingsW(&previous,0);DEVMODEW actual{};actual.dmSize=sizeof(actual);const bool read=EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&actual)!=FALSE;std::ostringstream out;out<<"CI display restoration result "<<rc<<"; observed "<<(read?actual.dmPelsWidth:0)<<"x"<<(read?actual.dmPelsHeight:0)<<" expected "<<previous.dmPelsWidth<<"x"<<previous.dmPelsHeight<<"\n";std::cout<<out.str();if(receipt)*receipt<<out.str();const bool ok=rc==DISP_CHANGE_SUCCESSFUL&&read&&actual.dmPelsWidth==previous.dmPelsWidth&&actual.dmPelsHeight==previous.dmPelsHeight;if(ok)changed=false;return ok;}
     ~CiReferenceDisplay(){if(changed)restore();}
 };
+struct ChildProcessObservation {DWORD pid=0;std::wstring name;};
+std::vector<ChildProcessObservation> active_children(DWORD parent){
+    HANDLE snapshot=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(snapshot==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot observe processes");
+    struct Close{HANDLE h;~Close(){CloseHandle(h);}}close{snapshot};PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);std::vector<ChildProcessObservation> children;
+    if(!Process32FirstW(snapshot,&entry))throw std::runtime_error("Cannot enumerate processes");
+    do{if(entry.th32ParentProcessID!=parent)continue;HANDLE p=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ProcessID);
+        if(!p){if(GetLastError()!=ERROR_INVALID_PARAMETER)children.push_back({entry.th32ProcessID,std::wstring(entry.szExeFile)+L" (unqueryable)"});continue;}
+        auto wait=WaitForSingleObject(p,0);CloseHandle(p);if(wait!=WAIT_OBJECT_0)children.push_back({entry.th32ProcessID,entry.szExeFile});
+    }while(Process32NextW(snapshot,&entry));if(GetLastError()!=ERROR_NO_MORE_FILES)throw std::runtime_error("Process enumeration incomplete");return children;
+}
+std::string child_observations(const std::vector<ChildProcessObservation>& children){std::string out;for(const auto& c:children){auto name=contour::utf8(c.name);if(!out.empty())out+=", ";out+=name+" pid="+std::to_string(c.pid);}return out;}
 void snapshot(HWND hwnd,const std::filesystem::path& path,bool visible_monitor=false) {
+    // Actual desktop composition must be current, not a swap-chain frame from the prior page.
+    if(visible_monitor){if(!RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW))throw std::runtime_error("Complete visible HWND redraw failed");using Flush=HRESULT(WINAPI*)();if(auto module=LoadLibraryW(L"dwmapi.dll")){if(auto flush=reinterpret_cast<Flush>(GetProcAddress(module,"DwmFlush"))){flush();std::this_thread::sleep_for(std::chrono::milliseconds(120));flush();}FreeLibrary(module);}else std::this_thread::sleep_for(std::chrono::milliseconds(150));}
     RECT r{};if(visible_monitor){MONITORINFO mi{sizeof(mi)};if(!GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi))throw std::runtime_error("Monitor bounds unavailable");r=mi.rcMonitor;}else GetWindowRect(hwnd,&r);int w=r.right-r.left,h=r.bottom-r.top;
     auto source=visible_monitor?nullptr:hwnd;auto dc=GetDC(source);auto memory=CreateCompatibleDC(dc);auto bitmap=CreateCompatibleBitmap(dc,w,h);auto old=SelectObject(memory,bitmap);
     if(visible_monitor?!BitBlt(memory,0,0,w,h,dc,r.left,r.top,SRCCOPY|CAPTUREBLT):!PrintWindow(hwnd,memory,2))throw std::runtime_error("Actual window/monitor capture failed");
@@ -622,6 +638,10 @@ int wmain(int argc,wchar_t** argv) {
         if(!until([&]{return child(hwnd,14)!=nullptr;}))throw std::runtime_error("No preview ownership consent");
         Ptr<IUIAutomationElement> consent;check(automation->ElementFromHandle(child(hwnd,14),consent.put()),"consent");
         Ptr<IUIAutomationTogglePattern> toggle;check(consent->GetCurrentPatternAs(UIA_TogglePatternId,__uuidof(IUIAutomationTogglePattern),reinterpret_cast<void**>(toggle.put())),"consent Toggle");check(toggle->Toggle(),"confirm own loopback fixture");
+        std::vector<ChildProcessObservation> before;
+        if(!until([&]{before=active_children(process.dwProcessId);return before.empty();},5))throw std::runtime_error("Previously started UI module still live before diagnostic: "+child_observations(before));
+        std::mutex observed_mutex;std::map<DWORD,ChildProcessObservation> observed_children;std::string observation_error;std::atomic_size_t process_samples{0};
+        std::jthread child_watch([&](std::stop_token stop){while(!stop.stop_requested()){try{auto children=active_children(process.dwProcessId);{std::lock_guard lock(observed_mutex);for(auto& c:children)observed_children[c.pid]=std::move(c);}++process_samples;}catch(const std::exception& e){std::lock_guard lock(observed_mutex);observation_error=e.what();break;}std::this_thread::sleep_for(std::chrono::milliseconds(25));}});
         invoke_id(110);
         if(!until([&]{
             Ptr<IUIAutomationElement> page;automation->ElementFromHandle(hwnd,page.put());if(!page.p)return false;
@@ -637,9 +657,10 @@ int wmain(int argc,wchar_t** argv) {
         if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("In-app report missing");
         auto report=read_edit(400);if(report.find(L"HTTP [response]")==std::wstring::npos||report.find(L"Rule [pass]")==std::wstring::npos)throw std::runtime_error("Report has no verified HTTP/rule facts");
         snapshot(hwnd,evidence/L"06-report.png");
-        HANDLE processes=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(processes==INVALID_HANDLE_VALUE)throw std::runtime_error("Cannot observe processes");
-        PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);bool children=false;if(Process32FirstW(processes,&entry))do{if(entry.th32ParentProcessID==process.dwProcessId)children=true;}while(Process32NextW(processes,&entry));CloseHandle(processes);
-        if(children)throw std::runtime_error("Diagnostic path unexpectedly launched a child process");
+        child_watch.request_stop();child_watch.join();auto after=active_children(process.dwProcessId);std::vector<ChildProcessObservation> unexpected;{std::lock_guard lock(observed_mutex);for(auto& c:after)observed_children[c.pid]=std::move(c);for(auto& item:observed_children)unexpected.push_back(item.second);}
+        std::ofstream child_receipt(evidence/L"diagnostic-process-receipt.txt");child_receipt<<"Precondition live children: "<<before.size()<<"\nDuring samples: "<<process_samples.load()<<"\nObserved live children: "<<child_observations(unexpected)<<"\nObservation error: "<<observation_error<<"\n";
+        if(!observation_error.empty()||!process_samples.load())throw std::runtime_error("Diagnostic process observation incomplete: "+observation_error);
+        if(!unexpected.empty())throw std::runtime_error("Diagnostic path unexpectedly launched a live child process: "+child_observations(unexpected));
         // Exercise the actual native shell in both approved expanded and compact layouts.
         // Heading receipt avoids racing a posted UIA click against destroyed and recreated HWNDs.
         const std::array<std::pair<int,const wchar_t*>,12> design_pages={{{100,L"Обзор сети"},{181,L"Сканер серверов"},{182,L"Маршрутизация"},{183,L"Smart DNS"},{184,L"Локальный шлюз · ByeDPI"},{185,L"Диагностика сети"},{186,L"Моя сеть"},{187,L"Браузер и приватные сети"},{101,L"Инструменты"},{102,L"Задачи"},{103,L"Данные и проекты"},{190,L"Настройки"}}};

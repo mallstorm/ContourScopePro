@@ -199,7 +199,7 @@ struct Skin {
                 else{brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r*.76f,cy-r*.76f,cx+r*.76f,cy+r*.76f),4,4),brush,1.5f);target->DrawLine(point(-r*.4f,0),point(r*.4f,0),brush,1.5f);target->DrawLine(point(0,-r*.4f),point(0,r*.4f),brush,1.5f);}
             }
             if((button||card)&&!toggle_switch&&!check_button&&(!flat||active_tab||GetFocus()==hwnd||(caption_control&&hover))) {
-                brush->SetColor(color(caption_close&&hover?0xc42b1c:button?(primary_fill&&IsWindowEnabled(hwnd)?palette.accent:(active_tab||hover?palette.selected:palette.panel)):palette.panel));
+                brush->SetColor(color(caption_close&&hover?0xc42b1c:button?(primary_fill&&IsWindowEnabled(hwnd)?palette.accent:(active_tab||(hover&&!navigation)?palette.selected:palette.panel)):palette.panel));
                 const float radius=caption_control?0.f:pill?size.height*.5f:button?5.f:7.f;target->FillRoundedRectangle(D2D1::RoundedRect(bounds,radius,radius),brush);
                 brush->SetColor(color(GetFocus()==hwnd||active_tab||hover?palette.accent:strong_outline?palette.muted:palette.border));
                 if(strong_outline&&!active_tab&&!hover&&GetFocus()!=hwnd)brush->SetOpacity(.60f);
@@ -5690,7 +5690,7 @@ struct App {
         return "CPU: "+ui_cpu_display+" · RAM: "+ram;
     }
     void build() {
-        if(!hwnd||!viewport||rebuilding)return;creating_caption=false;
+        if(!hwnd||!viewport||rebuilding)return;creating_caption=false;const bool navigation_changed=rendered_root!=root||rendered_page!=state().page;
         capture();if(rendered_page=="qr-scan"&&(rendered_root!=root||state().page!="qr-scan"))qr_leave();if(rendered_page=="media-mask"&&(rendered_root!=root||state().page!="media-mask"))mask_leave();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
@@ -5802,7 +5802,7 @@ struct App {
             ++index;
         }
         auto settings_ctl=button("Настройки",8,h-footer_h-(reference?58.f:31.f),side-16,reference?48.f:27.f,[&]{settings();},root==1&&state().page=="settings",hwnd,190);
-        if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=reference?19:w>=970?15:13;style->palette.bg=palette.sidebar;style->navigation=true;style->nav_icon=11;if(reference){style->nav_center=35.f;style->nav_scale=1.5f;style->nav_text_x=70.f;}}
+        if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=reference?19:w>=970?15:13;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=root==1&&state().page=="settings"?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=11;if(reference){style->nav_center=35.f;style->nav_scale=1.5f;style->nav_text_x=70.f;}}
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,12,h-footer_h+5,expanded?w*.19f-16:w*.33f-16,reference?30.f:20.f,reference?15.f:12.f,false,palette.muted,palette.footer);SetWindowLongPtrW(footer,GWLP_ID,227);}
         if(expanded){
             std::string local;try{auto scopes=local_lan_scopes();if(!scopes.empty())local="LAN: "+scopes.front().source+" · ";}catch(...){}
@@ -5913,6 +5913,8 @@ struct App {
         if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
         if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(browser_width),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(browser_width),px(browser_height));refresh_browser();}
         rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
+        // Page switches publish a complete actual composition before returning; hidden startup stays hidden.
+        if(navigation_changed&&IsWindowVisible(hwnd))RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW);
     }
     // Paint only the native non-client scrollbar's documented geometry. Hit testing,
     // ScrollBar name/range/UIA, arrow buttons, keyboard, thumb tracking remain Windows-owned.

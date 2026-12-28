@@ -878,3 +878,7 @@ LAN: rank actual Windows route table/metric, GetBestRoute2 passive TEST-NET look
 
 ### CI121 window startup correction
 Server2025 compiled, but all UI entry points lacked visible top-level window and runtime intent restoration failed. Exact source defect: accidental literal backslash-n after line comment swallowed ShowWindow and restore timer. Restored actual newline; no test changes, intended explicit --tray path remains hidden and ordinary launch shown. #31 still passed. Re-run both Windows matrices and inspect actual caption/ASUS/tray evidence; physical PC not tested.
+
+
+### CI122 narrow visual/process-evidence follow-up (held)
+2022 all 114+2 media skips, true dark caption, hidden tray lifecycle, 1366×768 actual maximized workarea with taskbar. 2025 one diagnostic child snapshot failure without name/liveness. No child exemptions: require zero actual live children before diagnostic, poll live process parent inventory during and after, record names/PIDs and receipt, reject unqueryable/incomplete evidence. Prior owned modules must exit. Page changes explicitly redraw complete actual HWND/children before return; desktop evidence also forces repaint+actual DWM settle; ordinary PrintWindow reference captures unaffected. Sidebar hover/focus no longer mimics active nav fill, Settings shares flat navigation styling. Actual next CI and screenshots required.
