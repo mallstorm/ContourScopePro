@@ -557,10 +557,10 @@ struct App {
         if(root==1&&state().page=="settings")return "Настройки";
         if(root==1&&state().page=="profile-scan")return "Сканер серверов";
         if(root==1&&state().page=="tool:smartdns")return "Smart DNS";
-        if(root==1&&state().page=="tool:dpi")return "Локальный шлюз";
+        if(root==1&&state().page=="tool:dpi")return "Локальный шлюз · ByeDPI";
         if(root==1&&state().page=="tool:blocking")return "Диагностика сети";
         if(root==1&&state().page=="tool:devices")return "Моя сеть";
-        if(root==1&&state().page=="tool:anon")return "Браузер";
+        if(root==1&&(state().page=="tool:anon"||state().page=="browser"))return "Браузер и приватные сети";
         if(root==1&&routing_workspace_page(state().page))return "Маршрутизация";
         if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}
         return std::array<std::string,4>{"Обзор сети","Инструменты","Задачи","Данные и проекты"}[root];
@@ -577,7 +577,7 @@ struct App {
         if(page=="tool:dpi")return "Локальный SOCKS5, стратегии и подтверждённые проверки";
         if(page=="tool:blocking")return "Проверка DNS, TCP, TLS и HTTP на текущем маршруте";
         if(page=="tool:devices")return "Адаптеры, устройства и сервисы локальной сети";
-        if(page=="tool:anon")return "Встроенный веб-браузер и собственные локальные шлюзы";
+        if(page=="tool:anon"||page=="browser")return "Встроенный веб-браузер и собственные локальные шлюзы";
         return "Сетевые инструменты и диагностика";
     }
     Report snapshot(){std::lock_guard lock(live_mutex);return live;}
@@ -5625,10 +5625,10 @@ struct App {
         auto logo=widget(L"STATIC","",next_id++,reference?18.f:8.f,reference?20.f:6.f,reference?60.f:40.f,reference?60.f:40.f,0,hwnd);skin(logo,15,false,false,false,palette.sidebar,palette.accent);DWORD_PTR brand_data=0;if(GetWindowSubclass(logo,skin_proc,1,&brand_data))reinterpret_cast<Skin*>(brand_data)->brand=true;
         make_label("CONTOUR",reference?95.f:53.f,reference?19.f:7.f,side-(reference?101.f:59.f),reference?38.f:25.f,reference?29.f:expanded?20.f:15.f,true,palette.accent,palette.sidebar);
         make_label("SCOPE PRO",reference?95.f:53.f,reference?52.f:29.f,side-(reference?101.f:59.f),reference?28.f:18.f,reference?21.f:12.f,false,palette.text,palette.sidebar);
-        const bool header_status=expanded&&(root==2||root==3||route_home||state().page=="tool:smartdns"||state().page=="tool:blocking"||state().page=="tool:anon");
+        const bool header_status=expanded&&(root==2||root==3||route_home||state().page=="tool:smartdns"||state().page=="tool:blocking"||state().page=="tool:anon"||state().page=="browser");
         const float header_right=header_status?std::min(reference?550.f:330.f,contentw*(reference?.44f:.36f)):0.f;
         const float titlew=contentw-header_right-(header_status?8.f:0.f);
-        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:state().page=="profile-scan"?1:route_home?2:state().page=="tool:smartdns"?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:state().page=="tool:anon"?7:8;
+        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:state().page=="profile-scan"?1:route_home?2:state().page=="tool:smartdns"?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
         auto heading_icon=widget(L"STATIC","",next_id++,side+14,reference?23.f:8.f,reference?44.f:30.f,reference?44.f:34.f,0,hwnd);skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;}
         auto heading=make_label(section_title(),side+(reference?65.f:49.f),reference?20.f:8.f,titlew-(reference?51.f:35.f),reference?49.f:34.f,reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);
         if(expanded)make_label(section_description(),side+(reference?65.f:49.f),reference?69.f:40.f,titlew-(reference?51.f:35.f),reference?34.f:25.f,reference?16.f:12.f,false,palette.muted);
@@ -5817,8 +5817,8 @@ struct App {
         RECT window{};GetWindowRect(hwnd,&window);RECT r=si.rcScrollBar;OffsetRect(&r,-window.left,-window.top);if(r.right<=r.left||r.bottom<=r.top)return;
         HDC dc=GetWindowDC(hwnd);if(!dc)return;auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
         auto fill=[&](RECT box,unsigned c){SetDCBrushColor(dc,rgb(c));FillRect(dc,&box,reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));};
-        fill(r,palette.footer);RECT thumb{r.left+2,r.top+si.xyThumbTop,r.right-2,r.top+si.xyThumbBottom};if(thumb.bottom>thumb.top)fill(thumb,palette.border);
-        auto arrow=[&](bool down){int cx=(r.left+r.right)/2,cy=down?r.bottom-si.dxyLineButton/2:r.top+si.dxyLineButton/2;const int sign=down?1:-1;POINT points[]={{cx-4,cy-sign*2},{cx+4,cy-sign*2},{cx,cy+sign*3}};SetDCBrushColor(dc,rgb(palette.muted));SetDCPenColor(dc,rgb(palette.muted));auto oldb=SelectObject(dc,GetStockObject(DC_BRUSH));auto oldp=SelectObject(dc,GetStockObject(DC_PEN));Polygon(dc,points,3);SelectObject(dc,oldb);SelectObject(dc,oldp);};
+        fill(r,palette.footer);RECT thumb{r.left+2,r.top+si.xyThumbTop,r.right-2,r.top+si.xyThumbBottom};if(thumb.bottom>thumb.top)fill(thumb,(si.rgstate[3]&STATE_SYSTEM_PRESSED)?palette.accent:palette.border);
+        auto arrow=[&](bool down){int cx=(r.left+r.right)/2,cy=down?r.bottom-si.dxyLineButton/2:r.top+si.dxyLineButton/2;const int sign=down?1:-1;POINT points[]={{cx-4,cy-sign*2},{cx+4,cy-sign*2},{cx,cy+sign*3}};const auto state=si.rgstate[down?5:1];const unsigned tint=(state&STATE_SYSTEM_PRESSED)?palette.accent:(state&STATE_SYSTEM_UNAVAILABLE)?palette.border:palette.muted;SetDCBrushColor(dc,rgb(tint));SetDCPenColor(dc,rgb(tint));auto oldb=SelectObject(dc,GetStockObject(DC_BRUSH));auto oldp=SelectObject(dc,GetStockObject(DC_PEN));Polygon(dc,points,3);SelectObject(dc,oldb);SelectObject(dc,oldp);};
         if(si.dxyLineButton>=7){arrow(false);arrow(true);}ReleaseDC(hwnd,dc);
     }
     void scroll(int amount) {
@@ -5911,6 +5911,7 @@ struct App {
             colors();position();build();tray();refresh_connection();if(!SetTimer(hwnd,watch_timer,30000,nullptr)){watches_bad=true;watch_feedback="Не удалось запустить таймер Windows";}return 0;
         case WM_PAINT:background.paint(hwnd);paint_native_scrollbar();return 0;
         case WM_NCPAINT:case WM_NCACTIVATE:{auto result=DefWindowProcW(hwnd,msg,wp,lp);paint_native_scrollbar();return result;}
+        case WM_NCLBUTTONDOWN:case WM_NCLBUTTONUP:case WM_NCMOUSEMOVE:if(wp==HTVSCROLL){auto result=DefWindowProcW(hwnd,msg,wp,lp);paint_native_scrollbar();return result;}break;
         case WM_ERASEBKGND:return 1;
         case WM_SIZE:if(wp==SIZE_MINIMIZED){if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
         case WM_DPICHANGED:{auto* rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER);colors();build();return 0;}
