@@ -614,6 +614,25 @@ int wmain(int argc,wchar_t** argv) {
                     if(!IsWindowVisible(control))continue;RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);
                     if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))throw std::runtime_error("Unified screen horizontal overflow: "+std::to_string(id));
                 }
+                // Reference composition, not merely same colors. Actual native HWND landmarks
+                // must exist in the expected side-by-side or top-to-bottom arrangement.
+                if(!compact&&area.right>=730){
+                    auto bounds=[&](int key){auto ctl=child(hwnd,key);if(!ctl)throw std::runtime_error("Approved layout landmark absent: "+std::to_string(key));RECT r{};GetWindowRect(ctl,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);return r;};
+                    auto right=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.left<x.right-4)throw std::runtime_error("Approved right panel not beside main panel: "+std::to_string(id));};
+                    auto below=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.top<x.bottom-4)throw std::runtime_error("Approved lower panel not below main panel: "+std::to_string(id));};
+                    if(id==100)right(5352,5381);
+                    if(id==181)right(5383,5384);
+                    if(id==182)below(5382,5360);
+                    if(id==183)below(5385,5386);
+                    if(id==184)below(5387,5388);
+                    if(id==185)below(5389,5390);
+                    if(id==186)right(5391,5392);
+                    if(id==187)right(5393,5394);
+                    if(id==101)right(5395,5396);
+                    if(id==102)right(5397,5398);
+                    if(id==103)right(5399,5400);
+                    if(id==190)right(5401,5402);
+                }
                 snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
             }
         }
