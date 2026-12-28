@@ -35,5 +35,8 @@ public:
 // Safe digests only, plus exact adapter GUID and host process lifetime. No server credentials or addresses.
 Json capture_route_recovery_baseline(const std::string& guid);
 bool valid_route_recovery_baseline(const Json& receipt) noexcept;
+// Read-only boot checkpoint for explicit legacy re-baselining.
+Json route_restart_checkpoint();
+bool route_restart_observed(const Json& before,const Json& after) noexcept;
 Json assess_route_recovery(const Json& receipt,bool check_ordinary_https=false,std::stop_token stop={});
 }

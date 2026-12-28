@@ -886,3 +886,11 @@ Server2025 compiled, but all UI entry points lacked visible top-level window and
 Diagnostic process receipt now identifies parent/child creation lifetimes as well as name/PID and live state. Only provably older unrelated entries from recycled numeric parent PID are excluded; unknown creation/access remains a failure. This is identity proof, not a blanket executable exemption.
 
 Native flat navigation now retains explicit inactive hover (muted border), keyboard focus (accent border), selected state (teal fill+accent border); no second active-looking fill.
+
+
+### Held legacy-only physical diagnostic successor (not tested)
+Window-only parent b9715ef; excludes all parallel unverified DPI/scanner changes. Previous CI118 lacked historic snapshot; no historic restoration asserted. User prepares checkpoint, personally invokes normal Windows Restart, actual monotonic uptime reset + coherent new boot epoch required. Fresh elevated only-read assessment twice around ordinary HTTPS: zero named prior host/core, Contour/ambiguous active tunnel adapters, peer routes/addresses/DNS, Xray WFP; actual physical default egress nonzero gateway/source, interface DNS valid numeric nonzero. No current state changes; unknown stays blocked. Explicit user confirmation after exact displayed adapter/DNS, separate second matching elevated current digest, explicit new-baseline audit and OFF intent saved before clearing old gate; no auto route or system deletion. Tests actual no-proof legacy assessment, coherent reboot/clock-only rejection and UIA disabled acceptance absent evidence. Physical restart/user confirmation not performed; CI required.
+
+Rebased onto corrected visible launch/timer child be800faa; actual newline preserved.
+
+Rebased also onto held narrow page repaint/process-lifetime evidence child 4786050. Legacy actual workflow still unverified; no main/Android changes.

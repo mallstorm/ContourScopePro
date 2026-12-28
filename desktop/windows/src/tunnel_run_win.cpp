@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <tlhelp32.h>
 #include <iphlpapi.h>
 #include <fwpmu.h>
 #include <wintrust.h>
@@ -161,10 +162,54 @@ Json capture_route_recovery_baseline(const std::string& guid){
     return Json{{"version",1},{"guid",guid},{"routes",recovery_digest(default_routes())},{"dns",recovery_digest(dns_inventory())},{"wfp",guard_digest(xray_sublayers())},{"host_pid",GetCurrentProcessId()},{"host_created",created}};
 }
 bool valid_route_recovery_baseline(const Json& receipt) noexcept{try{if(!receipt.is_object()||receipt.size()!=7||receipt.value("version",0)!=1||!receipt.contains("guid")||!receipt.at("guid").is_string())return false;(void)parse_guid(receipt.at("guid").get<std::string>());for(const char* key:{"routes","dns","wfp"}){auto value=receipt.value(key,"");if(value.size()!=64||!std::all_of(value.begin(),value.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))return false;}return receipt.at("host_pid").is_number_unsigned()&&receipt.at("host_pid").get<std::uint64_t>()>0&&receipt.at("host_pid").get<std::uint64_t>()<=MAXDWORD&&receipt.at("host_created").is_number_unsigned()&&receipt.at("host_created").get<std::uint64_t>()>0;}catch(...){return false;}}
+Json route_restart_checkpoint(){
+    FILETIME now{};GetSystemTimeAsFileTime(&now);const auto wall=(static_cast<std::uint64_t>(now.dwHighDateTime)<<32)|now.dwLowDateTime;const auto uptime=GetTickCount64();
+    return Json{{"uptime_ms",uptime},{"observed_100ns",wall},{"boot_estimate_100ns",wall>=uptime*10000ULL?wall-uptime*10000ULL:0ULL}};
+}
+bool route_restart_observed(const Json& before,const Json& after) noexcept{
+    try{const auto old_u=before.at("uptime_ms").get<std::uint64_t>(),new_u=after.at("uptime_ms").get<std::uint64_t>(),old_seen=before.at("observed_100ns").get<std::uint64_t>(),new_seen=after.at("observed_100ns").get<std::uint64_t>(),old_boot=before.at("boot_estimate_100ns").get<std::uint64_t>(),new_boot=after.at("boot_estimate_100ns").get<std::uint64_t>();
+        if(!old_u||!old_boot||!new_boot||old_u>UINT64_MAX/10000ULL||new_u>UINT64_MAX/10000ULL)return false;
+        if(old_seen<old_boot||new_seen<new_boot||old_seen-old_boot!=old_u*10000ULL||new_seen-new_boot!=new_u*10000ULL)return false;
+        return new_u<old_u&&new_seen>old_seen&&new_boot>=old_seen&&new_boot-old_boot>=30000000ULL;
+    }catch(...){return false;}
+}
+namespace {
+void legacy_process_observations(Json& result){try{Handle snapshot;snapshot.h=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(snapshot.h!=INVALID_HANDLE_VALUE){PROCESSENTRY32W process{};process.dwSize=sizeof(process);if(Process32FirstW(snapshot.h,&process)){unsigned hosts=0,cores=0;do{if(process.th32ProcessID!=GetCurrentProcessId()&&_wcsicmp(process.szExeFile,L"ContourRouteHost.exe")==0)++hosts;if(_wcsicmp(process.szExeFile,L"xray.exe")==0)++cores;}while(Process32NextW(snapshot.h,&process));if(GetLastError()==ERROR_NO_MORE_FILES){result["other_named_route_hosts"]=hosts;result["named_xray_processes"]=cores;}}}}catch(...){}}
+void legacy_current_observations(Json& result){
+    // Conservative read-only observations, including ambiguous names.
+    result["legacy_elevated"]=elevated();result["boot"]=route_restart_checkpoint();
+    unsigned adapters=0,ambiguous_wintun=0,peer_routes=0,peer_addresses=0,peer_dns=0;
+    PMIB_IF_TABLE2 interfaces=nullptr;if(GetIfTable2(&interfaces)!=NO_ERROR||!interfaces)throw std::runtime_error("Cannot inspect legacy interfaces");Mib interface_memory{interfaces};
+    for(ULONG i=0;i<interfaces->NumEntries;++i){const auto& row=interfaces->Table[i];std::wstring alias=row.Alias,description=row.Description;const bool contour=alias.starts_with(L"Contour-")||alias.starts_with(L"Contour ")||alias.starts_with(L"ContourLab")||description.find(L"Contour Scope Pro")!=std::wstring::npos;if(contour)++adapters;else if(row.OperStatus==IfOperStatusUp&&(description.find(L"Wintun")!=std::wstring::npos||description.find(L"WireGuard Tunnel")!=std::wstring::npos))++ambiguous_wintun;}
+    result["contour_named_adapters"]=adapters;result["legacy_ambiguous_wintun"]=ambiguous_wintun;
+    const auto peer4=Prefix::parse("198.18.0.2/32"),peer6=Prefix::parse("fd89:434f:4e54::2/128"),local4=Prefix::parse("198.18.0.1/32"),local6=Prefix::parse("fd89:434f:4e54::1/128");
+    auto owned_address=[&](const SOCKADDR_INET& a){return equal_addr(a,peer4.address)||equal_addr(a,peer6.address)||equal_addr(a,local4.address)||equal_addr(a,local6.address);};
+    PMIB_IPFORWARD_TABLE2 routes=nullptr;if(GetIpForwardTable2(AF_UNSPEC,&routes)!=NO_ERROR||!routes)throw std::runtime_error("Cannot inspect legacy routes");Mib route_memory{routes};
+    const auto network4=Prefix::parse("198.18.0.0/30"),network6=Prefix::parse("fd89:434f:4e54::/126");
+    for(ULONG i=0;i<routes->NumEntries;++i){const auto& r=routes->Table[i];auto dest=r.DestinationPrefix.Prefix;const auto bits=r.DestinationPrefix.PrefixLength;
+        if(owned_address(r.NextHop)||owned_address(dest)||(bits==30&&equal_addr(dest,network4.address))||(bits==126&&equal_addr(dest,network6.address)))++peer_routes;}
+    result["legacy_peer_routes"]=peer_routes;
+    PMIB_UNICASTIPADDRESS_TABLE addresses=nullptr;if(GetUnicastIpAddressTable(AF_UNSPEC,&addresses)!=NO_ERROR||!addresses)throw std::runtime_error("Cannot inspect legacy addresses");Mib address_memory{addresses};
+    for(ULONG i=0;i<addresses->NumEntries;++i)if(owned_address(addresses->Table[i].Address))++peer_addresses;result["legacy_peer_addresses"]=peer_addresses;
+    auto dns=dns_inventory();for(const auto& item:dns)if(item.find("198.18.0.2")!=std::string::npos||item.find("fd89:434f:4e54::2")!=std::string::npos)++peer_dns;result["legacy_peer_dns"]=peer_dns;result["dns_interface_count"]=dns.size();
+    auto defaults=default_routes();result["default_route_count"]=defaults.size();auto guards=xray_sublayers();result["xray_guard_count"]=guards.size();
+    auto target=Prefix::parse("203.0.113.9/32");MIB_IPFORWARD_ROW2 egress{};SOCKADDR_INET source{};bool egress_ok=false;unsigned index=0;
+    if(GetBestRoute2(nullptr,0,nullptr,&target.address,0,&egress,&source)==NO_ERROR&&egress.DestinationPrefix.PrefixLength==0&&egress.NextHop.si_family==AF_INET&&egress.NextHop.Ipv4.sin_addr.S_un.S_addr!=0&&source.si_family==AF_INET&&source.Ipv4.sin_addr.S_un.S_addr!=0&&!owned_address(egress.NextHop)&&!owned_address(source)){
+        MIB_IF_ROW2 row{};row.InterfaceLuid=egress.InterfaceLuid;if(GetIfEntry2(&row)==NO_ERROR&&row.OperStatus==IfOperStatusUp&&row.InterfaceAndOperStatusFlags.HardwareInterface&&(row.Type==IF_TYPE_ETHERNET_CSMACD||row.Type==IF_TYPE_IEEE80211)){
+            index=egress.InterfaceIndex;for(const auto& a:local_adapters())if(a.index==index&&a.up&&!a.gateway.empty()&&!a.addresses.empty()&&!a.dns.empty()&&a.dns.find("198.18.0.2")==std::string::npos&&a.dns.find("fd89:434f:4e54::2")==std::string::npos){std::istringstream list(a.dns);std::string value;bool valid=true,any=false;while(list>>value){if(auto zone=value.find('%');zone!=std::string::npos)value.resize(zone);IN_ADDR ip4{};IN6_ADDR ip6{};const auto w=wide(value);if(InetPtonW(AF_INET,w.c_str(),&ip4)==1){valid=valid&&ip4.S_un.S_addr!=0;any=true;}else if(InetPtonW(AF_INET6,w.c_str(),&ip6)==1){const IN6_ADDR zero{};valid=valid&&std::memcmp(&ip6,&zero,sizeof(ip6))!=0;any=true;}else valid=false;}if(!valid||!any)continue;egress_ok=true;result["legacy_egress_name"]=a.name.substr(0,180);result["legacy_egress_dns"]=a.dns.substr(0,320);break;}
+        }
+    }
+    result["legacy_egress_valid"]=egress_ok;result["legacy_egress_index"]=index;result["legacy_current_digest"]=recovery_digest(Json{{"routes",defaults},{"dns",dns},{"wfp",guard_digest(guards)},{"index",index}});
+}
+}
 Json assess_route_recovery(const Json& receipt,bool ordinary,std::stop_token stop){
     Json result={{"baseline_valid",false},{"host_absent",nullptr},{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr},{"ordinary_https",nullptr},{"confirmed",false}};
     if(!valid_route_recovery_baseline(receipt)){// Legacy preview: report current observations only, never clear without an exact saved baseline.
-        try{Winsock w;PMIB_IF_TABLE2 table=nullptr;if(GetIfTable2(&table)==NO_ERROR&&table){Mib memory{table};unsigned count=0;for(ULONG i=0;i<table->NumEntries;++i){std::wstring alias=table->Table[i].Alias;if(alias.starts_with(L"Contour-")||alias.starts_with(L"Contour "))++count;}result["contour_named_adapters"]=count;}try{result["default_route_count"]=default_routes().size();}catch(...){}try{result["dns_interface_count"]=dns_inventory().size();}catch(...){}try{result["xray_guard_count"]=xray_sublayers().size();}catch(...){}if(ordinary&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;}}catch(...){}return result;}result["baseline_valid"]=true;
+        legacy_process_observations(result);
+        try{Winsock w;legacy_current_observations(result);if(ordinary&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;Json after;legacy_process_observations(after);legacy_current_observations(after);bool stable=true;for(const char* key:{"other_named_route_hosts","named_xray_processes","contour_named_adapters","legacy_ambiguous_wintun","legacy_peer_routes","legacy_peer_addresses","legacy_peer_dns","xray_guard_count","legacy_egress_valid","legacy_current_digest"})if(!result.contains(key)||!after.contains(key)||result[key]!=after[key])stable=false;result["legacy_state_stable"]=stable;if(stable)result["boot"]=after.at("boot");}}catch(...){}
+        auto zero=[&](const char* name){auto i=result.find(name);return i!=result.end()&&i->is_number_unsigned()&&i->get<std::uint64_t>()==0;};
+        result["legacy_current_clean"]=checked_true(result,"legacy_state_stable")&&checked_true(result,"legacy_elevated")&&zero("other_named_route_hosts")&&zero("named_xray_processes")&&zero("contour_named_adapters")&&zero("legacy_ambiguous_wintun")&&zero("legacy_peer_routes")&&zero("legacy_peer_addresses")&&zero("legacy_peer_dns")&&zero("xray_guard_count")&&checked_true(result,"legacy_egress_valid")&&checked_true(result,"ordinary_https")&&result.contains("legacy_current_digest");
+        return result;}result["baseline_valid"]=true;
     try{Winsock w;auto host=recorded_host_absent(receipt.at("host_pid").get<DWORD>(),receipt.at("host_created").get<std::uint64_t>());if(host)result["host_absent"]=*host;auto checks=restoration_checks(parse_guid(receipt.at("guid").get<std::string>()),receipt.at("routes").get<std::string>(),receipt.at("dns").get<std::string>(),receipt.at("wfp").get<std::string>());for(const char* key:{"adapter_absent","routes_match","dns_match","wfp_match"})result[key]=checks.at(key);if(ordinary&&checked_true(result,"host_absent")&&checked_true(checks,"restored")&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;}
         result["confirmed"]=checked_true(result,"host_absent")&&checked_true(checks,"restored")&&(!ordinary||checked_true(result,"ordinary_https"));
     }catch(...){}return result;
