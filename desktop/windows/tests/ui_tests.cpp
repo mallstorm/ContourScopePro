@@ -2,6 +2,7 @@
 #include "loopback.hpp"
 #include "resource_memory.hpp"
 #include "contour/store.hpp"
+#include "contour/routing_cards_win.hpp"
 #include "media_fixture.hpp"
 #include <commdlg.h>
 #include <dlgs.h>
@@ -598,6 +599,12 @@ int wmain(int argc,wchar_t** argv) {
         // Heading receipt avoids racing a posted UIA click against destroyed and recreated HWNDs.
         const std::array<std::pair<int,const wchar_t*>,12> design_pages={{{100,L"Обзор сети"},{181,L"Сканер серверов"},{182,L"Маршрутизация"},{183,L"Smart DNS"},{184,L"Локальный шлюз"},{185,L"Диагностика сети"},{186,L"Моя сеть"},{187,L"Браузер"},{101,L"Инструменты"},{102,L"Задачи"},{103,L"Данные и проекты"},{190,L"Настройки"}}};
         auto heading=[&](const wchar_t* expected){auto ctl=child(hwnd,5370);if(!ctl)return false;wchar_t name[160]{};DWORD_PTR count=0;return SendMessageTimeoutW(ctl,WM_GETTEXT,160,reinterpret_cast<LPARAM>(name),SMTO_ABORTIFHUNG,1000,&count)&&std::wstring(name)==expected;};
+        { // Isolated CI screenshot configuration: real rules, no invented health or production traffic.
+            contour::Store fixture(data);auto existing=contour::routing_cards(fixture);
+            const std::array<std::pair<const char*,const char*>,5> rows={{{"ChatGPT","chatgpt.com"},{"Claude","claude.ai"},{"YouTube","youtube.com"},{"RuTube","rutube.ru"},{"Telegram","telegram.org"}}};
+            for(std::size_t n=0;n<rows.size();++n){auto [name,domain]=rows[n];auto found=std::find_if(existing.begin(),existing.end(),[&](const auto& c){return c.name==name;});contour::RoutingCard card=found==existing.end()?contour::RoutingCard{}:*found;card.name=name;card.executables.clear();card.domains={domain};card.mode=n<2?contour::CardMode::smart_dns:n==2?contour::CardMode::dpi:n==3?contour::CardMode::direct:contour::CardMode::blocked;card.provider_id=n==0?"dns-ai":n==1?"geohide-eu":"";card.profile_id.clear();card.reserve.clear();card.auto_reserve=false;card.rotation_seconds=0;card.score_best=false;card.enabled=n!=4;contour::save_routing_card(fixture,card);}
+            std::cout<<"Design screenshot fixture: five configured rules, no reachability or live traffic injected.\n";
+        }
         for(bool compact:{false,true}){
             SetWindowPos(hwnd,HWND_TOP,10,10,compact?680:1280,compact?550:760,SWP_SHOWWINDOW);
             for(std::size_t i=0;i<design_pages.size();++i){
@@ -616,7 +623,9 @@ int wmain(int argc,wchar_t** argv) {
                 }
                 // Reference composition, not merely same colors. Actual native HWND landmarks
                 // must exist in the expected side-by-side or top-to-bottom arrangement.
-                if(!compact&&area.right>=730){
+                if(!compact){
+                    std::cout<<"Design viewport "<<area.right<<"x"<<area.bottom<<" page "<<id<<"\n";
+                    if(area.right<730)throw std::runtime_error("Expanded reference viewport too narrow for mandatory landmarks: "+std::to_string(area.right));
                     auto bounds=[&](int key){auto ctl=child(hwnd,key);if(!ctl)throw std::runtime_error("Approved layout landmark absent: "+std::to_string(key));RECT r{};GetWindowRect(ctl,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);return r;};
                     auto right=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.left<x.right-4)throw std::runtime_error("Approved right panel not beside main panel: "+std::to_string(id));};
                     auto below=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.top<x.bottom-4)throw std::runtime_error("Approved lower panel not below main panel: "+std::to_string(id));};
@@ -634,6 +643,7 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==190)right(5401,5402);
                 }
                 snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
+                if(id==183&&!compact){invoke_id(5323);if(!until([&]{return child(hwnd,5410)&&child(hwnd,5113)&&child(hwnd,5114);}))throw std::runtime_error("Reference DNS catalog controls missing");snapshot(hwnd,evidence/L"design-expanded-dns-catalog.png");invoke_id(5322);if(!until([&]{return child(hwnd,5320)&&!child(hwnd,5410);}))throw std::runtime_error("Reference DNS catalog cannot return to comparison");}
             }
         }
         invoke_id(184);if(!until([&]{return heading(L"Локальный шлюз")&&child(hwnd,274);}))throw std::runtime_error("DPI Start panel missing");
