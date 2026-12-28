@@ -670,7 +670,16 @@ int wmain(int argc,wchar_t** argv) {
                     std::size_t prior=0;{contour::Store fixture(data,true);prior=fixture.reports().size();}
                     invoke_name(L"Проверить ресурс");
                     if(!until([&]{try{contour::Store saved(data,true);auto reports=saved.reports();return reports.size()>prior&&std::any_of(reports.begin(),reports.end(),[&](const auto& report){return report.title=="Диагностика блокировок"&&report.target==contour::redact_url(url)&&report.state==contour::TaskState::completed&&report.result=="success"&&std::any_of(report.facts.begin(),report.facts.end(),[](const auto& f){return f.stage=="HTTP"&&f.detail.find("200")!=std::string::npos;})&&std::any_of(report.facts.begin(),report.facts.end(),[](const auto& f){return f.stage=="Trace"&&f.state=="reached";});});}catch(...){return false;}},55))throw std::runtime_error("Owned loopback reference diagnostic not completed");
-                    auto diagnostic_text=[&]{wchar_t b[2048]{};DWORD_PTR got=0;auto ctl=child(hwnd,5419);if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,2048,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got);return std::wstring(b);};if(!until([&]{return diagnostic_text().find(L"HTTP 2xx")!=std::wstring::npos;}))throw std::runtime_error("Completed owned diagnostic facts not visible in current UI");
+                    // The actual Start action opens the detailed report; verify it, then return via its Back control.
+                    if(!until([&]{return child(hwnd,407)!=nullptr;}))throw std::runtime_error("Owned diagnostic detailed report not opened");
+                    invoke_id(407);if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("Owned diagnostic technical report not opened");
+                    auto details=read_edit(400);if(details.find(L"HTTP [response]")==std::wstring::npos||details.find(L"Trace [reached]")==std::wstring::npos||details.find(L"200")==std::wstring::npos)throw std::runtime_error("Owned diagnostic technical report lacks verified HTTP/Trace facts");
+                    snapshot(hwnd,evidence/L"design-expanded-diagnostics-owned-report.png");
+                    invoke_name(L"Назад");
+                    auto diagnostic_control_text=[&](int id){wchar_t b[2048]{};DWORD_PTR got=0;auto ctl=child(hwnd,id);if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,2048,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got);return std::wstring(b);};
+                    auto diagnostic_text=[&]{return diagnostic_control_text(5419);};
+                    if(!until([&]{return child(hwnd,5419)&&diagnostic_text().find(L"HTTP 2xx")!=std::wstring::npos&&diagnostic_control_text(5427).find(L"200")!=std::wstring::npos&&diagnostic_control_text(5428)!=L"Нет измерений"&&!diagnostic_control_text(5428).empty();})){snapshot(hwnd,evidence/L"diagnostic-dashboard-failure.png");throw std::runtime_error("Completed owned diagnostic HTTP/Trace facts not visible after Back");}
+                    if(read_edit(10)!=target)throw std::runtime_error("Returning from owned diagnostic report lost original target");
                     snapshot(hwnd,evidence/L"design-expanded-diagnostics-owned-loopback.png");
                     auto edited=target+L"?other-owned-path";target_field=child(hwnd,10);if(!target_field||!SendMessageTimeoutW(target_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(edited.c_str()),SMTO_ABORTIFHUNG,1000,&set)||!until([&]{return diagnostic_text().starts_with(L"Выполните проверку");}))throw std::runtime_error("Edited private URL kept stale diagnostic result");
                 }
