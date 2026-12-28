@@ -343,10 +343,14 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             wait_owned_listener(dpi_proc,dpi_port)
             with socket.create_connection(("127.0.0.1",dpi_port),3) as sock:
                 sock.settimeout(3);sock.sendall(b"\x05\x01\x00");assert exact(sock,2)==b"\x05\x00"
-            vless_cfg={"log":{"loglevel":"warning"},"inbounds":[{"tag":"owned-vless","listen":"127.0.0.1","port":vless_port,"protocol":"vless","settings":{"clients":[{"id":user}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"none"}}],"outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"owned-only","protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(target_port)}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["owned-vless"],"ip":["198.18.100.3"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"outboundTag":"deny"}]}}
+            vless_cfg={"log":{"loglevel":"warning"},"inbounds":[{"tag":"owned-vless","listen":"127.0.0.1","port":vless_port,"protocol":"vless","settings":{"clients":[{"id":user}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":str(cert),"keyFile":str(key)}]}}}],"outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"owned-only","protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(target_port)}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["owned-vless"],"ip":["198.18.100.3"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"domain":["full:server.contour.test"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"outboundTag":"deny"}]}}
             vless_path=root/"vless-owned.json";vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
             vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             wait_owned_listener(vless_proc,vless_port)
+            # Verify the owned TLS listener against the actual SAN and generated fixture root before routing.
+            with socket.create_connection(("127.0.0.1",vless_port),3) as raw:
+                with ssl.create_default_context(cafile=str(cert)).wrap_socket(raw,server_hostname="127.0.0.1") as tls_probe:
+                    assert tls_probe.getpeercert(), "Missing owned VLESS TLS certificate"
             args[9]="--combined";args.extend([str(dpi_port),str(vless_port),user])
         proc = subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
         q = queue.Queue()
@@ -432,7 +436,12 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                         proc.wait()
                 if reader is not None:
                     reader.join(timeout=10)
-                proc.stdin.close()
+                try:
+                    proc.stdin.close()
+                except OSError as close_error:
+                    # An already-exited supervisor can break its stdin; keep the actual primary failure.
+                    if proc.poll() is None: raise
+                    print("Supervisor stdin already closed:", close_error, flush=True)
                 proc.stdout.close()
                 print("\n".join(output), flush=True)
                 if owned_checks_done and proc.returncode == 0 and "STOPPED" in output:

@@ -30,7 +30,8 @@ int wmain(int argc,wchar_t** argv){try{
         if(combined){
             auto dpi_port=std::stoul(argv[12]),vless_port=std::stoul(argv[13]);if(!dpi_port||dpi_port>65535||!vless_port||vless_port>65535||dpi_port==vless_port||dpi_port==port||vless_port==port)throw std::runtime_error("Combined fixture requires separate local ports");
             // Test only: production tunnel configuration is unchanged. Test harness owns the real processes.
-            auto server=GatewayProfile::parse("vless://"+utf8(argv[14])+"@127.0.0.1:"+std::to_string(vless_port)+"?security=none&type=tcp");
+            const auto vless_uri="vless://"+utf8(argv[14])+"@127.0.0.1:"+std::to_string(vless_port);bool plaintext_rejected=false;try{(void)GatewayProfile::parse(vless_uri+"?security=none&type=tcp");}catch(const std::invalid_argument&){plaintext_rejected=true;}if(!plaintext_rejected)throw std::runtime_error("Unsafe plaintext VLESS unexpectedly accepted");
+            auto server=GatewayProfile::parse(vless_uri+"?security=tls&type=tcp&sni=127.0.0.1");
             plan.cards.insert(plan.cards.end()-1,ProcessRouteCard{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(dpi_port)),{"dpi.contour.test"},true});
             plan.cards.insert(plan.cards.end()-1,ProcessRouteCard{allowed,server,{"server.contour.test"}});
             plan.cards.push_back(ProcessRouteCard{allowed,std::nullopt,{}}); // No direct fallback for any unrecognized fixture client traffic.

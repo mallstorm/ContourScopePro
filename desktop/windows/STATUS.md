@@ -941,3 +941,6 @@ Production check loop uses common bounded two-lane scheduler, preserving adaptiv
 All feature refinements through exact 4078d95 (30k shared dispatch) reconstructed on legacy successor 3136070 atop held repaint/process-lifetime child. Narrow paint/nav and process observation tests merged, actual startup fix retained. CI unverified, no main/Android changes.
 
 Source validation lanes prioritize not-yet-measured candidates, then previously working/inconclusive and older observations, while an explicit full check still dispatches every selected candidate. Historical state labels localized and never current health.
+
+### CI124 exact test corrections
+Server2025 CI124 compiled, #12 GUI passed; #20 inherited negative-offset rejection conflicted with intentionally supported Windows ByeDPI `-1` offset, #117 attempted plaintext VLESS correctly rejected by unchanged production strict profile importer. Repaired test specifications, not production validation: preserve invalid and injection negatives, add positive `-1` normalization and actual module launch; combined real VLESS server now TLS using existing disposable trusted fixture root, verify certificate SAN before routing, retain explicit plaintext negative and owned IP/domain+port redirect/blackhole. Close already-dead supervisor input without masking original error. Existing #31 unmodified; Windows CI required.

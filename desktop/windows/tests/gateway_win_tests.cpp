@@ -125,16 +125,17 @@ int wmain(int argc,wchar_t** argv){try{
         dpi.start(path);require(dpi.poll()==GatewayPhase::error,"Wrong executable accepted as DPI");
         const DpiOptions custom{"2+s","1+s","3+s"};
         require(dpi_arguments(custom)==L" --tlsrec 1+s --split 2+s --disorder 3+s","Typed constructor output mismatch");
-        for(const auto& bad:std::vector<DpiOptions>{{},{"1 --port 8000",{},{}},{"1\" --ip 0.0.0.0",{},{}},{"-1",{},{}},{"4097",{},{}},{"1+q",{},{}},{"1+s\r\n",{},{}},{"0",{},{}},{},{{},"--daemon",{}}}){
+        for(const auto& bad:std::vector<DpiOptions>{{},{"1 --port 8000",{},{}},{"1\" --ip 0.0.0.0",{},{}},{"-4097",{},{}},{"4097",{},{}},{"1+q",{},{}},{"1+s\r\n",{},{}},{"0",{},{}},{"-0",{},{}},{"--1",{},{}},{"1:0",{},{}},{},{{},"--daemon",{}}}){
             bool rejected=false;try{(void)dpi_arguments(bad);}catch(const std::invalid_argument&){rejected=true;}require(rejected,"Unsafe DPI constructor option accepted");
         }
+        require(dpi_arguments(DpiOptions{"-1",{}, {}})==L" --split -1","Supported negative position rejected");
         const auto advanced=parse_dpi_arguments("-s0+sm --tlsrec=1+h -q3+s -K t,h -M h,d,r");
         require(dpi_arguments(advanced)==L" --tlsrec 1+h --split 0+sm --disoob 3+s --proto t,h --mod-http h,d,r","Android line normalization failed");
         require(dpi_options_from_json(dpi_options_json(advanced))==advanced,"Advanced option persistence roundtrip failed");
         for(const std::string line:{"--ip 0.0.0.0","-p1080","--daemon","--drop-sack","--md5sig","-F","--hosts secret.txt","--split 1+h --split 2+s","-s1+q","-s1 --port 1080","-s1 --mod-http h,x","-s1 --fake-sni bad/host","--fake 1 --ttl 99","--oob 1 --oob-data !"}){
             bool rejected=false;try{(void)parse_dpi_arguments(line);}catch(const std::invalid_argument&){rejected=true;}require(rejected,"Unsafe/unsupported Android line accepted");
         }
-        for(const std::string line:{"-o3+s -ea -Kt,h","-q3+s","-d1 -f-1 -t8 -nexample.com","-s1 -Mh,d,r -m3"}){
+        for(const std::string line:{"-s-1","-o3+s -ea -Kt,h","-q3+s","-d1 -f-1 -t8 -nexample.com","-s1 -Mh,d,r -m3"}){
             auto options=parse_dpi_arguments(line);dpi.start(module,options);for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());auto binding=dpi.probe_binding();require(binding&&binding->valid(),"Advanced Windows module listener not confirmed");dpi.stop();require(!binding->valid(),"Advanced listener lease remained");
         }
         DpiOptions untreated;untreated.passthrough=true;require(dpi_arguments(untreated).empty()&&dpi_options_from_json(dpi_options_json(untreated))==untreated,"Explicit untreated control options invalid");dpi.start(module,untreated);for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));require(dpi.poll()==GatewayPhase::listening,"Untreated control listener absent");check_dpi_http(dpi.port(),fixture.port);dpi.stop();
