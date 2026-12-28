@@ -167,18 +167,29 @@ struct Skin {
             if(service_mark>=0){
                 const auto cx=size.width*.5f,cy=size.height*.5f;const float r=std::min(cx,cy)-2;
                 auto point=[&](float x,float y){return D2D1::Point2F(cx+x,cy+y);};
+                auto polygon=[&](std::initializer_list<D2D1_POINT_2F> vertices){ID2D1PathGeometry* path=nullptr;ID2D1GeometrySink* sink=nullptr;if(SUCCEEDED(factory->CreatePathGeometry(&path))&&SUCCEEDED(path->Open(&sink))){auto it=vertices.begin();if(it!=vertices.end()){sink->BeginFigure(*it++,D2D1_FIGURE_BEGIN_FILLED);for(;it!=vertices.end();++it)sink->AddLine(*it);sink->EndFigure(D2D1_FIGURE_END_CLOSED);}if(SUCCEEDED(sink->Close()))target->FillGeometry(path,brush);}release(sink);release(path);};
                 if(service_mark==0){
-                    brush->SetColor(color(palette.text));for(int i=0;i<6;++i){const float a=i*1.04719755f;target->DrawEllipse(D2D1::Ellipse(point(std::cos(a)*r*.45f,std::sin(a)*r*.45f),r*.48f,r*.48f),brush,1.7f);}
+                    brush->SetColor(color(0x11191e));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r,cy-r,cx+r,cy+r),r*.25f,r*.25f),brush);
+                    brush->SetColor(color(0xffffff));ID2D1PathGeometry* path=nullptr;ID2D1GeometrySink* sink=nullptr;
+                    if(SUCCEEDED(factory->CreatePathGeometry(&path))&&SUCCEEDED(path->Open(&sink))){
+                        sink->BeginFigure(point(-r*.26f,r*.18f),D2D1_FIGURE_BEGIN_HOLLOW);
+                        sink->AddLine(point(-r*.26f,-r*.42f));
+                        sink->AddBezier(D2D1::BezierSegment(point(-r*.26f,-r*.91f),point(r*.28f,-r*.96f),point(r*.48f,-r*.59f)));
+                        sink->AddBezier(D2D1::BezierSegment(point(r*.61f,-r*.33f),point(r*.43f,-r*.12f),point(r*.14f,r*.04f)));
+                        sink->AddLine(point(-r*.16f,r*.21f));sink->EndFigure(D2D1_FIGURE_END_OPEN);
+                        if(SUCCEEDED(sink->Close()))for(int i=0;i<6;++i){target->SetTransform(D2D1::Matrix3x2F::Rotation(i*60.f,point(0,0)));target->DrawGeometry(path,brush,std::max(1.35f,r*.10f));}
+                        target->SetTransform(D2D1::Matrix3x2F::Identity());
+                    }release(sink);release(path);
                 }else if(service_mark==1){
-                    brush->SetColor(D2D1::ColorF(0xe58b58));for(int i=0;i<10;++i){float a=i*.6283185f;target->DrawLine(point(std::cos(a)*r*.25f,std::sin(a)*r*.25f),point(std::cos(a)*r,std::sin(a)*r),brush,1.7f);}
+                    brush->SetColor(color(0x11191e));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r,cy-r,cx+r,cy+r),r*.25f,r*.25f),brush);brush->SetColor(D2D1::ColorF(0xe58b58));for(int i=0;i<12;++i){float a=i*.5235988f+.06f;float radius=r*(i%3==0?.91f:i%3==1?.77f:.84f);target->DrawLine(point(std::cos(a)*r*.12f,std::sin(a)*r*.12f),point(std::cos(a)*radius,std::sin(a)*radius),brush,std::max(1.5f,r*.15f));}
                 }else if(service_mark==2){
                     brush->SetColor(D2D1::ColorF(0xed252b));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r,cy-r*.72f,cx+r,cy+r*.72f),4,4),brush);
-                    brush->SetColor(D2D1::ColorF(0xffffff));target->DrawLine(point(-r*.18f,-r*.36f),point(r*.42f,0),brush,3);target->DrawLine(point(r*.42f,0),point(-r*.18f,r*.36f),brush,3);target->DrawLine(point(-r*.18f,r*.36f),point(-r*.18f,-r*.36f),brush,3);
+                    brush->SetColor(D2D1::ColorF(0xffffff));polygon({point(-r*.22f,-r*.39f),point(r*.44f,0),point(-r*.22f,r*.39f)});
                 }else if(service_mark==3){
                     brush->SetColor(D2D1::ColorF(0x12191f));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r,cy-r,cx+r,cy+r),4,4),brush);
                     brush->SetColor(D2D1::ColorF(0xf4f6f7));target->DrawLine(point(-r*.42f,r*.55f),point(-r*.42f,-r*.55f),brush,2);target->DrawLine(point(-r*.42f,-r*.55f),point(r*.38f,-r*.55f),brush,2);target->DrawLine(point(r*.38f,-r*.55f),point(r*.38f,0),brush,2);target->DrawLine(point(r*.38f,0),point(-r*.42f,0),brush,2);target->DrawLine(point(0,0),point(r*.48f,r*.55f),brush,2);brush->SetColor(D2D1::ColorF(0xee2e37));target->FillEllipse(D2D1::Ellipse(point(r*.65f,-r*.66f),2.4f,2.4f),brush);
                 }else if(service_mark==4){
-                    brush->SetColor(D2D1::ColorF(0x279ad5));target->FillEllipse(D2D1::Ellipse(point(0,0),r,r),brush);brush->SetColor(D2D1::ColorF(0xffffff));target->DrawLine(point(-r*.55f,0),point(r*.58f,-r*.48f),brush,2);target->DrawLine(point(r*.58f,-r*.48f),point(r*.12f,r*.52f),brush,2);target->DrawLine(point(r*.12f,r*.52f),point(-r*.12f,r*.05f),brush,2);
+                    brush->SetColor(D2D1::ColorF(0x279ad5));target->FillEllipse(D2D1::Ellipse(point(0,0),r,r),brush);brush->SetColor(D2D1::ColorF(0xffffff));polygon({point(-r*.65f,-r*.01f),point(r*.65f,-r*.53f),point(r*.34f,r*.56f),point(-r*.06f,r*.19f),point(-r*.22f,r*.37f),point(-r*.18f,r*.09f)});brush->SetColor(D2D1::ColorF(0x279ad5));target->DrawLine(point(-r*.12f,r*.13f),point(r*.43f,-r*.34f),brush,std::max(1.f,r*.07f));
                 }else{brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r*.76f,cy-r*.76f,cx+r*.76f,cy+r*.76f),4,4),brush,1.5f);target->DrawLine(point(-r*.4f,0),point(r*.4f,0),brush,1.5f);target->DrawLine(point(0,-r*.4f),point(0,r*.4f),brush,1.5f);}
             }
             if((button||card)&&!toggle_switch&&(!flat||active_tab||GetFocus()==hwnd)) {

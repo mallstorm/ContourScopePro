@@ -30,10 +30,24 @@ void check(HRESULT hr,const char* label){if(FAILED(hr))throw std::runtime_error(
 HWND child(HWND parent,int id){struct Context{int id;HWND result;};Context c{id,nullptr};EnumChildWindows(parent,[](HWND w,LPARAM p){auto* c=reinterpret_cast<Context*>(p);if(GetDlgCtrlID(w)==c->id){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));return c.result;}
 HWND window_for(DWORD pid){struct C{DWORD pid;HWND result;};C c{pid,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);if(pid==c->pid&&IsWindowVisible(w)&&GetWindow(w,GW_OWNER)==nullptr){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));return c.result;}
 bool until(const std::function<bool()>& predicate,int seconds=10){auto end=std::chrono::steady_clock::now()+std::chrono::seconds(seconds);do{if(predicate())return true;std::this_thread::sleep_for(std::chrono::milliseconds(100));}while(std::chrono::steady_clock::now()<end);return false;}
+struct CiReferenceDisplay {
+    DEVMODEW previous{};bool changed=false;
+    CiReferenceDisplay(){wchar_t flag[12]{};if(!GetEnvironmentVariableW(L"GITHUB_ACTIONS",flag,12)||std::wstring(flag)!=L"true")return;
+        previous.dmSize=sizeof(previous);if(!EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&previous))return;
+        std::cout<<"CI display before reference "<<previous.dmPelsWidth<<"x"<<previous.dmPelsHeight<<"\n";
+        if(previous.dmPelsWidth>=1586&&previous.dmPelsHeight>=1030)return;
+        DEVMODEW best{};std::uint64_t best_area=UINT64_MAX;
+        for(DWORD index=0;;++index){DEVMODEW mode{};mode.dmSize=sizeof(mode);if(!EnumDisplaySettingsW(nullptr,index,&mode))break;if(mode.dmPelsWidth<1586||mode.dmPelsHeight<1030||mode.dmBitsPerPel<24)continue;auto area=static_cast<std::uint64_t>(mode.dmPelsWidth)*mode.dmPelsHeight;if(area<best_area&&ChangeDisplaySettingsW(&mode,CDS_TEST)==DISP_CHANGE_SUCCESSFUL){best=mode;best_area=area;}}
+        if(best_area!=UINT64_MAX&&ChangeDisplaySettingsW(&best,CDS_FULLSCREEN)==DISP_CHANGE_SUCCESSFUL){changed=true;std::this_thread::sleep_for(std::chrono::milliseconds(500));DEVMODEW actual{};actual.dmSize=sizeof(actual);if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&actual))std::cout<<"CI display after reference "<<actual.dmPelsWidth<<"x"<<actual.dmPelsHeight<<"\n";}
+        if(!changed)std::cout<<"CI display physical reference mode unavailable; actual HWND will be logged\n";
+    }
+    ~CiReferenceDisplay(){if(changed){ChangeDisplaySettingsW(&previous,0);std::cout<<"CI display mode restoration requested\n";}}
+};
 void snapshot(HWND hwnd,const std::filesystem::path& path) {
     RECT r{};GetWindowRect(hwnd,&r);int w=r.right-r.left,h=r.bottom-r.top;
     auto dc=GetDC(hwnd);auto memory=CreateCompatibleDC(dc);auto bitmap=CreateCompatibleBitmap(dc,w,h);auto old=SelectObject(memory,bitmap);
     if(!PrintWindow(hwnd,memory,2))throw std::runtime_error("PrintWindow failed");
+    if(path.filename().wstring().starts_with(L"design-")){std::vector<COLORREF> colors;for(int yi=1;yi<10;++yi)for(int xi=1;xi<16;++xi){const auto pixel=GetPixel(memory,w*xi/16,h*yi/10);if(pixel!=CLR_INVALID&&std::find(colors.begin(),colors.end(),pixel)==colors.end())colors.push_back(pixel);}if(colors.size()<4)throw std::runtime_error("Reference screenshot raster unexpectedly uniform");std::cout<<"Captured reference raster "<<w<<"x"<<h<<" sampled colors "<<colors.size()<<"\n";}
     Ptr<IWICImagingFactory> f;check(CoCreateInstance(CLSID_WICImagingFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(f.put())),"WIC");
     Ptr<IWICBitmap> image;check(f->CreateBitmapFromHBITMAP(bitmap,nullptr,WICBitmapIgnoreAlpha,image.put()),"WIC bitmap");
     Ptr<IWICStream> stream;check(f->CreateStream(stream.put()),"WIC stream");check(stream->InitializeFromFilename(path.c_str(),GENERIC_WRITE),"PNG file");
@@ -607,6 +621,7 @@ int wmain(int argc,wchar_t** argv) {
             for(std::size_t n=0;n<rows.size();++n){auto [name,domain]=rows[n];auto found=std::find_if(existing.begin(),existing.end(),[&](const auto& c){return c.name==name;});contour::RoutingCard card=found==existing.end()?contour::RoutingCard{}:*found;card.name=name;card.executables.clear();card.domains={domain};card.mode=n<2?contour::CardMode::smart_dns:n==2?contour::CardMode::dpi:n==3?contour::CardMode::direct:contour::CardMode::blocked;card.provider_id=n==0?"dns-ai":n==1?"geohide-eu":"";card.profile_id.clear();card.reserve.clear();card.auto_reserve=false;card.rotation_seconds=0;card.score_best=false;card.enabled=n!=4;contour::save_routing_card(fixture,card);}
             std::cout<<"Design screenshot fixture: five configured rules, no reachability or live traffic injected.\n";
         }
+        CiReferenceDisplay reference_display;
         for(bool compact:{false,true}){
             SetWindowPos(hwnd,HWND_TOP,10,10,compact?680:1586,compact?550:992,SWP_SHOWWINDOW);
             for(std::size_t i=0;i<design_pages.size();++i){
@@ -626,7 +641,7 @@ int wmain(int argc,wchar_t** argv) {
                 // Reference composition, not merely same colors. Actual native HWND landmarks
                 // must exist in the expected side-by-side or top-to-bottom arrangement.
                 if(!compact){
-                    RECT actual{};GetWindowRect(hwnd,&actual);auto dc=GetDC(hwnd);const int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);std::cout<<"Requested reference 1586x992; actual window "<<actual.right-actual.left<<"x"<<actual.bottom-actual.top<<" DPI "<<dpi<<" viewport "<<area.right<<"x"<<area.bottom<<" page "<<id<<"\n";
+                    RECT actual{};GetWindowRect(hwnd,&actual);auto dpi_fn=reinterpret_cast<UINT(WINAPI*)(HWND)>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"GetDpiForWindow"));auto dc=GetDC(hwnd);const int dpi=dpi_fn?static_cast<int>(dpi_fn(hwnd)):GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);std::cout<<"Requested reference 1586x992; actual window "<<actual.right-actual.left<<"x"<<actual.bottom-actual.top<<" DPI "<<dpi<<" viewport "<<area.right<<"x"<<area.bottom<<" page "<<id<<"\n";
                     if(area.right<730)throw std::runtime_error("Expanded reference viewport too narrow for mandatory landmarks: "+std::to_string(area.right));
                     auto bounds=[&](int key){auto ctl=child(hwnd,key);if(!ctl)throw std::runtime_error("Approved layout landmark absent: "+std::to_string(key));RECT r{};GetWindowRect(ctl,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);return r;};
                     auto right=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.left<x.right-4)throw std::runtime_error("Approved right panel not beside main panel: "+std::to_string(id));};
@@ -670,15 +685,17 @@ int wmain(int argc,wchar_t** argv) {
         // Exercise real app zoom controls at the requested ASUS-size window; CI screen may clamp the physical rectangle.
         SetWindowPos(hwnd,HWND_TOP,10,10,1336,768,SWP_SHOWWINDOW);invoke_id(190);
         for(int id:{5363,5364,5365,5366}){
+            invoke_id(190);
             if(!until([&]{return child(hwnd,id)!=nullptr;}))throw std::runtime_error("Visual scale control absent");
             invoke_id(id);const std::array<double,4> expected={.80,.90,1.00,1.15};const auto zoom=expected[id-5363];
             if(!until([&]{try{contour::Store saved(data,true);return std::abs(std::stod(saved.get("zoom"))-zoom)<.001;}catch(...){return false;}}))throw std::runtime_error("Visual scale not persisted");
             RECT actual{},area{};GetWindowRect(hwnd,&actual);auto viewport=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);if(!viewport)throw std::runtime_error("Scale viewport absent");GetClientRect(viewport,&area);
             auto dc=GetDC(hwnd);const int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);std::cout<<"ASUS requested 1336x768; actual "<<actual.right-actual.left<<"x"<<actual.bottom-actual.top<<" system DPI "<<dpi<<" app scale "<<zoom<<" viewport "<<area.right<<"x"<<area.bottom<<"\n";
             for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)){if(!IsWindowVisible(control))continue;RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))throw std::runtime_error("Horizontal overflow at app zoom "+std::to_string(zoom));}
-            snapshot(hwnd,evidence/(L"design-1336-scale-"+std::to_wstring(static_cast<int>(zoom*100))+L".png"));
+            snapshot(hwnd,evidence/(L"design-1336-scale-"+std::to_wstring(static_cast<int>(zoom*100+.5))+L".png"));
+            for(int nav:{182,183}){invoke_id(nav);if(!until([&]{return nav==182?heading(L"Маршрутизация")&&child(hwnd,5360):heading(L"Smart DNS")&&child(hwnd,5323);}))throw std::runtime_error("Scaled reference navigation failed");viewport=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);if(!viewport)throw std::runtime_error("Scaled reference viewport absent");GetClientRect(viewport,&area);const auto logical=area.right*96.0/dpi/zoom;std::cout<<"Scaled page "<<nav<<" logical viewport "<<logical<<"\n";if(nav==183&&logical>=730&&!child(hwnd,5410))throw std::runtime_error("Wide catalog unexpectedly used compact layout");for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)){if(!IsWindowVisible(control))continue;RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))throw std::runtime_error("Scaled reference horizontal overflow");}snapshot(hwnd,evidence/(L"design-1336-scale-"+std::to_wstring(static_cast<int>(zoom*100+.5))+L"-page-"+std::to_wstring(nav)+L".png"));}
         }
-        invoke_id(5365);if(!until([&]{try{contour::Store saved(data,true);return std::abs(std::stod(saved.get("zoom"))-1.0)<.001;}catch(...){return false;}}))throw std::runtime_error("Could not restore default app scale");
+        invoke_id(190);if(!until([&]{return child(hwnd,5365)!=nullptr;}))throw std::runtime_error("Restore scale control absent");invoke_id(5365);if(!until([&]{try{contour::Store saved(data,true);return std::abs(std::stod(saved.get("zoom"))-1.0)<.001;}catch(...){return false;}}))throw std::runtime_error("Could not restore default app scale");
         invoke_id(184);if(!until([&]{return heading(L"Локальный шлюз")&&child(hwnd,274);}))throw std::runtime_error("DPI Start panel missing");
         invoke_id(5342);if(!until([&]{return child(hwnd,5342)&&!child(hwnd,274);}))throw std::runtime_error("DPI strategy panel did not open");
         invoke_id(5340);if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI Start panel did not restore");
