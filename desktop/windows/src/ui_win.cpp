@@ -5550,7 +5550,7 @@ struct App {
                 if(sources_catalog_page*per_page>=items.size())sources_catalog_page=0;
                 auto begin=sources_catalog_page*per_page,until=std::min(items.size(),begin+per_page);
                 button("←",0,y,48,32,[&]{if(sources_catalog_page){--sources_catalog_page;build();}},false,nullptr,25090);
-                label(std::to_string(items.empty()?0:begin+1)+"–"+std::to_string(until)+" из "+std::to_string(items.size())+" · выбрано "+std::to_string(source_selected.size()),54,y,w-108,32,13,true);
+                auto source_page_status=label(std::to_string(items.empty()?0:begin+1)+"–"+std::to_string(until)+" из "+std::to_string(items.size())+" · выбрано "+std::to_string(source_selected.size()),54,y,w-108,32,13,true);SetWindowLongPtrW(source_page_status,GWLP_ID,25092);
                 button("→",w-48,y,48,32,[&,until,count=items.size()]{if(until<count){++sources_catalog_page;build();}},false,nullptr,25091);y+=40;
                 for(auto i=begin;i<until;++i){const auto& row=items[i];auto id=row.at("id").get<std::string>(),name=row.value("name",id),protocol=row.value("protocol","");bool selected=source_selected.contains(id);
                     panel(0,y,w,76);auto toggle=button((selected?"✓ ":"○ ")+name,8,y+4,w*.55f-12,31,[this,id]{if(source_running)return;if(source_selected.contains(id))source_selected.erase(id);else source_selected.insert(id);save_source_selection();build();},selected,nullptr,25100+static_cast<int>(i-begin));EnableWindow(toggle,!source_running);

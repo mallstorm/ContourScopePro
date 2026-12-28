@@ -822,13 +822,16 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(5340);if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI Start panel did not restore");
         invoke_id(181);if(!until([&]{return child(hwnd,5304)!=nullptr;}))throw std::runtime_error("Scanner sources tab absent");invoke_id(5304);
         if(!until([&]{return child(hwnd,25080)&&child(hwnd,25081)&&child(hwnd,25084)&&child(hwnd,25088)&&IsWindowEnabled(child(hwnd,25088));},20))throw std::runtime_error("Sources catalog unavailable after cache read");
-        invoke_id(25088);if(!until([&]{try{contour::Store saved(data,true);return contour::Json::parse(saved.get("source-selection-v1")).size()>=20;}catch(...){return false;}}))throw std::runtime_error("Select all registry sources not persisted");
-        invoke_id(25091);if(!until([&]{return child(hwnd,25100)!=nullptr;}))throw std::runtime_error("Source catalog page navigation failed");invoke_id(25089);
-        if(!until([&]{try{contour::Store saved(data,true);return contour::Json::parse(saved.get("source-selection-v1")).empty();}catch(...){return false;}}))throw std::runtime_error("Clear selected sources not persisted");
-        invoke_id(25100);if(!until([&]{try{contour::Store saved(data,true);return contour::Json::parse(saved.get("source-selection-v1")).size()==1;}catch(...){return false;}}))throw std::runtime_error("Single Source switch not persisted");
-        invoke_id(25081);if(!until([&]{return child(hwnd,25081)&&!child(hwnd,25088);}))throw std::runtime_error("Source results tab unavailable");invoke_id(25080);
-        if(!until([&]{return child(hwnd,25088)!=nullptr;}))throw std::runtime_error("Source selection view not restored");snapshot(hwnd,evidence/L"source-catalog-controlled-selection.png");
-        invoke_id(25089); // Fixture leaves all public sources disabled; no probes/downloads.
+        auto source_text=[&](int id){wchar_t buffer[512]{};DWORD_PTR result=0;auto ctrl=child(hwnd,id);if(!ctrl||!SendMessageTimeoutW(ctrl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(buffer),SMTO_ABORTIFHUNG,1000,&result))return std::wstring{};return std::wstring(buffer);};
+        auto source_selection=[&]()->contour::Json{try{contour::Store saved(data,true);auto selected=contour::Json::parse(saved.get("source-selection-v1"));if(selected.is_array())return selected;}catch(...){}return nullptr;};
+        auto source_count_matches=[&](std::size_t count){auto selected=source_selection();return selected.is_array()&&selected.size()==count&&source_text(25092).ends_with(L"выбрано "+std::to_wstring(count));};
+        invoke_id(25088);if(!until([&]{auto selected=source_selection();return selected.is_array()&&selected.size()>=20&&source_count_matches(selected.size())&&source_text(25092).find(L"из "+std::to_wstring(selected.size())+L" ·")!=std::wstring::npos&&source_text(25100).starts_with(L"✓ ");}))throw std::runtime_error("Select all registry sources not persisted and rendered");
+        const auto first_source=source_text(25100);invoke_id(25091);if(!until([&]{return source_text(25092).starts_with(L"11–20")&&source_text(25100).starts_with(L"✓ ")&&source_text(25100)!=first_source;}))throw std::runtime_error("Source catalog page navigation failed");
+        invoke_id(25089);if(!until([&]{return source_count_matches(0)&&source_text(25092).starts_with(L"11–20")&&source_text(25100).starts_with(L"○ ");}))throw std::runtime_error("Clear selected sources not persisted and rendered");
+        invoke_id(25100);if(!until([&]{return source_count_matches(1)&&source_text(25100).starts_with(L"✓ ");}))throw std::runtime_error("Single Source switch not persisted");
+        const auto selected_source=source_selection();invoke_id(25081);if(!until([&]{return child(hwnd,25081)&&!child(hwnd,25088);}))throw std::runtime_error("Source results tab unavailable");invoke_id(25080);
+        if(!until([&]{return child(hwnd,25088)&&source_count_matches(1)&&source_text(25100).starts_with(L"✓ ");}))throw std::runtime_error("Source selection view not restored");snapshot(hwnd,evidence/L"source-catalog-controlled-selection.png");
+        // Persist a single source across the real normal restart, without performing any fetch/probe.
         if(!reference_display.restore(&geometry_receipt))throw std::runtime_error("Disposable CI display mode was not restored");geometry_receipt.flush();
         PostMessageW(hwnd,WM_COMMAND,9103,0);
         if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("App did not exit");
@@ -842,7 +845,14 @@ int wmain(int argc,wchar_t** argv) {
         invoke_name(L"CI project");
         if(!until([&]{return child(hwnd,400)!=nullptr;}))throw std::runtime_error("Persisted project did not open in app");
         snapshot(hwnd,evidence/L"07-persisted-project.png");
+        auto reopen_sources=[&]{invoke_id(181);if(!until([&]{return child(hwnd,5304)!=nullptr;}))throw std::runtime_error("Restarted scanner sources tab absent");invoke_id(5304);if(!until([&]{return child(hwnd,25088)&&child(hwnd,25092);}))throw std::runtime_error("Restarted source catalog unavailable");};
+        reopen_sources();if(!until([&]{return source_selection()==selected_source&&source_count_matches(1);}))throw std::runtime_error("Selected source identity not restored after normal restart");
+        invoke_id(25091);if(!until([&]{return source_text(25092).starts_with(L"11–20")&&source_text(25100).starts_with(L"✓ ");}))throw std::runtime_error("Selected source checkbox not restored on its catalog page");
+        invoke_id(25089);if(!until([&]{return source_count_matches(0)&&source_text(25100).starts_with(L"○ ");}))throw std::runtime_error("Empty source selection not persisted");
         PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Restarted app did not close");CloseHandle(process.hProcess);process.hProcess=nullptr;
+        if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("Restart with empty source selection");CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);hwnd=nullptr;if(!until([&]{hwnd=window_for(process.dwProcessId);return hwnd!=nullptr;}))throw std::runtime_error("Empty source restart window unavailable");
+        reopen_sources();if(!until([&]{return source_count_matches(0)&&source_text(25100).starts_with(L"○ ");}))throw std::runtime_error("Empty source selection not restored after restart");snapshot(hwnd,evidence/L"source-catalog-empty-restarted.png");
+        PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Empty source restart app did not close");CloseHandle(process.hProcess);process.hProcess=nullptr;
         // Legacy preview recovery marker deliberately has no baseline. No UAC/network action: the real UI must retain the guard.
         auto legacy_data=evidence/L"LegacyRecoveryData";{contour::Store legacy(legacy_data);legacy.set("system-route-pending-v1","1");legacy.set("system-route-recovery-v1","");legacy.set("runtime-intent-v1","{\"routing\":false,\"dpi\":false,\"restore\":false}");}
         std::wstring recovery_command=L"\""+std::wstring(argv[1])+L"\" --data-dir \""+legacy_data.wstring()+L"\"";
