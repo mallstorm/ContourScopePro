@@ -41,7 +41,7 @@ struct CiReferenceDisplay {
         if(best_area!=UINT64_MAX&&ChangeDisplaySettingsW(&best,CDS_FULLSCREEN)==DISP_CHANGE_SUCCESSFUL){changed=true;std::this_thread::sleep_for(std::chrono::milliseconds(500));DEVMODEW actual{};actual.dmSize=sizeof(actual);if(EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&actual))std::cout<<"CI display after reference "<<actual.dmPelsWidth<<"x"<<actual.dmPelsHeight<<"\n";}
         if(!changed)std::cout<<"CI display physical reference mode unavailable; actual HWND will be logged\n";
     }
-    ~CiReferenceDisplay(){if(changed){ChangeDisplaySettingsW(&previous,0);std::cout<<"CI display mode restoration requested\n";}}
+    ~CiReferenceDisplay(){if(changed){const auto rc=ChangeDisplaySettingsW(&previous,0);DEVMODEW actual{};actual.dmSize=sizeof(actual);const bool read=EnumDisplaySettingsW(nullptr,ENUM_CURRENT_SETTINGS,&actual)!=FALSE;std::cout<<"CI display restoration result "<<rc<<"; observed "<<(read?actual.dmPelsWidth:0)<<"x"<<(read?actual.dmPelsHeight:0)<<" expected "<<previous.dmPelsWidth<<"x"<<previous.dmPelsHeight<<"\n";}}
 };
 void snapshot(HWND hwnd,const std::filesystem::path& path) {
     RECT r{};GetWindowRect(hwnd,&r);int w=r.right-r.left,h=r.bottom-r.top;
