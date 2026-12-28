@@ -29,7 +29,7 @@ void Store::exec(const char* sql) {
     char* error=nullptr;
     if(sqlite3_exec(db_,sql,nullptr,nullptr,&error)!=SQLITE_OK){std::string e=error?error:"SQLite error";sqlite3_free(error);throw std::runtime_error(e);}
 }
-Store::Store(const std::filesystem::path& dir,bool ro):readonly_(ro) {
+Store::Store(const std::filesystem::path& dir,bool ro,bool recover_interrupted):readonly_(ro) {
     if(!ro)std::filesystem::create_directories(dir);
     if(sqlite3_open_v2(path_utf8(dir/"contour.sqlite3").c_str(),&db_,(ro?SQLITE_OPEN_READONLY:SQLITE_OPEN_READWRITE|SQLITE_OPEN_CREATE)|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK) {
         std::string e=db_?sqlite3_errmsg(db_):"SQLite open failed";sqlite3_close(db_);db_=nullptr;throw std::runtime_error(e);
@@ -55,6 +55,7 @@ Store::Store(const std::filesystem::path& dir,bool ro):readonly_(ro) {
                 "CREATE UNIQUE INDEX IF NOT EXISTS reports_batch ON reports(parent_id,batch_index) WHERE parent_id>0;"
                 "CREATE UNIQUE INDEX IF NOT EXISTS projects_source ON projects(source_key) WHERE source_key IS NOT NULL;PRAGMA user_version=2;COMMIT;");
         }catch(...){exec("ROLLBACK");throw;}
+        if(!recover_interrupted)return; // Same process background cache writer, not a process startup.
         std::vector<Report> interrupted;
         {Statement s(db_,"SELECT payload FROM reports WHERE state IN ('queued','running')");interrupted=rows(s);}
         for(auto& r:interrupted){r.state=TaskState::interrupted;r.finished=utc_now();r.result="Process ended before a verified result";save(r);}

@@ -11,7 +11,7 @@ class Store {
     void exec(const char* sql);
     void save_row(Report& report);
 public:
-    explicit Store(const std::filesystem::path& directory,bool readonly=false);
+    explicit Store(const std::filesystem::path& directory,bool readonly=false,bool recover_interrupted=true);
     ~Store();
     Store(const Store&)=delete;
     Store& operator=(const Store&)=delete;

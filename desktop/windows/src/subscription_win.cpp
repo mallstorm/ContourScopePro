@@ -15,7 +15,7 @@ struct Internet { HINTERNET h{};explicit Internet(HINTERNET x):h(x){}~Internet()
 struct ClearText {std::string value;~ClearText(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}};
 [[noreturn]] void fail(const char* stage){auto code=GetLastError();throw std::runtime_error(std::string(stage)+" (Windows "+std::to_string(code)+")");}
 }
-static std::string download_body(const std::string& url,std::stop_token stop,std::size_t max_bytes=1024*1024){
+static std::string download_body(const std::string& url,std::stop_token stop,std::size_t max_bytes=1024*1024,const SourceFetchValidators* validators=nullptr,SourceFetchResult* source_result=nullptr){
     Url target;try{target=Url::parse(url);if(!target.secure()||url.find('#')!=std::string::npos)throw std::invalid_argument("https");}catch(...){throw std::invalid_argument("Нужна корректная ссылка HTTPS на подписку без фрагмента или логина в адресе");}
     const auto begin=std::chrono::steady_clock::now();
     auto check=[&]{if(stop.stop_requested())throw std::runtime_error("Загрузка отменена");if(std::chrono::steady_clock::now()-begin>std::chrono::seconds(30))throw std::runtime_error("Истекло время загрузки подписки");};
@@ -33,10 +33,14 @@ static std::string download_body(const std::string& url,std::stop_token stop,std
         if(!request.h)fail("Запрос HTTPS");
         DWORD flags=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION|WINHTTP_DISABLE_REDIRECTS;
         if(!WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&flags,sizeof(flags)))fail("Настройки HTTPS");
-        if(!WinHttpSendRequest(request.h,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0))fail("Отправка HTTPS");
+        std::wstring extra;
+        auto valid_validator=[](const std::string& value){return !value.empty()&&value.size()<=512&&std::all_of(value.begin(),value.end(),[](unsigned char c){return c>=32&&c<127;});};
+        if(validators&&redirects==0){if(valid_validator(validators->etag))extra+=L"If-None-Match: "+wide(validators->etag)+L"\r\n";if(valid_validator(validators->last_modified))extra+=L"If-Modified-Since: "+wide(validators->last_modified)+L"\r\n";}
+        if(!WinHttpSendRequest(request.h,extra.empty()?WINHTTP_NO_ADDITIONAL_HEADERS:extra.c_str(),extra.empty()?0:static_cast<DWORD>(extra.size()),WINHTTP_NO_REQUEST_DATA,0,0,0))fail("Отправка HTTPS");
         check();if(!WinHttpReceiveResponse(request.h,nullptr))fail("Ответ HTTPS");
         check();DWORD status=0,bytes=sizeof(status);
         if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&bytes,WINHTTP_NO_HEADER_INDEX))fail("Код HTTP");
+        if(status==304&&source_result&&redirects==0&&!extra.empty()){source_result->unchanged=true;source_result->validators=*validators;return {};}
         if(status>=300&&status<400){
             if(redirects==3)throw std::runtime_error("Слишком много перенаправлений подписки");
             std::array<wchar_t,4097> loc{};DWORD n=static_cast<DWORD>(loc.size()*sizeof(wchar_t));
@@ -47,6 +51,7 @@ static std::string download_body(const std::string& url,std::stop_token stop,std
             target=std::move(next);continue;
         }
         if(status!=200)throw std::runtime_error("Сервер подписки ответил HTTP "+std::to_string(status));
+        if(source_result&&redirects==0){auto header=[&](DWORD code){std::array<wchar_t,513> text{};DWORD length=sizeof(text);if(!WinHttpQueryHeaders(request.h,code,WINHTTP_HEADER_NAME_BY_INDEX,text.data(),&length,WINHTTP_NO_HEADER_INDEX))return std::string{};auto value=utf8(std::wstring(text.data()));return valid_validator(value)?value:std::string{};};source_result->validators.etag=header(WINHTTP_QUERY_ETAG);source_result->validators.last_modified=header(WINHTTP_QUERY_LAST_MODIFIED);}
         ClearText body;std::array<char,16384> chunk{};
         while(true){
             check();DWORD got=0;if(!WinHttpReadData(request.h,chunk.data(),static_cast<DWORD>(chunk.size()),&got))fail("Чтение подписки");
@@ -60,34 +65,36 @@ static std::string download_body(const std::string& url,std::stop_token stop,std
 std::string download_xmltv_body(const std::string& url,std::stop_token stop){return download_body(url,stop,4*1024*1024);}
 Playlist download_iptv_playlist(const std::string& url,std::stop_token stop){ClearText body{download_body(url,stop)};return parse_m3u(body.value);}
 SubscriptionPlan download_subscription(const std::string& url,std::stop_token stop){return parse_subscription(download_body(url,stop));}
-SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return parse_source_list(download_body(url,stop),protocol);}
+SourceFetchResult download_source_conditional(const std::string& url,const std::string& protocol,const SourceFetchValidators& validators,std::stop_token stop){SourceFetchResult result;auto body=download_body(url,stop,source_list_bytes,&validators,&result);if(!result.unchanged)result.plan=parse_source_list(std::move(body),protocol);return result;}
+SubscriptionPlan download_source_list(const std::string& url,const std::string& protocol,std::stop_token stop){return download_source_conditional(url,protocol,{},stop).plan;}
 namespace {
 constexpr auto source_manifest_key="source-cache-manifest-v1";
-constexpr std::size_t source_chunk_budget=400*1024,source_chunk_limit=128,source_row_limit=8192;
-struct CacheManifest {std::string slot="b",fetched_at;std::size_t chunks=0,rows=0;};
+constexpr std::size_t source_chunk_budget=400*1024,source_chunk_limit=192,source_row_limit=source_total_entries;
+struct CacheManifest {std::string slot="b",fetched_at;std::size_t chunks=0,rows=0;bool source_states=false;};
 CacheManifest source_manifest(const Store& store){
     auto raw=store.get(source_manifest_key);if(raw.empty())return {};
     auto j=Json::parse(raw);if(!j.is_object()||j.value("v",0)!=1)throw std::runtime_error("Кэш источников повреждён");
-    CacheManifest m{j.at("slot").get<std::string>(),j.at("fetched_at").get<std::string>(),j.at("chunks").get<std::size_t>(),j.at("rows").get<std::size_t>()};
+    CacheManifest m{j.at("slot").get<std::string>(),j.at("fetched_at").get<std::string>(),j.at("chunks").get<std::size_t>(),j.at("rows").get<std::size_t>(),j.value("source_states",false)};
     if((m.slot!="a"&&m.slot!="b")||m.fetched_at.size()>40||m.chunks>source_chunk_limit||m.rows>source_row_limit||(!m.chunks&&m.rows))throw std::runtime_error("Кэш источников повреждён");
     return m;
 }
 std::string source_chunk_key(const std::string& slot,std::size_t index){return "source-cache-dpapi-v1-"+slot+"-"+std::to_string(index);}
+std::string source_state_key(const std::string& slot){return "source-cache-meta-dpapi-v2-"+slot;}
 void validate_source_row(const SourceCacheRow& row){
-    if(row.uri.empty()||row.uri.size()>4096||row.source.empty()||row.source.size()>256||GatewayProfile::parse(row.uri).protocol=="direct")throw std::runtime_error("Недопустимая запись источника");
+    if(row.uri.empty()||row.uri.size()>4096||row.source.empty()||row.source.size()>256||row.source_id.size()>80||row.measured_at.size()>40||row.previous_state.size()>24||row.previous_https_ms<0||row.previous_https_ms>3600000||row.source_ids.size()>16||std::any_of(row.source_ids.begin(),row.source_ids.end(),[](const auto& id){return id.empty()||id.size()>80;})||GatewayProfile::parse(row.uri).protocol=="direct")throw std::runtime_error("Недопустимая запись источника");
 }
 }
 SourceCache load_source_cache(const Store& store){
-    auto m=source_manifest(store);SourceCache c{m.fetched_at,{}};c.rows.reserve(m.rows);
+    auto m=source_manifest(store);SourceCache c{m.fetched_at,{}};if(m.source_states){c.source_states=read_protected_setting(store,source_state_key(m.slot));if(!c.source_states.is_object()||c.source_states.size()>128)throw std::runtime_error("Метаданные источника повреждены");}c.rows.reserve(m.rows);
     for(std::size_t i=0;i<m.chunks;++i){
         auto chunk=read_protected_setting(store,source_chunk_key(m.slot,i));if(!chunk.is_array()||chunk.empty()||chunk.size()>m.rows-c.rows.size())throw std::runtime_error("Фрагмент кэша источников отсутствует или повреждён");
-        for(const auto& j:chunk){SourceCacheRow row{j.at("uri").get<std::string>(),j.at("source").get<std::string>()};validate_source_row(row);c.rows.push_back(std::move(row));}
+        for(const auto& j:chunk){SourceCacheRow row{j.at("uri").get<std::string>(),j.at("source").get<std::string>(),j.value("source_id",std::string{}),j.value("measured_at",std::string{}),j.value("previous_state",std::string{}),j.value("previous_https_ms",0LL),j.value("source_ids",std::vector<std::string>{})};validate_source_row(row);c.rows.push_back(std::move(row));}
     }
     if(c.rows.size()!=m.rows)throw std::runtime_error("Кэш источников неполон");
     return c;
 }
 void save_source_cache(Store& store,const SourceCache& cache){
-    if(store.readonly()||cache.rows.size()>source_row_limit||cache.fetched_at.size()>40||cache.fetched_at.empty())throw std::runtime_error("Недопустимый кэш источников");
+    if(store.readonly()||cache.rows.size()>source_row_limit||cache.fetched_at.size()>40||cache.fetched_at.empty()||!cache.source_states.is_object()||cache.source_states.size()>128)throw std::runtime_error("Недопустимый кэш источников");
     auto previous=source_manifest(store);const auto slot=previous.slot=="a"?"b":"a";
     Json chunk=Json::array();std::size_t bytes=2,index=0;
     auto flush=[&]{
@@ -95,11 +102,11 @@ void save_source_cache(Store& store,const SourceCache& cache){
         write_protected_setting(store,source_chunk_key(slot,index++),chunk);chunk=Json::array();bytes=2;
     };
     for(const auto& row:cache.rows){
-        validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
+        validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};if(!row.source_id.empty())j["source_id"]=row.source_id;if(!row.source_ids.empty())j["source_ids"]=row.source_ids;if(!row.measured_at.empty()){j["measured_at"]=row.measured_at;j["previous_state"]=row.previous_state;j["previous_https_ms"]=row.previous_https_ms;}const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
     }
-    flush();store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()}}).dump());
+    flush();write_protected_setting(store,source_state_key(slot),cache.source_states);store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()},{"source_states",true}}).dump());
     // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.
-    for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}
+    for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}if(previous.source_states)try{store.set(source_state_key(previous.slot),"");}catch(...){}
 }
 
 namespace {

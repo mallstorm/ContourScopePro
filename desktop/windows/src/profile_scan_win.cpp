@@ -642,6 +642,37 @@ ProfileHealth scan_https_pair(const std::filesystem::path& exe,const GatewayProf
     return probe_profile_targets(exe,profile,first,204,{},stop,&second);
 }
 }
+namespace {
+SourceTcpCheck source_tcp_impl(const GatewayProfile& p,std::stop_token stop,bool owned){
+    SourceTcpCheck result;
+    // UDP transports are not rejected by a TCP-only preflight.
+    const bool tcp_stream=p.protocol=="vless"||p.protocol=="vmess"||p.protocol=="trojan"||p.protocol=="ss"||p.protocol=="shadowsocks";
+    const bool tcp=classic_proxy_protocol(p)||(tcp_stream&&(p.transport=="tcp"||p.transport=="ws"||p.transport=="grpc"||p.transport=="httpupgrade"||p.transport=="xhttp"||p.transport=="http"||p.transport=="h2"))||p.protocol=="anytls"||p.singbox_tcp_only();
+    if(!tcp)return result;result.applicable=true;
+    if(!p.port||(!(owned&&p.host=="127.0.0.1")&&!public_source_ipv4(p.host)&&!public_source_ipv6(p.host)))return result;
+    if(stop.stop_requested()){result.cancelled=true;return result;}
+    struct Wsa{WSADATA data{};int error=WSAStartup(MAKEWORD(2,2),&data);~Wsa(){if(!error)WSACleanup();}};static Wsa wsa;if(wsa.error)return result;
+    sockaddr_storage target{};int size=0,family=0;auto host=wide(p.host);auto* v4=reinterpret_cast<sockaddr_in*>(&target);auto* v6=reinterpret_cast<sockaddr_in6*>(&target);
+    if(InetPtonW(AF_INET,host.c_str(),&v4->sin_addr)==1){family=AF_INET;v4->sin_family=AF_INET;v4->sin_port=htons(p.port);size=sizeof(*v4);}
+    else if(InetPtonW(AF_INET6,host.c_str(),&v6->sin6_addr)==1){family=AF_INET6;v6->sin6_family=AF_INET6;v6->sin6_port=htons(p.port);size=sizeof(*v6);}else return result;
+    struct Socket{SOCKET h=INVALID_SOCKET;~Socket(){if(h!=INVALID_SOCKET)closesocket(h);}} sock;
+    sock.h=socket(family,SOCK_STREAM,IPPROTO_TCP);if(sock.h==INVALID_SOCKET)return result;u_long nonblock=1;if(ioctlsocket(sock.h,FIONBIO,&nonblock)!=0)return result;
+    auto started=std::chrono::steady_clock::now(),deadline=started+std::chrono::milliseconds(1500);
+    int rc=connect(sock.h,reinterpret_cast<sockaddr*>(&target),size);
+    if(rc==0)result.connected=true;
+    else if(WSAGetLastError()==WSAEWOULDBLOCK){
+        while(!stop.stop_requested()&&std::chrono::steady_clock::now()<deadline){
+            fd_set write,errors;FD_ZERO(&write);FD_ZERO(&errors);FD_SET(sock.h,&write);FD_SET(sock.h,&errors);timeval tv{0,100000};
+            rc=select(0,nullptr,&write,&errors,&tv);if(rc==SOCKET_ERROR||FD_ISSET(sock.h,&errors))break;if(rc>0&&FD_ISSET(sock.h,&write)){int error=0,n=sizeof(error);result.connected=getsockopt(sock.h,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&n)==0&&error==0;break;}
+        }
+    }
+    result.cancelled=stop.stop_requested();if(result.cancelled)result.connected=false;
+    if(result.connected)result.ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+    return result;
+}
+}
+SourceTcpCheck source_tcp_preflight(const GatewayProfile& pinned,std::stop_token stop){return source_tcp_impl(pinned,stop,false);}
+SourceTcpCheck source_tcp_preflight_fixture(const GatewayProfile& owned,std::stop_token stop){if(owned.host!="127.0.0.1")return {};return source_tcp_impl(owned,stop,true);}
 ProfileHealth scan_source_profile(const std::filesystem::path& exe,const GatewayProfile& profile,std::stop_token stop){
     return scan_https_pair(exe,profile,Url::parse("https://www.gstatic.com/generate_204"),Url::parse("https://cp.cloudflare.com/generate_204"),stop);
 }

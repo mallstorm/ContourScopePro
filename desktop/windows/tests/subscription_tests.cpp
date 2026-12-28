@@ -1,5 +1,10 @@
 #include "contour/subscription.hpp"
 #include <iostream>
+#include <algorithm>
+#include <atomic>
+#include <thread>
+#include <chrono>
+#include <exception>
 #include <stdexcept>
 using namespace contour;
 namespace {
@@ -24,8 +29,21 @@ int main(){try{
     auto bare=parse_source_list("8.8.8.8:8080\n8.8.8.8:8080\nhttp://1.1.1.1:3128\ninvalid\n","http");
     need(bare.uris.size()==2&&bare.duplicates==1&&bare.invalid==1,"registry bare list and dedup");
     need(parse_source_list(encode(vless),"").uris.size()==1,"registry mixed base64");
-    std::string large;for(int i=0;i<4100;++i)large+="8.8.8.8:8080\n";
-    auto limited=parse_source_list(large,"http");need(limited.uris.size()==1&&limited.truncated==4&&limited.duplicates==4095,"registry explicit truncation");
+    std::string large;for(std::size_t i=0;i<source_list_entries+4;++i)large+="8.8.8.8:8080\n";
+    auto limited=parse_source_list(large,"http");need(limited.uris.size()==1&&limited.truncated==4&&limited.duplicates==source_list_entries-1,"registry explicit truncation");
+    // 30,000 owned/offline synthetic identifiers: parser only, no network requests.
+    std::string batch1,batch2;for(int i=0;i<30000;++i){auto uri="127.0.0.1:"+std::to_string(10000+i)+"\n";(i<15000?batch1:batch2)+=uri;}
+    auto parsed1=parse_source_list(batch1,"http"),parsed2=parse_source_list(batch2,"http");need(parsed1.uris.size()+parsed2.uris.size()==30000&&parsed1.truncated==0&&parsed2.truncated==0,"30k source parse capacity");
+    bool user_limit=false;try{(void)parse_subscription(batch1);}catch(...){user_limit=true;}need(user_limit,"ordinary subscription limits not expanded");
+    std::vector<std::size_t> native,modern;for(std::size_t i=0;i<30000;++i)(i%3?native:modern).push_back(i);
+    std::vector<std::atomic_uint> visits(30000);std::atomic_size_t invoked{0};std::atomic_bool paused{true};SourceDispatchStats stats;std::exception_ptr dispatch_failure;
+    std::jthread runner([&]{try{stats=dispatch_source_lanes(native,modern,8,2,[&]{return paused.load();},[](bool modern_lane,std::size_t slot){return slot<(modern_lane?1u:3u);},[&](std::size_t i,bool){++visits[i];++invoked;if(i<64)std::this_thread::sleep_for(std::chrono::milliseconds(2));});}catch(...){dispatch_failure=std::current_exception();}});
+    std::this_thread::sleep_for(std::chrono::milliseconds(45));const bool pause_respected=invoked.load()==0;paused=false;runner.join();if(dispatch_failure)std::rethrow_exception(dispatch_failure);
+    need(pause_respected&&stats.completed==30000&&invoked==30000&&!stats.cancelled&&stats.peak_native>0&&stats.peak_native<=3&&stats.peak_modern==1,"30k exactly-once bounded source scheduler and pause");
+    need(std::all_of(visits.begin(),visits.end(),[](const auto& n){return n.load()==1;}),"source scheduler duplicate/missing candidate");
+    std::stop_source cancel;invoked=0;auto stopped=dispatch_source_lanes(native,modern,8,2,{}, {},[&](std::size_t,bool){if(invoked.fetch_add(1)==99)cancel.request_stop();},cancel.get_token());
+    need(stopped.cancelled&&stopped.completed>=100&&stopped.completed<=110,"bounded source cancellation");
+    std::cout<<"PASS 30000 owned offline source candidate dispatch, actual lane ceilings, pause and cancellation; no network probes\n";
     for(auto host:{"127.0.0.1","10.1.2.3","172.16.0.2","192.168.1.2","169.254.1.1","100.64.0.1","198.18.1.1","192.0.2.1","203.0.113.1","198.51.100.1","224.0.0.1","255.255.255.255","0.1.2.3","001.1.1.1","1.2.3","1.2.3.4.5","::1","example.com","2130706433"})need(!public_source_ipv4(host),"nonpublic or ambiguous source address");
     need(public_source_ipv4("8.8.8.8")&&public_source_ipv4("1.1.1.1"),"public source literals");
     auto protocols=parse_source_list("https://example.com:443\ntrojan://fixture@example.com:443\nss://aes-128-gcm:fixture@example.com:443\nsocks5h://1.1.1.1:1080\nsocks5://1.1.1.1:1080\n","");

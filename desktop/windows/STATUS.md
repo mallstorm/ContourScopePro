@@ -894,3 +894,48 @@ Window-only parent b9715ef; excludes all parallel unverified DPI/scanner changes
 Rebased onto corrected visible launch/timer child be800faa; actual newline preserved.
 
 Rebased also onto held narrow page repaint/process-lifetime evidence child 4786050. Legacy actual workflow still unverified; no main/Android changes.
+
+
+
+### Held DPI constructor candidate (not accepted until Windows CI)
+Native typed position whitelist for pinned Windows ByeDPI (split/TLS-record/disorder), no arbitrary shell/bind flags. Separate selected and running arguments, saved next-start while listener active, guarded explicit apply, isolated SOCKS5 test, bounded saved history, honest target/control outcome. Test verifies native custom listener + owned HTTP and save/change while active without port change. Remaining: compile/actual UI proof, broader Android-supported option audit, strategy history/target ranking and scanner pipeline parity. No public efficacy or physical machine fix asserted.
+
+
+### Held scanner first capacity/UX pass (untested)
+First-class source catalog switch list (paged), explicit collect-only or collect→check, cancellation, bounded parallel source fetch 2/4/6 and native/modern check lanes 4+1/8+2/16+4, TCP preflight only for actual TCP transports, full HTTPS/guard remains. 20k records/4MB per source, 60k overall candidate limit plus 64MB conservative working budget; encrypted DPAPI cache up to 60k, 30k offline capacity tests, no remote probing by CI. Redraw copies only a page of 12 profiles, progress ≤400ms, results label HTTPS latency not ping. Source cache writer no longer interrupts unrelated running task records. Remaining Android parity: persisted prior observations with freshness/provenance, conditional fetching/backoff and source-specific dedup metrics/selection, adaptive governor/pause-resume, actual compact/ASUS/CI evidence. Not a completed feature or 30k active proxies claim.
+
+
+### Held source parity continuation and legacy diagnostic (untested)
+Conditional HTTP ETag/Last-Modified sent only on exact source URL/protocol and complete cached rows, never forwarded on redirect; safe printable headers, actual 304 fixture and injected header reject. Encrypted per-source metadata includes retry backoff (not proof of source failure), source/provenance, last historical measured state/time and HTTPS latency marked stale until fresh check; cancelled collection reloads previous persisted cache. Pause/resume between operations; 3s CPU/available-memory governor bounds native/modern lanes. Legacy P0 assessment adds read-only named process observations (not proof of ownership) and explicit missing baseline/export guidance; no marker clearing. Remaining: actual CI/screens, Android DPI options detailed audit, source ranking/backlog/unique provenance refinement, integrated TUN routing fixture. No claim of physical device recovery.
+
+
+### Held Windows DPI Android parity expansion (untested)
+Audited Android v1.10.36 DpiArgs.kt/SimpleBuilder/DpiSearch and pinned hufrea/byedpi v0.17.3 main.c/README/params.h. Supported typed split/disorder/OOB/disOOB/fake (Windows experimental), fake TTL/SNI, TLS record/minor, HTTP/HTTPS protocol selection, Host/domain/spacing modifications, typed relative positions and bounded repeats, one ASCII OOB byte. Strict short/long pasted-command parser refuses reserved or unsupported flags/files/listeners; normalized preview before save. Linux/Android-only TCP Fast Open/drop-SACK/MD5/transparent and raw file/destination options not silently ignored. Quick one-target/one-control, then max four finalists on two real targets/two controls, separate full/quick and target/control, discard cancellation/network change, optional full-verified same-network auto-selection saves only, active gateway unchanged until explicit guarded apply. Native launch+owned HTTP/custom tests and actual UI selection from earlier stage retained. Remaining: actual Windows tests, authorized service behavior, integrated TUN DPI/SmartDNS/V2Ray route fixture, further visual validation. No physical fix or public access claimed.
+
+
+### Held actual integrated tunnel fixture and source provenance (untested)
+New last CTest group (existing #31 unchanged): owned A/AAAA two Smart DNS zones + ordinary DNS/TLS, separate real native ByeDPI PID-bound SOCKS listener (pinned hash; test-only upstream loopback address mapping, original fixed owned HTTP port, no production exposure), actual local Xray VLESS inbound with exact fixture destination/port redirect and blackhole otherwise. Selected process/domain routes and denied process, no direct fallback for unrecognized fixture traffic and after both gateway processes exit, strict rollback/read-only proof/monitor inherited. No physical/public service efficacy inferred. Source dedup now records bounded multi-source provenance (max16 per canonical, max4 links/candidate average); per-source actual checked/working/exclusive counts; only fully determinate source results update persisted historical priority, fetch sorts priority and retains 304 source-specific membership. Offline encrypted 30k fixture tests provenance/history/validators; separate background Store test ensures live report not interrupted. Python AST syntax checked; actual Windows compilation/CI still required.
+
+
+### Held functional rebase after CI121 correction
+Reconstructed on exact isolated legacy recovery child ffada005 (untested). Corrected startup newline and proper desktop status journal preserved; root STATUS absent. True explicit per-row ICMP Ping separate from HTTPS and TCP latencies, pinned public source only, no bulk pings. No physical or CI acceptance yet.
+
+
+### Held DPI untreated baseline and explicit control profile
+Constructor supports explicit no-treatment local SOCKS5 control (empty args only from typed explicit choice, not raw arbitrary line); actual pinned module launch and owned HTTP test. Quick/full selection now first compares same service and controls with untreated listener, displays baseline accessibility separately, auto-selection only when prior untreated control passed but target not fully reachable and full strategy actually improves same network; never automatically restarts running gateway. Windows CI outstanding.
+
+
+### Held DPI network-generation guard
+Selection results discarded on Contour route lifecycle generation changes, network identity includes real egress marker + selected interface DNS/gateway; auto selection additionally requires unchanged generation/current identity and no active route at start/end. Current-path baseline labeled explicitly when routing was active. No physical route efficacy claimed.
+
+
+### Held source preflight protocol guard
+TCP preflight is explicitly restricted to native/classic, confirmed TCP-backed protocol/transport and AnyTLS; WireGuard, Hysteria2 and TUIC cannot accidentally be rejected due to a default `transport=tcp` metadata field. Owned-loopback fixture asserts these UDP-only profiles do not invoke TCP preflight. No extra network targets.
+
+
+### Held shared scanner scheduling capacity
+Production check loop uses common bounded two-lane scheduler, preserving adaptive native/modern limits and pause/cancel. Offline 30k synthetic work-item fixture uses the exact dispatch function, checks exactly-once, dynamic ceilings and cancellation (no network). Actual source result and DPAPI 30k tests retained. Standalone C++20 syntax check on exact scheduler/test body passed; actual Windows CI still required.
+
+
+### Held latest clean functional rebase
+All feature refinements through exact 4078d95 (30k shared dispatch) reconstructed on legacy successor 3136070 atop held repaint/process-lifetime child. Narrow paint/nav and process observation tests merged, actual startup fix retained. CI unverified, no main/Android changes.

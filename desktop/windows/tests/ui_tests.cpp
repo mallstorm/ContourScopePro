@@ -486,6 +486,11 @@ int wmain(int argc,wchar_t** argv) {
             }
 
             {contour::Store intent(data,true);if(!contour::Json::parse(intent.get("runtime-intent-v1")).at("dpi").get<bool>())throw std::runtime_error("Manual DPI ON not persisted");}
+            const auto prior_dpi=dpi_status();invoke_id(5342);if(!until([&]{return child(hwnd,25071)!=nullptr;}))throw std::runtime_error("DPI constructor entry absent");invoke_id(25071);if(!until([&]{return child(hwnd,25073)&&child(hwnd,10)&&child(hwnd,11)&&child(hwnd,12);}))throw std::runtime_error("DPI constructor fields absent");
+            auto set_dpi=[&](int id,const wchar_t* value){DWORD_PTR got=0;auto field=child(hwnd,id);if(!field||!SendMessageTimeoutW(field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,1000,&got)||!got)throw std::runtime_error("Constructor field input failed");};
+            set_dpi(10,L"2+s");set_dpi(11,L"1+s");set_dpi(12,L"3+s");invoke_id(25073);
+            if(!until([&]{try{contour::Store saved(data,true);auto options=contour::Json::parse(saved.get("dpi-options-v2"));return options.value("custom",false)&&options.value("split",std::string{})=="2+s"&&options.value("tls_record",std::string{})=="1+s"&&options.value("disorder",std::string{})=="3+s";}catch(...){return false;}}))throw std::runtime_error("DPI constructor selection not persisted while active");
+            invoke_id(5340);if(!until([&]{return dpi_status()==prior_dpi;}))throw std::runtime_error("Saving DPI constructor restarted or changed running listener");
             invoke_name(L"Остановить");
             if(!until([&]{return dpi_status()==L"Выключен";}))throw std::runtime_error("Native DPI UI did not observe stop");
             {contour::Store intent(data,true);if(contour::Json::parse(intent.get("runtime-intent-v1")).at("dpi").get<bool>())throw std::runtime_error("Manual DPI OFF not persisted");}
@@ -815,6 +820,15 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(184);if(!until([&]{return heading(L"Локальный шлюз · ByeDPI")&&child(hwnd,274);}))throw std::runtime_error("DPI Start panel missing");
         invoke_id(5342);if(!until([&]{return child(hwnd,5342)&&!child(hwnd,274);}))throw std::runtime_error("DPI strategy panel did not open");
         invoke_id(5340);if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI Start panel did not restore");
+        invoke_id(181);if(!until([&]{return child(hwnd,5304)!=nullptr;}))throw std::runtime_error("Scanner sources tab absent");invoke_id(5304);
+        if(!until([&]{return child(hwnd,25080)&&child(hwnd,25081)&&child(hwnd,25084)&&child(hwnd,25088)&&IsWindowEnabled(child(hwnd,25088));},20))throw std::runtime_error("Sources catalog unavailable after cache read");
+        invoke_id(25088);if(!until([&]{try{contour::Store saved(data,true);return contour::Json::parse(saved.get("source-selection-v1")).size()>=20;}catch(...){return false;}}))throw std::runtime_error("Select all registry sources not persisted");
+        invoke_id(25091);if(!until([&]{return child(hwnd,25100)!=nullptr;}))throw std::runtime_error("Source catalog page navigation failed");invoke_id(25089);
+        if(!until([&]{try{contour::Store saved(data,true);return contour::Json::parse(saved.get("source-selection-v1")).empty();}catch(...){return false;}}))throw std::runtime_error("Clear selected sources not persisted");
+        invoke_id(25100);if(!until([&]{try{contour::Store saved(data,true);return contour::Json::parse(saved.get("source-selection-v1")).size()==1;}catch(...){return false;}}))throw std::runtime_error("Single Source switch not persisted");
+        invoke_id(25081);if(!until([&]{return child(hwnd,25081)&&!child(hwnd,25088);}))throw std::runtime_error("Source results tab unavailable");invoke_id(25080);
+        if(!until([&]{return child(hwnd,25088)!=nullptr;}))throw std::runtime_error("Source selection view not restored");snapshot(hwnd,evidence/L"source-catalog-controlled-selection.png");
+        invoke_id(25089); // Fixture leaves all public sources disabled; no probes/downloads.
         if(!reference_display.restore(&geometry_receipt))throw std::runtime_error("Disposable CI display mode was not restored");geometry_receipt.flush();
         PostMessageW(hwnd,WM_COMMAND,9103,0);
         if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("App did not exit");

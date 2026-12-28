@@ -23,6 +23,7 @@
 #include <atomic>
 #include <thread>
 #include <stdexcept>
+#include <sstream>
 #include <vector>
 #include <array>
 #include <algorithm>
@@ -679,9 +680,69 @@ std::vector<std::pair<DpiStrategy,std::string>> dpi_strategies(){return {
     {DpiStrategy::tls1,"TLS record SNI +1"},{DpiStrategy::tls5,"TLS record SNI +5"},
     {DpiStrategy::tls_split,"TLS record + Split"},{DpiStrategy::win_disorder,"Split + Disorder (Windows)"}
 };}
+DpiOptions dpi_options(DpiStrategy strategy){
+    switch(strategy){
+    case DpiStrategy::split1:return {"1",{},{}};
+    case DpiStrategy::split2:return {"2",{},{}};
+    case DpiStrategy::split3:return {"3",{},{}};
+    case DpiStrategy::sni1:return {"1+s",{},{}};
+    case DpiStrategy::sni3:return {"3+s",{},{}};
+    case DpiStrategy::tls1:return {{},"1+s",{}};
+    case DpiStrategy::tls5:return {{},"5+s",{}};
+    case DpiStrategy::tls_split:return {"1+s","1+s",{}};
+    case DpiStrategy::win_disorder:return {"1+s",{},"3+s"};
+    }
+    throw std::invalid_argument("Invalid DPI strategy");
+}
+namespace {
+using DpiMember=std::string DpiOptions::*;
+struct DpiOptionDef {const char* name;char short_name;DpiMember field;};
+constexpr std::array<DpiOptionDef,12> dpi_option_defs={{{"tlsrec",'r',&DpiOptions::tls_record},{"split",'s',&DpiOptions::split},{"disorder",'d',&DpiOptions::disorder},{"oob",'o',&DpiOptions::oob},{"disoob",'q',&DpiOptions::disoob},{"fake",'f',&DpiOptions::fake},{"ttl",'t',&DpiOptions::fake_ttl},{"fake-sni",'n',&DpiOptions::fake_sni},{"proto",'K',&DpiOptions::protocol},{"mod-http",'M',&DpiOptions::http_mod},{"tlsminor",'m',&DpiOptions::tls_minor},{"oob-data",'e',&DpiOptions::oob_byte}}};
+unsigned dpi_number(std::string_view value,unsigned max,bool allow_zero=false){if(value.empty()||value.size()>4||(value.size()>1&&value.front()=='0'))throw std::invalid_argument("Invalid DPI decimal value");unsigned result=0;for(auto c:value){if(c<'0'||c>'9')throw std::invalid_argument("Invalid DPI decimal value");result=result*10+unsigned(c-'0');}if(result>max||(!allow_zero&&!result))throw std::invalid_argument("DPI numeric value out of range");return result;}
+void check_pos(const std::string& value){
+    if(value.empty())return;if(value.size()>24)throw std::invalid_argument("DPI position too long");
+    std::string_view part=value;bool relative=false;auto plus=part.find('+');
+    if(plus!=std::string_view::npos){auto flag=part.substr(plus+1);if(flag.empty()||flag.size()>2||std::string_view("shn").find(flag[0])==std::string_view::npos||(flag.size()==2&&std::string_view("em").find(flag[1])==std::string_view::npos))throw std::invalid_argument("Unsupported DPI offset modifier");relative=true;part=part.substr(0,plus);}
+    auto colon=part.find(':');auto offset=part.substr(0,colon);if(offset.starts_with("-"))offset.remove_prefix(1);(void)dpi_number(offset,4096,relative);
+    if(colon!=std::string_view::npos){part.remove_prefix(colon+1);colon=part.find(':');(void)dpi_number(part.substr(0,colon),8);if(colon!=std::string_view::npos){part.remove_prefix(colon+1);(void)dpi_number(part,4096,true);}}
+}
+void check_choices(const std::string& value,std::string_view allowed){if(value.empty())return;std::set<char> seen;for(std::size_t i=0;i<value.size();i+=2){if(allowed.find(value[i])==std::string_view::npos||!seen.insert(value[i]).second||(i+1<value.size()&&(value[i+1]!=','||i+2>=value.size())))throw std::invalid_argument("Unsupported DPI option choice");}}
+}
+std::wstring dpi_arguments(const DpiOptions& options){
+    if(options.passthrough){for(const auto& def:dpi_option_defs)if(!(options.*def.field).empty())throw std::invalid_argument("Untreated control cannot include DPI options");return {};}
+    for(const auto* field:{&options.split,&options.tls_record,&options.disorder,&options.oob,&options.disoob,&options.fake})check_pos(*field);
+    if(!options.fake_ttl.empty())(void)dpi_number(options.fake_ttl,64);
+    if(!options.fake_sni.empty()){if(options.fake.empty()||options.fake_sni.size()>253||options.fake_sni.front()=='-'||!std::all_of(options.fake_sni.begin(),options.fake_sni.end(),[](unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='-'||c=='?'||c=='#'||c=='*';}))throw std::invalid_argument("Invalid fake SNI");}
+    if(!options.fake_ttl.empty()&&options.fake.empty())throw std::invalid_argument("Fake TTL requires a fake position");
+    check_choices(options.protocol,"th");check_choices(options.http_mod,"hdr");
+    if(!options.tls_minor.empty())(void)dpi_number(options.tls_minor,255);
+    if(!options.oob_byte.empty()&&(options.oob.empty()&&options.disoob.empty()||options.oob_byte.size()!=1||!((options.oob_byte.front()>='0'&&options.oob_byte.front()<='9')||(options.oob_byte.front()>='a'&&options.oob_byte.front()<='z')||(options.oob_byte.front()>='A'&&options.oob_byte.front()<='Z'))))throw std::invalid_argument("OOB byte must be one ASCII alphanumeric and require OOB");
+    if(options.split.empty()&&options.tls_record.empty()&&options.disorder.empty()&&options.oob.empty()&&options.disoob.empty()&&options.fake.empty()&&options.http_mod.empty()&&options.tls_minor.empty())throw std::invalid_argument("At least one DPI treatment is required");
+    std::wstring out;
+    for(const auto& def:dpi_option_defs){const auto& value=options.*def.field;if(value.empty())continue;out+=L" --";for(const char* p=def.name;*p;++p)out+=static_cast<wchar_t>(*p);out+=L' ';out.append(value.begin(),value.end());}
+    return out;
+}
+DpiOptions parse_dpi_arguments(const std::string& text){
+    if(text.empty()||text.size()>4096)throw std::invalid_argument("DPI command length invalid");
+    std::vector<std::string> tokens;std::istringstream input(text);std::string token;while(input>>token)tokens.push_back(token);DpiOptions result;std::set<std::string> seen;
+    for(std::size_t i=0;i<tokens.size();++i){auto raw=tokens[i];const DpiOptionDef* found=nullptr;std::string value;
+        for(const auto& def:dpi_option_defs){auto long_name=std::string("--")+def.name;if(raw==long_name){found=&def;break;}if(raw.starts_with(long_name+"=")){found=&def;value=raw.substr(long_name.size()+1);break;}
+            if(raw.size()>=2&&raw[0]=='-'&&raw[1]==def.short_name){found=&def;value=raw.substr(2);break;}}
+        if(!found)throw std::invalid_argument("Unsupported or reserved DPI argument");
+        if(!seen.insert(found->name).second)throw std::invalid_argument("Duplicate DPI argument; use the constructor");
+        if(value.empty()){if(++i>=tokens.size())throw std::invalid_argument("DPI argument missing value");value=tokens[i];}
+        result.*found->field=std::move(value);
+    }(void)dpi_arguments(result);return result;
+}
+Json dpi_options_json(const DpiOptions& options){Json result=Json::object();if(options.passthrough)result["passthrough"]=true;for(const auto& def:dpi_option_defs)if(!(options.*def.field).empty())result[def.name]=options.*def.field;return result;}
+DpiOptions dpi_options_from_json(const Json& value){DpiOptions result;result.passthrough=value.value("passthrough",false);for(const auto& def:dpi_option_defs)result.*def.field=value.value(def.name,std::string{});if(result.tls_record.empty())result.tls_record=value.value("tls_record",std::string{});(void)dpi_arguments(result);return result;}
 void NativeDpi::start(const std::filesystem::path& exe,DpiStrategy strategy){
+    try{start(exe,dpi_options(strategy));}catch(const std::exception& e){p_->fail(e.what());}
+}
+void NativeDpi::start(const std::filesystem::path& exe,const DpiOptions& options){
     stop();auto& p=*p_;
     try{
+        const auto args=dpi_arguments(options);
         if(!exe.is_absolute())throw std::runtime_error("Bundled DPI path invalid");
         Handle checked;checked.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
         if(checked.h==INVALID_HANDLE_VALUE||!verify_native_file(checked.h,"eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4"))
@@ -690,20 +751,6 @@ void NativeDpi::start(const std::filesystem::path& exe,DpiStrategy strategy){
         p.job.h=CreateJobObjectW(nullptr,nullptr);if(!p.job.h)throw std::runtime_error("DPI job creation failed");
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
         if(!SetInformationJobObject(p.job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))throw std::runtime_error("DPI supervision failed");
-        // Whitelist upstream platform-compatible presets. No arbitrary shell or public listener.
-        const wchar_t* args=nullptr;
-        switch(strategy){
-        case DpiStrategy::split1:args=L" --split 1";break;
-        case DpiStrategy::split2:args=L" --split 2";break;
-        case DpiStrategy::split3:args=L" --split 3";break;
-        case DpiStrategy::sni1:args=L" --split 1+s";break;
-        case DpiStrategy::sni3:args=L" --split 3+s";break;
-        case DpiStrategy::tls1:args=L" --tlsrec 1+s";break;
-        case DpiStrategy::tls5:args=L" --tlsrec 5+s";break;
-        case DpiStrategy::tls_split:args=L" --tlsrec 1+s --split 1+s";break;
-        case DpiStrategy::win_disorder:args=L" --split 1+s --disorder 3+s";break;
-        }
-        if(!args)throw std::runtime_error("Invalid DPI strategy");
         std::wstring command=L"\""+exe.wstring()+L"\" --ip 127.0.0.1 --port "+std::to_wstring(p.port)+args;
         STARTUPINFOW start{};start.cb=sizeof(start);PROCESS_INFORMATION proc{};
         if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_SUSPENDED|CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&start,&proc))

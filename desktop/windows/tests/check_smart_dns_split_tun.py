@@ -12,6 +12,10 @@ if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.g
     sys.exit(77)
 
 core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
+combined = len(sys.argv)==6 and sys.argv[4]=="--combined"
+if len(sys.argv)!=4 and not combined: raise RuntimeError("Unexpected fixture command")
+dpi_module = pathlib.Path(sys.argv[5]).resolve() if combined else None
+if combined: assert hashlib.sha256(dpi_module.read_bytes()).hexdigest()=="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4", "Pinned ByeDPI mismatch"
 openssl = shutil.which("openssl")
 if not openssl:
     fallback = pathlib.Path(r"C:\Program Files\Git\usr\bin\openssl.exe")
@@ -61,6 +65,8 @@ def dns_reply(raw, host, typ, end, index):
     expected = host == DNS_SUFFIXES[index] or host.endswith("." + DNS_SUFFIXES[index])
     if index == 2 and host == "media.contour.test":
         address = MEDIA_IP if typ == 1 else None
+    elif combined and index == 2 and host in ("dpi.contour.test","server.contour.test"):
+        address = ("198.18.100.2" if host=="dpi.contour.test" else "198.18.100.3") if typ == 1 else None
     elif expected and host.startswith("negative-"):
         rcode = 3
     elif expected and host.startswith("live-"):
@@ -252,6 +258,43 @@ def target_tls(host, tls_port, ca, verify_dns=True):
                 response += part
     assert b"200 OK" in response and ("owned-" + host).encode() in response, (host, response)
 
+# Combined fixture is test-only. The pinned ByeDPI option --connect-to sets the
+# literal loopback address and retains the request port (upstream extend.c).
+# No production command accepts this option; no implementation traffic leaves CI.
+def owned_free_port():
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1",0));return s.getsockname()[1]
+def wait_owned_listener(process,port):
+    class Row(ctypes.Structure):
+        _fields_=[("state",ctypes.c_uint32),("local_addr",ctypes.c_uint32),("local_port",ctypes.c_uint32),("remote_addr",ctypes.c_uint32),("remote_port",ctypes.c_uint32),("pid",ctypes.c_uint32)]
+    table=ctypes.windll.iphlpapi.GetExtendedTcpTable;deadline=__import__("time").monotonic()+12
+    while __import__("time").monotonic()<deadline:
+        assert process.poll() is None,("Fixture process exited",process.args[0],process.returncode)
+        size=ctypes.c_uint32();table(None,ctypes.byref(size),False,socket.AF_INET,3,0)
+        if size.value:
+            raw=ctypes.create_string_buffer(size.value)
+            if table(raw,ctypes.byref(size),False,socket.AF_INET,3,0)==0:
+                count=ctypes.c_uint32.from_buffer(raw).value
+                for i in range(count):
+                    row=Row.from_buffer(raw,4+i*ctypes.sizeof(Row))
+                    if row.pid==process.pid and row.local_addr==int.from_bytes(socket.inet_aton("127.0.0.1"),"little") and socket.ntohs(row.local_port&0xffff)==port:return
+        __import__("time").sleep(.1)
+    raise RuntimeError("PID-bound owned fixture listener not confirmed")
+def stop_owned(process):
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:process.wait(8)
+        except subprocess.TimeoutExpired:process.kill();process.wait()
+class CombinedHttp(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*_):pass
+    def do_GET(self):
+        host=self.headers.get("Host")
+        if self.path!="/fixture" or host not in ("dpi.contour.test","server.contour.test"):
+            self.send_error(400);return
+        with self.server.lock:self.server.calls.append(host)
+        body=b"contour-tun-owned-fixture"
+        self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+
 with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     root = pathlib.Path(tmp)
     cert, key, der = root/"cert.pem", root/"key.pem", root/"cert.cer"
@@ -271,7 +314,11 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     dns_h2.socket = h2ctx.wrap_socket(dns_h2.socket, server_side=True)
     media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
     media.calls = 0
-    workers = [threading.Thread(target=server.serve_forever, daemon=True) for server in (https, dns_h2, media)]
+    servers=[https,dns_h2,media]
+    combined_http=None;dpi_proc=None;vless_proc=None
+    if combined:
+        combined_http=http.server.ThreadingHTTPServer(("127.0.0.1",0),CombinedHttp);combined_http.calls=[];combined_http.lock=threading.Lock();servers.append(combined_http)
+    workers = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
     for worker in workers:
         worker.start()
     trusted = False
@@ -288,7 +335,20 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         guid = str(uuid.uuid4())
         log = root/"xray.log"
         base = f"https://127.0.0.1:{dns_h2.server_address[1]}"
-        proc = subprocess.Popen([str(supervisor), str(core), "ContourLabFull-"+guid[:8], guid, str(allowed), str(denied), str(media.server_address[1]), base+"/alpha", str(log), "--split", base+"/beta", base+"/common"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        args=[str(supervisor),str(core),"ContourLabFull-"+guid[:8],guid,str(allowed),str(denied),str(media.server_address[1]),base+"/alpha",str(log),"--split",base+"/beta",base+"/common"]
+        if combined:
+            dpi_port=owned_free_port();vless_port=owned_free_port();user=str(uuid.uuid4());target_port=combined_http.server_port
+            while vless_port==dpi_port:vless_port=owned_free_port()
+            dpi_proc=subprocess.Popen([str(dpi_module),"--ip","127.0.0.1","--port",str(dpi_port),"--split","1","--connect-to","127.0.0.1"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            wait_owned_listener(dpi_proc,dpi_port)
+            with socket.create_connection(("127.0.0.1",dpi_port),3) as sock:
+                sock.settimeout(3);sock.sendall(b"\x05\x01\x00");assert exact(sock,2)==b"\x05\x00"
+            vless_cfg={"log":{"loglevel":"warning"},"inbounds":[{"tag":"owned-vless","listen":"127.0.0.1","port":vless_port,"protocol":"vless","settings":{"clients":[{"id":user}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"none"}}],"outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"owned-only","protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(target_port)}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["owned-vless"],"ip":["198.18.100.3"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"outboundTag":"deny"}]}}
+            vless_path=root/"vless-owned.json";vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
+            vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            wait_owned_listener(vless_proc,vless_port)
+            args[9]="--combined";args.extend([str(dpi_port),str(vless_port),user])
+        proc = subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
         q = queue.Queue()
         def read():
             try:
@@ -320,6 +380,20 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         assert result.returncode == 0 and media.calls == 1, (result.stdout, result.stderr, media.calls)
         result = subprocess.run([str(denied), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and media.calls == 1, "Unselected process reached media gateway"
+        if combined:
+            for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
+                assert query_dns(host,1)==ip
+                result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
+                assert result.returncode==0,(host,result.stdout,result.stderr)
+                result=subprocess.run([str(denied),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
+                assert result.returncode!=0,("Unselected process reached "+host,result.stdout)
+            with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],combined_http.calls
+            stop_owned(dpi_proc);stop_owned(vless_proc)
+            for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
+                result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
+                assert result.returncode!=0,("Unexpected direct fallback",host,result.stdout)
+            with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],"Stopped gateway forwarded or fell back"
+            print("PASS one full TUN, actual pinned ByeDPI loopback-mapped owned HTTP and actual local VLESS server, process/domain isolation, no fallback after exit stop",flush=True)
         live = [f"live-{tag}.{zone}" for zone in DNS_SUFFIXES]
         for host in live:
             target_tls(host, https.server_port, cert)
@@ -331,6 +405,9 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 assert observed and set(observed) == {i}, (name, typ, observed)
         assert {idx for idx, host, _ in calls if host == negative} == {0}, "Negative specific DNS leaked to common"
         assert {idx for idx, host, _ in calls if host == "media.contour.test"} == {2}, "Media DNS did not use common resolver"
+        if combined:
+            for host in ("dpi.contour.test","server.contour.test"):
+                assert {idx for idx,name,_ in calls if name==host}=={2},("Combined selected DNS leakage",host)
         for i, host in enumerate(live):
             assert {idx for idx, name, _ in calls if name == host} == {i}, (host, calls)
         assert set(tls) == set(live), tls
@@ -373,7 +450,8 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         finally:
             if trusted:
                 subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
-            for server, worker in zip((https, dns_h2, media), workers):
+            stop_owned(dpi_proc);stop_owned(vless_proc)
+            for server, worker in zip(servers, workers):
                 server.shutdown()
                 worker.join(timeout=5)
                 server.server_close()

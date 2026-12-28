@@ -72,6 +72,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path=="/source-conditional":
+            if self.headers.get("X-Injected") is not None:self.send_error(400);return
+            if self.headers.get("If-None-Match")=='"owned-v1"' and self.headers.get("If-Modified-Since")=="Sat, 26 Dec 2026 00:00:00 GMT":
+                self.send_response(304); self.end_headers(); return
+            if self.headers.get("If-None-Match") is not None or self.headers.get("If-Modified-Since") is not None:
+                self.send_error(400);return
+            body=b"127.0.0.1:3128\n";self.send_response(200);self.send_header("ETag",'"owned-v1"');self.send_header("Last-Modified","Sat, 26 Dec 2026 00:00:00 GMT");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/native-socks":
             self.server.native_socks_calls+=1
             body=b"owned native socks";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
@@ -418,6 +425,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         trusted=True
         run(base+"/fixture","success")
         run(base+"/source","source")
+        run(base+"/source-conditional","source-conditional")
         metrics("success")
         watch("success")
         dpi_tls("success")

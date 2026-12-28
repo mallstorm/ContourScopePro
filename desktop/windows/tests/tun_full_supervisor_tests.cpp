@@ -11,7 +11,7 @@ using namespace contour;
 int wmain(int argc,wchar_t** argv){try{
     wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Disposable CI full-tunnel fixture only");
     if(argc==2&&std::wstring(argv[1])==L"--assess-recovery"){std::string raw;if(!std::getline(std::cin,raw)||raw.size()>4096)throw std::runtime_error("Missing recovery proof");auto result=assess_route_recovery(Json::parse(raw),false);std::cout<<result.dump()<<std::endl;return result.value("confirmed",false)?0:1;}
-    const bool split=argc==12&&std::wstring(argv[9])==L"--split";const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score&&!split)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
+    const bool combined=argc==15&&std::wstring(argv[9])==L"--combined";const bool split=(argc==12&&std::wstring(argv[9])==L"--split")||combined;const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score&&!split)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
     auto port=std::stoul(argv[6]);if(!port||port>65535)throw std::runtime_error("Invalid local SOCKS fixture port");
     TunnelOptions plan;plan.interface_name=utf8(argv[2]);plan.guid=utf8(argv[3]);
     if(!plan.interface_name.starts_with("ContourLabFull-"))throw std::runtime_error("Invalid full fixture name");
@@ -27,6 +27,14 @@ int wmain(int argc,wchar_t** argv){try{
         plan.doh_url=ordinary.string();plan.smart_dns={{"alpha",endpoint.string(),{"alpha.contour.test"}},{"beta",second.string(),{"beta.contour.test"}}};
         plan.cards={{allowed,GatewayProfile::parse("direct"),{"alpha.contour.test"}},{allowed,GatewayProfile::parse("direct"),{"beta.contour.test"}},
                     {allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"media.contour.test"},true},{denied,std::nullopt,{}}};
+        if(combined){
+            auto dpi_port=std::stoul(argv[12]),vless_port=std::stoul(argv[13]);if(!dpi_port||dpi_port>65535||!vless_port||vless_port>65535||dpi_port==vless_port||dpi_port==port||vless_port==port)throw std::runtime_error("Combined fixture requires separate local ports");
+            // Test only: production tunnel configuration is unchanged. Test harness owns the real processes.
+            auto server=GatewayProfile::parse("vless://"+utf8(argv[14])+"@127.0.0.1:"+std::to_string(vless_port)+"?security=none&type=tcp");
+            plan.cards.insert(plan.cards.end()-1,ProcessRouteCard{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(dpi_port)),{"dpi.contour.test"},true});
+            plan.cards.insert(plan.cards.end()-1,ProcessRouteCard{allowed,server,{"server.contour.test"}});
+            plan.cards.push_back(ProcessRouteCard{allowed,std::nullopt,{}}); // No direct fallback for any unrecognized fixture client traffic.
+        }
     }else if(private_fixture){
         auto i2p_port=std::stoul(argv[10]);if(!i2p_port||i2p_port>65535||i2p_port==port)throw std::runtime_error("Invalid owned I2P fixture");
         plan.cards={{allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"onion"},true,{},"onion"},

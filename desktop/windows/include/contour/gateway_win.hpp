@@ -61,12 +61,24 @@ public:
  // claim public reachability, or start without an explicit request.
 enum class DpiStrategy { split1, split2, split3, sni1, sni3, tls1, tls5, tls_split, win_disorder };
 std::vector<std::pair<DpiStrategy,std::string>> dpi_strategies();
+// Only position forms verified by the bundled Windows ByeDPI 0.17.3 presets.
+struct DpiOptions {
+    std::string split, tls_record, disorder, oob, disoob, fake, fake_ttl, fake_sni, protocol, http_mod, tls_minor, oob_byte;
+    bool passthrough=false; // Explicit control profile, no DPI treatment.
+    bool operator==(const DpiOptions&) const = default;
+};
+DpiOptions dpi_options(DpiStrategy strategy);
+std::wstring dpi_arguments(const DpiOptions& options);
+DpiOptions parse_dpi_arguments(const std::string& text);
+Json dpi_options_json(const DpiOptions& options);
+DpiOptions dpi_options_from_json(const Json& value);
 class NativeDpi {
     struct Impl;std::unique_ptr<Impl> p_;
 public:
     NativeDpi();~NativeDpi();
     NativeDpi(const NativeDpi&)=delete;NativeDpi& operator=(const NativeDpi&)=delete;
     void start(const std::filesystem::path& exe,DpiStrategy strategy=DpiStrategy::split1);
+    void start(const std::filesystem::path& exe,const DpiOptions& options);
     void stop() noexcept;
     GatewayPhase poll();
     unsigned short port() const;

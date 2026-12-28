@@ -72,6 +72,7 @@ int main() {
     {
         Store s(dir);Report r;r.title="Test";r.target="http://127.0.0.1/";r.started=utc_now();r.state=TaskState::running;s.save(r);
         require(r.id>0,"report persisted");s.set("theme","dark");s.add_project("Home");
+        {Store same_process_background(dir,false,false);same_process_background.set("source-cache-fixture","owned");require(same_process_background.report(r.id)->state==TaskState::running&&s.report(r.id)->state==TaskState::running,"Background source cache connection interrupted a live report");}
         s.set("system-route-pending-v1","1");require(Store::persist_route_recovery_baseline(dir,"owned-recovery-fixture")&&s.get("system-route-recovery-v1")=="owned-recovery-fixture"&&s.report(r.id)->state==TaskState::running,"durable receipt does not interrupt current report");s.set("system-route-pending-v1","0");require(!Store::persist_route_recovery_baseline(dir,"unapproved")&&s.get("system-route-recovery-v1")=="owned-recovery-fixture","receipt cannot modify absent pending marker");
     }
     {

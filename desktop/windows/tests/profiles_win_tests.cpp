@@ -67,6 +67,12 @@ auto manifest=store.get("source-cache-manifest-v1");auto invalid=cache;invalid.r
 SourceCache next{"2026-12-26T23:35:00Z",{{"http://server.example.com:8080","New"}}};save_source_cache(store,next);require(load_source_cache(store).rows.size()==1&&load_source_cache(store).rows[0].uri==next.rows[0].uri,"replace source cache");
 auto m=Json::parse(store.get("source-cache-manifest-v1"));auto key="source-cache-dpapi-v1-"+m.at("slot").get<std::string>()+"-0";auto raw=store.get(key);raw[raw.size()/2]=raw[raw.size()/2]=='a'?'b':'a';store.set(key,raw);failed=false;try{(void)load_source_cache(store);}catch(...){failed=true;}require(failed,"damaged source cache rejected");}}
 
+{Temp capacity_dir;SourceCache capacity{"2026-12-28T20:00:00Z",{}};capacity.rows.reserve(30000);
+for(unsigned i=0;i<30000;++i)capacity.rows.push_back({"http://127.0.0.1:"+std::to_string(10000+i),"Owned offline capacity fixture","owned"});
+capacity.rows[0].measured_at="2026-12-28T18:00:00Z";capacity.rows[0].previous_state="reachable";capacity.rows[0].previous_https_ms=42;capacity.rows[0].source_ids={"owned","shared-owned"};capacity.source_states["owned"]={{"url","https://127.0.0.1/source"},{"protocol","http"},{"etag","owned-etag"},{"complete",true},{"count",30000}};
+{Store writer(capacity_dir.path);save_source_cache(writer,capacity);}
+{Store reader(capacity_dir.path,true);auto loaded=load_source_cache(reader);require(loaded.rows.size()==30000&&loaded.rows.front().uri==capacity.rows.front().uri&&loaded.rows.back().uri==capacity.rows.back().uri&&loaded.rows[0].measured_at==capacity.rows[0].measured_at&&loaded.rows[0].previous_state=="reachable"&&loaded.rows[0].previous_https_ms==42&&loaded.rows[0].source_ids==capacity.rows[0].source_ids&&loaded.source_states==capacity.source_states,"30k encrypted source cache capacity and historical validators");}
+std::cout<<"PASS 30000 offline source identifiers encrypted and reopened; no candidate was probed\n";}
 {Temp registry_dir;std::filesystem::create_directories(registry_dir.path);auto target=registry_dir.path/L"dns-registry.json";
 Json valid={{"version",1},{"updated","2026-12-25T22:30:50Z"},{"providers",Json::array({Json{{"id","fixture"},{"name","Fixture"},{"enabled",false},{"protocols",{{"doh","https://resolver.example.com/dns-query"}}}}})}};
 {std::ofstream f(target,std::ios::binary);f<<valid.dump();}

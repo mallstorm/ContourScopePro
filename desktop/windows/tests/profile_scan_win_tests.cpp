@@ -12,6 +12,13 @@ int wmain(int argc,wchar_t** argv){try{
         for(int n=0;n<40&&gateway.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(50));
         need(gateway.poll()==GatewayPhase::listening&&gateway.native_socks_active(),"Native loopback listener absent");
         auto binding=gateway.probe_binding();need(binding&&binding->valid(),"Native listener binding absent");
+        auto tcp_profile=GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(gateway.port()));
+        auto tcp=source_tcp_preflight_fixture(tcp_profile);need(tcp.applicable&&tcp.connected&&tcp.ms>=0,"Owned TCP preflight did not measure listener");
+        need(!source_tcp_preflight(tcp_profile).connected,"Production source TCP preflight accepted private loopback");
+        // These protocols use UDP; their default metadata transport field must not cause a false TCP rejection.
+        for(const std::string protocol:{"wireguard","hysteria2","tuic"}){auto udp=tcp_profile;udp.protocol=protocol;udp.transport="tcp";need(!source_tcp_preflight_fixture(udp).applicable,"UDP-only profile incorrectly subjected to TCP preflight");}
+
+        std::stop_source halted;halted.request_stop();need(source_tcp_preflight_fixture(tcp_profile,halted.get_token()).cancelled,"Source TCP preflight cancellation not observed");
         // Reject unauthenticated and bad-password clients before any upstream connection.
         WSADATA data{};need(WSAStartup(MAKEWORD(2,2),&data)==0,"Winsock");
         struct Cleanup{~Cleanup(){WSACleanup();}} cleanup;
@@ -29,7 +36,7 @@ int wmain(int argc,wchar_t** argv){try{
         const auto result=probe_gateway_binding(*binding,target,200,"owned native socks");
         if(good&&result.state!=ProfileHealthState::reachable)throw std::runtime_error("Native relay: "+result.detail);
         if(!good)need(result.state!=ProfileHealthState::reachable,"Native relay accepted failed upstream");
-        gateway.stop();need(!binding->valid()&&gateway.poll()==GatewayPhase::off,"Native lease did not stop");
+        gateway.stop();need(!binding->valid()&&gateway.poll()==GatewayPhase::off,"Native lease did not stop");need(!source_tcp_preflight_fixture(tcp_profile).connected,"Closed listener passed TCP preflight");
         need(probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::reachable,"Stale local listener usable");
         std::cout<<"PASS native classic TCP relay, local auth, observed upstream, stop and stale binding refusal\n";return 0;
     }

@@ -5,6 +5,11 @@
 #include <cctype>
 #include <stdexcept>
 #include <unordered_set>
+#include <thread>
+#include <atomic>
+#include <mutex>
+#include <exception>
+#include <chrono>
 namespace contour {
 namespace {
 constexpr std::size_t limit=1024*1024, max_lines=4096;
@@ -27,18 +32,18 @@ static bool is_wg_ini(std::string_view text){
     while(!text.empty()){auto end=text.find('\n');auto line=trim(std::string(text.substr(0,end)));if(end==std::string_view::npos)text={};else text.remove_prefix(end+1);if(line.empty()||line[0]=='#'||line[0]==';')continue;return line=="[Interface]";}return false;
 }
 static SubscriptionPlan parse_list(std::string text,const std::string& protocol,bool source){
-    if(text.size()>limit)throw std::invalid_argument("Подписка превышает 1 МБ");
+    if(text.size()>(source?source_list_bytes:limit))throw std::invalid_argument(source?"Список источника превышает 4 МБ":"Подписка превышает 1 МБ");
     text=trim(strip_bom(std::move(text)));if(text.empty())throw std::invalid_argument("Подписка пуста");
     if(protocol.empty()&&is_wg_ini(text))text=wireguard_ini_uri(std::move(text));
     else if(text.find("://")==std::string::npos&&protocol.empty()){text=trim(strip_bom(decode_base64(text)));if(is_wg_ini(text))text=wireguard_ini_uri(std::move(text));}
-    if(text.size()>limit)throw std::invalid_argument("Подписка превышает 1 МБ");
+    if(text.size()>(source?source_list_bytes:limit))throw std::invalid_argument(source?"Список источника превышает 4 МБ":"Подписка превышает 1 МБ");
     SubscriptionPlan plan;std::unordered_set<std::string> seen;
     std::size_t pos=0,lines=0;
     while(pos<text.size()){
         auto end=text.find('\n',pos);if(end==std::string::npos)end=text.size();
         std::string line=trim(text.substr(pos,end-pos));pos=end+1;
         if(line.empty()||line[0]=='#')continue;
-        if(++lines>max_lines){if(source){++plan.truncated;continue;}throw std::invalid_argument("Слишком много записей подписки");}
+        if(++lines>(source?source_list_entries:max_lines)){if(source){++plan.truncated;continue;}throw std::invalid_argument("Слишком много записей подписки");}
         if(!protocol.empty()&&line.find("://")==std::string::npos)line=protocol+"://"+line;
         try{
             auto profile=GatewayProfile::parse(line);if(profile.protocol=="direct")throw std::invalid_argument("direct");
@@ -60,6 +65,28 @@ static SubscriptionPlan parse_list(std::string text,const std::string& protocol,
 }
 SubscriptionPlan parse_subscription(std::string text){return parse_list(std::move(text),"",false);}
 SubscriptionPlan parse_source_list(std::string text,const std::string& protocol){return parse_list(std::move(text),protocol,true);}
+SourceDispatchStats dispatch_source_lanes(const std::vector<std::size_t>& native,const std::vector<std::size_t>& modern,
+    std::size_t native_budget,std::size_t modern_budget,const std::function<bool()>& paused,
+    const std::function<bool(bool,std::size_t)>& allowed,const std::function<void(std::size_t,bool)>& work,std::stop_token stop){
+    if(!native_budget||native_budget>16||!modern_budget||modern_budget>4||native.size()+modern.size()>source_total_entries||!work)throw std::invalid_argument("Source dispatch limits");
+    std::atomic_size_t done{0},next_native{0},next_modern{0},active_native{0},active_modern{0},peak_native{0},peak_modern{0};
+    std::atomic_bool failed=false;std::mutex exception_mutex;std::exception_ptr failure;
+    auto worker=[&](std::stop_token own,const std::vector<std::size_t>& lane,std::atomic_size_t& next,std::atomic_size_t& active,std::atomic_size_t& peak,bool is_modern,std::size_t slot){
+        auto stopped=[&]{return stop.stop_requested()||own.stop_requested()||failed.load();};
+        try{while(!stopped()){
+            while(!stopped()&&next.load()<lane.size()&&((paused&&paused())||(allowed&&!allowed(is_modern,slot))))std::this_thread::sleep_for(std::chrono::milliseconds(30));
+            if(stopped()||next.load()>=lane.size())break;auto position=next.fetch_add(1);if(position>=lane.size())break;
+            const auto in_flight=active.fetch_add(1)+1;auto previous=peak.load();while(in_flight>previous&&!peak.compare_exchange_weak(previous,in_flight)){}
+            try{work(lane[position],is_modern);++done;}catch(...){--active;throw;}--active;
+        }}catch(...){std::lock_guard lock(exception_mutex);if(!failure)failure=std::current_exception();failed=true;}
+    };
+    std::vector<std::jthread> workers;
+    try{for(std::size_t n=0;n<std::min(native_budget,native.size());++n)workers.emplace_back([&,n](std::stop_token own){worker(own,native,next_native,active_native,peak_native,false,n);});
+        for(std::size_t n=0;n<std::min(modern_budget,modern.size());++n)workers.emplace_back([&,n](std::stop_token own){worker(own,modern,next_modern,active_modern,peak_modern,true,n);});
+    }catch(...){failed=true;for(auto& t:workers)t.request_stop();for(auto& t:workers)t.join();throw;}
+    for(auto& t:workers)t.join();if(failure)std::rethrow_exception(failure);
+    return {done.load(),peak_native.load(),peak_modern.load(),stop.stop_requested()};
+}
 bool public_source_ipv4(const std::string& host){
     std::array<unsigned,4> oct{};std::size_t begin=0;
     for(std::size_t i=0;i<4;++i){
