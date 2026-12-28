@@ -661,9 +661,30 @@ int wmain(int argc,wchar_t** argv) {
                 }
                 if(id==183&&!compact){snapshot(hwnd,evidence/L"design-expanded-dns-comparison.png");invoke_id(5323);if(!until([&]{return child(hwnd,5410);}))throw std::runtime_error("DNS catalog did not open");}
                 snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
+                if(id==185&&!compact){
+                    auto target_field=child(hwnd,10);DWORD_PTR set=0;if(!target_field||!SendMessageTimeoutW(target_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(target.c_str()),SMTO_ABORTIFHUNG,1000,&set))throw std::runtime_error("Owned diagnostic fixture URL unavailable");
+                    auto consent_hwnd=child(hwnd,14);if(!consent_hwnd)throw std::runtime_error("Diagnostic consent missing");if(SendMessageW(consent_hwnd,BM_GETCHECK,0,0)!=BST_CHECKED){Ptr<IUIAutomationElement> consent;check(automation->ElementFromHandle(consent_hwnd,consent.put()),"diagnostic consent element");Ptr<IUIAutomationTogglePattern> toggle;check(consent->GetCurrentPatternAs(UIA_TogglePatternId,__uuidof(IUIAutomationTogglePattern),reinterpret_cast<void**>(toggle.put())),"diagnostic consent toggle");check(toggle->Toggle(),"confirm owned reference fixture");}
+                    std::size_t prior=0;{contour::Store fixture(data,true);prior=fixture.reports().size();}
+                    invoke_name(L"Проверить ресурс");
+                    if(!until([&]{try{contour::Store saved(data,true);auto reports=saved.reports();return reports.size()>prior&&std::any_of(reports.begin(),reports.end(),[&](const auto& report){return report.title=="Диагностика блокировок"&&report.target==url&&report.state==contour::TaskState::completed;});}catch(...){return false;}},55))throw std::runtime_error("Owned loopback reference diagnostic not completed");
+                    snapshot(hwnd,evidence/L"design-expanded-diagnostics-owned-loopback.png");
+                }
+                if(id==187&&!compact){
+                    auto target_field=child(hwnd,10);DWORD_PTR set=0;if(!target_field||!SendMessageTimeoutW(target_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(target.c_str()),SMTO_ABORTIFHUNG,1000,&set))throw std::runtime_error("Owned browser fixture URL unavailable");
+                    invoke_name(L"Перейти");if(!until([&]{return child(hwnd,278)&&child(hwnd,279);}))throw std::runtime_error("Actual browser view did not open");
+                    std::wstring status;auto browser_done=[&]{wchar_t b[1024]{};DWORD_PTR got=0;auto c=child(hwnd,278);if(c&&SendMessageTimeoutW(c,WM_GETTEXT,1024,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got))status=b;return status.find(L"HTTP ")!=std::wstring::npos||status.find(L"Страница загружена")!=std::wstring::npos||status.find(L"отсутствует")!=std::wstring::npos||status.find(L"не подключён")!=std::wstring::npos||status.find(L"Ошибка")!=std::wstring::npos||status.find(L"Не удалось")!=std::wstring::npos||status.find(L"не завершился")!=std::wstring::npos||status.find(L"слишком стар")!=std::wstring::npos||status.find(L"недоступен")!=std::wstring::npos;};
+                    if(!until(browser_done,70))throw std::runtime_error("WebView2 did not reach an explicit terminal state");
+                    // WebView2 is optional. Capture real page or actual runtime/error receipt, never inject an image.
+                    snapshot(hwnd,evidence/L"design-expanded-browser-owned-loopback.png");
+                    invoke_name(L"Сети");if(!until([&]{return child(hwnd,5393)!=nullptr;}))throw std::runtime_error("Browser did not return to home screen");
+                }
                 if(id==183&&!compact){
                     if(!until([&]{return child(hwnd,5410)&&child(hwnd,5113)&&child(hwnd,5114)&&child(hwnd,5412);}))throw std::runtime_error("Reference DNS catalog controls missing");
                     snapshot(hwnd,evidence/L"design-expanded-dns-catalog.png");
+                    SCROLLINFO scroll_info{sizeof(SCROLLINFO),SIF_ALL};if(!GetScrollInfo(hwnd,SB_VERT,&scroll_info)||scroll_info.nMax<=static_cast<int>(scroll_info.nPage))throw std::runtime_error("Native catalog scroll range absent");
+                    DWORD_PTR scroll_result=0;if(!SendMessageTimeoutW(hwnd,WM_VSCROLL,MAKEWPARAM(SB_BOTTOM,0),0,SMTO_ABORTIFHUNG,1000,&scroll_result))throw std::runtime_error("Native catalog scroll bottom unresponsive");
+                    if(!until([&]{SCROLLINFO si{sizeof(SCROLLINFO),SIF_POS};return GetScrollInfo(hwnd,SB_VERT,&si)&&si.nPos>0;}))throw std::runtime_error("Native catalog bottom scroll did not move");
+                    if(!SendMessageTimeoutW(hwnd,WM_VSCROLL,MAKEWPARAM(SB_TOP,0),0,SMTO_ABORTIFHUNG,1000,&scroll_result)||!until([&]{SCROLLINFO si{sizeof(SCROLLINFO),SIF_POS};return GetScrollInfo(hwnd,SB_VERT,&si)&&si.nPos==0;}))throw std::runtime_error("Native catalog top scroll did not restore");
                     auto read_text=[&](int key){auto ctl=child(hwnd,key);wchar_t b[512]{};DWORD_PTR count=0;if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&count);return std::wstring(b);};
                     auto set_query=[&](const wchar_t* query){auto field=child(hwnd,10);DWORD_PTR result=0;if(!field||!SendMessageTimeoutW(field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(query),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Catalog query edit unavailable");invoke_name(L"Поиск DNS");};
                     if(!IsWindowEnabled(child(hwnd,5413)))throw std::runtime_error("Catalog fixture unexpectedly fits only one page");

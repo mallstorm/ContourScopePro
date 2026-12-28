@@ -72,6 +72,7 @@
 #include <psapi.h>
 #include <ole2.h>
 #include <uiautomation.h>
+#include <oleacc.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -109,7 +110,7 @@ struct Skin {
     int nav_icon=-1;
     std::wstring subtitle,visual_text;
     int service_mark=-1;
-    bool brand=false,flat=false,toggle_switch=false,checkbox=false,hover=false;
+    bool brand=false,flat=false,toggle_switch=false,checkbox=false,hover=false,ellipsize=false;
     IDWriteTextFormat* detail_format=nullptr;
     ~Skin(){release(brush);release(target);release(format);release(detail_format);}
     void paint_nav_icon(float cy){
@@ -227,7 +228,7 @@ struct Skin {
             if(draw_text&&!brand&&service_mark<0) {
                 if(!format) {
                     writer->CreateTextFormat(L"Segoe UI",nullptr,bold?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,font,L"ru-RU",&format);
-                    if(format){format->SetWordWrapping(navigation?DWRITE_WORD_WRAPPING_NO_WRAP:DWRITE_WORD_WRAPPING_WRAP);format->SetParagraphAlignment((button&&!tile)||checkbox?DWRITE_PARAGRAPH_ALIGNMENT_CENTER:DWRITE_PARAGRAPH_ALIGNMENT_NEAR);format->SetTextAlignment(button&&!tile&&!navigation&&!toggle_switch?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);}
+                    if(format){format->SetWordWrapping(navigation||ellipsize?DWRITE_WORD_WRAPPING_NO_WRAP:DWRITE_WORD_WRAPPING_WRAP);if(navigation||ellipsize){DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER,0,0};IDWriteInlineObject* sign=nullptr;if(SUCCEEDED(writer->CreateEllipsisTrimmingSign(format,&sign)))format->SetTrimming(&trim,sign);release(sign);}format->SetParagraphAlignment((button&&!tile)||checkbox?DWRITE_PARAGRAPH_ALIGNMENT_CENTER:DWRITE_PARAGRAPH_ALIGNMENT_NEAR);format->SetTextAlignment(button&&!tile&&!navigation&&!toggle_switch?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);}
                 }
                 if(navigation)paint_nav_icon(tile?23.f:size.height*0.5f);
                 int n=GetWindowTextLengthW(hwnd);std::wstring text(static_cast<std::size_t>(n)+1,0);GetWindowTextW(hwnd,text.data(),n+1);
@@ -325,7 +326,7 @@ struct App {
     bool rebuilding=false,running=false,exiting=false,tray_registered=false,tray_v4=false;
     ULONGLONG last_tray_activation=0;int rendered_root=0;std::string rendered_page;
     std::array<RootState,4> roots;
-    std::vector<HWND> widgets,backdrops;
+    std::vector<HWND> widgets,backdrops;HWND full_text_tooltips=nullptr;std::map<HWND,std::wstring> tooltip_texts;
     std::map<int,std::function<void()>> actions;
     std::vector<Report> history;
     std::mutex live_mutex;
@@ -426,6 +427,7 @@ struct App {
         background.palette=palette;background.draw_text=false;background.zoom=static_cast<float>(zoom);
         release(background.brush);release(background.target);viewport_background.palette=palette;viewport_background.draw_text=false;viewport_background.zoom=static_cast<float>(zoom);release(viewport_background.brush);release(viewport_background.target);if(viewport)InvalidateRect(viewport,nullptr,FALSE);
         BOOL dark=light?FALSE:TRUE;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));
+
     }
     void capture() {
         if(rebuilding||!viewport)return;
@@ -469,12 +471,20 @@ struct App {
         DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=font;style->visual_text=wide(visual);}
         return ctl;
     }
+    void full_tooltip(HWND ctl,const std::string& full){
+        if(!ctl||full.empty())return;
+        if(!full_text_tooltips){full_text_tooltips=CreateWindowExW(WS_EX_TOPMOST,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,hwnd,nullptr,instance,nullptr);if(full_text_tooltips)SendMessageW(full_text_tooltips,TTM_SETMAXTIPWIDTH,0,480);}
+        if(!full_text_tooltips)return;auto [it,inserted]=tooltip_texts.emplace(ctl,wide(full));if(!inserted)return;
+        TOOLINFOW info{};info.cbSize=sizeof(info);info.uFlags=TTF_IDISHWND|TTF_SUBCLASS;info.hwnd=GetParent(ctl);info.uId=reinterpret_cast<UINT_PTR>(ctl);info.lpszText=it->second.data();SendMessageW(full_text_tooltips,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&info));
+    }
+    void fit_text(HWND ctl,const std::string& full){DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->ellipsize=true;full_tooltip(ctl,full);}
     void reference_selection_panel(float x,float y,float w,float h,bool selected){
         if(!selected){panel(x,y,w,h);return;}
         auto ctl=widget(L"STATIC","",next_id++,x,y,w,h);skin(ctl,13,false,false,true,palette.bg,palette.text);backdrops.push_back(ctl);DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->active_tab=true;}
     }
     void domain_chip(const std::string& text,float x,float y,float w,float h){
         auto ctl=label(text,x,y,w,h,12,false,true);DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->card=true;st->font=12;st->palette.panel=palette.selected;}
+        fit_text(ctl,text);
     }
     void icon_visual(HWND ctl,int icon,bool icon_only=false){DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->navigation=true;st->nav_icon=icon;if(icon_only)st->visual_text=L" ";}}
     void provider_glyph(const std::string& id,const std::string& name,float x,float y,float size){
@@ -4448,7 +4458,8 @@ struct App {
     float routing_cards_view(float w){
         const bool wide=w>=730;
         const auto fallback=route_fallback=="direct"?"Напрямую (Direct)":route_fallback=="block"?"Блокировать":selected_server_label(route_default_profile);
-        const float row_h=wide?76.f:134.f;
+        const bool reference_rows=w>=1000;
+        const float row_h=wide?(reference_rows?76.f:59.f):134.f;
         float y=6;
         const float bar_h=wide?(w>=1000?66.f:54.f):100.f;
         panel(0,y,w,bar_h);
@@ -4479,7 +4490,7 @@ struct App {
         if(!cards.empty()&&std::none_of(cards.begin(),cards.end(),[&](const auto& c){return c.id==design_route_selected;}))design_route_selected=cards.front().id;
         for(auto card:cards){
             reference_selection_panel(0,y,w,row_h,card.id==design_route_selected);
-            const auto scope=std::to_string(card.executables.size())+" EXE · "+std::to_string(card.domains.size())+" доменов";
+            std::string scope=std::to_string(card.executables.size())+" EXE · "+std::to_string(card.domains.size())+" доменов";if(wide&&!reference_rows&&card.mode==CardMode::smart_dns)scope=selected_dns_label(card.provider_id)+" · "+std::to_string(card.domains.size())+" доменов";
             std::string domains;for(std::size_t i=0;i<std::min<std::size_t>(card.domains.size(),2);++i){if(i)domains+="  ·  ";domains+=card.domains[i];}
             if(card.domains.size()>2)domains+="  +"+std::to_string(card.domains.size()-2);
             if(domains.empty())domains="Все домены приложения";
@@ -4488,17 +4499,17 @@ struct App {
             const auto toggle_action=[this,id=card.id]{if(route_busy()||!store||store->readonly())return;auto all=routing_cards(*store);for(auto current:all)if(current.id==id){current.enabled=!current.enabled;save_routing_card(*store,current);card_feedback=current.enabled?"Карточка включена":"Карточка выключена";break;}build();};
             const auto configure=[this,card]{if(!route_busy())edit_card(card);};
             const auto remove=[this,id=card.id]{if(!route_busy()&&MessageBoxW(hwnd,L"Удалить карточку маршрута?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES){delete_routing_card(*store,id);card_feedback="Карточка удалена";build();}};
-            auto toggle=dense_button(card.enabled?"Выключить":"Включить",card.enabled?"✓":"□",8,y+12,27,30,toggle_action,card.enabled,0,16);
+            auto toggle=dense_button(card.enabled?"Выключить":"Включить",card.enabled?"✓":"□",8,y+(wide&&!reference_rows?9:12),27,30,toggle_action,card.enabled,0,16);
             HWND config{},removal{};
             if(wide){
-                service_glyph(card.name,49,y+15,43);
-                auto name_button=dense_button("Выбрать правило "+card.name,card.name,104,y+10,w*.27f-109,28,[this,id=card.id]{design_route_selected=id;build();},false,0,17);if(DWORD_PTR d=0;GetWindowSubclass(name_button,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->flat=true;st->bold=true;st->palette.bg=palette.panel;}
-                label(scope,104,y+42,w*.27f-109,24,13,false,true,palette.muted);
-                float chip_x=w*.28f;const float chip_end=w*.55f-28;std::size_t fitted=0;const float available=chip_end-chip_x;for(std::size_t di=0;di<std::min<std::size_t>(card.domains.size(),2);++di){const auto& domain=card.domains[di];const float reserve=di+1<card.domains.size()?38.f:0.f;const float cw=std::min(std::max(68.f,static_cast<float>(domain.size())*6.6f+12),chip_end-chip_x-reserve);if(cw<45)break;domain_chip(domain,chip_x,y+25,cw,30);chip_x+=cw+5;++fitted;}if(card.domains.size()>fitted&&chip_end-chip_x>25)domain_chip("+"+std::to_string(card.domains.size()-fitted),chip_x,y+25,chip_end-chip_x,30);if(card.domains.empty())label("Все домены",chip_x,y+25,available,30,12,false,true,palette.muted);
-                auto pencil=dense_button("Редактировать правило "+card.name,"✎",w*.55f-28,y+23,27,32,configure);icon_visual(pencil,12,true);EnableWindow(pencil,!route_busy());
-                config=dense_button("Настроить",detail+"  ▾",w*.57f,y+20,w*.20f-8,39,configure,false,0,13);
-                label("● "+state_text,w*.79f,y+15,w*.21f-96,26,13,true,true,card.enabled&&route_phase==RouteHostPhase::ready?palette.accent:palette.muted);label("—",w*.79f,y+43,w*.21f-96,23,11,false,true,palette.muted);auto journal=dense_button("Журнал правила "+card.name,"▥",w-83,y+23,35,34,[this]{switch_routing_workspace("route-monitor");});icon_visual(journal,13,true);
-                removal=dense_button("Удалить","⌫",w-41,y+23,34,34,remove,false,0,16);icon_visual(removal,14,true);icon_visual(config,card.mode==CardMode::smart_dns?3:card.mode==CardMode::dpi?4:card.mode==CardMode::direct?15:card.mode==CardMode::blocked?16:2);
+                const float service_size=reference_rows?43.f:33.f,name_x=reference_rows?104.f:88.f,cy=y+(reference_rows?23.f:12.f);service_glyph(card.name,reference_rows?49.f:42.f,y+(reference_rows?15.f:12.f),service_size);
+                auto name_button=dense_button("Выбрать правило "+card.name,card.name,name_x,y+(reference_rows?10.f:5.f),w*.27f-name_x-5,28,[this,id=card.id]{design_route_selected=id;build();},false,0,reference_rows?17.f:15.f);if(DWORD_PTR d=0;GetWindowSubclass(name_button,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->flat=true;st->bold=true;st->palette.bg=palette.panel;}
+                fit_text(label(scope,name_x,y+(reference_rows?42.f:32.f),w*.27f-name_x-5,23,reference_rows?13.f:11.f,false,true,palette.muted),scope);full_tooltip(name_button,card.name);
+                float chip_x=w*.28f;const float chip_end=w*.55f-28;std::size_t fitted=0;const float available=chip_end-chip_x;for(std::size_t di=0;di<std::min<std::size_t>(card.domains.size(),2);++di){const auto& domain=card.domains[di];const float reserve=di+1<card.domains.size()?38.f:0.f;const float cw=std::min(std::max(68.f,static_cast<float>(domain.size())*6.6f+12),chip_end-chip_x-reserve);if(cw<45)break;domain_chip(domain,chip_x,cy+2,cw,reference_rows?30.f:27.f);chip_x+=cw+5;++fitted;}if(card.domains.size()>fitted&&chip_end-chip_x>25)domain_chip("+"+std::to_string(card.domains.size()-fitted),chip_x,cy+2,chip_end-chip_x,reference_rows?30.f:27.f);if(card.domains.empty())label("Все домены",chip_x,cy+2,available,28,12,false,true,palette.muted);
+                auto pencil=dense_button("Редактировать правило "+card.name,"✎",w*.55f-28,cy,27,32,configure);icon_visual(pencil,12,true);EnableWindow(pencil,!route_busy());
+                const auto mode=reference_rows?detail:mode_label(card.mode);config=dense_button("Настроить",mode+"  ▾",w*.57f,cy-3,w*.20f-8,reference_rows?39.f:34.f,configure,false,0,reference_rows?13.f:12.f);
+                label("● "+(!reference_rows&&!card.enabled?std::string("Выкл."):state_text),w*.79f,y+(reference_rows?15.f:6.f),w*.21f-96,24,reference_rows?13.f:11.f,true,true,card.enabled&&route_phase==RouteHostPhase::ready?palette.accent:palette.muted);label("—",w*.79f,y+(reference_rows?43.f:31.f),w*.21f-96,23,11,false,true,palette.muted);auto journal=dense_button("Журнал правила "+card.name,"▥",w-83,cy,35,34,[this]{switch_routing_workspace("route-monitor");});icon_visual(journal,13,true);
+                removal=dense_button("Удалить","⌫",w-41,cy,34,34,remove,false,0,16);icon_visual(removal,14,true);icon_visual(config,card.mode==CardMode::smart_dns?3:card.mode==CardMode::dpi?4:card.mode==CardMode::direct?15:card.mode==CardMode::blocked?16:2);fit_text(config,detail);
             }else{
                 service_glyph(card.name,42,y+9,29);label(card.name,77,y+5,w-119,26,16,true,true);label(scope+" · "+state_text,77,y+32,w-86,23,12,false,true,palette.muted);
                 label(domains,10,y+56,w-20,31,12,false,true);
@@ -4957,7 +4968,7 @@ struct App {
         dense_button("Протокол каталога",dns_transport=="doh"?"DoH":dns_transport=="dot"?"DoT":"DoQ",searchw+84+fw,y,fw,36,[&]{if(!dns_running){dns_transport=dns_transport=="doh"?"dot":dns_transport=="dot"?"doq":"doh";dns_catalog_page=0;build();}});
         dense_button("Фильтр совместимости",dns_catalog_service,searchw+90+2*fw,y,fw,36,[&]{dns_catalog_service=dns_catalog_service=="Все"?"YouTube":dns_catalog_service=="YouTube"?"Telegram":dns_catalog_service=="Telegram"?"ChatGPT":dns_catalog_service=="ChatGPT"?"Claude":"Все";dns_catalog_page=0;build();});
         dense_button("Обновить реестр","⟳ Обновить",w-139,y,139,36,[&]{update_dns_registry();});y+=49;
-        panel(0,y,w,34);label("#",7,y+7,25,23,12,true,true);SetWindowLongPtrW(label("Провайдер",36,y+7,w*.21f-36,23,13,true,true),GWLP_ID,5410);label("Регион",w*.21f,y+7,w*.10f,23,12,true,true);label("Протокол",w*.31f,y+7,w*.09f,23,12,true,true);label("Адрес / URL",w*.40f,y+7,w*.29f,23,12,true,true);label("Задержка",w*.66f,y+7,w*.08f,23,11,true,true);label("Доступность",w*.74f,y+7,w*.10f,23,11,true,true);for(int k=0;k<4;++k)service_glyph(compatibility[k],w*.84f+k*w*.04f,y+5,std::min(24.f,w*.04f-2));y+=38;
+        panel(0,y,w,34);label("#",7,y+7,25,23,12,true,true);SetWindowLongPtrW(label("Провайдер",36,y+7,w*.21f-36,23,13,true,true),GWLP_ID,5410);label("Регион",w*.21f,y+7,w*.10f,23,12,true,true);label("Протокол",w*.31f,y+7,w*.09f,23,12,true,true);label("Адрес / URL",w*.40f,y+7,w*.26f-3,23,12,true,true);label(w>=1000?"Задержка":"Мс",w*.66f,y+7,w*.08f-3,23,11,true,true);label("Доступность",w*.74f,y+7,w*.10f,23,11,true,true);for(int k=0;k<4;++k)service_glyph(compatibility[k],w*.84f+k*w*.04f,y+5,std::min(24.f,w*.04f-2));y+=38;
         std::string query=values()[target_id];std::transform(query.begin(),query.end(),query.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});int index=0;std::string first_doh_id;RECT view_rect{};GetClientRect(viewport,&view_rect);const auto available_height=static_cast<float>(view_rect.bottom)/factor();const auto page_rows=static_cast<std::size_t>(std::clamp(static_cast<int>((available_height-y-111)/43),2,8));
         struct CatalogRow{std::string id,name,endpoint,region;const DnsMatrixRow* result;};std::vector<CatalogRow> filtered;
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& r:registry.at("providers")){
@@ -4969,8 +4980,8 @@ struct App {
             filtered.push_back({id,name,endpoint,region,result});
         }}catch(const std::exception& e){label(e.what(),0,y,w,40,13);y+=45;}
         const std::size_t pages=std::max<std::size_t>(1,(filtered.size()+page_rows-1)/page_rows);dns_catalog_page=std::min(dns_catalog_page,pages-1);index=static_cast<int>(filtered.size());
-        for(std::size_t i=dns_catalog_page*page_rows;i<std::min(filtered.size(),(dns_catalog_page+1)*page_rows);++i){const auto& row=filtered[i];const auto& id=row.id;const auto& name=row.name;const auto& endpoint=row.endpoint;const auto& region=row.region;auto result=row.result;const bool selected=dns_selected_id==id&&dns_selected_transport==dns_transport;reference_selection_panel(0,y,w,40,selected);label(std::to_string(i+1),7,y+9,26,24,12,false,true);provider_glyph(id,name,34,y+7,26);auto ctl=dense_button("Выбрать DNS "+name,name,60,y+3,w*.21f-64,34,[this,id]{choose_dns_matrix_provider(id,dns_transport);},selected,0,12);EnableWindow(ctl,!dns_running);
-            label(region,w*.21f,y+10,w*.10f-4,24,12,false,true,palette.muted);label("▣ "+dns_transport,w*.31f,y+10,w*.09f-4,24,12,false,true);label(endpoint,w*.40f,y+10,w*.26f-7,25,11,false,true);
+        for(std::size_t i=dns_catalog_page*page_rows;i<std::min(filtered.size(),(dns_catalog_page+1)*page_rows);++i){const auto& row=filtered[i];const auto& id=row.id;const auto& name=row.name;const auto& endpoint=row.endpoint;const auto& region=row.region;auto result=row.result;const bool selected=dns_selected_id==id&&dns_selected_transport==dns_transport;reference_selection_panel(0,y,w,40,selected);label(std::to_string(i+1),7,y+9,26,24,12,false,true);provider_glyph(id,name,34,y+7,26);auto ctl=dense_button("Выбрать DNS "+name,name,60,y+3,w*.21f-64,34,[this,id]{choose_dns_matrix_provider(id,dns_transport);},selected,0,12);EnableWindow(ctl,!dns_running);fit_text(ctl,name);
+            label(region,w*.21f,y+10,w*.10f-4,24,12,false,true,palette.muted);label("▣ "+dns_transport,w*.31f,y+10,w*.09f-4,24,12,false,true);fit_text(label(endpoint,w*.40f,y+10,w*.26f-7,25,11,false,true),endpoint);
             label(result&&result->dns_answered?std::to_string(result->avg_dns_ms)+" мс":"—",w*.66f,y+10,w*.08f-3,25,11,true,true,result?palette.accent:palette.muted);
             label(result&&result->complete&&result->requested?std::to_string((100*result->https_ok)/result->requested)+"% · "+std::to_string(result->https_ok)+"/"+std::to_string(result->requested):"—",w*.74f,y+10,w*.10f-4,25,11,true,true,result?palette.accent:palette.muted);
             for(int k=0;k<4;++k){auto f=compatibility_fact(result,compatibility[k]);label(f,w*.84f+k*w*.04f,y+10,w*.04f,25,12,true,true,f=="✓"?palette.accent:palette.muted);}y+=43;
@@ -5584,11 +5595,11 @@ struct App {
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
         capture();if(rendered_page=="qr-scan"&&(rendered_root!=root||state().page!="qr-scan"))qr_leave();if(rendered_page=="media-mask"&&(rendered_root!=root||state().page!="media-mask"))mask_leave();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
-        for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
+        if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
         input_font=CreateFontW(-px(15),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
         RECT rc;GetClientRect(hwnd,&rc);float w=rc.right/factor(),h=rc.bottom/factor();
-        const float side=w>=1140?std::clamp(w*.175f,190.f,277.f):w>=860?std::min(184.f,w*.165f):158.f;
+        const float side=w>=1140?std::clamp(w*.175f,190.f,277.f):w>=970?184.f:158.f;
         const bool expanded=w>=900;const bool route_wide=w>=900;
         const bool routing_workspace=root==1&&routing_workspace_page(state().page);
         const bool route_home=root==1&&state().page=="tool:keys";
@@ -5680,12 +5691,12 @@ struct App {
             const bool selected=tab==root&&(tool.empty()?(tab!=1||!targeted):tool=="keys"?((routing_workspace&&page!="profile-scan")||page.starts_with("card-")):tool=="profile-scan"?page=="profile-scan":contains(tool_page(tool)));
             auto control=button(nav.name,8,nav_start+index*row,side-16,navh,[this,tab,tool]{if(tool.empty()){if(tab==1){capture();root=1;state().page.clear();state().back.clear();state().scroll=0;build();}else if(tab==2){capture();root=2;state().page.clear();state().back.clear();state().scroll=0;build();}else navigate(tab);}else open_section(tool);},selected,hwnd,id);
             DWORD_PTR skin_data=0;if(GetWindowSubclass(control,skin_proc,1,&skin_data)){
-                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?19:expanded?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=index;
-            }
+                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?19:w>=970?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=index;
+            }full_tooltip(control,nav.name);
             ++index;
         }
         auto settings_ctl=button("Настройки",8,h-footer_h-(reference?58.f:31.f),side-16,reference?48.f:27.f,[&]{settings();},root==1&&state().page=="settings",hwnd,190);
-        if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=reference?19:expanded?15:13;style->palette.bg=palette.sidebar;style->navigation=true;style->nav_icon=11;}
+        if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=reference?19:w>=970?15:13;style->palette.bg=palette.sidebar;style->navigation=true;style->nav_icon=11;}
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,12,h-footer_h+5,expanded?w*.20f:w*.33f,20,12,false,palette.muted,palette.footer);SetWindowLongPtrW(footer,GWLP_ID,227);}
         if(expanded){
             std::string local;try{auto scopes=local_lan_scopes();if(!scopes.empty())local="LAN: "+scopes.front().source+" · ";}catch(...){}
@@ -5783,7 +5794,7 @@ struct App {
         const int clamped=std::clamp(state().scroll,0,std::max(0,content_height-visible));
         if(clamped!=state().scroll){const int delta=px(static_cast<float>(state().scroll-clamped));for(auto control:widgets)if(GetParent(control)==viewport){RECT bounds{};GetWindowRect(control,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);SetWindowPos(control,nullptr,bounds.left,bounds.top+delta,0,0,SWP_NOSIZE|SWP_NOZORDER);}state().scroll=clamped;}
         SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,content_height),static_cast<UINT>(std::max(1.0f,h-shell_height)),state().scroll,0};
-        SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);
+        SetScrollInfo(hwnd,SB_VERT,&scroll,TRUE);paint_native_scrollbar();
         if(survey_visible&&survey_surface){MoveWindow(survey_surface,0,px(survey_y+offset-state().scroll),px(contentw),px(survey_height),TRUE);SetWindowPos(survey_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(survey_surface,nullptr,FALSE);}
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
         if(root!=1||state().page!="smb")smb_leave();
@@ -5796,6 +5807,19 @@ struct App {
         if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
         if(browser_visible){MoveWindow(browser_surface,0,px(browser_y+offset-state().scroll),px(browser_width),px(browser_height),TRUE);SetWindowPos(browser_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);browser->resize(px(browser_width),px(browser_height));refresh_browser();}
         rendered_root=root;rendered_page=state().page;rebuilding=false;InvalidateRect(viewport,nullptr,FALSE);if(focused_id){auto focus=GetDlgItem(hwnd,focused_id);if(!focus)focus=GetDlgItem(viewport,focused_id);if(focus)SetFocus(focus);}InvalidateRect(hwnd,nullptr,FALSE);
+    }
+    // Paint only the native non-client scrollbar's documented geometry. Hit testing,
+    // ScrollBar name/range/UIA, arrow buttons, keyboard, thumb tracking remain Windows-owned.
+    void paint_native_scrollbar(){
+        if(!hwnd||palette.bg>=0x808080)return;
+        HIGHCONTRASTW contrast{sizeof(contrast),0,nullptr};if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0)&&(contrast.dwFlags&HCF_HIGHCONTRASTON))return;
+        SCROLLBARINFO si{};si.cbSize=sizeof(si);if(!GetScrollBarInfo(hwnd,OBJID_VSCROLL,&si)||(si.rgstate[0]&(STATE_SYSTEM_INVISIBLE|STATE_SYSTEM_OFFSCREEN)))return;
+        RECT window{};GetWindowRect(hwnd,&window);RECT r=si.rcScrollBar;OffsetRect(&r,-window.left,-window.top);if(r.right<=r.left||r.bottom<=r.top)return;
+        HDC dc=GetWindowDC(hwnd);if(!dc)return;auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
+        auto fill=[&](RECT box,unsigned c){SetDCBrushColor(dc,rgb(c));FillRect(dc,&box,reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH)));};
+        fill(r,palette.footer);RECT thumb{r.left+2,r.top+si.xyThumbTop,r.right-2,r.top+si.xyThumbBottom};if(thumb.bottom>thumb.top)fill(thumb,palette.border);
+        auto arrow=[&](bool down){int cx=(r.left+r.right)/2,cy=down?r.bottom-si.dxyLineButton/2:r.top+si.dxyLineButton/2;const int sign=down?1:-1;POINT points[]={{cx-4,cy-sign*2},{cx+4,cy-sign*2},{cx,cy+sign*3}};SetDCBrushColor(dc,rgb(palette.muted));SetDCPenColor(dc,rgb(palette.muted));auto oldb=SelectObject(dc,GetStockObject(DC_BRUSH));auto oldp=SelectObject(dc,GetStockObject(DC_PEN));Polygon(dc,points,3);SelectObject(dc,oldb);SelectObject(dc,oldp);};
+        if(si.dxyLineButton>=7){arrow(false);arrow(true);}ReleaseDC(hwnd,dc);
     }
     void scroll(int amount) {
         RECT r;GetClientRect(viewport,&r);int visible=static_cast<int>(r.bottom/factor());
@@ -5811,7 +5835,7 @@ struct App {
             SetWindowPos(child,nullptr,bounds.left,bounds.top+distance,0,0,
                          SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOREDRAW);
         }
-        SetScrollPos(hwnd,SB_VERT,next,TRUE);
+        SetScrollPos(hwnd,SB_VERT,next,TRUE);paint_native_scrollbar();
         RedrawWindow(viewport,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
     }
     void tray(bool remove=false) {
@@ -5885,7 +5909,8 @@ struct App {
         case WM_CREATE:
             viewport=CreateWindowExW(WS_EX_CONTROLPARENT,L"ContourViewport",L"",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN,0,0,1,1,hwnd,nullptr,instance,this);
             colors();position();build();tray();refresh_connection();if(!SetTimer(hwnd,watch_timer,30000,nullptr)){watches_bad=true;watch_feedback="Не удалось запустить таймер Windows";}return 0;
-        case WM_PAINT:background.paint(hwnd);return 0;
+        case WM_PAINT:background.paint(hwnd);paint_native_scrollbar();return 0;
+        case WM_NCPAINT:case WM_NCACTIVATE:{auto result=DefWindowProcW(hwnd,msg,wp,lp);paint_native_scrollbar();return result;}
         case WM_ERASEBKGND:return 1;
         case WM_SIZE:if(wp==SIZE_MINIMIZED){if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
         case WM_DPICHANGED:{auto* rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER);colors();build();return 0;}
@@ -5958,7 +5983,7 @@ struct App {
             SetDCBrushColor(dc,RGB((palette.panel>>16)&255,(palette.panel>>8)&255,palette.panel&255));return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));}
         case focus_message:{auto control=reinterpret_cast<HWND>(wp);if(IsWindow(control)&&GetParent(control)==viewport){RECT bounds{},area{};GetWindowRect(control,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);GetClientRect(viewport,&area);if(bounds.top<0)scroll(static_cast<int>(bounds.top/factor())-8);else if(bounds.bottom>area.bottom)scroll(static_cast<int>((bounds.bottom-area.bottom)/factor())+8);}return 0;}
         case WM_MOUSEWHEEL:scroll(-GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA*60);return 0;
-        case WM_VSCROLL:{int code=LOWORD(wp);if(code==SB_THUMBTRACK){SCROLLINFO s{sizeof(s),SIF_TRACKPOS};GetScrollInfo(hwnd,SB_VERT,&s);scroll(s.nTrackPos-state().scroll);}else scroll(code==SB_LINEUP?-40:code==SB_LINEDOWN?40:code==SB_PAGEUP?-240:240);return 0;}
+        case WM_VSCROLL:{int code=LOWORD(wp);if(code==SB_THUMBTRACK||code==SB_THUMBPOSITION){SCROLLINFO s{sizeof(s),SIF_TRACKPOS};GetScrollInfo(hwnd,SB_VERT,&s);scroll(s.nTrackPos-state().scroll);}else if(code==SB_LINEUP||code==SB_LINEDOWN||code==SB_PAGEUP||code==SB_PAGEDOWN)scroll(code==SB_LINEUP?-40:code==SB_LINEDOWN?40:code==SB_PAGEUP?-240:240);else if(code==SB_TOP)scroll(-content_height);else if(code==SB_BOTTOM)scroll(content_height);paint_native_scrollbar();return 0;}
         case progress_message:checkpoint_batch();if((root==2||(root==1&&state().page=="report"))&&!progress_pending){progress_pending=SetTimer(hwnd,progress_timer,160,nullptr)!=0;}return 0;
         case watch_message:finish_watch();return 0;
         case done_message:finish();return 0;
