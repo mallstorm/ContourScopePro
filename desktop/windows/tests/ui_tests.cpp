@@ -534,7 +534,7 @@ int wmain(int argc,wchar_t** argv) {
             invoke_name(L"Включить");
             if(!until([&]{auto c=child(hwnd,272);wchar_t b[256]{};DWORD_PTR got=0;return c&&SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got)&&std::wstring(b)==L"Карточка включена";}))throw std::runtime_error("Inline card switch on not applied");
             invoke_id(5303);
-            if(!until([&]{return child(hwnd,5310)&&!child(hwnd,268)&&child(hwnd,5307);}))throw std::runtime_error("Distinct server library not established");
+            if(!until([&]{return child(hwnd,5310)&&!child(hwnd,268)&&child(hwnd,5306)&&child(hwnd,5307)&&child(hwnd,5302)&&child(hwnd,5303)&&child(hwnd,5304)&&child(hwnd,4677)&&!child(hwnd,5301);}))throw std::runtime_error("Distinct server library not established with four scanner tabs and real secondary actions");
             snapshot(hwnd,evidence/L"15-uce-server-library.png");
             invoke_id(5306);if(!until([&]{return child(hwnd,5303)&&child(hwnd,5330)&&child(hwnd,5331)&&!child(hwnd,5310);}))throw std::runtime_error("UCE settings tab inaccessible");
             invoke_id(5307);

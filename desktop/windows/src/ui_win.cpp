@@ -4666,7 +4666,10 @@ struct App {
         button("Добавить профиль",half+8,51,half,38,[&]{push("route-server-add");});
         edit(target_id,"Поиск по адресу или протоколу",0,98,w-106,34);
         button("Найти",w-98,98,98,34,[&]{capture();state().scroll=0;build();});
-        float y=141;
+        // The scanner stays four-tab; retain the independent route settings/local gateway entry points.
+        button("Настройки маршрутов",0,141,half,32,[&]{switch_routing_workspace("route-settings");},false,nullptr,5306);
+        button("Локальный прокси",half+8,141,half,32,[&]{switch_routing_workspace("gateway");},false,nullptr,5307);
+        float y=181;
         auto flag=label(profile_feedback.empty()?"Список независим от локального прокси и сохраняется при его запуске.":profile_feedback,0,y,w,48,14,false,false,palette.muted);SetWindowLongPtrW(flag,GWLP_ID,5310);y+=53;
         if(!store){label("Хранилище недоступно",0,y,w,36,14);return y+42;}
         auto fold=[](std::string value){auto ws=wide(value);if(!ws.empty())CharLowerBuffW(ws.data(),static_cast<DWORD>(ws.size()));return utf8(ws);};

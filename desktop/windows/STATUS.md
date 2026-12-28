@@ -955,3 +955,6 @@ Both #12/#20/#31/#55/#97 passed, dedicated lab green; #117 still selected VLESS 
 
 ### Held reference and scanner/DPI improvements on CI127
 Dedicated Smart DNS real local-only header/metric glyphs and route modes/full details, Overview idle configured labels, Scanner four tabs/compact sources (unique 25093), DPI constructor top actions/grid and saved-vs-running UIA screenshot, actual max/compact source evidence and exact restart tests. Rebased without changing CI127 protocol fixture or radio input retry. Held unverified until CI127 both actual full results.
+
+### CI128 scanner server-library legacy navigation correction
+Windows2025 #12 failed distinct server-library landmark because new four-tab scanner shell intentionally omitted prior direct settings/local proxy tabs. Restore actual independent secondary body actions with original fixed IDs5306/5307, while retaining four primary scanner tabs and no duplicated IDs. Strengthen existing UIA test distinct library/absence local proxy, four scanner tabs, secondary settings/gateway; no legacy expectation removed. Backend #117 and all other groups passed. CI required before acceptance.
