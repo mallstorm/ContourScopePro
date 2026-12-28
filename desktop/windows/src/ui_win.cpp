@@ -198,10 +198,10 @@ struct Skin {
                 else if(service_mark==7){brush->SetColor(color(0xffffff));target->FillRectangle(D2D1::RectF(cx-r,cy-r*.65f,cx+r,cy+r*.65f),brush);brush->SetColor(color(0xc73945));for(int i=0;i<7;++i){const float yy=cy-r*.65f+r*.2f*i;target->FillRectangle(D2D1::RectF(cx-r,yy,cx+r,yy+r*.10f),brush);}brush->SetColor(color(0x244a84));target->FillRectangle(D2D1::RectF(cx-r,cy-r*.65f,cx-r*.05f,cy+r*.06f),brush);}
                 else{brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r*.76f,cy-r*.76f,cx+r*.76f,cy+r*.76f),4,4),brush,1.5f);target->DrawLine(point(-r*.4f,0),point(r*.4f,0),brush,1.5f);target->DrawLine(point(0,-r*.4f),point(0,r*.4f),brush,1.5f);}
             }
-            if((button||card)&&!toggle_switch&&!check_button&&(!flat||active_tab||GetFocus()==hwnd||(caption_control&&hover))) {
+            if((button||card)&&!toggle_switch&&!check_button&&(!flat||active_tab||GetFocus()==hwnd||((caption_control||navigation)&&hover))) {
                 brush->SetColor(color(caption_close&&hover?0xc42b1c:button?(primary_fill&&IsWindowEnabled(hwnd)?palette.accent:(active_tab||(hover&&!navigation)?palette.selected:palette.panel)):palette.panel));
                 const float radius=caption_control?0.f:pill?size.height*.5f:button?5.f:7.f;target->FillRoundedRectangle(D2D1::RoundedRect(bounds,radius,radius),brush);
-                brush->SetColor(color(GetFocus()==hwnd||active_tab||hover?palette.accent:strong_outline?palette.muted:palette.border));
+                brush->SetColor(color(GetFocus()==hwnd||active_tab||(!navigation&&hover)?palette.accent:(navigation&&hover)||strong_outline?palette.muted:palette.border));
                 if(strong_outline&&!active_tab&&!hover&&GetFocus()!=hwnd)brush->SetOpacity(.60f);
                 target->DrawRoundedRectangle(D2D1::RoundedRect(bounds,radius,radius),brush,GetFocus()==hwnd?2.f:strong_outline?1.35f:1.f);brush->SetOpacity(1.f);
             }
