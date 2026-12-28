@@ -72,6 +72,7 @@ int main() {
     {
         Store s(dir);Report r;r.title="Test";r.target="http://127.0.0.1/";r.started=utc_now();r.state=TaskState::running;s.save(r);
         require(r.id>0,"report persisted");s.set("theme","dark");s.add_project("Home");
+        s.set("system-route-pending-v1","1");require(Store::persist_route_recovery_baseline(dir,"owned-recovery-fixture")&&s.get("system-route-recovery-v1")=="owned-recovery-fixture"&&s.report(r.id)->state==TaskState::running,"durable receipt does not interrupt current report");s.set("system-route-pending-v1","0");require(!Store::persist_route_recovery_baseline(dir,"unapproved")&&s.get("system-route-recovery-v1")=="owned-recovery-fixture","receipt cannot modify absent pending marker");
     }
     {
         Store s(dir);auto r=s.reports();

@@ -1,3 +1,4 @@
+import json
 """Disposable full Wintun: two owned DoH zones, common DNS and selected media route.
 DNS travels via the real TUN peer; loopback TLS data is a separate owned check,
 not a claim of Internet or physical Windows 10 behavior. No public fixture targets.
@@ -231,10 +232,11 @@ def query_dns(name, typ, negative=False):
         p += size
     raise AssertionError(("Missing requested answer", name, typ))
 
-def target_tls(host, tls_port, ca):
+def target_tls(host, tls_port, ca, verify_dns=True):
     # Verify actual Windows DNS API lookup as well as explicit TUN peer queries.
-    addresses = {row[4][0] for row in socket.getaddrinfo(host, tls_port, socket.AF_INET, socket.SOCK_STREAM)}
-    assert addresses == {"127.0.0.1"}, (host, addresses)
+    if verify_dns:
+        addresses = {row[4][0] for row in socket.getaddrinfo(host, tls_port, socket.AF_INET, socket.SOCK_STREAM)}
+        assert addresses == {"127.0.0.1"}, (host, addresses)
     context = ssl.create_default_context(cafile=str(ca))
     # Loopback TLS itself is not a TUN traffic claim. Pin the returned address
     # and authenticate the original name to prove the DNS answer is usable.
@@ -276,6 +278,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     proc = None
     reader = None
     output = []
+    owned_checks_done = False
     try:
         subprocess.run(["certutil", "-f", "-addstore", "Root", str(der)], check=True, timeout=15)
         trusted = True
@@ -331,6 +334,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         for i, host in enumerate(live):
             assert {idx for idx, name, _ in calls if name == host} == {i}, (host, calls)
         assert set(tls) == set(live), tls
+        owned_checks_done = True
     except Exception:
         if (root/"xray.log").exists():
             print((root/"xray.log").read_text(errors="replace")[-6000:])
@@ -354,6 +358,18 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 proc.stdin.close()
                 proc.stdout.close()
                 print("\n".join(output), flush=True)
+                if owned_checks_done and proc.returncode == 0 and "STOPPED" in output:
+                    baseline_rows = [line.removeprefix("RECOVERY_BASELINE ") for line in output if line.startswith("RECOVERY_BASELINE ")]
+                    stop_rows = [line.removeprefix("RECOVERY_STOP ") for line in output if line.startswith("RECOVERY_STOP ")]
+                    assert len(baseline_rows) == len(stop_rows) == 1, "Actual durable baseline/stop receipts missing"
+                    native = json.loads(stop_rows[0])
+                    assert all(native.get(k) is True for k in ("restored", "core_exited", "adapter_absent", "routes_match", "dns_match", "wfp_match")), native
+                    proof = subprocess.run([str(supervisor), "--assess-recovery"], input=baseline_rows[0]+"\n", capture_output=True, text=True, timeout=15)
+                    assert proof.returncode == 0, (proof.stdout, proof.stderr)
+                    assessed = json.loads(proof.stdout)
+                    assert all(assessed.get(k) is True for k in ("confirmed", "host_absent", "adapter_absent", "routes_match", "dns_match", "wfp_match")), assessed
+                    target_tls("post-rollback.ordinary.contour.test", https.server_port, cert, verify_dns=False)
+                    print("PASS actual post-host read-only baseline recovery and owned direct strict TLS", flush=True)
         finally:
             if trusted:
                 subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
@@ -362,4 +378,9 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 worker.join(timeout=5)
                 server.server_close()
     assert proc is not None and proc.returncode == 0 and "STOPPED" in output, "Full tunnel rollback unconfirmed"
+    observed = [line.split() for line in output if line.startswith("MONITOR ")]
+    assert len(observed) == 1 and len(observed[0]) == 6, "Actual Wintun aggregate monitor evidence missing"
+    before_rx, before_tx, after_rx, after_tx, rate_points = map(int, observed[0][1:])
+    assert after_rx >= before_rx and after_tx >= before_tx and after_rx + after_tx > before_rx + before_tx and rate_points >= 2, "No measured post-baseline adapter delta"
+    print("PASS actual Wintun monitor observed aggregate delta during owned fixture traffic and preserved stopped totals")
     print("PASS full Wintun separate A/AAAA DNS zones, no negative fallback, Windows DNS + strict loopback TLS, independent media process route, rollback")

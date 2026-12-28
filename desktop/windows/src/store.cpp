@@ -145,6 +145,19 @@ ImportReceipt Store::import_android(const AndroidImportPlan& plan) {
         exec("COMMIT");return receipt;
     }catch(...){exec("ROLLBACK");throw;}
 }
+bool Store::persist_route_recovery_baseline(const std::filesystem::path& directory,const std::string& receipt){
+    if(receipt.empty()||receipt.size()>4096)return false;sqlite3* db=nullptr;
+    if(sqlite3_open_v2(path_utf8(directory/"contour.sqlite3").c_str(),&db,SQLITE_OPEN_READWRITE|SQLITE_OPEN_FULLMUTEX,nullptr)!=SQLITE_OK){if(db)sqlite3_close(db);return false;}
+    struct Close{sqlite3* db;~Close(){sqlite3_close(db);}} close{db};sqlite3_busy_timeout(db,3000);
+    auto command=[&](const char* sql){return sqlite3_exec(db,sql,nullptr,nullptr,nullptr)==SQLITE_OK;};
+    if(!command("PRAGMA synchronous=FULL")||!command("BEGIN IMMEDIATE"))return false;
+    try{
+        if(schema_version(db)!=2){command("ROLLBACK");return false;}
+        {Statement q(db,"SELECT value FROM settings WHERE key='system-route-pending-v1'");if(sqlite3_step(q.p)!=SQLITE_ROW||q.column(0)!="1"){command("ROLLBACK");return false;}}
+        {Statement q(db,"INSERT INTO settings(key,value) VALUES('system-route-recovery-v1',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value");q.text(1,receipt);q.done();}
+        if(!command("COMMIT")){command("ROLLBACK");return false;}return true;
+    }catch(...){command("ROLLBACK");return false;}
+}
 void Store::set(const std::string& k,const std::string& v) {
     if(readonly_)return;Statement s(db_,"INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value");s.text(1,k);s.text(2,v);s.done();
 }

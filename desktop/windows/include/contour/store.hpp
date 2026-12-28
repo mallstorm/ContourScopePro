@@ -27,6 +27,8 @@ public:
     std::optional<std::string> project_name(std::int64_t id)const;
     std::string project_details(std::int64_t id)const;
     ImportReceipt import_android(const AndroidImportPlan& plan);
+    // Dedicated durable settings transaction; does not reopen/recover running reports.
+    static bool persist_route_recovery_baseline(const std::filesystem::path& directory,const std::string& receipt);
     void set(const std::string& key,const std::string& value);
     std::string get(const std::string& key,const std::string& fallback={})const;
     void backup(const std::filesystem::path& destination)const;

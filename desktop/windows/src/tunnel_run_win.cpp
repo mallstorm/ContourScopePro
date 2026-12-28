@@ -86,6 +86,28 @@ std::set<std::wstring> xray_sublayers(){
     }
     throw std::runtime_error("WFP enumeration limit");
 }
+std::vector<std::string> dns_inventory(){
+    std::vector<std::string> values;for(const auto& a:local_adapters())if(a.up&&a.index&&a.type!=IF_TYPE_SOFTWARE_LOOPBACK)values.push_back(std::to_string(a.index)+"|"+std::to_string(a.type)+"|"+a.dns);std::sort(values.begin(),values.end());return values;
+}
+std::string recovery_digest(const Json& value){
+    const auto bytes=value.dump();BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};DWORD object_size=0,returned=0;std::array<unsigned char,32> digest{};
+    bool ok=false;if(BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0&&BCryptGetProperty(algorithm,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&object_size),sizeof(object_size),&returned,0)>=0&&object_size<=1024*1024){
+        std::vector<unsigned char> object(object_size);if(BCryptCreateHash(algorithm,&hash,object.data(),object_size,nullptr,0,0)>=0){ok=bytes.size()<=0xffffffffu&&BCryptHashData(hash,reinterpret_cast<PUCHAR>(const_cast<char*>(bytes.data())),static_cast<ULONG>(bytes.size()),0)>=0&&BCryptFinishHash(hash,digest.data(),static_cast<ULONG>(digest.size()),0)>=0;BCryptDestroyHash(hash);hash=nullptr;}
+    }if(hash)BCryptDestroyHash(hash);if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);if(!ok)throw std::runtime_error("Recovery baseline digest unavailable");std::string out;for(auto x:digest){out+="0123456789abcdef"[x>>4];out+="0123456789abcdef"[x&15];}return out;
+}
+std::string guard_digest(const std::set<std::wstring>& guards){Json list=Json::array();for(const auto& g:guards)list.push_back(utf8(g));return recovery_digest(list);}
+std::optional<bool> adapter_absent(const GUID& guid){PMIB_IF_TABLE2 table=nullptr;if(GetIfTable2(&table)!=NO_ERROR||!table)return {};Mib memory{table};for(ULONG i=0;i<table->NumEntries;++i)if(InlineIsEqualGUID(table->Table[i].InterfaceGuid,guid))return false;return true;}
+std::uint64_t creation_time(HANDLE process){FILETIME c{},e{},k{},u{};if(!GetProcessTimes(process,&c,&e,&k,&u))return 0;return (static_cast<std::uint64_t>(c.dwHighDateTime)<<32)|c.dwLowDateTime;}
+std::optional<bool> recorded_host_absent(DWORD pid,std::uint64_t created){Handle process;process.h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);if(!process.h){return GetLastError()==ERROR_INVALID_PARAMETER?std::optional<bool>(true):std::nullopt;}if(WaitForSingleObject(process.h,0)==WAIT_OBJECT_0)return true;auto actual=creation_time(process.h);if(!actual)return {};return actual!=created;}
+bool checked_true(const Json& checks,const char* key){auto it=checks.find(key);return it!=checks.end()&&it->is_boolean()&&it->get<bool>();}
+Json restoration_checks(const GUID& guid,const std::string& routes,const std::string& dns,const std::string& wfp){
+    Json result={{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr}};
+    try{if(auto absent=adapter_absent(guid))result["adapter_absent"]=*absent;}catch(...){}
+    try{result["routes_match"]=recovery_digest(default_routes())==routes;}catch(...){}
+    try{result["dns_match"]=recovery_digest(dns_inventory())==dns;}catch(...){}
+    try{result["wfp_match"]=guard_digest(xray_sublayers())==wfp;}catch(...){}
+    result["restored"]=checked_true(result,"adapter_absent")&&checked_true(result,"routes_match")&&checked_true(result,"dns_match")&&checked_true(result,"wfp_match");return result;
+}
 bool owned_guard(const std::set<std::wstring>& before,NET_LUID luid){
     auto after=xray_sublayers();std::vector<std::wstring> added;
     std::set_difference(after.begin(),after.end(),before.begin(),before.end(),std::back_inserter(added));
@@ -134,45 +156,60 @@ bool best_route(NET_LUID luid,const Prefix& target){
     MIB_IPFORWARD_ROW2 route{};SOCKADDR_INET source{};return GetBestRoute2(nullptr,0,nullptr,&target.address,0,&route,&source)==NO_ERROR&&route.InterfaceLuid.Value==luid.Value;
 }
 }
+Json capture_route_recovery_baseline(const std::string& guid){
+    Winsock w;const auto identity=parse_guid(guid);auto absent=adapter_absent(identity);if(!absent||!*absent)throw std::runtime_error("Recovery adapter identity not absent before launch");auto created=creation_time(GetCurrentProcess());if(!created)throw std::runtime_error("Recovery host identity unavailable");
+    return Json{{"version",1},{"guid",guid},{"routes",recovery_digest(default_routes())},{"dns",recovery_digest(dns_inventory())},{"wfp",guard_digest(xray_sublayers())},{"host_pid",GetCurrentProcessId()},{"host_created",created}};
+}
+bool valid_route_recovery_baseline(const Json& receipt) noexcept{try{if(!receipt.is_object()||receipt.size()!=7||receipt.value("version",0)!=1||!receipt.contains("guid")||!receipt.at("guid").is_string())return false;(void)parse_guid(receipt.at("guid").get<std::string>());for(const char* key:{"routes","dns","wfp"}){auto value=receipt.value(key,"");if(value.size()!=64||!std::all_of(value.begin(),value.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))return false;}return receipt.at("host_pid").is_number_unsigned()&&receipt.at("host_pid").get<std::uint64_t>()>0&&receipt.at("host_pid").get<std::uint64_t>()<=MAXDWORD&&receipt.at("host_created").is_number_unsigned()&&receipt.at("host_created").get<std::uint64_t>()>0;}catch(...){return false;}}
+Json assess_route_recovery(const Json& receipt,bool ordinary,std::stop_token stop){
+    Json result={{"baseline_valid",false},{"host_absent",nullptr},{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr},{"ordinary_https",nullptr},{"confirmed",false}};
+    if(!valid_route_recovery_baseline(receipt)){// Legacy preview: report current observations only, never clear without an exact saved baseline.
+        try{Winsock w;PMIB_IF_TABLE2 table=nullptr;if(GetIfTable2(&table)==NO_ERROR&&table){Mib memory{table};unsigned count=0;for(ULONG i=0;i<table->NumEntries;++i){std::wstring alias=table->Table[i].Alias;if(alias.starts_with(L"Contour-")||alias.starts_with(L"Contour "))++count;}result["contour_named_adapters"]=count;}try{result["default_route_count"]=default_routes().size();}catch(...){}try{result["dns_interface_count"]=dns_inventory().size();}catch(...){}try{result["xray_guard_count"]=xray_sublayers().size();}catch(...){}if(ordinary&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;}}catch(...){}return result;}result["baseline_valid"]=true;
+    try{Winsock w;auto host=recorded_host_absent(receipt.at("host_pid").get<DWORD>(),receipt.at("host_created").get<std::uint64_t>());if(host)result["host_absent"]=*host;auto checks=restoration_checks(parse_guid(receipt.at("guid").get<std::string>()),receipt.at("routes").get<std::string>(),receipt.at("dns").get<std::string>(),receipt.at("wfp").get<std::string>());for(const char* key:{"adapter_absent","routes_match","dns_match","wfp_match"})result[key]=checks.at(key);if(ordinary&&checked_true(result,"host_absent")&&checked_true(checks,"restored")&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;}
+        result["confirmed"]=checked_true(result,"host_absent")&&checked_true(checks,"restored")&&(!ordinary||checked_true(result,"ordinary_https"));
+    }catch(...){}return result;
+}
 struct NativeTunnelRun::Impl {
     Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> card_pools;std::vector<CardPoolTelemetry> card_meta;
-    std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline;std::set<std::wstring> guard_baseline;
+    std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline,baseline_dns;std::set<std::wstring> guard_baseline;
+    Json acknowledged_baseline,rollback_receipt={{"restored",true},{"no_mutation",true},{"graceful",true}};bool rollback_verified=true;std::string readiness_issue;std::function<void(const std::string&)> stage_observer;
+    void notify(const std::string& stage)noexcept{if(stage_observer)try{stage_observer(stage);}catch(...){}}
     std::optional<RouteConnectivity> direct_control_before;unsigned direct_control_mask=0;
     bool full=false,started=false,pending_restore=false;TunnelRunPhase phase=TunnelRunPhase::off;std::string error;
     std::chrono::steady_clock::time_point deadline;
     bool readiness(){
-        NET_LUID luid{};if(ConvertInterfaceGuidToLuid(&guid,&luid)!=NO_ERROR)return false;
-        wchar_t alias[IF_MAX_STRING_SIZE+1]{};if(ConvertInterfaceLuidToAlias(&luid,alias,IF_MAX_STRING_SIZE+1)!=NO_ERROR||name!=alias)return false;
-        for(const auto& r:routes)if(!route_exists(luid,r))return false;
-        for(const auto& a:addresses)if(!address_exists(luid,a))return false;
-        if(full){if(!dns_present(luid,dns_addresses.at(0),dns_addresses.at(1)))return false;
-            if(!best_route(luid,Prefix::parse("198.18.100.2/32"))||!best_route(luid,Prefix::parse("2001:db8::1234/128")))return false;
-            return owned_guard(guard_baseline,luid);
+        readiness_issue.clear();NET_LUID luid{};if(ConvertInterfaceGuidToLuid(&guid,&luid)!=NO_ERROR){readiness_issue="Exact Wintun adapter is not present";return false;}
+        wchar_t alias[IF_MAX_STRING_SIZE+1]{};if(ConvertInterfaceLuidToAlias(&luid,alias,IF_MAX_STRING_SIZE+1)!=NO_ERROR||name!=alias){readiness_issue="Wintun adapter identity or alias mismatch";return false;}
+        for(const auto& r:routes)if(!route_exists(luid,r)){readiness_issue="Expected tunnel route not installed";return false;}
+        for(const auto& a:addresses)if(!address_exists(luid,a)){readiness_issue="Expected tunnel address not installed";return false;}
+        if(full){if(!dns_present(luid,dns_addresses.at(0),dns_addresses.at(1))){readiness_issue="Expected tunnel DNS peers not installed";return false;}
+            if(!best_route(luid,Prefix::parse("198.18.100.2/32"))||!best_route(luid,Prefix::parse("2001:db8::1234/128"))){readiness_issue="Windows selected another route for tunnel control prefixes";return false;}
+            if(!owned_guard(guard_baseline,luid)){readiness_issue="Owned WFP guard not confirmed";return false;}return true;
         }
-        return default_routes()==baseline&&xray_sublayers()==guard_baseline;
+        if(default_routes()!=baseline){readiness_issue="Default route baseline changed";return false;}if(xray_sublayers()!=guard_baseline){readiness_issue="WFP baseline changed";return false;}return true;
     }
+    std::string rollback_summary()const{auto state=[&](const char* key){auto it=rollback_receipt.find(key);return it==rollback_receipt.end()||!it->is_boolean()?std::string("unknown"):it->get<bool>()?"ok":"not confirmed";};return "rollback: core="+state("core_exited")+", adapter="+state("adapter_absent")+", routes="+state("routes_match")+", DNS="+state("dns_match")+", WFP="+state("wfp_match");}
     bool stop() noexcept{
         direct_control_before.reset();direct_control_mask=0;
-        if(!started&&!pending_restore){process.close();job.close();bridge.reset();card_pools.clear();card_meta.clear();phase=TunnelRunPhase::off;return true;}
-        bool graceful=true;
+        if(!started&&!pending_restore){process.close();job.close();bridge.reset();card_pools.clear();card_meta.clear();phase=TunnelRunPhase::off;if(rollback_receipt.value("no_mutation",false)){rollback_verified=true;rollback_receipt={{"restored",true},{"no_mutation",true},{"graceful",true}};}return rollback_verified;}
+        notify("rollback");bool graceful=rollback_receipt.value("no_mutation",false)||rollback_receipt.value("graceful",true);bool core_exited=true;DWORD core_code=rollback_receipt.value("core_exit_code",0u);
         if(process.h&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
-            graceful=GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT,pid)!=FALSE&&WaitForSingleObject(process.h,10000)==WAIT_OBJECT_0;
+            graceful=job.h&&GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT,pid)!=FALSE&&WaitForSingleObject(process.h,10000)==WAIT_OBJECT_0;
             if(!graceful&&job.h){TerminateJobObject(job.h,1);WaitForSingleObject(process.h,1500);}
-        }
-        process.close();job.close();bridge.reset();card_pools.clear();card_meta.clear();pid=0;started=false;
-        bool restored=false;
-        try{
-            auto until=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-            do{
-                NET_LUID luid{};restored=ConvertInterfaceGuidToLuid(&guid,&luid)!=NO_ERROR&&default_routes()==baseline&&xray_sublayers()==guard_baseline;
-                if(restored)break;std::this_thread::sleep_for(std::chrono::milliseconds(150));
-            }while(std::chrono::steady_clock::now()<until);
-        }catch(...){restored=false;}
+        }else if(process.h)graceful=false;
+        job.close(); // KILL_ON_JOB_CLOSE is independent of console acknowledgement.
+        if(process.h){core_exited=WaitForSingleObject(process.h,4000)==WAIT_OBJECT_0;if(!core_exited){TerminateProcess(process.h,1);core_exited=WaitForSingleObject(process.h,1500)==WAIT_OBJECT_0;}if(core_exited){GetExitCodeProcess(process.h,&core_code);process.close();pid=0;}}
+        bridge.reset();card_pools.clear();card_meta.clear();started=false;
+        bool restored=false;Json checks={{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr},{"restored",false}};
+        try{const auto routes_hash=recovery_digest(baseline),dns_hash=recovery_digest(baseline_dns),wfp_hash=guard_digest(guard_baseline);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
+            do{checks=restoration_checks(guid,routes_hash,dns_hash,wfp_hash);restored=core_exited&&checked_true(checks,"restored");if(restored)break;std::this_thread::sleep_for(std::chrono::milliseconds(150));}while(std::chrono::steady_clock::now()<until);
+        }catch(...){restored=false;}rollback_receipt=std::move(checks);rollback_receipt["restored"]=restored;rollback_receipt["core_exited"]=core_exited;if(core_exited)rollback_receipt["core_exit_code"]=core_code;rollback_receipt["graceful"]=graceful;rollback_receipt["no_mutation"]=false;rollback_verified=restored;
         pending_restore=!restored;phase=graceful&&restored?TunnelRunPhase::off:TunnelRunPhase::error;
-        if(phase==TunnelRunPhase::error)error=restored?"Tunnel ended without graceful acknowledgement; baseline restored":"Tunnel stop: interface, route or WFP baseline not confirmed";
-        else error.clear();return phase==TunnelRunPhase::off;
+        if(!restored)error="Tunnel stop: "+rollback_summary();
+        else if(!graceful)error="Tunnel ended without graceful acknowledgement; "+rollback_summary();
+        else error.clear();return graceful&&restored;
     }
-    void fail(const std::string& message){bool restored=stop();phase=TunnelRunPhase::error;error=restored?message:message+"; "+error;}
+    void fail(const std::string& message){stop();const auto restored=rollback_verified;const auto detail=rollback_receipt.value("no_mutation",false)?std::string("no route mutation"):(rollback_summary()+(rollback_receipt.value("graceful",false)?"":"; no graceful acknowledgement"));phase=TunnelRunPhase::error;error=message+"; "+detail+(restored?"; restoration confirmed":"; restoration not confirmed");}
     void launch(const std::filesystem::path& exe,const Json& config,const std::string& name_value,const std::string& guid_value,std::vector<Prefix> expected_routes,std::vector<Prefix> expected_addresses,bool full_mode,const std::filesystem::path& diagnostic_log={}){
         if(!stop())throw std::runtime_error("Previous tunnel baseline not restored");
         try{
@@ -183,7 +220,8 @@ struct NativeTunnelRun::Impl {
             NET_LUID existing{};if(ConvertInterfaceGuidToLuid(&guid,&existing)==NO_ERROR||ConvertInterfaceAliasToLuid(name.c_str(),&existing)==NO_ERROR)throw std::runtime_error("Tunnel identity already exists");
             routes=std::move(expected_routes);addresses=std::move(expected_addresses);full=full_mode;dns_addresses.clear();
             if(full){auto dns=config.at("inbounds").at(0).at("settings").at("dns");if(dns.size()!=2)throw std::runtime_error("Expected two TUN DNS peers");dns_addresses.push_back(Prefix::parse(dns.at(0).get<std::string>()+"/32"));dns_addresses.push_back(Prefix::parse(dns.at(1).get<std::string>()+"/128"));if(equal_addr(dns_addresses[0].address,addresses.at(0).address)||equal_addr(dns_addresses[1].address,addresses.at(1).address))throw std::runtime_error("DNS must target TUN peer addresses");}
-            baseline=default_routes();guard_baseline=xray_sublayers();
+            baseline=default_routes();baseline_dns=dns_inventory();guard_baseline=xray_sublayers();
+            if(!acknowledged_baseline.is_null()&&!acknowledged_baseline.empty()){if(!valid_route_recovery_baseline(acknowledged_baseline)||acknowledged_baseline.at("guid")!=guid_value||acknowledged_baseline.at("routes")!=recovery_digest(baseline)||acknowledged_baseline.at("dns")!=recovery_digest(baseline_dns)||acknowledged_baseline.at("wfp")!=guard_digest(guard_baseline))throw std::runtime_error("Network baseline changed before tunnel launch; no routes changed");}
             if(full&&!guard_baseline.empty())throw std::runtime_error("Another Xray WFP tunnel is running");
             Handle core,driver;core.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
             auto driver_path=exe.parent_path()/L"wintun.dll";driver.h=CreateFileW(driver_path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
@@ -203,7 +241,7 @@ struct NativeTunnelRun::Impl {
             if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,TRUE,CREATE_SUSPENDED|CREATE_NEW_PROCESS_GROUP|EXTENDED_STARTUPINFO_PRESENT,nullptr,exe.parent_path().c_str(),&start.StartupInfo,&proc))throw std::runtime_error("Tunnel process launch failed");
             process.h=proc.hProcess;pid=proc.dwProcessId;Handle thread{proc.hThread};
             if(!AssignProcessToJobObject(job.h,process.h)){TerminateProcess(process.h,1);throw std::runtime_error("Tunnel job assignment failed");}
-            started=true;pending_restore=true;input.close();
+            started=true;pending_restore=true;rollback_verified=false;rollback_receipt={{"restored",false},{"no_mutation",false},{"graceful",false}};input.close();
             // Resume first: larger configurations must not deadlock a bounded anonymous pipe.
             if(ResumeThread(thread.h)==static_cast<DWORD>(-1))throw std::runtime_error("Tunnel child resume failed");
             DWORD sent=0;BOOL ok=FALSE;std::atomic_bool delivered{false};
@@ -221,6 +259,9 @@ NativeTunnelRun::NativeTunnelRun():p_(std::make_unique<Impl>()){}
 NativeTunnelRun::~NativeTunnelRun(){stop();}
 bool NativeTunnelRun::stop()noexcept{return p_->stop();}
 std::string NativeTunnelRun::error()const{return p_->error;}
+bool NativeTunnelRun::rollback_confirmed()const{return p_->rollback_verified;}
+void NativeTunnelRun::set_stage_observer(std::function<void(const std::string&)> observer){p_->stage_observer=std::move(observer);}
+Json NativeTunnelRun::rollback_status()const{return p_->rollback_receipt;}
 std::vector<CardPoolTelemetry> NativeTunnelRun::card_pool_telemetry()const{
     const auto& p=*p_;
     if(p.phase!=TunnelRunPhase::ready||p.card_pools.size()!=p.card_meta.size())return {};
@@ -235,10 +276,10 @@ std::vector<CardPoolTelemetry> NativeTunnelRun::card_pool_telemetry()const{
     }
     return result;
 }
-void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan){start_common(exe,plan,false,{});}
-void NativeTunnelRun::start_common(const std::filesystem::path& exe,const TunnelOptions& plan,bool fixture,const std::filesystem::path& log){
+void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan,const Json& acknowledged,std::stop_token stop){p_->acknowledged_baseline=acknowledged;start_common(exe,plan,false,{},stop);}
+void NativeTunnelRun::start_common(const std::filesystem::path& exe,const TunnelOptions& plan,bool fixture,const std::filesystem::path& log,std::stop_token stop){
     try{
-        Winsock w;if(!p_->stop())throw std::runtime_error("Previous tunnel baseline not restored");
+        Winsock w;if(!p_->stop())throw std::runtime_error("Previous tunnel baseline not restored");if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");p_->rollback_verified=true;p_->rollback_receipt={{"restored",true},{"no_mutation",true},{"graceful",true}};p_->notify("preflight");
         validate_tunnel_options(plan);auto profiles=tunnel_bridge_profiles(plan);auto bound=plan;
         auto groups=tunnel_card_pools(plan);std::vector<CardPoolTelemetry> card_meta;
         for(const auto& g:groups){CardPoolTelemetry row;row.card_ids=g.card_ids;row.rotation_seconds=g.rotation_seconds;row.score_best=g.score_best;row.count=g.profiles.size();card_meta.push_back(std::move(row));}
@@ -256,13 +297,13 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
                 alternate|=profile.requires_singbox();
                 if(!numeric(profile.host)&&!pending.contains(profile.host)){
                     auto host=profile.host;
-                    pending.emplace(host,std::async(std::launch::async,[host]{return resolve_source_host(host);}));
+                    pending.emplace(host,std::async(std::launch::async,[host,stop]{return resolve_source_host(host,stop);}));
                 }
             }
             if(alternate)internal_paths.push_back(canonical_executable(exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe"));
             std::map<std::string,std::string> addresses;
-            for(auto& [host,result]:pending){auto ips=result.get();if(ips.empty()||!numeric(ips.front()))throw std::runtime_error("Card rotation endpoint DNS lookup failed");addresses.emplace(host,ips.front());}
-            for(auto& group:groups){
+            for(auto& [host,result]:pending){if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");auto ips=result.get();if(ips.empty()||!numeric(ips.front()))throw std::runtime_error("Card rotation endpoint DNS lookup failed");addresses.emplace(host,ips.front());}
+            for(auto& group:groups){if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");
                 for(auto& profile:group.profiles)if(!numeric(profile.host)){
                     if((profile.transport=="ws"||profile.transport=="xhttp"||profile.transport=="httpupgrade"||profile.transport=="grpc")&&profile.transport_host.empty())profile.transport_host=profile.host;
                     profile.host=addresses.at(profile.host);
@@ -280,7 +321,7 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
             auto path=canonical_executable(actual);
             // Validate actual executable scope before any route changes. Resolve selected endpoint hosts
             // before the tunnel is activated; preserve the original TLS server name.
-            for(auto& profile:profiles){
+            for(auto& profile:profiles){if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");
                 IN_ADDR ipv4{};IN6_ADDR ipv6{};
                 if(InetPtonA(AF_INET,profile.host.c_str(),&ipv4)==1||InetPtonA(AF_INET6,profile.host.c_str(),&ipv6)==1)continue;
                 ADDRINFOA hints{};hints.ai_family=AF_UNSPEC;hints.ai_socktype=SOCK_STREAM;ADDRINFOA* list=nullptr;
@@ -293,15 +334,15 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
             }
             bridge=std::make_unique<NativeGateway>();bridge->start_singbox(exe,profiles);
             pool_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
-            while(bridge->poll()==GatewayPhase::starting&&std::chrono::steady_clock::now()<pool_deadline)std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            if(bridge->poll()!=GatewayPhase::listening)throw std::runtime_error("Alternate core listener failed: "+bridge->error());
+            while(!stop.stop_requested()&&bridge->poll()==GatewayPhase::starting&&std::chrono::steady_clock::now()<pool_deadline)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");if(bridge->poll()!=GatewayPhase::listening)throw std::runtime_error("Alternate core listener failed: "+bridge->error());
             std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(bridge->local_profile(n));
             bound=tunnel_bind_bridge(bound,path,local);
         }
         if(!card_pools.empty()){
             auto until=pool_deadline;
             for(;;){
-                bool ready=true;for(auto& pool:card_pools){auto phase=pool->poll();if(phase==GatewayPhase::error||phase==GatewayPhase::off)throw std::runtime_error("Card rotation pool failed: "+pool->error());ready&=phase==GatewayPhase::listening;}
+                if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");bool ready=true;for(auto& pool:card_pools){auto phase=pool->poll();if(phase==GatewayPhase::error||phase==GatewayPhase::off)throw std::runtime_error("Card rotation pool failed: "+pool->error());ready&=phase==GatewayPhase::listening;}
                 if(ready)break;if(std::chrono::steady_clock::now()>=until)throw std::runtime_error("Card rotation pool startup timeout");
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
@@ -320,10 +361,10 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
                 if(hosts[i]==domain||hosts[i].ends_with("."+domain))mask&=~(1u<<i);
             }
             if(!mask)throw std::runtime_error("No independent ordinary Internet control domain outside the selected cards; tunnel not started");
-            before=probe_route_connectivity(mask);
-            if(!route_connectivity_healthy(*before))throw std::runtime_error("Ordinary HTTPS connectivity could not be verified before Smart DNS; system routes unchanged");
+            p_->notify("ordinary-https-before");before=probe_route_connectivity(mask,stop);
+            if(!route_connectivity_healthy(*before))throw std::runtime_error("Ordinary HTTPS control before Smart DNS failed: "+std::to_string(before->code[0])+"/"+std::to_string(before->code[1])+"/"+std::to_string(before->code[2])+"; system routes unchanged");
         }
-        auto cfg=tunnel_config(bound);if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
+        if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");p_->notify("tunnel-launch");auto cfg=tunnel_config(bound);if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
         if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);p_->direct_control_before=std::move(before);p_->direct_control_mask=mask;}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
@@ -348,21 +389,21 @@ void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const Tunne
         p_->launch(exe,cfg,f.name,f.guid,{Prefix::parse(prefix4),r6},{Prefix::parse(gateway4),a6},false);
     }catch(const std::exception& e){p_->fail(e.what());}
 }
-TunnelRunPhase NativeTunnelRun::poll(){
+TunnelRunPhase NativeTunnelRun::poll(std::stop_token stop){
     auto& p=*p_;if(p.phase!=TunnelRunPhase::starting&&p.phase!=TunnelRunPhase::ready)return p.phase;
     try{Winsock w;for(auto& pool:p.card_pools)if(pool->poll()!=GatewayPhase::listening){p.fail("Owned card rotation pool disconnected; tunnel stopped");return p.phase;}if(p.bridge&&p.bridge->poll()!=GatewayPhase::listening){p.fail("Owned alternate core disconnected; tunnel stopped");return p.phase;}if(WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT){DWORD code=0;GetExitCodeProcess(p.process.h,&code);p.fail("Tunnel process exited: "+std::to_string(code));return p.phase;}
-        if(p.readiness()){
-            if(p.phase==TunnelRunPhase::starting&&p.direct_control_before){
-                const auto after=probe_route_connectivity(p.direct_control_mask);
+        p.notify("interface-route-dns-wfp-readiness");if(p.readiness()){
+            if(p.phase==TunnelRunPhase::starting&&p.direct_control_before){p.notify("ordinary-https-after");
+                const auto after=probe_route_connectivity(p.direct_control_mask,stop);
                 if(!route_connectivity_retained(*p.direct_control_before,after)){
-                    p.fail("Ordinary Internet connectivity lost after enabling Smart DNS; automatic tunnel rollback");
+                    const auto before=*p.direct_control_before;p.fail(stop.stop_requested()?"Route start cancelled during ordinary HTTPS control":"Ordinary HTTPS connectivity lost after Smart DNS: before "+std::to_string(before.code[0])+"/"+std::to_string(before.code[1])+"/"+std::to_string(before.code[2])+", after "+std::to_string(after.code[0])+"/"+std::to_string(after.code[1])+"/"+std::to_string(after.code[2])+"; automatic rollback");
                     return p.phase;
                 }
                 p.direct_control_before.reset();p.direct_control_mask=0;
             }
             p.phase=TunnelRunPhase::ready;
         }
-        else if(p.phase==TunnelRunPhase::ready||std::chrono::steady_clock::now()>p.deadline)p.fail("Tunnel interface, routes, DNS or WFP readiness not confirmed");
+        else if(p.phase==TunnelRunPhase::ready||std::chrono::steady_clock::now()>p.deadline)p.fail(p.readiness_issue.empty()?"Tunnel readiness not confirmed":p.readiness_issue);
     }catch(const std::exception& e){p.fail(e.what());}return p.phase;
 }
 }
