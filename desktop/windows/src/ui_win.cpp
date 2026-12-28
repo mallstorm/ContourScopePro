@@ -6158,7 +6158,8 @@ int run_ui(HINSTANCE instance,int show,const std::filesystem::path& directory) {
         wc.lpfnWndProc=viewport_proc;wc.lpszClassName=L"ContourViewport";RegisterClassExW(&wc);
         auto hwnd=CreateWindowExW(0,L"ContourScopeProWindow",L"Contour Scope Pro 0.1.5-dev (Windows)",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN|WS_VSCROLL,CW_USEDEFAULT,CW_USEDEFAULT,660,520,nullptr,nullptr,instance,&app);
         if(!hwnd)throw std::runtime_error("Window creation failed");
-        // Explicit tray launch creates a hidden non-WS_VISIBLE window and never calls ShowWindow until the user opens it.\n        if(show!=SW_HIDE||!app.tray_registered){const int initial=show==SW_HIDE?SW_SHOWNORMAL:(app.tray_restore_maximized&&show!=SW_SHOWMINIMIZED&&show!=SW_MINIMIZE?SW_MAXIMIZE:show);ShowWindow(hwnd,initial);UpdateWindow(hwnd);}SetTimer(hwnd,restore_timer,1500,nullptr);
+        // Explicit tray launch creates a hidden non-WS_VISIBLE window and never calls ShowWindow until the user opens it.
+        if(show!=SW_HIDE||!app.tray_registered){const int initial=show==SW_HIDE?SW_SHOWNORMAL:(app.tray_restore_maximized&&show!=SW_SHOWMINIMIZED&&show!=SW_MINIMIZE?SW_MAXIMIZE:show);ShowWindow(hwnd,initial);UpdateWindow(hwnd);}SetTimer(hwnd,restore_timer,1500,nullptr);
         MSG msg{};
         while(GetMessageW(&msg,nullptr,0,0)>0) {
             if(msg.message==WM_KEYDOWN) {
