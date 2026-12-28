@@ -4450,16 +4450,17 @@ struct App {
         const auto fallback=route_fallback=="direct"?"Напрямую (Direct)":route_fallback=="block"?"Блокировать":selected_server_label(route_default_profile);
         const float row_h=wide?76.f:134.f;
         float y=6;
-        const float bar_h=wide?54.f:100.f;
+        const float bar_h=wide?(w>=1000?66.f:54.f):100.f;
         panel(0,y,w,bar_h);
-        const float toggle_w=wide?std::min(255.f,w*.34f):w-20;
+        const float toggle_w=wide?(w>=1000?w*.48f:255.f):w-20;
         if(route_busy()){auto ctl=dense_button("Отключить маршрутизацию","",10,y+10,toggle_w,34,[&]{stop_route();},true);switch_visual(ctl,route_phase==RouteHostPhase::ready?"Маршрутизация включена":route_status_text(),true);}
         else if(!route_recovery_required){auto ctl=dense_button("Включить маршрутизацию","",10,y+10,toggle_w,34,[&]{start_route();});switch_visual(ctl,"Маршрутизация выключена",false);}
         else label("Запуск заблокирован до восстановления сети",10,y+7,toggle_w,40,13,true,true,palette.muted);
-        const float ax=wide?toggle_w+18:10,ay=wide?y+10:y+54,aw=wide?(w-ax-26)/3:(w-36)/3;
-        auto add=dense_button("Добавить карточку","+ Добавить правило",ax,ay,aw,34,[&]{RoutingCard c;c.name="Новая карточка";c.mode=CardMode::blocked;edit_card(std::move(c));},true,5382);
+        const float ax=wide?toggle_w+18:10,ay=wide?y+10:y+54,aw=wide?(w-ax-78)/3:(w-36)/3;
+        auto add=dense_button("Добавить карточку",wide?"Добавить правило":"+ Добавить правило",ax,ay,aw,34,[&]{RoutingCard c;c.name="Новая карточка";c.mode=CardMode::blocked;edit_card(std::move(c));},true,5382);
         auto imp=dense_button("Импорт серверов","Импорт",ax+aw+7,ay,aw,34,[&]{push("gateway-import");});
-        auto exp=dense_button("Резервная копия","Резерв. копия",ax+2*(aw+7),ay,aw,34,[&]{backup();});
+        auto exp=dense_button("Резервная копия",wide?"Экспорт копии":"Резерв. копия",ax+2*(aw+7),ay,aw,34,[&]{backup();});
+        if(wide)dense_button("Дополнительные разделы","…",w-48,ay,36,34,[&]{HMENU menu=CreatePopupMenu();if(!menu)return;AppendMenuW(menu,MF_STRING,1,L"Сканер");AppendMenuW(menu,MF_STRING,2,L"Серверы");AppendMenuW(menu,MF_STRING,3,L"Источники");AppendMenuW(menu,MF_STRING,4,L"Мониторинг");AppendMenuW(menu,MF_STRING,5,L"Настройки");AppendMenuW(menu,MF_STRING,6,L"Локальный прокси");POINT pt{};GetCursorPos(&pt);const auto cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,pt.x,pt.y,0,hwnd,nullptr);DestroyMenu(menu);const char* pages[]={"","profile-scan","route-servers","routing-sources","route-monitor","route-settings","gateway"};if(cmd>0&&cmd<7)switch_routing_workspace(pages[cmd]);});
         if(wide){icon_visual(add,19);icon_visual(imp,17);icon_visual(exp,18);}EnableWindow(add,!route_busy());EnableWindow(imp,!route_busy());EnableWindow(exp,store&&!store->readonly());
         y+=bar_h+8;
         if(route_recovery_required){label("Восстановление сети не подтверждено. Запуск блокирован до диагностики.",0,y,w,43,13,true,false,palette.muted);y+=48;}
@@ -4508,19 +4509,21 @@ struct App {
         }
         if(cards.empty()){panel(0,y,w,72);label("Нет правил. Добавьте приложение или домены сервиса.",12,y+18,w-24,48,14,false,true,palette.muted);y+=80;}
         const float fh=wide?65.f:100.f;panel(0,y,w,fh);
-        label("Остальной трафик (по умолчанию)",12,y+7,wide?w*.56f:w-24,25,15,true,true);
+        auto default_title=label("Остальной трафик (по умолчанию)",12,y+7,wide?w*.56f:w-24,25,15,true,true);if(wide)icon_visual(default_title,15);
         auto footer=label(fallback+" · "+route_dns_label(),12,y+33,wide?w*.56f:w-24,24,12,false,true,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,5360);
         auto open=dense_button("Настройки маршрутов",fallback+"  ▾",wide?w*.60f:12,wide?y+15:y+60,wide?w*.40f-12:w-24,33,[&]{switch_routing_workspace("route-settings");});EnableWindow(open,!route_busy());y+=fh+9;
         auto enabled=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled;});
-        const int stats=wide?4:2;const float sw=dashboard::cell(w,stats,7);
-        const std::array<std::pair<std::string,std::string>,4> facts={{{"Активные правила",std::to_string(enabled)+" / "+std::to_string(cards.size())},{"Режим обработки",route_phase==RouteHostPhase::ready?"Туннель включён":"Туннель выключен"},{"Общий DNS",route_dns_label()},{"Состояние",route_status_text()}}};
-        for(int i=0;i<4;++i){const float x=(i%stats)*(sw+7),sy=y+(i/stats)*63;panel(x,sy,sw,56);label(facts[i].first,x+9,sy+5,sw-18,20,11,true,true,palette.muted);label(facts[i].second,x+9,sy+24,sw-18,29,13,true,true,palette.accent);}y+=wide?65:128;
+        const int stats=wide?5:2;const float sw=dashboard::cell(w,stats,7);
+        std::set<std::string> modes;for(const auto& c:cards)if(c.enabled)modes.insert(mode_label(c.mode));std::string engines;for(const auto& mode:modes){if(!engines.empty())engines+=" · ";engines+=mode;}
+        const auto blocks=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.mode==CardMode::blocked;});
+        const std::array<std::pair<std::string,std::string>,4> facts={{{route_phase==RouteHostPhase::ready?"Правила применены":"Правила настроены",std::to_string(enabled)+" / "+std::to_string(cards.size())},{"Режим обработки",route_phase==RouteHostPhase::ready?"Туннель включён":"Туннель выключен"},{"Режимы правил",engines.empty()?"—":engines},{"Блокирующие правила",std::to_string(blocks)}}};
+        for(int i=0;i<4;++i){const float x=(i%stats)*(sw+7),sy=y+(i/stats)*63;panel(x,sy,sw,56);auto title=label(facts[i].first,x+9,sy+5,sw-18,20,11,true,true,palette.muted);if(sw>=170)icon_visual(title,i==0?10:i==1?2:i==2?5:4);label(facts[i].second,x+9,sy+24,sw-18,29,13,true,true,palette.accent);}if(wide){auto monitor=dense_button("Мониторинг","Журнал маршрутизации",4*(sw+7),y,sw,56,[&]{switch_routing_workspace("route-monitor");},false,4677,12);if(sw>=170)icon_visual(monitor,9);}y+=wide?65:128;
         // Secondary workspace controls remain fully accessible below the routing primary surface.
         struct Entry{const char* label;const char* page;int id;};
         const Entry entries[]={{"Подключение","tool:keys",5301},{"Сканер","profile-scan",5302},{"Серверы","route-servers",5303},{"Источники","routing-sources",5304},{"Мониторинг","route-monitor",4677},{"Настройки","route-settings",5306},{"Локальный прокси","gateway",5307}};
         const int columns=wide?4:3;const float tw=dashboard::cell(w,columns,6);
-        for(int i=0;i<7;++i){const auto& item=entries[i];dense_button(item.label,i==4?"Журнал маршрутизации":item.label,(i%columns)*(tw+6),y+(i/columns)*35,tw,30,[this,page=std::string(item.page)]{switch_routing_workspace(page);},i==0,item.id);}
-        y+=((7+columns-1)/columns)*35;
+        int position=0;for(int i=0;i<7;++i){if(wide&&i==4)continue;const auto& item=entries[i];dense_button(item.label,i==4?"Журнал маршрутизации":item.label,(position%columns)*(tw+6),y+(position/columns)*35,tw,30,[this,page=std::string(item.page)]{switch_routing_workspace(page);},i==0,item.id);++position;}
+        y+=((position+columns-1)/columns)*35;
         label(route_feedback.empty()?"Статус применения правила не подтверждает доступ к сервису.":route_feedback,0,y,w,37,12,false,false,palette.muted);return y+44;
     }
     float card_editor_view(float w){
