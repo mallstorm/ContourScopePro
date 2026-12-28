@@ -114,7 +114,7 @@ struct Skin {
     int nav_icon=-1;float nav_scale=1.f,nav_center=16.f,nav_text_x=30.f;
     std::wstring subtitle,visual_text;
     int service_mark=-1;
-    bool brand=false,flat=false,toggle_switch=false,checkbox=false,hover=false,ellipsize=false,left_align=false,primary_fill=false,large_switch=false,pill=false,check_button=false,strong_outline=false,accent_icon=false,caption_control=false,caption_close=false;
+    bool brand=false,flat=false,toggle_switch=false,checkbox=false,hover=false,ellipsize=false,left_align=false,primary_fill=false,large_switch=false,switch_right=false,pill=false,check_button=false,strong_outline=false,accent_icon=false,caption_control=false,caption_close=false;
     IDWriteTextFormat* detail_format=nullptr;
     ~Skin(){release(brush);release(target);release(format);release(detail_format);}
     void paint_nav_icon(float cy){
@@ -145,6 +145,9 @@ struct Skin {
         case 17:ln(-7,6,7,6);ln(0,-7,0,3);ln(-4,-1,0,3);ln(0,3,4,-1);break;
         case 18:ln(-7,6,7,6);ln(0,3,0,-7);ln(-4,-3,0,-7);ln(0,-7,4,-3);break;
         case 19:ln(-7,0,7,0);ln(0,-7,0,7);break;
+        case 20:ln(1,-8,-6,1);ln(-6,1,-1,1);ln(-1,1,-3,8);ln(-3,8,7,-2);ln(7,-2,2,-2);ln(2,-2,1,-8);break;
+        case 21:circle(0,0,8);ln(-4,0,-1,3);ln(-1,3,5,-4);break;
+        case 22:rect(-8,-8,-1,-1);rect(1,-8,8,-1);rect(-8,1,-1,8);rect(1,1,8,8);break;
         default:break;
         }
         if(nav_scale!=1.f)target->SetTransform(D2D1::Matrix3x2F::Identity());
@@ -214,11 +217,11 @@ struct Skin {
                 if(checked){target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4,cy-7,18,cy+7),2,2),brush);brush->SetColor(color(palette.accentText));target->DrawLine(D2D1::Point2F(7,cy),D2D1::Point2F(10,cy+3),brush,1.65f);target->DrawLine(D2D1::Point2F(10,cy+3),D2D1::Point2F(15,cy-3),brush,1.65f);}
             }
             if(toggle_switch){
-                const float cy=size.height*.5f,sw=large_switch?66.f:34.f,sh=large_switch?32.f:18.f;
+                const float cy=size.height*.5f,sw=large_switch?66.f:34.f,sh=large_switch?32.f:18.f,sx=switch_right?std::max(8.f,size.width-sw-10.f):8.f;
                 brush->SetColor(color(active_tab?palette.accent:palette.border));
-                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8,cy-sh*.5f,8+sw,cy+sh*.5f),sh*.5f,sh*.5f),brush);
+                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(sx,cy-sh*.5f,sx+sw,cy+sh*.5f),sh*.5f,sh*.5f),brush);
                 brush->SetColor(color(active_tab?palette.accentText:palette.muted));
-                target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(active_tab?8+sw-sh*.5f:8+sh*.5f,cy),large_switch?12.f:6.f,large_switch?12.f:6.f),brush);
+                target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(active_tab?sx+sw-sh*.5f:sx+sh*.5f,cy),large_switch?12.f:6.f,large_switch?12.f:6.f),brush);
                 if(GetFocus()==hwnd){brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(bounds,5,5),brush,1);}
             }
             if(hero&&size.width>=420.0f) {
@@ -251,7 +254,7 @@ struct Skin {
                         brush->SetColor(color(palette.muted));
                         if(detail_format)target->DrawText(subtitle.data(),static_cast<UINT32>(subtitle.size()),detail_format,D2D1::RectF(navigation?nav_text_x+2.f:15.f,35,size.width-8,size.height-5),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
-                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(toggle_switch?(large_switch?85.0f:49.0f):checkbox?24.0f:navigation?nav_text_x:(button?8.0f:pill?5.f:0),button?1.0f:0,size.width-(button||pill?5.0f:0),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(toggle_switch?(switch_right?8.f:(large_switch?85.0f:49.0f)):checkbox?24.0f:navigation?nav_text_x:(button?8.0f:pill?5.f:0),button?1.0f:0,size.width-(switch_right?(large_switch?82.f:48.f):(button||pill?5.0f:0)),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             auto result=target->EndDraw();
             if(result==D2DERR_RECREATE_TARGET){release(brush);release(target);InvalidateRect(hwnd,nullptr,FALSE);}
@@ -569,15 +572,17 @@ struct App {
     void back(){capture();if(!state().back.empty()){state().page=state().back.back();state().back.pop_back();}else state().page.clear();state().scroll=0;build();}
     void navigate(int tab){capture();root=tab;build();}
     void open_section(const std::string& tool){capture();if(tool=="smartdns"){dns_section=1;dns_catalog_page=0;}if(tool=="dpi")dpi_section=0;root=1;state().back.clear();state().page=tool_page(tool);state().scroll=0;build();}
+    bool scanner_context=false;
+    bool scanner_workspace_page(const std::string& page)const{return page=="profile-scan"||page=="route-servers"||page=="routing-sources"||(page=="route-monitor"&&scanner_context);}
     bool routing_workspace_page(const std::string& page)const{
         return page=="tool:keys"||page=="profile-scan"||page=="route-servers"||page=="routing-sources"||page=="route-monitor"||page=="route-settings"||page=="gateway";
     }
     void switch_routing_workspace(std::string page){
-        capture();root=1;state().page=std::move(page);state().scroll=0;build();
+        capture();const bool previous_scanner=root==1&&scanner_workspace_page(state().page);scanner_context=page=="profile-scan"||page=="route-servers"||page=="routing-sources"||(page=="route-monitor"&&previous_scanner);root=1;state().page=std::move(page);state().scroll=0;build();
     }
     std::string section_title() {
         if(root==1&&state().page=="settings")return "Настройки";
-        if(root==1&&state().page=="profile-scan")return "Сканер серверов";
+        if(root==1&&scanner_workspace_page(state().page))return "Сканер серверов";
         if(root==1&&state().page=="tool:smartdns")return "Smart DNS";
         if(root==1&&state().page=="tool:dpi")return "Локальный шлюз · ByeDPI";
         if(root==1&&state().page=="tool:blocking")return "Диагностика сети";
@@ -594,6 +599,9 @@ struct App {
         const auto page=state().page;
         if(page=="settings")return "Интерфейс, запуск, сеть и компоненты";
         if(page=="profile-scan")return "Проверка сохранённых профилей и источников";
+        if(page=="routing-sources")return "Каталог источников · загрузка и проверка выбранных кандидатов";
+        if(page=="route-servers")return "Сохранённые профили серверов и результаты проверок";
+        if(page=="route-monitor"&&scanner_context)return "Мониторинг текущих маршрутов и подключений";
         if(routing_workspace_page(page))return "Приложения и домены · Smart DNS, DPI, серверы и прямой выход";
         if(page=="tool:smartdns")return "Подбор DNS и назначение провайдеров отдельным сервисам";
         if(page=="tool:dpi")return "Локальный SOCKS5, стратегии и подтверждённые проверки";
@@ -1419,13 +1427,13 @@ struct App {
         auto sample=route_monitor.snapshot();
         std::vector<RoutingCard> cards;try{if(store)cards=routing_cards(*store);}catch(...){}
         const auto count=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled;});
-        const std::array<std::string,4> titles={"↓  Приём","↑  Передача","Задержка","Активные маршруты"};
+        const std::array<std::string,4> titles={"↓  Приём","↑  Передача","Задержка",route_phase==RouteHostPhase::ready?"Активные маршруты":"Правила настроены"};
         const std::array<std::string,4> facts={sample.active&&sample.rx_per_sec?traffic_bytes(*sample.rx_per_sec,true):"—",sample.active&&sample.tx_per_sec?traffic_bytes(*sample.tx_per_sec,true):"—","Не измерена",std::to_string(count)+" / "+std::to_string(cards.size())};
         for(int i=0;i<4;++i){const auto x=(i%columns)*(cell+8),y=6+(i/columns)*76.f;
             panel(x,y,cell,69);const bool large=reference_body(w);const float inset=large?51.f:11.f;
             if(large){auto glyph=label(" ",x+10,y+16,36,37,12,false,true,palette.accent);icon_visual(glyph,i<2?(i==0?17:18):i==2?0:2,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=18;st->nav_scale=1.7f;st->accent_icon=true;}}
-            auto tt=label(titles[i],x+inset,y+7,cell-inset-11,22,large?14.f:13.f,true,true,palette.muted);if(!large&&cell>=160)icon_visual(tt,i<2?(i==0?17:18):i==2?0:2);
-            auto metric=label(facts[i],x+inset,y+31,cell-inset-11,33,large?(i<2?26.f:20.f):(i<2?20.f:17.f),true,true,palette.accent);
+            auto tt=label(titles[i],x+inset,y+7,cell-inset-11,22,large?14.f:13.f,true,true,palette.muted);if(i==3)SetWindowLongPtrW(tt,GWLP_ID,25202);if(!large&&cell>=160)icon_visual(tt,i<2?(i==0?17:18):i==2?0:2);
+            auto metric=label(facts[i],x+inset,y+31,cell-inset-11,33,large?(i<2?26.f:20.f):(i<2?20.f:17.f),true,true,(i<2&&facts[i]=="—")||i==2?palette.muted:palette.accent);
             if(i<2)SetWindowLongPtrW(metric,GWLP_ID,5350+i);
         }
         float y=wide?84.f:160.f;
@@ -1442,7 +1450,7 @@ struct App {
         for(std::size_t i=0;i<shown;++i){const auto& c=cards[i];const float row=routey+42+i*rowh;const auto name_w=routew*.39f;
             label(c.enabled?"✓":"□",routex+8,row+3,16,24,12,true,true,c.enabled?palette.accent:palette.muted);service_glyph(c.name,routex+25,row+2,24);label(c.name,routex+52,row+3,name_w-52,26,13,true,true,c.enabled?palette.text:palette.muted);
             std::string route=mode_label(c.mode);if(c.mode==CardMode::smart_dns)route+=" · "+selected_dns_label(c.provider_id);if(c.mode==CardMode::server)route+=" · "+selected_server_label(c.profile_id);
-            dense_button("Настроить правило "+c.name,route+" ▾",routex+name_w,row,routew-name_w-11,29,[this,c]{if(!route_busy()){open_section("keys");edit_card(c);}},false,0,12);
+            auto control=dense_button("Настроить правило "+c.name,route+" ▾",routex+name_w,row,routew-name_w-11,reference_body(w)?36.f:29.f,[this,c]{if(!route_busy()){open_section("keys");edit_card(c);}},false,0,12);if(reference_body(w))icon_visual(control,c.mode==CardMode::smart_dns?3:c.mode==CardMode::dpi?4:c.mode==CardMode::direct?15:c.mode==CardMode::blocked?16:2);fit_text(control,route);EnableWindow(control,!route_busy());
         }
         dense_button("Настроить",cards.size()>shown?"Все правила ("+std::to_string(cards.size())+")":"Настроить правила",routex+12,routey+rh-35,routew-24,28,[&]{open_section("keys");},true);
         y=layout.two?y+std::max(rh,gh)+9:routey+rh+9;
@@ -1454,7 +1462,7 @@ struct App {
         if(reference_body(w)){line(12,y+68,part-24,1,palette.border);line(12,y+114,part-24,1,palette.border);label("Статус маршрута относится к текущему сеансу",12,y+162,part-24,32,11,false,true,palette.muted);}
         panel(part+8,y,part,bh);section_heading("Локальный шлюз",part+20,y+9,part-24);
         label((reference_body(w)?"Статус: ":"")+dpi_status(),part+20,y+39,part-24,reference_body(w)?43.f:82.f,13,true,true);
-        if(reference_body(w)){line(part+20,y+84,part-24,1,palette.border);label("Стратегия: "+dpi_selected_name(),part+20,y+91,part-24,31,13,false,true,palette.muted);}auto gateway_setup=dense_button("Локальный шлюз","Настроить шлюз",part+20,y+(reference_body(w)?135.f:125.f),part-24,reference_body(w)?43.f:29.f,[&]{open_section("dpi");});if(reference_body(w))icon_visual(gateway_setup,4);
+        if(reference_body(w)){line(part+20,y+84,part-24,1,palette.border);const auto profile="Выбран: "+dpi_selected_name()+" · "+dpi_running_text();fit_text(label(profile,part+20,y+91,part-24,31,13,false,true,palette.muted),profile);}auto gateway_setup=dense_button("Локальный шлюз","Настроить шлюз",part+20,y+(reference_body(w)?135.f:125.f),part-24,reference_body(w)?43.f:29.f,[&]{open_section("dpi");});if(reference_body(w))icon_visual(gateway_setup,4);
         const float quickx=wide?2*(part+8):0,quicky=wide?y:y+bh+9,quickw=wide?part:w;
         panel(quickx,quicky,quickw,bh);section_heading("Быстрые действия",quickx+12,quicky+9,quickw-24);
         const auto qw=(quickw-30)/2;
@@ -3711,24 +3719,25 @@ struct App {
             button("Профили",0,y,(w-8)/2,36,[&]{dpi_constructor=false;build();},!dpi_constructor,nullptr,25070);
             button("Конструктор",(w+8)/2,y,(w-8)/2,36,[&]{open_dpi_constructor();},dpi_constructor,nullptr,25071);y+=44;
             auto plain=button("Без изменений пакетов (контроль)",0,y,w,34,[&]{DpiOptions options;options.passthrough=true;save_dpi_selection(dpi_strategy,options);build();},dpi_custom&&dpi_custom->passthrough,nullptr,25135);EnableWindow(plain,!dpi_scanning);y+=42;
-            if(!dpi_apply_feedback.empty()){label(dpi_apply_feedback,0,y,w,48,13,false,false,palette.accent);y+=54;}
+            if(!dpi_apply_feedback.empty()){auto feedback_label=label(dpi_apply_feedback,0,y,w,43,13,false,false,palette.accent);SetWindowLongPtrW(feedback_label,GWLP_ID,25136);y+=48;}
             if(dpi_constructor){
+                const int action_cols=w>=760?4:2;const float action_w=(w-(action_cols-1)*6)/action_cols;auto action=[&](int id,int n,const std::string& title,std::function<void()> fn,bool primary=false){return button(title,(n%action_cols)*(action_w+6),y+(n/action_cols)*39,action_w,33,std::move(fn),primary,nullptr,id);};
+                action(25072,0,"Показать команду",[&]{dpi_apply_feedback="ciadpi"+utf8(dpi_arguments(dpi_draft_options()));build();});
+                auto save=action(25073,1,"Сохранить профиль",[&]{save_dpi_selection(dpi_strategy,dpi_draft_options());build();},true);EnableWindow(save,!dpi_scanning);
+                action(25074,2,dpi_scanning?"Остановить проверку":"Изолированная проверка",[&]{if(dpi_scanning)dpi_worker.request_stop();else test_dpi_draft();});
+                action(25075,3,"Применить сохранённый",[&]{apply_dpi_selection();},true);y+=(4/action_cols)*39+5;
                 label("Позиции: ±1–4096, 0 с относительным флагом; +s SNI, +h Host, +n начало; e/m конец/середина. Пустое поле выключает метод.",0,y,w,56,14,false,false,palette.muted);y+=62;
-                label("Split · разделение",0,y,w,26,14,true);y+=28;edit(target_id,"1+s",0,y,w,38);y+=46;
-                label("TLS record · разделение TLS",0,y,w,26,14,true);y+=28;edit(code_id,"1+s",0,y,w,38);y+=46;
-                label("Disorder · изменение порядка",0,y,w,26,14,true);y+=28;edit(marker_id,"3+s",0,y,w,38);y+=46;
+                const int main_cols=w>=760?3:w>=520?2:1;const float main_w=(w-(main_cols-1)*8)/main_cols;const std::array<std::tuple<int,const char*,const char*>,3> basic={{{target_id,"Split · разделение","1+s"},{code_id,"TLS record · разделение TLS","1+s"},{marker_id,"Disorder · изменение порядка","3+s"}}};for(std::size_t n=0;n<basic.size();++n){const auto& [id,title,hint]=basic[n];const float x=(n%main_cols)*(main_w+8),by=y+(n/main_cols)*65;label(title,x,by,main_w,25,14,true);edit(id,hint,x,by+25,main_w,34);}y+=((basic.size()+main_cols-1)/main_cols)*65;
                 section_heading("Расширенные методы Windows",0,y,w);y+=35;
                 const std::array<std::tuple<int,const char*,const char*>,9> advanced={{{25120,"OOB · внеполосные данные","3+s"},{25121,"DisOOB · порядок + OOB","3+s"},{25122,"Fake · экспериментально Windows","-1"},{25123,"TTL поддельного пакета · 1–64","8"},{25124,"Поддельный SNI","example.com"},{25125,"Протокол: t (HTTPS), h (HTTP), t,h","t,h"},{25126,"HTTP: h регистр Host, d домен, r пробел","h,d,r"},{25127,"TLS minor · 1–255","3"},{25128,"OOB байт · один ASCII символ","a"}}};
-                const bool two=w>=680;const float cell=two?(w-8)/2:w;
-                for(std::size_t n=0;n<advanced.size();++n){const auto& [id,title,hint]=advanced[n];float x=two?(n%2)*(cell+8):0,by=y+(two?n/2:n)*76;label(title,x,by,cell,32,13,true,true);edit(id,hint,x,by+33,cell,37);}
-                y+=(two?(advanced.size()+1)/2:advanced.size())*76;
+                const int cols=w>=930?3:w>=580?2:1;const float cell=(w-(cols-1)*8)/cols;
+                for(std::size_t n=0;n<advanced.size();++n){const auto& [id,title,hint]=advanced[n];float x=(n%cols)*(cell+8),by=y+(n/cols)*68;auto field_title=label(title,x,by,cell,29,12,true,true);fit_text(field_title,title);edit(id,hint,x,by+29,cell,33);}
+                y+=((advanced.size()+cols-1)/cols)*68;
                 label("TCP Fast Open, drop-SACK, MD5, transparent, daemon, файлы/произвольные адреса не поддерживаются этим Windows конструктором.",0,y,w,52,13,false,false,palette.muted);y+=58;
                 label("Строка параметров: поддерживаемые короткие -s1+s и длинные --split 1+s. Порядок нормализуется в конструкторе; неизвестные флаги отклоняются.",0,y,w,52,13,false,false,palette.muted);y+=58;
                 edit(25132,"-s1+s -r1+s",0,y,w,40);y+=46;
                 button("Разобрать строку в конструктор",0,y,w,36,[&]{auto options=parse_dpi_arguments(trim(value(25132)));load_dpi_draft(options);dpi_apply_feedback="Параметры разобраны; проверьте нормализованную команду перед сохранением.";build();},false,nullptr,25133);y+=44;
-                button("Показать команду",0,y,w,36,[&]{dpi_apply_feedback="ciadpi"+utf8(dpi_arguments(dpi_draft_options()));build();},false,nullptr,25072);y+=44;
-                auto save=button("Сохранить свой профиль",0,y,w,36,[&]{save_dpi_selection(dpi_strategy,dpi_draft_options());build();},true,nullptr,25073);EnableWindow(save,!dpi_scanning);y+=44;
-                button(dpi_scanning?"Остановить проверку":"Проверить изолированный запуск",0,y,w,36,[&]{if(dpi_scanning)dpi_worker.request_stop();else test_dpi_draft();},false,nullptr,25074);y+=44;
+                
                 std::string feedback;{std::lock_guard lock(dpi_mutex);feedback=dpi_feedback;}if(!feedback.empty()){label(feedback,0,y,w,64,13,false,false,palette.muted);y+=70;}
                 if(store)try{auto raw=store->get("dpi-options-history-v1");if(!raw.empty()){auto history=Json::parse(raw);if(history.is_array()){
                     label("Последние сохранённые варианты",0,y,w,32,16,true);y+=38;std::size_t count=0;
@@ -3737,7 +3746,7 @@ struct App {
             }else{
             for(const auto& [strategy,name]:dpi_strategies()){tile(name,"Ручной профиль · доступность проверяется отдельно",0,y,w,58,[this,strategy]{select_dpi_strategy(strategy);},!dpi_custom&&dpi_strategy==strategy);y+=66;}
             }
-            button("Применить сохранённый профиль",0,y,w,38,[&]{apply_dpi_selection();},true,nullptr,25075);y+=46;
+            if(!dpi_constructor){button("Применить сохранённый профиль",0,y,w,38,[&]{apply_dpi_selection();},true,nullptr,25075);y+=46;}
             label("Сохранение не меняет активный шлюз. Применение отдельно; только поддерживаемые Windows профили.",0,y,w,60,13,false,false,palette.muted);return y+68;
         }
         const bool active=dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening;
@@ -4738,7 +4747,7 @@ struct App {
                 fit_text(label(scope,name_x,y+(reference_rows?(short_reference?40.f:42.f):32.f),w*.27f-name_x-5,short_reference?22.f:23.f,reference_rows?13.f:11.f,false,true,palette.muted),scope+" · "+counts);full_tooltip(name_button,card.name+" · "+counts);
                 float chip_x=w*.28f;const float chip_end=w*(reference_rows?.572f:.55f)-28;std::size_t fitted=0;const float available=chip_end-chip_x;for(std::size_t di=0;di<std::min<std::size_t>(card.domains.size(),2);++di){const auto& domain=card.domains[di];const float reserve=di+1<card.domains.size()?(reference_rows?44.f:38.f):0.f;const float cw=std::min(std::max(68.f,static_cast<float>(domain.size())*(reference_rows?7.4f:6.6f)+(reference_rows?18.f:12.f)),chip_end-chip_x-reserve);if(cw<45)break;domain_chip(domain,chip_x,cy+2,cw,reference_rows?30.f:27.f);chip_x+=cw+5;++fitted;}if(card.domains.size()>fitted&&chip_end-chip_x>25)domain_chip("+"+std::to_string(card.domains.size()-fitted),chip_x,cy+2,std::min(42.f,chip_end-chip_x),reference_rows?30.f:27.f);if(card.domains.empty())label("Все домены",chip_x,cy+2,available,28,12,false,true,palette.muted);
                 auto pencil=dense_button("Редактировать правило "+card.name,"✎",w*(reference_rows?.572f:.55f)-28,cy,27,32,configure);icon_visual(pencil,12,true);EnableWindow(pencil,!route_busy());
-                const auto mode=reference_rows?detail:mode_label(card.mode);config=dense_button("Настроить",mode+"  ▾",w*(reference_rows?.588f:.57f),cy-3,w*(reference_rows?.19f:.20f)-8,reference_rows?39.f:34.f,configure,false,0,reference_rows?13.f:12.f);
+                std::string mode=reference_rows?detail:mode_label(card.mode);if(reference_rows){if(card.mode==CardMode::dpi)mode="DPI";else if(card.mode==CardMode::direct)mode="Direct";else if(card.mode==CardMode::server){auto server=selected_server_label(card.profile_id);const auto end=server.find(" · ");mode=end==std::string::npos?"Сервер · "+server:"Сервер · "+server.substr(0,end);}}config=dense_button("Настроить",mode+"  ▾",w*(reference_rows?.588f:.57f),cy-3,w*(reference_rows?.19f:.20f)-8,reference_rows?39.f:34.f,configure,false,0,reference_rows?13.f:12.f);
                 label("● "+(!reference_rows&&!card.enabled?std::string("Выкл."):state_text),w*(reference_rows?.808f:.79f),y+(reference_rows?15.f:6.f),w*(reference_rows?.192f:.21f)-96,24,reference_rows?13.f:11.f,true,true,card.enabled&&route_phase==RouteHostPhase::ready?palette.accent:palette.muted);label("—",w*(reference_rows?.808f:.79f),y+(reference_rows?(short_reference?41.f:43.f):31.f),w*(reference_rows?.192f:.21f)-96,23,11,false,true,palette.muted);auto journal=dense_button("Журнал правила "+card.name,"▥",w-83,cy,35,34,[this]{switch_routing_workspace("route-monitor");});icon_visual(journal,13,true);
                 removal=dense_button("Удалить","⌫",w-41,cy,34,34,remove,false,0,16);icon_visual(removal,14,true);icon_visual(config,card.mode==CardMode::smart_dns?3:card.mode==CardMode::dpi?4:card.mode==CardMode::direct?15:card.mode==CardMode::blocked?16:2);fit_text(config,detail);
             }else{
@@ -5197,7 +5206,10 @@ struct App {
         };
         const DnsMatrixRow* chosen=nullptr;for(const auto& r:measured)if(r.id==dns_selected_id&&r.transport==dns_selected_transport)chosen=&r;
         const std::array<std::pair<std::string,std::string>,4> facts={{{"Выбранный DNS",dns_selected_id.empty()?"Не выбран":selected_dns_label(dns_selected_id)},{"Задержка DNS",chosen&&chosen->dns_answered?std::to_string(chosen->avg_dns_ms)+" мс":"—"},{"Доступность HTTPS",chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested):"Не измерена"},{"Совместимость","YouTube / TG / GPT / Claude"}}};
-        float card_x=0;const std::array<float,4> weights={.257f,.196f,.219f,.328f};for(int i=0;i<4;++i){const float width=full?(w-36)*weights[i]:cw,x=card_x;panel(x,y,width,full?114.f:108.f);section_heading(facts[i].first,x+10,y+10,width-20);if(i<3){fit_text(label(facts[i].second,x+13,y+34,width-26,39,full?23.f:18.f,true,true,palette.accent),facts[i].second);if(i==0)fit_text(label(smart_dns_phase==SmartDnsGatewayPhase::listening?"Локальный шлюз: "+smart_dns_provider:"Локальный шлюз: выключен",x+13,y+75,width-26,27,full?14.f:11.f,false,true,palette.muted),smart_dns_phase==SmartDnsGatewayPhase::listening?smart_dns_provider:"Локальный шлюз выключен");}else{float sw=(width-16)/4;for(int k=0;k<4;++k){service_glyph(compatibility[k],x+8+k*sw,y+39,std::min(full?36.f:30.f,sw));auto fact=compatibility_fact(chosen,compatibility[k]);label(fact,x+8+k*sw,y+77,sw,25,full?15.f:12.f,true,true,fact=="✓"?palette.accent:palette.muted);}}card_x+=width+12;}y+=full?140.f:120.f;
+        float card_x=0;const std::array<float,4> weights={.257f,.196f,.219f,.328f};const std::array<int,4> glyphs={3,20,21,22};for(int i=0;i<4;++i){const float width=full?(w-36)*weights[i]:cw,x=card_x;panel(x,y,width,full?114.f:108.f);
+            const float inset=full?80.f:10.f;if(full){auto glyph=label("",x+13,y+14,56,58,14,false,true,palette.accent);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_icon=glyphs[i];st->navigation=true;st->nav_center=28.f;st->nav_scale=2.35f;st->accent_icon=true;}}auto title=label(facts[i].first,x+inset,y+10,width-inset-10,25,full?17.f:14.f,false,true);fit_text(title,facts[i].first);
+            if(i<3){std::string value=facts[i].second;if(i==2&&chosen&&chosen->complete&&chosen->requested)value=std::to_string(100*chosen->https_ok/chosen->requested)+" %";auto v=label(value,x+inset,y+36,width-inset-10,37,full?24.f:18.f,true,true,palette.text);fit_text(v,value);std::string note;if(i==0)note=smart_dns_phase==SmartDnsGatewayPhase::listening?"Активен: "+smart_dns_provider:"Локальный шлюз выключен";else if(i==1)note=chosen&&chosen->dns_answered?std::to_string(chosen->dns_answered)+" DNS-ответов":"Нет замера";else note=chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested)+" HTTPS-тестов":"Нет замера";auto detail=label(note,x+inset,y+78,width-inset-10,26,full?13.f:11.f,false,true,palette.muted);fit_text(detail,note);}
+            else{const float left=full?inset:8.f,sw=(width-left-8)/4;for(int k=0;k<4;++k){service_glyph(compatibility[k],x+left+k*sw+(sw-std::min(full?37.f:30.f,sw))*.5f,y+38,std::min(full?37.f:30.f,sw));auto fact=compatibility_fact(chosen,compatibility[k]);label(fact,x+left+k*sw,y+77,sw,25,full?15.f:12.f,true,true,fact=="✓"?palette.accent:palette.muted);}}card_x+=width+12;}y+=full?140.f:120.f;
         const float searchw=w*(full?.31f:.27f),filter_h=full?42.f:36.f;edit(target_id,"Поиск провайдера / URL",0,y,searchw,filter_h);
         dense_button("Поиск DNS","Найти",searchw+6,y,65,filter_h,[&]{capture();dns_catalog_page=0;build();});
         const float fw=(w-searchw-65-139-30)/3;
@@ -5515,19 +5527,20 @@ struct App {
     }
     float routing_sources_view(float w){
         restore_source_cache();
-        label("Источники серверов",0,8,w,36,21,true);
-        label("Проверенные источники Android · HTTPS через нативные или изолированные ядра. Кандидат не означает рабочий сервер.",0,48,w,49,14,false,false,palette.muted);
-        const float half=(w-8)/2;
-        button("Каталог источников",0,101,half,36,[&]{source_catalog_first=true;state().scroll=0;build();},source_catalog_first,nullptr,25080);
-        button("Кандидаты и результаты",half+8,101,half,36,[&]{source_catalog_first=false;state().scroll=0;build();},!source_catalog_first,nullptr,25081);
-        if(source_running){button("Остановить",0,143,half,36,[&]{source_scan_after_fetch=false;source_paused=false;source_worker.request_stop();},true,nullptr,25082);button(source_paused?"Возобновить":"Пауза",half+8,143,half,36,[&]{source_paused=!source_paused.load();build();},false,nullptr,25092);}
+        const bool compact_source=w<730;
+        // Common scanner tabs already identify the workspace; avoid duplicate heading/blank bands.
+        if(!compact_source){label("Источники серверов",0,4,w*.38f,29,19,true);label("Каталог Android · кандидат не означает рабочий сервер.",w*.39f,7,w*.61f,27,13,false,false,palette.muted);}
+        const float half=(w-8)/2;float top=compact_source?6.f:40.f;
+        button("Каталог источников",0,top,half,32,[&]{source_catalog_first=true;state().scroll=0;build();},source_catalog_first,nullptr,25080);
+        button("Кандидаты и результаты",half+8,top,half,32,[&]{source_catalog_first=false;state().scroll=0;build();},!source_catalog_first,nullptr,25081);top+=38;
+        if(source_running){button("Остановить",0,top,half,34,[&]{source_scan_after_fetch=false;source_paused=false;source_worker.request_stop();},true,nullptr,25082);button(source_paused?"Возобновить":"Пауза",half+8,top,half,34,[&]{source_paused=!source_paused.load();build();},false,nullptr,25092);}
         else {
-            button("Обновить выбранные",0,143,half,36,[&]{collect_sources(false);},false,nullptr,25083);
-            button("Собрать и проверить",half+8,143,half,36,[&]{collect_sources(true);},true,nullptr,25084);
+            button("Обновить выбранные",0,top,half,34,[&]{collect_sources(false);},false,nullptr,25083);
+            button("Собрать и проверить",half+8,top,half,34,[&]{collect_sources(true);},true,nullptr,25084);
         }
-        const float third=(w-12)/3;
+        top+=40;const float third=(w-12)/3;
         const char* modes[]={"Щадящий","Баланс","Максимум"};
-        for(int i=0;i<3;++i){auto c=button(modes[i],i*(third+6),185,third,32,[this,i]{if(source_running)return;source_performance=i;if(store&&!store->readonly())store->set("source-performance-v1",std::to_string(i));build();},source_performance==i,nullptr,25085+i);EnableWindow(c,!source_running);}
+        for(int i=0;i<3;++i){auto c=button(modes[i],i*(third+6),top,third,29,[this,i]{if(source_running)return;source_performance=i;if(store&&!store->readonly())store->set("source-performance-v1",std::to_string(i));build();},source_performance==i,nullptr,25085+i);EnableWindow(c,!source_running);}top+=35;
         struct Index {std::size_t index;std::int64_t latency;};
         std::vector<Index> filtered;std::vector<std::pair<std::size_t,SourceRow>> rows;
         std::map<std::string,std::string> reports;struct Counts{std::size_t checked=0,working=0,exclusive=0;};std::map<std::string,Counts> counts;
@@ -5540,9 +5553,9 @@ struct App {
          }
          if(!source_catalog_first){if(source_filter=="Рабочие")std::stable_sort(filtered.begin(),filtered.end(),[](const auto& a,const auto& b){return a.latency<b.latency;});
          if(source_page*page_size>=filtered.size())source_page=0;first=std::min(source_page*page_size,filtered.size());last=std::min(first+page_size,filtered.size());for(auto i=first;i<last;++i){auto n=filtered[i].index;rows.emplace_back(n,source_rows[n]);}}}
-        auto info=label((source_paused?std::string("Пауза · новые операции ожидают. "):std::string{})+(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback),0,223,w,52,14,true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);
-        float y=282;
-        label("Кандидаты: "+std::to_string(total)+" · Проверено: "+std::to_string(checked)+" · Рабочие: "+std::to_string(worked),0,y,w,30,15,true,true);y+=38;
+        const auto info_text=(source_paused?std::string("Пауза · новые операции ожидают. "):std::string{})+(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback);auto info=label(info_text,0,top,w,compact_source?40.f:29.f,14,true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);fit_text(info,info_text);top+=compact_source?44.f:33.f;
+        float y=top;
+        label("Кандидаты: "+std::to_string(total)+" · Проверено: "+std::to_string(checked)+" · Рабочие: "+std::to_string(worked),0,y,w,28,14,true,true);y+=33;
         if(source_catalog_first){
             auto all=button("Выбрать все",0,y,half,34,[&]{auto reg=read_registry(L"uce-registry.json");for(const auto& r:reg.at("sources"))source_selected.insert(r.at("id").get<std::string>());save_source_selection();build();},false,nullptr,25088);EnableWindow(all,!source_running);
             auto none=button("Снять все",half+8,y,half,34,[&]{source_selected.clear();save_source_selection();build();},false,nullptr,25089);EnableWindow(none,!source_running);y+=42;
@@ -5550,13 +5563,13 @@ struct App {
                 if(sources_catalog_page*per_page>=items.size())sources_catalog_page=0;
                 auto begin=sources_catalog_page*per_page,until=std::min(items.size(),begin+per_page);
                 button("←",0,y,48,32,[&]{if(sources_catalog_page){--sources_catalog_page;build();}},false,nullptr,25090);
-                auto source_page_status=label(std::to_string(items.empty()?0:begin+1)+"–"+std::to_string(until)+" из "+std::to_string(items.size())+" · выбрано "+std::to_string(source_selected.size()),54,y,w-108,32,13,true);SetWindowLongPtrW(source_page_status,GWLP_ID,25092);
+                auto source_page_status=label(std::to_string(items.empty()?0:begin+1)+"–"+std::to_string(until)+" из "+std::to_string(items.size())+" · выбрано "+std::to_string(source_selected.size()),54,y,w-108,32,13,true);SetWindowLongPtrW(source_page_status,GWLP_ID,25093);
                 button("→",w-48,y,48,32,[&,until,count=items.size()]{if(until<count){++sources_catalog_page;build();}},false,nullptr,25091);y+=40;
                 for(auto i=begin;i<until;++i){const auto& row=items[i];auto id=row.at("id").get<std::string>(),name=row.value("name",id),protocol=row.value("protocol","");bool selected=source_selected.contains(id);
-                    panel(0,y,w,76);auto toggle=button((selected?"✓ ":"○ ")+name,8,y+4,w*.55f-12,31,[this,id]{if(source_running)return;if(source_selected.contains(id))source_selected.erase(id);else source_selected.insert(id);save_source_selection();build();},selected,nullptr,25100+static_cast<int>(i-begin));EnableWindow(toggle,!source_running);
-                    label(protocol.empty()?"Смешанные":protocol,w*.56f,y+4,w*.43f-10,30,13,true,true,palette.muted);
+                    const float row_h=compact_source?68.f:53.f;panel(0,y,w,row_h);auto toggle=button((selected?"✓ ":"○ ")+name,8,y+3,w*.66f-12,27,[this,id]{if(source_running)return;if(source_selected.contains(id))source_selected.erase(id);else source_selected.insert(id);save_source_selection();build();},selected,nullptr,25100+static_cast<int>(i-begin));EnableWindow(toggle,!source_running);
+                    fit_text(label(protocol.empty()?"Смешанные":protocol,w*.67f,y+4,w*.32f-10,26,12,true,true,palette.muted),protocol.empty()?"Смешанные":protocol);
                     auto summary=reports.contains(id)?reports[id]:"Не загружен";if(counts.contains(id))summary+=" · Проверено: "+std::to_string(counts[id].checked)+" · Рабочие: "+std::to_string(counts[id].working)+" · Уникальные рабочие: "+std::to_string(counts[id].exclusive);
-                    label(summary,10,y+38,w-20,34,12,false,true,palette.muted);y+=82;
+                    fit_text(label(summary,10,y+32,w-20,compact_source?30.f:20.f,11,false,true,palette.muted),summary);full_tooltip(toggle,name+" · "+protocol+" · "+summary);y+=row_h+4;
                 }
             }catch(const std::exception& e){label(e.what(),0,y,w,68,14);y+=76;}return y+12;
         }
@@ -5909,14 +5922,14 @@ struct App {
         const bool expanded=w>=900;const bool route_wide=w>=900;
         const bool routing_workspace=root==1&&routing_workspace_page(state().page);
         const bool route_home=root==1&&state().page=="tool:keys";
-        const bool scanner_home=root==1&&state().page=="profile-scan";
-        const bool registry_home=route_home||scanner_home;
+        const bool scanner_workspace=root==1&&scanner_workspace_page(state().page);
+        const bool registry_home=route_home||scanner_workspace;
         const bool root_page=registry_home||state().page=="tool:smartdns"||state().page=="tool:dpi"||state().page=="tool:blocking"||state().page=="tool:devices"||state().page=="tool:anon"||state().page=="settings";
         const bool dns_workspace=root==1&&state().page=="tool:smartdns";
         const bool dpi_workspace=root==1&&state().page=="tool:dpi";
         const bool reference=w>=1400&&h>=720,tall_reference=h>=850;
-        const float header=reference?(tall_reference?(route_home?140.f:(dns_workspace||dpi_workspace||scanner_home)?125.f:112.f):(route_home?108.f:(dns_workspace||dpi_workspace||scanner_home)?103.f:96.f)):expanded?67.f:46.f;const float footer_h=reference?(tall_reference?44.f:36.f):30.f;
-        const float workspace_height=routing_workspace&&!route_home?(route_wide?(reference?(tall_reference?50.f:45.f):36.f):70.f):dns_workspace?(reference?(tall_reference?50.f:45.f):expanded?36.f:68.f):dpi_workspace?(reference?(tall_reference?50.f:45.f):expanded?36.f:64.f):0.f;
+        const float header=reference?(tall_reference?(route_home?140.f:(dns_workspace||dpi_workspace||scanner_workspace)?125.f:112.f):(route_home?108.f:(dns_workspace||dpi_workspace||scanner_workspace)?103.f:96.f)):expanded?67.f:46.f;const float footer_h=reference?(tall_reference?44.f:36.f):30.f;
+        const float workspace_height=routing_workspace&&!route_home?((route_wide||scanner_workspace)?(reference?(tall_reference?50.f:45.f):36.f):70.f):dns_workspace?(reference?(tall_reference?50.f:45.f):expanded?36.f:68.f):dpi_workspace?(reference?(tall_reference?50.f:45.f):expanded?36.f:64.f):0.f;
         const float shell_height=header+footer_h+workspace_height;
         const float contentw=std::max(1.0f,w-side-30);
         MoveWindow(viewport,px(side+14),px(caption+header+workspace_height),px(contentw),std::max(1,px(h-shell_height)),TRUE);
@@ -5935,9 +5948,9 @@ struct App {
         make_label("CONTOUR",reference?95.f:53.f,reference?19.f:7.f,side-(reference?101.f:59.f),reference?38.f:25.f,reference?29.f:expanded?20.f:15.f,true,palette.accent,palette.sidebar);
         make_label("SCOPE PRO",reference?95.f:53.f,reference?52.f:29.f,side-(reference?101.f:59.f),reference?28.f:18.f,reference?21.f:12.f,false,palette.text,palette.sidebar);
         const bool header_status=expanded&&(root==2||root==3||route_home||state().page=="tool:smartdns"||state().page=="tool:blocking"||state().page=="tool:anon"||state().page=="browser");
-        const float header_right=header_status?std::min(reference?550.f:330.f,contentw*(reference?.44f:.36f)):0.f;
+        const float header_right=header_status?std::min(dns_workspace?(reference?330.f:248.f):(reference?550.f:330.f),contentw*(dns_workspace?.35f:(reference?.44f:.36f))):0.f;
         const float titlew=contentw-header_right-(header_status?8.f:0.f);
-        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:state().page=="profile-scan"?1:route_home?2:state().page=="tool:smartdns"?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
+        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:route_home?2:state().page=="tool:smartdns"?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
         auto heading_icon=widget(L"STATIC","",next_id++,side+14,reference?23.f:8.f,reference?64.f:30.f,reference?44.f:34.f,0,hwnd);skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;if(reference){st->nav_center=30.f;st->nav_scale=1.8f;}}
         auto heading=make_label(section_title(),side+(reference?90.f:49.f),reference?20.f:8.f,titlew-(reference?76.f:35.f),reference?49.f:34.f,reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);
         if(expanded)make_label(section_description(),side+(reference?90.f:49.f),reference?(tall_reference?69.f:67.f):40.f,titlew-(reference?76.f:35.f),reference?(tall_reference?34.f:26.f):25.f,reference?16.f:12.f,false,palette.muted);
@@ -5945,7 +5958,8 @@ struct App {
             const float hx=side+14+contentw-header_right;
             auto ctl=widget(L"STATIC","",next_id++,hx,reference?18.f:6.f,header_right,reference?(tall_reference?84.f:74.f):56.f,0,hwnd);skin(ctl,13,false,false,true,palette.bg,palette.text);backdrops.push_back(ctl);
             auto sample=route_monitor.snapshot();const auto rx=sample.active&&sample.rx_per_sec?traffic_bytes(*sample.rx_per_sec,true):"—";const auto tx=sample.active&&sample.tx_per_sec?traffic_bytes(*sample.tx_per_sec,true):"—";
-            if(reference&&root==3){std::uintmax_t bytes=0;for(const auto* name:{"contour.sqlite3","contour.sqlite3-wal","contour.sqlite3-shm"}){std::error_code ec;auto path=directory/name;if(std::filesystem::is_regular_file(path,ec)&&!ec){auto amount=std::filesystem::file_size(path,ec);if(!ec)bytes+=amount;}}make_label("Локальная база данных",hx+16,26,header_right-32,29,17,true,palette.accent,palette.panel);make_label("Использовано: "+std::to_string(bytes/1024)+" КБ · файлы SQLite",hx+16,62,header_right-32,29,16,false,palette.text,palette.panel);}
+            if(dns_workspace){load_dns_selection();const bool active=smart_dns_phase==SmartDnsGatewayPhase::listening,transition=smart_dns_phase==SmartDnsGatewayPhase::starting||smart_dns_phase==SmartDnsGatewayPhase::stopping;const std::string title=active?"Локальный Smart DNS: включён":transition?"Локальный Smart DNS: ожидание":smart_dns_phase==SmartDnsGatewayPhase::error?"Локальный Smart DNS: ошибка":"Локальный Smart DNS: выключен";auto toggle=button(title,hx+5,reference?22.f:9.f,header_right-10,reference?48.f:32.f,[this]{if(smart_dns_phase==SmartDnsGatewayPhase::listening)stop_smart_dns_gateway();else if(!smart_dns_busy()&&!dns_selected_id.empty()&&dns_selected_transport=="doh")start_smart_dns_gateway(dns_selected_id);},false,hwnd,25200);switch_visual(toggle,active?"Smart DNS: включён":transition?"Smart DNS: ожидание":smart_dns_phase==SmartDnsGatewayPhase::error?"Smart DNS: ошибка":"Smart DNS: выключен",active);if(DWORD_PTR data=0;GetWindowSubclass(toggle,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->switch_right=true;st->large_switch=reference;st->font=reference?16.f:12.f;st->left_align=true;st->ellipsize=true;}EnableWindow(toggle,!transition&&!route_busy()&&!dns_running&&(active||(!dns_selected_id.empty()&&dns_selected_transport=="doh")));full_tooltip(toggle,"Локальный SOCKS5 через выбранный DoH; не меняет системную маршрутизацию. "+smart_dns_gateway_status());if(reference){const std::string note=active?"Локальный SOCKS5 · "+smart_dns_provider:"Только локальный SOCKS5 · DoH";auto fact=make_label(note,hx+14,72,header_right-28,21,13,false,palette.muted,palette.panel);fit_text(fact,note);}}
+            else if(reference&&root==3){std::uintmax_t bytes=0;for(const auto* name:{"contour.sqlite3","contour.sqlite3-wal","contour.sqlite3-shm"}){std::error_code ec;auto path=directory/name;if(std::filesystem::is_regular_file(path,ec)&&!ec){auto amount=std::filesystem::file_size(path,ec);if(!ec)bytes+=amount;}}make_label("Локальная база данных",hx+16,26,header_right-32,29,17,true,palette.accent,palette.panel);make_label("Использовано: "+std::to_string(bytes/1024)+" КБ · файлы SQLite",hx+16,62,header_right-32,29,16,false,palette.text,palette.panel);}
             else if(reference){const float left=header_right*.45f,spark=header_right*.21f;std::size_t total=0,enabled=0;try{if(store){const auto cards=routing_cards(*store);total=cards.size();enabled=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled;});}}catch(...){}
                 SetWindowLongPtrW(make_label(route_phase==RouteHostPhase::ready?"●  Туннель: активен":"○  Туннель: выключен",hx+13,24,left-18,24,16,true,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.panel),GWLP_ID,25005);
                 route_header_dns="DNS: "+route_dns_label();route_header_count=std::to_string(enabled)+" / "+std::to_string(total);
@@ -5958,9 +5972,9 @@ struct App {
         if(routing_workspace&&!route_home){
             struct Tab{const char* title;const char* page;int id;};
             const Tab tabs[]={{"Подключение","tool:keys",5301},{"Сканер","profile-scan",5302},{"Серверы","route-servers",5303},{"Источники","routing-sources",5304},{"Мониторинг","route-monitor",4677},{"Настройки","route-settings",5306},{"Локальный прокси","gateway",5307}};
-            if(scanner_home&&route_wide&&contentw>=730){
+            if(scanner_workspace){
                 const int indices[]={1,2,3,4};const auto width=(contentw-15)/4;
-                for(int n=0;n<4;++n){const auto& t=tabs[indices[n]];auto ctl=button(n==0?"Сканирование":t.title,side+14+n*(width+5),header,width,reference?43.f:29.f,[this,page=std::string(t.page)]{switch_routing_workspace(page);},n==0,hwnd,t.id);DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data))reinterpret_cast<Skin*>(data)->font=13;}
+                for(int n=0;n<4;++n){const auto& t=tabs[indices[n]];auto ctl=button(n==0?"Сканирование":t.title,side+14+n*(width+5),header,width,reference?43.f:29.f,[this,page=std::string(t.page)]{switch_routing_workspace(page);},state().page==t.page,hwnd,t.id);DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data))reinterpret_cast<Skin*>(data)->font=reference?16.f:expanded?13.f:11.f;}
             }else for(int n=0;n<7;++n){
                 const auto& t=tabs[n];const int columns=route_wide?7:n<4?4:3,column=route_wide?n:n<4?n:n-4;const auto width=(contentw-(columns-1)*5)/columns;
                 const auto selected=state().page==t.page;
@@ -6003,7 +6017,7 @@ struct App {
             auto contains=[&](const std::string& entry){return page==entry||std::find(state().back.begin(),state().back.end(),entry)!=state().back.end();};
             bool targeted=routing_workspace||page.starts_with("card-")||page=="settings";
             for(const auto& other:entries)if(other.tab==1&&*other.tool&&contains(tool_page(other.tool)))targeted=true;
-            const bool selected=tab==root&&(tool.empty()?(tab!=1||!targeted):tool=="keys"?((routing_workspace&&page!="profile-scan")||page.starts_with("card-")):tool=="profile-scan"?page=="profile-scan":contains(tool_page(tool)));
+            const bool selected=tab==root&&(tool.empty()?(tab!=1||!targeted):tool=="keys"?((routing_workspace&&!scanner_workspace)||page.starts_with("card-")):tool=="profile-scan"?scanner_workspace:contains(tool_page(tool)));
             auto control=button(nav.name,8,nav_start+index*row,side-16,navh,[this,tab,tool]{if(tool.empty()){if(tab==1){capture();root=1;state().page.clear();state().back.clear();state().scroll=0;build();}else if(tab==2){capture();root=2;state().page.clear();state().back.clear();state().scroll=0;build();}else navigate(tab);}else open_section(tool);},selected,hwnd,id);
             DWORD_PTR skin_data=0;if(GetWindowSubclass(control,skin_proc,1,&skin_data)){
                 auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?19:w>=970?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=index;if(reference){style->nav_center=35.f;style->nav_scale=1.5f;style->nav_text_x=70.f;}
