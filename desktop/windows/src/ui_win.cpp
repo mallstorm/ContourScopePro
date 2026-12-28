@@ -107,7 +107,7 @@ struct Skin {
     Palette palette;
     float font=15,zoom=1,detail_font=13;
     bool bold=false,button=false,card=false,draw_text=true,tile=false,active_tab=false,hero=false,navigation=false;
-    int nav_icon=-1;
+    int nav_icon=-1;float nav_scale=1.f,nav_center=16.f,nav_text_x=30.f;
     std::wstring subtitle,visual_text;
     int service_mark=-1;
     bool brand=false,flat=false,toggle_switch=false,checkbox=false,hover=false,ellipsize=false,left_align=false,primary_fill=false,large_switch=false;
@@ -115,7 +115,7 @@ struct Skin {
     ~Skin(){release(brush);release(target);release(format);release(detail_format);}
     void paint_nav_icon(float cy){
         if(nav_icon<0)return;
-        const float x=16.f,y=cy;brush->SetColor(color(active_tab?palette.accent:palette.muted));
+        const float x=nav_center,y=cy;brush->SetColor(color(active_tab?palette.accent:palette.muted));if(nav_scale!=1.f)target->SetTransform(D2D1::Matrix3x2F::Scale(nav_scale,nav_scale,D2D1::Point2F(x,y)));
         auto ln=[&](float a,float b,float c,float d){target->DrawLine(D2D1::Point2F(x+a,y+b),D2D1::Point2F(x+c,y+d),brush,1.5f);};
         auto circle=[&](float a,float b,float r){target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x+a,y+b),r,r),brush,1.45f);};
         auto ellipse=[&](float a,float b,float rx,float ry){target->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(x+a,y+b),rx,ry),brush,1.4f);};
@@ -143,6 +143,7 @@ struct Skin {
         case 19:ln(-7,0,7,0);ln(0,-7,0,7);break;
         default:break;
         }
+        if(nav_scale!=1.f)target->SetTransform(D2D1::Matrix3x2F::Identity());
     }
     void paint(HWND hwnd) {
         PAINTSTRUCT ps;BeginPaint(hwnd,&ps);RECT rc{};GetClientRect(hwnd,&rc);
@@ -159,7 +160,7 @@ struct Skin {
             if(brand){
                 const auto cx=size.width*.5f,cy=size.height*.5f;
                 brush->SetColor(color(palette.accent));
-                auto matrix=D2D1::Matrix3x2F::Rotation(-34.f,D2D1::Point2F(cx,cy));
+                const float scale=std::min(size.width,size.height)/40.f;auto matrix=D2D1::Matrix3x2F::Scale(scale,scale,D2D1::Point2F(cx,cy))*D2D1::Matrix3x2F::Rotation(-34.f,D2D1::Point2F(cx,cy));
                 target->SetTransform(matrix);
                 target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-18,cy-9,cx+3,cy+3),6,6),brush,3.2f);
                 target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-3,cy-3,cx+18,cy+9),6,6),brush,3.2f);
@@ -236,13 +237,13 @@ struct Skin {
                 brush->SetColor(color(IsWindowEnabled(hwnd)?(primary_fill?palette.accentText:palette.text):palette.muted));
                 if(tile) {
                     const float title_end=subtitle.empty()?size.height-5:34.0f;
-                    if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(navigation?32.f:15.f,10,size.width-8,title_end),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                    if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(navigation?nav_text_x+2.f:15.f,10,size.width-8,title_end),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     if(!subtitle.empty()) {
                         if(!detail_format)writer->CreateTextFormat(L"Segoe UI",nullptr,DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,detail_font,L"ru-RU",&detail_format);
                         brush->SetColor(color(palette.muted));
                         if(detail_format)target->DrawText(subtitle.data(),static_cast<UINT32>(subtitle.size()),detail_format,D2D1::RectF(navigation?32.f:15.f,35,size.width-8,size.height-5),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
-                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(toggle_switch?(large_switch?85.0f:49.0f):checkbox?24.0f:navigation?30.0f:(button?8.0f:0),button?1.0f:0,size.width-(button?5.0f:0),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(toggle_switch?(large_switch?85.0f:49.0f):checkbox?24.0f:navigation?nav_text_x:(button?8.0f:0),button?1.0f:0,size.width-(button?5.0f:0),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             auto result=target->EndDraw();
             if(result==D2DERR_RECREATE_TARGET){release(brush);release(target);InvalidateRect(hwnd,nullptr,FALSE);}
@@ -488,7 +489,7 @@ struct App {
         auto ctl=label(text,x,y,w,h,12,false,true);DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->card=true;st->font=reference_density()?15.f:12.f;st->palette.panel=palette.selected;}
         fit_text(ctl,text);
     }
-    void icon_visual(HWND ctl,int icon,bool icon_only=false){DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->navigation=true;st->nav_icon=icon;if(icon_only)st->visual_text=L" ";}}
+    void icon_visual(HWND ctl,int icon,bool icon_only=false){DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->navigation=true;st->nav_icon=icon;if(reference_density()&&!icon_only){st->nav_scale=1.3f;st->nav_center=19.f;st->nav_text_x=36.f;}if(icon_only)st->visual_text=L" ";}}
     void provider_glyph(const std::string& id,const std::string& name,float x,float y,float size){
         auto ctl=label(name.empty()||static_cast<unsigned char>(name[0])>=128?"DNS":name.substr(0,1),x,y,size,size,12,true,true,palette.text);DWORD_PTR d=0;
         if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->card=true;
@@ -506,7 +507,7 @@ struct App {
     HWND section_heading(const std::string& name,float x,float y,float w,int id=0){
         auto ctl=label(name,x,y,w,24,16,true,true);if(id)SetWindowLongPtrW(ctl,GWLP_ID,id);
         if(w>=150){int icon=7;if(name.find("DNS")!=std::string::npos)icon=3;else if(name.find("Стратег")!=std::string::npos||name.find("шлюз")!=std::string::npos||name.find("SOCKS")!=std::string::npos)icon=4;else if(name.find("Журнал")!=std::string::npos||name.find("Задач")!=std::string::npos)icon=9;else if(name.find("Маршрут")!=std::string::npos||name.find("Соединение")!=std::string::npos)icon=2;else if(name.find("трафик")!=std::string::npos||name.find("Задержка")!=std::string::npos)icon=5;else if(name.find("Проект")!=std::string::npos||name.find("Разделы")!=std::string::npos)icon=10;else if(name.find("сервер")!=std::string::npos)icon=1;else if(name.find("устройств")!=std::string::npos||name.find("Устройств")!=std::string::npos)icon=6;else if(name.find("действия")!=std::string::npos)icon=8;
-            DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->navigation=true;st->nav_icon=icon;st->active_tab=true;st->font=reference_density()?19.f:15.f;}}
+            DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->navigation=true;st->nav_icon=icon;st->active_tab=true;st->font=reference_density()?19.f:15.f;if(reference_density()){st->nav_scale=1.3f;st->nav_center=19.f;st->nav_text_x=36.f;}}}
         return ctl;
     }
     void line(float x,float y,float w,float h,unsigned rgb) {
@@ -520,7 +521,7 @@ struct App {
         const int id=fixed_id?fixed_id:next_id++;
         auto ctl=widget(L"BUTTON",title,id,x,y,w,h,WS_TABSTOP|BS_PUSHBUTTON);
         auto* skin=new Skin;skin->palette=palette;skin->font=15;skin->bold=true;
-        skin->button=skin->tile=true;skin->active_tab=active;skin->subtitle=wide(detail);if(icon>=0){skin->navigation=true;skin->nav_icon=icon;skin->font=reference_density()?16.f:12.f;skin->detail_font=reference_density()?15.f:13.f;}skin->zoom=static_cast<float>(zoom);
+        skin->button=skin->tile=true;skin->active_tab=active;skin->subtitle=wide(detail);if(icon>=0){skin->navigation=true;skin->nav_icon=icon;skin->font=reference_density()?16.f:12.f;skin->detail_font=reference_density()?15.f:13.f;if(reference_density()){skin->nav_scale=1.3f;skin->nav_center=19.f;skin->nav_text_x=36.f;}}skin->zoom=static_cast<float>(zoom);
         SetWindowSubclass(ctl,skin_proc,1,reinterpret_cast<DWORD_PTR>(skin));actions[id]=std::move(action);
     }
     void chips(std::initializer_list<const char*> names,float width,float y,bool backup_action=false) {
@@ -5635,9 +5636,9 @@ struct App {
         const float header_right=header_status?std::min(reference?550.f:330.f,contentw*(reference?.44f:.36f)):0.f;
         const float titlew=contentw-header_right-(header_status?8.f:0.f);
         int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:state().page=="profile-scan"?1:route_home?2:state().page=="tool:smartdns"?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
-        auto heading_icon=widget(L"STATIC","",next_id++,side+14,reference?23.f:8.f,reference?44.f:30.f,reference?44.f:34.f,0,hwnd);skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;}
-        auto heading=make_label(section_title(),side+(reference?65.f:49.f),reference?20.f:8.f,titlew-(reference?51.f:35.f),reference?49.f:34.f,reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);
-        if(expanded)make_label(section_description(),side+(reference?65.f:49.f),reference?69.f:40.f,titlew-(reference?51.f:35.f),reference?34.f:25.f,reference?16.f:12.f,false,palette.muted);
+        auto heading_icon=widget(L"STATIC","",next_id++,side+14,reference?23.f:8.f,reference?64.f:30.f,reference?44.f:34.f,0,hwnd);skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;if(reference){st->nav_center=30.f;st->nav_scale=1.8f;}}
+        auto heading=make_label(section_title(),side+(reference?90.f:49.f),reference?20.f:8.f,titlew-(reference?76.f:35.f),reference?49.f:34.f,reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);
+        if(expanded)make_label(section_description(),side+(reference?90.f:49.f),reference?69.f:40.f,titlew-(reference?76.f:35.f),reference?34.f:25.f,reference?16.f:12.f,false,palette.muted);
         if(header_status){
             const float hx=side+14+contentw-header_right;
             auto ctl=widget(L"STATIC","",next_id++,hx,reference?18.f:6.f,header_right,reference?84.f:56.f,0,hwnd);skin(ctl,13,false,false,true,palette.bg,palette.text);backdrops.push_back(ctl);
@@ -5701,12 +5702,12 @@ struct App {
             const bool selected=tab==root&&(tool.empty()?(tab!=1||!targeted):tool=="keys"?((routing_workspace&&page!="profile-scan")||page.starts_with("card-")):tool=="profile-scan"?page=="profile-scan":contains(tool_page(tool)));
             auto control=button(nav.name,8,nav_start+index*row,side-16,navh,[this,tab,tool]{if(tool.empty()){if(tab==1){capture();root=1;state().page.clear();state().back.clear();state().scroll=0;build();}else if(tab==2){capture();root=2;state().page.clear();state().back.clear();state().scroll=0;build();}else navigate(tab);}else open_section(tool);},selected,hwnd,id);
             DWORD_PTR skin_data=0;if(GetWindowSubclass(control,skin_proc,1,&skin_data)){
-                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?19:w>=970?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=index;
+                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?19:w>=970?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=index;if(reference){style->nav_center=35.f;style->nav_scale=1.5f;style->nav_text_x=70.f;}
             }full_tooltip(control,nav.name);
             ++index;
         }
         auto settings_ctl=button("Настройки",8,h-footer_h-(reference?58.f:31.f),side-16,reference?48.f:27.f,[&]{settings();},root==1&&state().page=="settings",hwnd,190);
-        if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=reference?19:w>=970?15:13;style->palette.bg=palette.sidebar;style->navigation=true;style->nav_icon=11;}
+        if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=reference?19:w>=970?15:13;style->palette.bg=palette.sidebar;style->navigation=true;style->nav_icon=11;if(reference){style->nav_center=35.f;style->nav_scale=1.5f;style->nav_text_x=70.f;}}
         {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,12,h-footer_h+5,expanded?w*.19f-16:w*.33f-16,reference?30.f:20.f,reference?15.f:12.f,false,palette.muted,palette.footer);SetWindowLongPtrW(footer,GWLP_ID,227);}
         if(expanded){
             std::string local;try{auto scopes=local_lan_scopes();if(!scopes.empty())local="LAN: "+scopes.front().source+" · ";}catch(...){}
