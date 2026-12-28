@@ -413,9 +413,27 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
         if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);p_->direct_control_before=std::move(before);p_->direct_control_mask=mask;}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
-void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log){
-    try{wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()){start_common(exe,plan,true,log);return;}Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);}
-    catch(const std::exception& e){p_->fail(e.what());}
+void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls){
+    try{
+        wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");
+        if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()){if(owned_vless_tls)throw std::runtime_error("Owned VLESS trust fixture requires native direct configuration");start_common(exe,plan,true,log);return;}
+        Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";
+        if(owned_vless_tls){
+            // This option is never exposed by the ordinary authenticated route host or profile importer.
+            // Pinned Xray v26.12.22 uses its bundled CA set by default for TLS outbounds.
+            // Trust only the generated disposable fixture CA for the one exact loopback VLESS outbound;
+            // ordinary TLS hostname and signature verification remain enabled.
+            wchar_t hosted[32]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted"||log.filename()!=L"xray.log"||!log.parent_path().filename().wstring().starts_with(L"contour-smart-dns-split-"))throw std::runtime_error("Owned VLESS CA requires hosted local fixture");
+            const auto ca=log.parent_path()/L"cert.pem";std::error_code ec;const auto bytes=std::filesystem::file_size(ca,ec);if(ec||!bytes||bytes>16384||!std::filesystem::is_regular_file(ca,ec)||ec)throw std::runtime_error("Owned fixture CA missing");
+            unsigned found=0;for(auto& out:cfg.at("outbounds"))if(out.value("protocol",std::string{})=="vless"){
+                auto& settings=out.at("settings");auto& stream=out.at("streamSettings");auto& tls=stream.at("tlsSettings");
+                if(settings.value("address",std::string{})!="127.0.0.1"||stream.value("security",std::string{})!="tls"||tls.value("serverName",std::string{})!="127.0.0.1")throw std::runtime_error("Owned VLESS trust can only bind exact loopback TLS");
+                tls["disableSystemRoot"]=true;tls["certificates"]=Json::array({Json{{"certificateFile",utf8(ca.wstring())},{"usage","verify"}}});++found;
+            }
+            if(found!=1)throw std::runtime_error("Owned VLESS fixture requires exactly one native TLS outbound");
+        }
+        p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
+    }catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const TunnelFixture& f){
     try{

@@ -23,7 +23,7 @@ public:
     // Disposable CI only: strict lab namespace and two isolated benchmark routes.
     void start_fixture(const std::filesystem::path& xray,const TunnelFixture& fixture);
     // Disposable full fixture only, records core diagnostics without user profiles.
-    void start_full_fixture(const std::filesystem::path& xray,const TunnelOptions& plan,const std::filesystem::path& log);
+    void start_full_fixture(const std::filesystem::path& xray,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls=false);
     TunnelRunPhase poll(std::stop_token stop={});
     bool stop() noexcept; // true only if the graceful stop and baseline restoration were observed
     std::string error() const;

@@ -392,6 +392,23 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 result=subprocess.run([str(denied),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
                 assert result.returncode!=0,("Unselected process reached "+host,result.stdout)
             with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],combined_http.calls
+            # Same owned VLESS endpoint/UUID/port and SAN, but an untrusted replacement certificate.
+            # Prove actual core refuses the wrong signer rather than silently disabling verification.
+            stop_owned(vless_proc)
+            bad_cert,bad_key=root/"untrusted.pem",root/"untrusted-key.pem"
+            subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(bad_key),"-out",str(bad_cert),"-days","1","-subj","/CN=Contour untrusted CI fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            vless_cfg["inbounds"][0]["streamSettings"]["tlsSettings"]["certificates"]=[{"certificateFile":str(bad_cert),"keyFile":str(bad_key)}]
+            vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
+            vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            wait_owned_listener(vless_proc,vless_port)
+            with socket.create_connection(("127.0.0.1",vless_port),3) as raw:
+                with ssl.create_default_context(cafile=str(bad_cert)).wrap_socket(raw,server_hostname="127.0.0.1") as tls_probe:
+                    assert tls_probe.getpeercert(), "Replacement TLS endpoint did not present certificate"
+            result=subprocess.run([str(allowed),"198.18.100.3",str(combined_http.server_port),"--host","server.contour.test"],capture_output=True,text=True,timeout=10)
+            assert result.returncode!=0,"Untrusted VLESS server unexpectedly reached the owned target"
+            assert "certificate signed by unknown authority" in log.read_text(errors="replace"),"Actual Xray certificate rejection not observed"
+            with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],"Wrong signer forwarded data"
+            print("PASS real VLESS trusted fixture CA and actual untrusted signer rejection",flush=True)
             stop_owned(dpi_proc);stop_owned(vless_proc)
             for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
                 result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
