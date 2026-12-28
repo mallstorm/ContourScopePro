@@ -77,6 +77,7 @@ int main() {
         Store s(dir);auto r=s.reports();
         require(r.size()==1&&r[0].state==TaskState::interrupted,"crashed task is interrupted");
         require(s.get("theme")=="dark"&&s.projects().size()==1,"settings and projects persisted");
+        auto found=s.projects(50,0,"home");require(found.size()==1&&found[0].second=="Home"&&s.project_origin(found[0].first)=="Windows","project search and local origin");require(s.projects(50,0,"nonexistent").empty()&&s.projects(50,0,"%").empty()&&s.projects(50,0,"\x27 OR 1=1").empty(),"project search uses literal bound parameter");
         auto path=dir/"snapshot.sqlite3";s.backup(path);require(std::filesystem::file_size(path)>0,"consistent backup");
         rejects([&]{s.backup(path);},"backup never overwrites");
         s.clear_report(r[0].id);require(s.reports().empty(),"addressed deletion");
@@ -106,6 +107,7 @@ int main() {
         for(int i=0;i<4;++i)writers.emplace_back([&,i]{try{Store store(dir);for(int j=0;j<20;++j)store.add_project("writer-"+std::to_string(i)+"-"+std::to_string(j));}catch(...){++failed;}});
         for(auto& thread:writers)thread.join();
         require(failed==0,"concurrent writers obey SQLite locking");Store s(dir);require(s.projects().size()==81,"concurrent inserts preserved");
+        AndroidImportPlan plan;plan.projects.push_back({"Imported project","owned-reference-project","{\"name\":\"Imported project\"}"});auto receipt=s.import_android(plan);auto imported=s.projects(50,0,"Imported");require(receipt.projects_added==1&&imported.size()==1&&s.project_origin(imported[0].first)=="Android","imported project origin remains actual metadata");
     }
     std::filesystem::remove_all(dir);
     std::cout<<"PASS "<<checks<<" domain/store checks; Android site-rule fixtures included\n";return 0;

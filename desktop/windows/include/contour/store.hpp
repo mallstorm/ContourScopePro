@@ -22,7 +22,8 @@ public:
     std::optional<Report> report(std::int64_t id)const;
     std::vector<Report> children(std::int64_t parent)const;
     std::int64_t add_project(const std::string& name);
-    std::vector<std::pair<std::int64_t,std::string>> projects(std::size_t limit=1000,std::size_t offset=0)const;
+    std::vector<std::pair<std::int64_t,std::string>> projects(std::size_t limit=1000,std::size_t offset=0,const std::string& search={})const;
+    std::string project_origin(std::int64_t id)const;
     std::optional<std::string> project_name(std::int64_t id)const;
     std::string project_details(std::int64_t id)const;
     ImportReceipt import_android(const AndroidImportPlan& plan);

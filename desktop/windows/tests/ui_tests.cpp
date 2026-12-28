@@ -651,7 +651,7 @@ int wmain(int argc,wchar_t** argv) {
                     auto below=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.top<x.bottom-4)throw std::runtime_error("Approved lower panel not below main panel: "+std::to_string(id));};
                     if(id==100)right(5352,5381);
                     if(id==181)right(5383,5384);
-                    if(id==182)below(5382,5360);
+                    if(id==182){below(5382,5360);if(!child(hwnd,25001)||!child(hwnd,25002)||!child(hwnd,25003)||!child(hwnd,25005)||!child(hwnd,25006)||!child(hwnd,25007))throw std::runtime_error("Reference live route header missing");auto header_text=[&](int id){wchar_t b[512]{};DWORD_PTR got=0;if(auto ctl=child(hwnd,id))SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got);return std::wstring(b);};if(header_text(25001).find(L"—")==std::wstring::npos||header_text(25002).find(L"—")==std::wstring::npos||header_text(25005).find(L"выключен")==std::wstring::npos)throw std::runtime_error("Inactive owned routing fixture has invented header traffic");}
                     if(id==183){invoke_id(5322);if(!until([&]{return child(hwnd,5385)&&child(hwnd,5386);}))throw std::runtime_error("Comparison landmarks absent");below(5385,5386);}
                     if(id==184)below(5387,5388);
                     if(id==185)below(5389,5390);
@@ -660,17 +660,18 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==101)right(5395,5396);
                     if(id==102)right(5397,5398);
                     if(id==103)right(5399,5400);
-                    if(id==190)right(5401,5402);
+                    if(id==190){right(5401,5402);if(!child(hwnd,25020)||!child(hwnd,25021)||!IsWindowEnabled(child(hwnd,25020))||!IsWindowEnabled(child(hwnd,25021)))throw std::runtime_error("Reference settings route/DNS selection controls absent or unavailable");}
                 }
                 if(id==183&&!compact){snapshot(hwnd,evidence/L"design-expanded-dns-comparison.png");invoke_id(5323);if(!until([&]{return child(hwnd,5410);}))throw std::runtime_error("DNS catalog did not open");}
                 snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
-                if(id==181&&!compact){
+                if(id==181){
                     auto search_field=child(hwnd,13);DWORD_PTR result=0;const std::wstring query=L"contour-owned-nonexistent-profile-fixture";
                     if(!search_field||!child(hwnd,5430)||!child(hwnd,5431)||!SendMessageTimeoutW(search_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(query.c_str()),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Reference scanner search controls unavailable");
                     invoke_id(5430);if(!until([&]{return child(hwnd,5432)!=nullptr&&child(hwnd,5431)!=nullptr;}))throw std::runtime_error("Scanner search did not filter actual saved profiles");
                     invoke_id(5431);if(!until([&]{return child(hwnd,13)&&!child(hwnd,5432);}))throw std::runtime_error("Scanner search reset did not restore saved profiles");
                     if(!read_edit(13).empty())throw std::runtime_error("Scanner search reset did not clear actual query");
                 }
+                if(id==103){auto project_field=child(hwnd,10);DWORD_PTR result=0;std::wstring absent=L"contour-owned-project-not-present";if(!project_field||!child(hwnd,25010)||!child(hwnd,25011)||!SendMessageTimeoutW(project_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(absent.c_str()),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Reference project search controls unavailable");invoke_id(25010);if(!until([&]{return child(hwnd,25012)&&child(hwnd,25011);}))throw std::runtime_error("Project search did not filter stored projects");invoke_id(25011);if(!until([&]{return child(hwnd,10)&&!child(hwnd,25012);})||!read_edit(10).empty())throw std::runtime_error("Project search reset did not restore actual projects");}
                 if(id==185&&!compact){
                     auto target_field=child(hwnd,10);DWORD_PTR set=0;if(!target_field||!SendMessageTimeoutW(target_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(target.c_str()),SMTO_ABORTIFHUNG,1000,&set))throw std::runtime_error("Owned diagnostic fixture URL unavailable");
                     auto consent_hwnd=child(hwnd,14);if(!consent_hwnd)throw std::runtime_error("Diagnostic consent missing");if(SendMessageW(consent_hwnd,BM_GETCHECK,0,0)!=BST_CHECKED){Ptr<IUIAutomationElement> consent;check(automation->ElementFromHandle(consent_hwnd,consent.put()),"diagnostic consent element");Ptr<IUIAutomationTogglePattern> toggle;check(consent->GetCurrentPatternAs(UIA_TogglePatternId,__uuidof(IUIAutomationTogglePattern),reinterpret_cast<void**>(toggle.put())),"diagnostic consent toggle");check(toggle->Toggle(),"confirm owned reference fixture");}
@@ -685,7 +686,7 @@ int wmain(int argc,wchar_t** argv) {
                     invoke_name(L"Назад");
                     auto diagnostic_control_text=[&](int id){wchar_t b[2048]{};DWORD_PTR got=0;auto ctl=child(hwnd,id);if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,2048,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got);return std::wstring(b);};
                     auto diagnostic_text=[&]{return diagnostic_control_text(5419);};
-                    if(!until([&]{return child(hwnd,5419)&&diagnostic_text().find(L"HTTP 2xx")!=std::wstring::npos&&diagnostic_control_text(5427).find(L"200")!=std::wstring::npos&&diagnostic_control_text(5428)!=L"Нет измерений"&&!diagnostic_control_text(5428).empty();})){snapshot(hwnd,evidence/L"diagnostic-dashboard-failure.png");throw std::runtime_error("Completed owned diagnostic HTTP/Trace facts not visible after Back");}
+                    if(!until([&]{return child(hwnd,5419)&&diagnostic_text().find(L"HTTP 2xx")!=std::wstring::npos&&diagnostic_control_text(5427).find(L"200")!=std::wstring::npos&&diagnostic_control_text(5420).find(L"Имя разрешено")!=std::wstring::npos&&diagnostic_control_text(5422).find(L"TCP установлен")!=std::wstring::npos&&diagnostic_control_text(5424).find(L"Не требуется")!=std::wstring::npos&&diagnostic_control_text(5426).find(L"HTTP 2xx")!=std::wstring::npos&&diagnostic_control_text(5428).find(L"цель достигнута")!=std::wstring::npos&&diagnostic_control_text(5429).find(L"/2")!=std::wstring::npos;})){snapshot(hwnd,evidence/L"diagnostic-dashboard-failure.png");throw std::runtime_error("Completed owned diagnostic HTTP/Trace facts not visible after Back");}
                     if(read_edit(10)!=target)throw std::runtime_error("Returning from owned diagnostic report lost original target");
                     snapshot(hwnd,evidence/L"design-expanded-diagnostics-owned-loopback.png");
                     auto edited=target+L"?other-owned-path";target_field=child(hwnd,10);if(!target_field||!SendMessageTimeoutW(target_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(edited.c_str()),SMTO_ABORTIFHUNG,1000,&set)||!until([&]{return diagnostic_text().starts_with(L"Выполните проверку");}))throw std::runtime_error("Edited private URL kept stale diagnostic result");

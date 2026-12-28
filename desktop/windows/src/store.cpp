@@ -105,9 +105,9 @@ std::int64_t Store::add_project(const std::string& name) {
     auto n=trim(name);if(n.empty()||n.size()>160)throw std::invalid_argument("Project name limit: 160 UTF-8 bytes");
     if(readonly_)throw std::runtime_error("Read-only data");Statement s(db_,"INSERT INTO projects(name) VALUES(?1)");s.text(1,n);s.done();return sqlite3_last_insert_rowid(db_);
 }
-std::vector<std::pair<std::int64_t,std::string>> Store::projects(std::size_t limit,std::size_t offset)const {
-    if(limit==0||limit>1000||offset>1000000)throw std::invalid_argument("Invalid project page");
-    Statement s(db_,"SELECT id,name FROM projects ORDER BY id LIMIT ?1 OFFSET ?2");s.number(1,static_cast<std::int64_t>(limit));s.number(2,static_cast<std::int64_t>(offset));std::vector<std::pair<std::int64_t,std::string>> out;int code;
+std::vector<std::pair<std::int64_t,std::string>> Store::projects(std::size_t limit,std::size_t offset,const std::string& search)const {
+    if(limit==0||limit>1000||offset>1000000||search.size()>512)throw std::invalid_argument("Invalid project page or search");
+    Statement s(db_,"SELECT id,name FROM projects WHERE ?3='' OR instr(name,?3)>0 OR instr(lower(name),lower(?3))>0 ORDER BY id LIMIT ?1 OFFSET ?2");s.number(1,static_cast<std::int64_t>(limit));s.number(2,static_cast<std::int64_t>(offset));s.text(3,search);std::vector<std::pair<std::int64_t,std::string>> out;int code;
     while((code=sqlite3_step(s.p))==SQLITE_ROW)out.emplace_back(sqlite3_column_int64(s.p,0),s.column(1));
     if(code!=SQLITE_DONE)throw std::runtime_error(sqlite3_errmsg(db_));return out;
 }
@@ -115,6 +115,10 @@ std::optional<std::string> Store::project_name(std::int64_t id)const {
     Statement query(db_,"SELECT name FROM projects WHERE id=?1");query.number(1,id);
     if(sqlite3_step(query.p)!=SQLITE_ROW)return {};
     return query.column(0);
+}
+std::string Store::project_origin(std::int64_t id)const {
+    if(schema_version(db_)<2)return project_name(id)?"Windows":"—";
+    Statement source(db_,"SELECT source_key IS NOT NULL FROM projects WHERE id=?1");source.number(1,id);if(sqlite3_step(source.p)!=SQLITE_ROW)return "—";return sqlite3_column_int(source.p,0)?"Android":"Windows";
 }
 std::string Store::project_details(std::int64_t id)const {
     if(schema_version(db_)<2){Statement s(db_,"SELECT name FROM projects WHERE id=?1");s.number(1,id);return sqlite3_step(s.p)==SQLITE_ROW?s.column(0):"Project not found";}

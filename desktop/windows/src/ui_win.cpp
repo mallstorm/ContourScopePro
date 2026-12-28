@@ -312,7 +312,7 @@ struct App {
     NativeI2p i2p_core;GatewayPhase i2p_phase=GatewayPhase::off;
     struct RoutePoolDisplay {std::string name;std::vector<std::string> labels;};
     std::map<std::string,RoutePoolDisplay> route_pool_display;std::string route_pool_shape;
-    NativeRouteHost route_host;NativeRouteMonitor route_monitor;RouteHostPhase route_phase=RouteHostPhase::off;std::string route_last_event;std::vector<std::pair<std::string,std::string>> route_events;
+    NativeRouteHost route_host;NativeRouteMonitor route_monitor;RouteHostPhase route_phase=RouteHostPhase::off;std::string route_last_event,route_header_count="0 / 0",route_header_dns;std::vector<std::pair<std::string,std::string>> route_events;
     bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_need_i2p=false,route_started_dpi=false,route_started_tor=false,route_started_i2p=false;
     std::string route_fallback="direct",route_default_profile,route_dns="auto",route_feedback;
     bool route_dns_via_default=true;
@@ -1432,12 +1432,13 @@ struct App {
         y=layout.two?y+std::max(rh,gh)+9:routey+rh+9;
         const float bh=reference_body(w)?205.f:166.f,part=wide?dashboard::cell(w,3,8):dashboard::cell(w,2,8);
         panel(0,y,part,bh);section_heading("Соединение",12,y+9,part-24);
-        {std::lock_guard lock(connection_mutex);auto status=label(connection,12,y+39,part-24,28,14,true,true);SetWindowLongPtrW(status,GWLP_ID,226);}
-        label(route_status_text(),12,y+71,part-24,40,13,false,true,palette.accent);
+        {std::lock_guard lock(connection_mutex);auto status=label((reference_body(w)?"Сеть: ":"")+connection,12,y+39,part-24,28,14,true,true);SetWindowLongPtrW(status,GWLP_ID,226);}
+        label((reference_body(w)?"Маршрут: ":"")+route_status_text(),12,y+71,part-24,40,13,false,true,palette.accent);
         label("DNS: "+route_dns_label(),12,y+117,part-24,40,12,false,true,palette.muted);
+        if(reference_body(w)){line(12,y+68,part-24,1,palette.border);line(12,y+114,part-24,1,palette.border);label("Статус маршрута относится к текущему сеансу",12,y+162,part-24,32,11,false,true,palette.muted);}
         panel(part+8,y,part,bh);section_heading("Локальный шлюз",part+20,y+9,part-24);
-        label(dpi_status(),part+20,y+39,part-24,82,13,true,true);
-        dense_button("Локальный шлюз","Настроить шлюз",part+20,y+125,part-24,29,[&]{open_section("dpi");});
+        label((reference_body(w)?"Статус: ":"")+dpi_status(),part+20,y+39,part-24,reference_body(w)?43.f:82.f,13,true,true);
+        if(reference_body(w)){line(part+20,y+84,part-24,1,palette.border);label("Стратегия: "+dpi_strategy_label(dpi_strategy),part+20,y+91,part-24,31,13,false,true,palette.muted);}auto gateway_setup=dense_button("Локальный шлюз","Настроить шлюз",part+20,y+(reference_body(w)?135.f:125.f),part-24,reference_body(w)?43.f:29.f,[&]{open_section("dpi");});if(reference_body(w))icon_visual(gateway_setup,4);
         const float quickx=wide?2*(part+8):0,quicky=wide?y:y+bh+9,quickw=wide?part:w;
         panel(quickx,quicky,quickw,bh);section_heading("Быстрые действия",quickx+12,quicky+9,quickw-24);
         const auto qw=(quickw-30)/2;
@@ -1579,9 +1580,19 @@ struct App {
         std::optional<Report> latest;if(blocking_report_id&&running){auto r=snapshot();if(r.id==blocking_report_id&&r.title=="Диагностика блокировок")latest=r;}
         if(blocking_report_id&&!latest)for(const auto& r:history)if(r.id==blocking_report_id&&r.title=="Диагностика блокировок"){latest=r;break;}
         const std::array<std::string,4> stages={"DNS","TCP","TLS","HTTP"};const float cw=dashboard::cell(w,4,8);
-        for(int i=0;i<4;++i){const auto x=i*(cw+8);panel(x,y,cw,full?170.f:112.f);section_heading(stages[i],x+10,y+7,cw-20,i==0?5389:0);std::string detail="Нет измерений",kind="";if(latest)for(const auto& f:latest->facts)if(f.stage==stages[i]){detail=f.detail;kind="Результат замера";break;}SetWindowLongPtrW(label(kind.empty()?"Не проверено":kind,x+10,y+34,cw-20,25,12,true,true,kind.empty()?palette.muted:palette.accent),GWLP_ID,5420+i*2);SetWindowLongPtrW(label(detail,x+10,y+60,cw-20,full?105.f:49.f,12,false,true,palette.muted),GWLP_ID,5421+i*2);}y+=full?179.f:121.f;
-        panel(0,y,half,full?190.f:132.f);section_heading("Маршрут (Traceroute)",12,y+8,half-24,5390);std::string route="Нет измерений";if(latest)for(const auto& f:latest->facts)if(f.stage=="Trace"||f.stage=="Traceroute"){route=f.detail;break;}SetWindowLongPtrW(label(route,12,y+38,half-24,full?144.f:84.f,12,false,true,palette.muted),GWLP_ID,5428);
-        panel(half+8,y,half,full?190.f:132.f);section_heading("Задержка (Ping)",half+20,y+8,half-24);std::string ping="Нет измерений";if(latest)for(const auto& f:latest->facts)if(f.stage=="Ping"){ping=f.detail;break;}SetWindowLongPtrW(label(ping,half+20,y+38,half-24,full?144.f:84.f,12,false,true,palette.muted),GWLP_ID,5429);y+=full?199.f:141.f;
+        for(int i=0;i<4;++i){const auto x=i*(cw+8);panel(x,y,cw,full?170.f:112.f);
+            if(full){auto glyph=label(" ",x+11,y+8,37,37,12,false,true,palette.accent);icon_visual(glyph,i==0?3:i==1?2:i==2?4:7,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=18.f;st->nav_scale=1.5f;st->accent_icon=true;}auto title=label(stages[i],x+55,y+11,cw-67,32,19,true,true);if(i==0)SetWindowLongPtrW(title,GWLP_ID,5389);}else section_heading(stages[i],x+10,y+7,cw-20,i==0?5389:0);
+            std::string detail="Нет измерений",kind="Не проверено";unsigned tint=palette.muted;
+            if(latest)for(const auto& f:latest->facts)if(f.stage==stages[i]){detail=f.detail;
+                if(f.state=="ok"){kind=i==0?"✓ Имя разрешено":i==1?"✓ TCP установлен":i==2?"✓ TLS установлен":"✓ Проверено";tint=palette.accent;}
+                else if(f.state=="not_applicable")kind="○ Не требуется";
+                else if(f.state=="response"){kind=latest->result=="success"?"✓ HTTP 2xx":"! HTTP-ответ получен";tint=latest->result=="success"?palette.accent:(palette.bg>=0x808080?0x8a5a00:0xf1be58);}
+                else if(f.state=="timeout"){kind="! Тайм-аут";tint=palette.bg>=0x808080?0x8a5a00:0xf1be58;}
+                else if(f.state=="error"){kind="! Ошибка этапа";tint=palette.bg>=0x808080?0x8a5a00:0xf1be58;}
+                else kind="Результат: "+f.state;break;}
+            SetWindowLongPtrW(label(kind,x+10,y+(full?47.f:34.f),cw-20,full?32.f:25.f,full?14.f:12.f,true,true,tint),GWLP_ID,5420+i*2);auto facts=label(detail,x+10,y+(full?82.f:60.f),cw-20,full?83.f:49.f,12,false,true,palette.muted);SetWindowLongPtrW(facts,GWLP_ID,5421+i*2);full_tooltip(facts,detail);}y+=full?179.f:121.f;
+        panel(0,y,half,full?190.f:132.f);section_heading("Маршрут (Traceroute)",12,y+8,half-24,5390);std::vector<std::string> hops;if(latest)for(const auto& f:latest->facts)if(f.stage=="Trace"||f.stage=="Traceroute")hops.push_back(f.detail+((f.state=="hop"||f.state=="reached")?" · "+std::to_string(f.elapsed_ms)+" мс":""));std::string route,all_hops;const std::size_t limit=full?4:2;for(std::size_t i=0;i<hops.size();++i){if(i<limit)route+=(route.empty()?"":"\r\n")+hops[i];all_hops+=(all_hops.empty()?"":"\r\n")+hops[i];}if(hops.size()>limit)route+="\r\n+"+std::to_string(hops.size()-limit)+" переходов в отчёте";if(route.empty())route="Нет измерений";auto trace_ctl=label(route,12,y+38,half-24,full?144.f:84.f,12,false,true,palette.muted);SetWindowLongPtrW(trace_ctl,GWLP_ID,5428);full_tooltip(trace_ctl,all_hops.empty()?route:all_hops);
+        panel(half+8,y,half,full?190.f:132.f);section_heading("Задержка (Ping)",half+20,y+8,half-24);std::string ping="Нет измерений";std::optional<std::int64_t> latency;if(latest)for(const auto& f:latest->facts)if(f.stage=="Ping"){ping=f.detail;if(f.state=="ok")latency=f.elapsed_ms;break;}auto ping_ctl=label(ping,half+20,y+38,half-24,full?71.f:84.f,12,false,true,palette.muted);SetWindowLongPtrW(ping_ctl,GWLP_ID,5429);if(full){label(latency?std::to_string(*latency)+" мс":"—",half+20,y+104,half*.40f,46,27,true,true,latency?palette.accent:palette.muted);label(latency?"Минимум из двух реальных ICMP проб":"Суммарный результат проверки",half+half*.43f,y+108,half*.55f-12,62,13,false,true,palette.muted);}y+=full?199.f:141.f;
         panel(0,y,w,57);SetWindowLongPtrW(label(latest?blocking_conclusion(*latest):"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.",12,y+8,w-24,48,13,true,true,palette.muted),GWLP_ID,5419);return y+65;
     }
     float blocking_view(float w){
@@ -4046,16 +4057,16 @@ struct App {
         y+=74;const float table=w*.69f-5,dx=table+9,dw=w-dx;
         const bool reference_scan=reference_body(w);
         const std::array<std::string,5> health_filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};
-        if(reference_scan){panel(0,y,w,50);edit(extra_id,"Поиск адреса или протокола",10,y+9,w*.30f,32);auto search=dense_button("Поиск сервера","Найти",w*.31f+10,y+9,w*.12f,32,[&]{capture();state().scroll=0;build();},false,5430);icon_visual(search,7);std::vector<std::string> protocols{""};for(const auto& r:rows)if(std::find(protocols.begin(),protocols.end(),r.profile.protocol)==protocols.end())protocols.push_back(r.profile.protocol);
+        {panel(0,y,w,50);edit(extra_id,"Поиск адреса или протокола",10,y+9,w*.30f,32);auto search=dense_button("Поиск сервера","Найти",w*.31f+10,y+9,w*.12f,32,[&]{capture();state().scroll=0;build();},false,5430);icon_visual(search,7);std::vector<std::string> protocols{""};for(const auto& r:rows)if(std::find(protocols.begin(),protocols.end(),r.profile.protocol)==protocols.end())protocols.push_back(r.profile.protocol);
             auto proto=dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",w*.45f,y+9,w*.21f-5,32,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});icon_visual(proto,2);
             auto status=dense_button("Фильтр статуса",health_filters[scan_filter_health]+" ▾",w*.67f,y+9,w*.21f-7,32,[this,health_filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<health_filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(health_filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=health_filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});icon_visual(status,13);dense_button("Сбросить фильтры сканера","Сброс",w*.89f,y+9,w*.11f-10,32,[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;build();},false,5431);y+=58;}
         const float head=64,rowh=34;
-        auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=reference_scan?fold(values()[extra_id]):std::string{};
+        auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);
         std::vector<ScanRow> visible;for(const auto& r:rows)if(observed_country_matches(r.exit,scan_country)&&anonymity_matches(r.exit,scan_anonymity)){
             const int health=!r.health?4:r.health->state==ProfileHealthState::reachable?1:r.health->state==ProfileHealthState::inconclusive?2:3;
-            if(reference_scan&&((!scan_filter_protocol.empty()&&r.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(r.profile.host+":"+std::to_string(r.profile.port)+" "+r.profile.protocol).find(query)==std::string::npos)))continue;visible.push_back(r);
+            if((!scan_filter_protocol.empty()&&r.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(r.profile.host+":"+std::to_string(r.profile.port)+" "+r.profile.protocol).find(query)==std::string::npos))continue;visible.push_back(r);
         }
-        const float th=std::max(reference_scan?432.f:332.f,head+static_cast<float>(visible.size())*rowh+12);
+        const float th=std::max(reference_scan?432.f:274.f,head+static_cast<float>(visible.size())*rowh+12);
         panel(0,y,table,th);section_heading("Найденные серверы",12,y+8,table-24,5383);
         const bool full_table=table>=680;
         label("Протокол",10,y+39,table*.21f,21,12,true,true,palette.muted);
@@ -4107,6 +4118,7 @@ struct App {
         if(scan_running)button("Остановить проверку",0,220,w,40,[&]{scan_worker.request_stop();scan_feedback="Отмена…";build();},true);
         else button("Проверить сохранённые",0,220,w,40,[&]{start_profile_scan();},true);
         std::vector<ScanRow> rows;std::string control;{std::lock_guard lock(scan_mutex);rows=scan_rows;control=scan_control_note;}
+        if(rows.empty()&&!scan_running&&store)try{const auto saved=saved_profiles(*store);for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});}catch(const std::exception& e){control=e.what();}
         std::size_t completed=0,good=0,unknown=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;else if(row.health->state==ProfileHealthState::inconclusive)++unknown;}
         auto status=label(scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown)+"\n"+control,0,276,w,62,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
         // Stable sorting puts successful profiles first, fastest first. Each explicit connect validates that the saved entry still matches.
@@ -4115,10 +4127,15 @@ struct App {
             if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;
         });
         float y=350;
-        if(rows.empty()){label("Результаты появятся после проверки. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
-        y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);
+        edit(extra_id,"Поиск адреса или протокола",0,y,w*.58f,34);dense_button("Поиск сервера","Найти",w*.59f,y,w*.27f,34,[&]{capture();state().scroll=0;build();},false,5430);dense_button("Сбросить фильтры сканера","×",w*.88f,y,w*.12f,34,[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;build();},false,5431);y+=42;
+        std::vector<std::string> protocols{""};for(const auto& row:rows)if(std::find(protocols.begin(),protocols.end(),row.profile.protocol)==protocols.end())protocols.push_back(row.profile.protocol);const std::array<std::string,5> filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};const float half=(w-8)/2;
+        dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",0,y,half,34,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});
+        dense_button("Фильтр статуса",filters[scan_filter_health]+" ▾",half+8,y,half,34,[this,filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});y+=42;
+        if(rows.empty()){SetWindowLongPtrW(label("Нет сохранённых серверов. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted),GWLP_ID,5432);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
+        y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);bool any=false;
         for(const auto& row:rows){
-            if(!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity))continue;
+            const int health=!row.health?4:row.health->state==ProfileHealthState::reachable?1:row.health->state==ProfileHealthState::inconclusive?2:3;
+            if(!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity)||(!scan_filter_protocol.empty()&&row.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(row.profile.host+":"+std::to_string(row.profile.port)+" "+row.profile.protocol).find(query)==std::string::npos))continue;any=true;
             const bool classic=classic_proxy_protocol(row.profile)&&row.health&&row.health->state==ProfileHealthState::reachable;
             const float extra=classic?(row.exit?106.f:35.f):0.f;
             panel(0,y,w,116+extra);
@@ -4137,6 +4154,7 @@ struct App {
             }
             y+=126+extra;
         }
+        if(!any){SetWindowLongPtrW(label("Нет серверов по выбранным фильтрам.",0,y,w,50,14,false,false,palette.muted),GWLP_ID,5432);y+=55;}
         return y+12;
     }
     Json read_registry(const wchar_t* file) {
@@ -4238,9 +4256,16 @@ struct App {
         return y+10;
     }
     void update_route_monitor_widgets(){
-        if(!IsWindowVisible(hwnd)||(root!=0&&root!=1))return;
+        if(!IsWindowVisible(hwnd))return;
+        auto header_update=[&](int id,const std::string& value){if(auto c=GetDlgItem(hwnd,id)){const auto wanted=wide(value);const auto n=GetWindowTextLengthW(c);std::wstring current(static_cast<std::size_t>(n)+1,0);GetWindowTextW(c,current.data(),n+1);current.resize(n);if(current!=wanted){SetWindowTextW(c,wanted.c_str());InvalidateRect(c,nullptr,FALSE);}}};
+        const auto header_sample=route_monitor.snapshot();const auto rx=header_sample.active&&header_sample.rx_per_sec?traffic_bytes(*header_sample.rx_per_sec,true):"—",tx=header_sample.active&&header_sample.tx_per_sec?traffic_bytes(*header_sample.tx_per_sec,true):"—";
+        header_update(25001,"↓ "+rx);header_update(25002,"↑ "+tx);header_update(25004,"↓ "+rx+"   ↑ "+tx);header_update(25005,route_phase==RouteHostPhase::ready?"●  Туннель: активен":"○  Туннель: выключен");header_update(25006,route_header_dns);
+        if(auto status=GetDlgItem(hwnd,25005)){DWORD_PTR d=0;if(GetWindowSubclass(status,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->palette.text=route_phase==RouteHostPhase::ready?palette.accent:palette.muted;}
+        header_update(25007,(route_phase==RouteHostPhase::ready?"Маршрутов: ":"Настроено: ")+route_header_count);
+        if(auto graph=GetDlgItem(hwnd,25003))InvalidateRect(graph,nullptr,FALSE);
+        if(root!=0&&root!=1)return;
         auto update=[&](int id,const std::string& value){if(auto c=GetDlgItem(viewport,id)){SetWindowTextW(c,wide(value).c_str());InvalidateRect(c,nullptr,FALSE);}};
-        if(root==0){auto sample=route_monitor.snapshot();update(5350,sample.active&&sample.rx_per_sec?traffic_bytes(*sample.rx_per_sec,true):"—");update(5351,sample.active&&sample.tx_per_sec?traffic_bytes(*sample.tx_per_sec,true):"—");if(auto graph=GetDlgItem(viewport,5352))InvalidateRect(graph,nullptr,FALSE);return;}
+        if(root==0){auto sample=header_sample;update(5350,sample.active&&sample.rx_per_sec?traffic_bytes(*sample.rx_per_sec,true):"—");update(5351,sample.active&&sample.tx_per_sec?traffic_bytes(*sample.tx_per_sec,true):"—");if(auto graph=GetDlgItem(viewport,5352))InvalidateRect(graph,nullptr,FALSE);return;}
         if(state().page=="route-pools"){
             auto pools=route_host.card_pool_telemetry();
             if(pool_shape(pools)!=route_pool_shape){build();return;}
@@ -4254,6 +4279,13 @@ struct App {
         auto sample=route_monitor.snapshot();
         update(4670,route_status_text());update(4671,monitor_status(sample));update(4672,monitor_total(sample));update(4673,monitor_speed(sample));update(4674,monitor_errors(sample));
         if(auto graph=GetDlgItem(viewport,4675))InvalidateRect(graph,nullptr,FALSE);if(auto save=GetDlgItem(viewport,4676))EnableWindow(save,sample.last_ms!=0);
+    }
+    static LRESULT CALLBACK route_spark_proc(HWND control,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);if(msg==WM_PAINT||msg==WM_PRINTCLIENT){PAINTSTRUCT ps{};HDC dc=msg==WM_PAINT?BeginPaint(control,&ps):reinterpret_cast<HDC>(wp);RECT r{};GetClientRect(control,&r);auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};auto background=CreateSolidBrush(rgb(app->palette.panel));FillRect(dc,&r,background);DeleteObject(background);const auto sample=app->route_monitor.snapshot();double peak=1;bool measured=false;
+            if(sample.active)for(const auto& p:sample.points){if(p.rx_per_sec){peak=std::max(peak,*p.rx_per_sec);measured=true;}if(p.tx_per_sec){peak=std::max(peak,*p.tx_per_sec);measured=true;}}const int left=3,right=std::max(4L,r.right-3),top=4,bottom=std::max(5L,r.bottom-4);auto grid=CreatePen(PS_SOLID,1,rgb(app->palette.border));auto saved=SelectObject(dc,grid);MoveToEx(dc,left,bottom,nullptr);LineTo(dc,right,bottom);SelectObject(dc,saved);DeleteObject(grid);
+            if(sample.active&&measured){auto plot=[&](bool rx,COLORREF tint){auto pen=CreatePen(PS_SOLID,1,tint);auto old=SelectObject(dc,pen);const auto n=sample.points.size(),from=n>60?n-60:0;for(std::size_t i=from;i<n;++i){auto rate=rx?sample.points[i].rx_per_sec:sample.points[i].tx_per_sec;if(!rate)continue;const int x=left+static_cast<int>((right-left)*(i-from)/std::max<std::size_t>(1,n-from-1)),height=static_cast<int>((bottom-top)*(*rate)/peak);MoveToEx(dc,x,bottom,nullptr);LineTo(dc,x,bottom-height);}SelectObject(dc,old);DeleteObject(pen);};plot(false,RGB(65,158,236));plot(true,rgb(app->palette.accent));}else{RECT center{left,top,right,bottom};SetBkMode(dc,TRANSPARENT);SetTextColor(dc,rgb(app->palette.muted));DrawTextW(dc,L"—",-1,&center,DT_CENTER|DT_SINGLELINE|DT_VCENTER);}
+            if(msg==WM_PAINT)EndPaint(control,&ps);return 0;}
+        if(msg==WM_ERASEBKGND)return 1;if(msg==WM_NCDESTROY)RemoveWindowSubclass(control,route_spark_proc,id);return DefSubclassProc(control,msg,wp,lp);
     }
     static LRESULT CALLBACK route_meter_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
         auto* app=reinterpret_cast<App*>(data);
@@ -4397,7 +4429,7 @@ struct App {
         auto phase=route_host.phase();
         if(phase!=route_phase&&!route_pending){route_phase=phase;changed=true;if(phase==RouteHostPhase::error||phase==RouteHostPhase::off)route_pool_display.clear();if(phase==RouteHostPhase::error)route_feedback=route_host.error();if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
         if(!route_pending&&(phase==RouteHostPhase::off||phase==RouteHostPhase::error)){if(route_attempted){finish_route_attempt();changed=true;}KillTimer(hwnd,route_timer);}
-        sync_route_monitor();if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"||state().page=="route-pools"||state().page=="route-settings"))))build();}else update_route_monitor_widgets();
+        sync_route_monitor();if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"||state().page=="route-pools"||state().page=="route-settings"))))build();else update_route_monitor_widgets();}else update_route_monitor_widgets();
     }
     float default_server_view(float w){
         label("Сервер по умолчанию",0,8,w,34,21,true);float y=54;
@@ -4545,15 +4577,19 @@ struct App {
         if(cards.empty()){panel(0,y,w,72);label("Нет правил. Добавьте приложение или домены сервиса.",12,y+18,w-24,48,14,false,true,palette.muted);y+=80;}
         if(reference_rows)y+=18;
         const float fh=wide?(reference_rows?78.f:65.f):100.f;panel(0,y,w,fh);
-        auto default_title=label("Остальной трафик (по умолчанию)",12,y+7,wide?w*.56f:w-24,25,15,true,true);if(wide)icon_visual(default_title,15);
-        auto footer=label(fallback+" · "+route_dns_label(),12,y+33,wide?w*.56f:w-24,24,12,false,true,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,5360);
-        auto open=dense_button("Настройки маршрутов",fallback+"  ▾",wide?w*.60f:12,wide?y+15:y+60,wide?w*.40f-12:w-24,33,[&]{switch_routing_workspace("route-settings");});EnableWindow(open,!route_busy());y+=fh+(reference_rows?17.f:9.f);
+        const float default_inset=reference_rows?72.f:12.f;
+        if(reference_rows){auto glyph=label(" ",16,y+15,42,42,12,false,true,palette.accent);icon_visual(glyph,15,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=21.f;st->nav_scale=1.8f;st->accent_icon=true;}}
+        auto default_title=label("Остальной трафик (по умолчанию)",default_inset,y+7,wide?w*.56f-default_inset:w-24,reference_rows?30.f:25.f,reference_rows?17.f:15.f,true,true);if(wide&&!reference_rows)icon_visual(default_title,15);
+        auto footer=label(fallback+" · "+route_dns_label(),default_inset,y+(reference_rows?40.f:33.f),wide?w*.56f-default_inset:w-24,reference_rows?29.f:24.f,reference_rows?13.f:12.f,false,true,palette.muted);SetWindowLongPtrW(footer,GWLP_ID,5360);
+        auto open=dense_button("Настройки маршрутов",fallback+"  ▾",wide?w*(reference_rows?.66f:.60f):12,wide?y+(reference_rows?15.f:15.f):y+60,wide?w*(reference_rows?.31f:.40f)-12:w-24,reference_rows?46.f:33.f,[&]{switch_routing_workspace("route-settings");});if(DWORD_PTR d=0;GetWindowSubclass(open,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->strong_outline=reference_rows;fit_text(open,fallback+" · "+route_dns_label());EnableWindow(open,!route_busy());y+=fh+(reference_rows?17.f:9.f);
         auto enabled=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled;});
         const int stats=wide?5:2;const float sw=dashboard::cell(w,stats,7);const float stat_h=reference_rows?76.f:56.f;
-        std::set<std::string> modes;for(const auto& c:cards)if(c.enabled)modes.insert(mode_label(c.mode));std::string engines;for(const auto& mode:modes){if(!engines.empty())engines+=" · ";engines+=mode;}
+        std::set<std::string> modes,short_modes;for(const auto& c:cards)if(c.enabled){modes.insert(mode_label(c.mode));short_modes.insert(c.mode==CardMode::smart_dns?"DNS":c.mode==CardMode::dpi?"DPI":c.mode==CardMode::server?"Proxy":c.mode==CardMode::direct?"Direct":c.mode==CardMode::blocked?"Block":c.mode==CardMode::tor?"Tor":"I2P");}std::string engines,short_engines;for(const auto& mode:modes){if(!engines.empty())engines+=" · ";engines+=mode;}for(const auto& mode:short_modes){if(!short_engines.empty())short_engines+=" · ";short_engines+=mode;}
         const auto blocks=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.mode==CardMode::blocked;});
-        const std::array<std::pair<std::string,std::string>,4> facts={{{route_phase==RouteHostPhase::ready?"Правила применены":"Правила настроены",std::to_string(enabled)+" / "+std::to_string(cards.size())},{"Режим обработки",route_phase==RouteHostPhase::ready?"Туннель включён":"Туннель выключен"},{"Режимы правил",engines.empty()?"—":engines},{"Блокирующие правила",std::to_string(blocks)}}};
-        for(int i=0;i<4;++i){const float x=(i%stats)*(sw+7),sy=y+(i/stats)*63;panel(x,sy,sw,stat_h);auto title=label(facts[i].first,x+9,sy+(reference_rows?9.f:5.f),sw-18,reference_rows?26.f:20.f,reference_rows?13.f:11.f,true,true,palette.muted);if(sw>=170)icon_visual(title,i==0?10:i==1?2:i==2?5:4);fit_text(label(facts[i].second,x+9,sy+(reference_rows?38.f:24.f),sw-18,reference_rows?34.f:29.f,reference_rows?15.f:13.f,true,true,palette.accent),facts[i].second);}if(wide){auto monitor=dense_button("Мониторинг","Журнал маршрутизации",4*(sw+7),y,sw,stat_h,[&]{switch_routing_workspace("route-monitor");},false,4677,12);if(sw>=170)icon_visual(monitor,9);}y+=wide?(reference_rows?stat_h+48.f:65.f):128.f;
+        const std::array<std::pair<std::string,std::string>,4> facts={{{route_phase==RouteHostPhase::ready?"Правила применены":"Правила настроены",std::to_string(enabled)+" / "+std::to_string(cards.size())},{"Режим обработки",route_phase==RouteHostPhase::ready?(modes.size()>1?"Гибридный":"Туннель включён"):"Туннель выключен"},{"Режимы правил",engines.empty()?"—":reference_rows?short_engines:engines},{"Блокирующие правила",std::to_string(blocks)}}};
+        for(int i=0;i<4;++i){const float x=(i%stats)*(sw+7),sy=y+(i/stats)*63;panel(x,sy,sw,stat_h);const float inset=reference_rows?55.f:9.f;const int icon=i==0?10:i==1?2:i==2?5:4;
+            if(reference_rows){auto glyph=label(" ",x+10,sy+16,37,42,12,false,true,palette.accent);icon_visual(glyph,icon,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=18.5f;st->nav_scale=1.65f;st->accent_icon=true;}}
+            auto title=label(facts[i].first,x+inset,sy+(reference_rows?9.f:5.f),sw-inset-9,reference_rows?25.f:20.f,reference_rows?12.f:11.f,true,true,palette.muted);if(!reference_rows&&sw>=170)icon_visual(title,icon);fit_text(title,facts[i].first);fit_text(label(facts[i].second,x+inset,sy+(reference_rows?36.f:24.f),sw-inset-9,reference_rows?35.f:29.f,reference_rows?16.f:13.f,true,true,palette.accent),i==2&&!engines.empty()?engines:facts[i].second);}if(wide){auto monitor=dense_button("Мониторинг","Журнал маршрутизации",4*(sw+7),y,sw,stat_h,[&]{switch_routing_workspace("route-monitor");},false,4677,12);if(sw>=170)icon_visual(monitor,9);}y+=wide?(reference_rows?stat_h+48.f:65.f):128.f;
         // Secondary workspace controls remain fully accessible below the routing primary surface.
         struct Entry{const char* label;const char* page;int id;};
         const Entry entries[]={{"Подключение","tool:keys",5301},{"Сканер","profile-scan",5302},{"Серверы","route-servers",5303},{"Источники","routing-sources",5304},{"Мониторинг","route-monitor",4677},{"Настройки","route-settings",5306},{"Локальный прокси","gateway",5307}};
@@ -5451,26 +5487,28 @@ struct App {
             label(std::string(files[i].second)+" · "+size_label(sizes[i]),x+16,y+113+21*static_cast<float>(i),w-32,22,13,false,true);
     }
     float data_projects_dashboard(float w){
-        auto rows=store?store->projects(50,state().project_page*50):std::vector<std::pair<std::int64_t,std::string>>{};
+        const bool full=reference_body(w);const auto query=values()[target_id];auto rows=store?store->projects(50,state().project_page*50,query):std::vector<std::pair<std::int64_t,std::string>>{};
         const float tabs=dashboard::cell(w,5,6);float y=6;const char* names[]={"Проекты","История","Отчёты","Хранилище"};
         for(int i=0;i<4;++i){auto f=std::string(names[i]);dense_button(f,f,i*(tabs+6),y,tabs,31,[this,f]{state().filter=f;state().scroll=0;build();},i==0);}
         dense_button("Резервная копия","Резервные копии",4*(tabs+6),y,tabs,31,[&]{backup();});y+=40;
-        dense_button("Новый проект","+ Создать проект",0,y,w*.34f,33,[&]{push("newproject");},true);
-        dense_button("Импорт Android v14","Импорт",w*.34f+8,y,w*.25f-8,33,[&]{import_preview();});
-        dense_button("Каталог данных","Каталог данных",w*.59f+8,y,w*.41f-8,33,[&]{choose_directory();});y+=42;
+        if(full){auto project_query=edit(target_id,"Поиск по проектам",0,y,w*.31f,38);SendMessageW(project_query,EM_SETLIMITTEXT,128,0);auto search=dense_button("Поиск проекта","Найти",w*.32f,y,w*.10f-5,38,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);icon_visual(search,7);auto reset=dense_button("Сбросить поиск проекта","×",w*.42f,y,36,38,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);icon_visual(reset,14,true);
+            const float x=w*.42f+44,aw=(w-x-18)/4;auto create=dense_button("Новый проект","Создать проект",x,y,aw,38,[&]{push("newproject");},true);icon_visual(create,19);auto imp=dense_button("Импорт Android v14","Импорт",x+aw+6,y,aw,38,[&]{import_preview();});icon_visual(imp,17);auto exp=dense_button("Экспорт локальной базы","Экспорт копии",x+2*(aw+6),y,aw,38,[&]{backup();});icon_visual(exp,18);dense_button("Каталог данных","Каталог данных",x+3*(aw+6),y,aw,38,[&]{choose_directory();});y+=47;
+        }else{auto field=edit(target_id,"Поиск по проектам",0,y,w*.60f,33);SendMessageW(field,EM_SETLIMITTEXT,128,0);dense_button("Поиск проекта","Найти",w*.61f,y,w*.25f,33,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);dense_button("Сбросить поиск проекта","×",w*.88f,y,w*.12f,33,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);y+=40;dense_button("Новый проект","+ Создать проект",0,y,w*.34f,33,[&]{push("newproject");},true);dense_button("Импорт Android v14","Импорт",w*.34f+8,y,w*.25f-8,33,[&]{import_preview();});dense_button("Каталог данных","Каталог данных",w*.59f+8,y,w*.41f-8,33,[&]{choose_directory();});y+=42;}
         const float left=w*.20f-4,tx=left+8,tw=w*.51f-8,dx=tx+tw+8,dw=w-dx;const float ph=std::max(reference_body(w)?570.f:310.f,56+static_cast<float>(rows.size())*37);
         panel(0,y,left,ph);section_heading("Разделы",10,y+8,left-20);
         dense_button("Проекты","▣ Проекты",8,y+42,left-16,34,[&]{state().filter="Проекты";build();},true);
         dense_button("История","История",8,y+83,left-16,34,[&]{state().filter="История";build();});
         dense_button("Отчёты","Отчёты",8,y+124,left-16,34,[&]{state().filter="Отчёты";build();});
         dense_button("Хранилище","Хранилище",8,y+165,left-16,34,[&]{state().filter="Хранилище";build();});
+        if(full){std::size_t servers=0,route_count=0;try{if(store){servers=saved_profiles(*store).size();route_count=routing_cards(*store).size();}}catch(...){}auto srv=dense_button("Серверы данных","Серверы · "+std::to_string(servers),8,y+210,left-16,39,[&]{switch_routing_workspace("route-servers");});icon_visual(srv,10);auto routes=dense_button("Маршруты данных","Маршруты · "+std::to_string(route_count),8,y+256,left-16,39,[&]{open_section("keys");});icon_visual(routes,2);}
         panel(tx,y,tw,ph);section_heading("Проекты",tx+10,y+8,tw-20,5399);
-        label("Название проекта",tx+10,y+36,tw-96,22,12,true,true,palette.muted);label("ID",tx+tw-80,y+36,70,22,12,true,true,palette.muted);
-        float ry=y+58;for(const auto& [id,name]:rows){dense_button(name,name,tx+8,ry,tw-92,31,[this,id]{state().selected_project=id;if(store)store->set("selected-project",std::to_string(id));push("project");},state().selected_project==id,0,13);label(std::to_string(id),tx+tw-78,ry+6,70,25,12,false,true,palette.muted);line(tx+8,ry+34,tw-16,1,palette.border);ry+=37;}
-        if(rows.empty())label("Создайте первый проект.",tx+12,ry,tw-24,50,14,false,true,palette.muted);
+        label("Название проекта",tx+(full?44.f:10.f),y+36,full?tw*.48f-44:tw-96,22,12,true,true,palette.muted);if(full)label("Источник",tx+tw*.53f,y+36,tw*.27f,22,12,true,true,palette.muted);label("ID",tx+tw-80,y+36,70,22,12,true,true,palette.muted);
+        float ry=y+58;for(const auto& [id,name]:rows){if(full){auto choose=dense_button("Выбрать проект "+name,state().selected_project==id?"✓":"□",tx+8,ry,30,31,[this,id]{state().selected_project=id;if(store&&!store->readonly())store->set("selected-project",std::to_string(id));build();},state().selected_project==id);if(DWORD_PTR d=0;GetWindowSubclass(choose,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->check_button=true;}
+            auto project=dense_button(name,name,tx+(full?43.f:8.f),ry,full?tw*.49f-43:tw-92,31,[this,id]{state().selected_project=id;if(store&&!store->readonly())store->set("selected-project",std::to_string(id));push("project");},state().selected_project==id,0,13);if(full){icon_visual(project,10);label(store?store->project_origin(id):"—",tx+tw*.53f,ry+4,tw*.26f-5,25,12,false,true,palette.muted);}fit_text(project,name);label(std::to_string(id),tx+tw-78,ry+6,70,25,12,false,true,palette.muted);line(tx+8,ry+34,tw-16,1,palette.border);ry+=37;}
+        if(rows.empty())SetWindowLongPtrW(label(query.empty()?"Создайте первый проект.":"Проекты по запросу не найдены.",tx+12,ry,tw-24,50,14,false,true,palette.muted),GWLP_ID,25012);
         panel(dx,y,dw,ph);section_heading("Выбранный проект",dx+10,y+8,dw-20,5400);
         const auto name=store?store->project_name(state().selected_project):std::optional<std::string>{};label(name.value_or("Не выбран"),dx+10,y+40,dw-20,42,16,true,true,palette.accent);
-        if(name){label(store->project_details(state().selected_project),dx+10,y+86,dw-20,ph-139,12,false,true,palette.muted);dense_button("Открыть проект","Открыть",dx+10,y+ph-43,dw-20,34,[&]{push("project");},true);}
+        if(name){if(full){const auto pid=state().selected_project;label("Идентификатор: "+std::to_string(pid),dx+10,y+86,dw-20,30,14,false,true);label("Источник: "+store->project_origin(pid),dx+10,y+123,dw-20,30,14,false,true);label("Место: локальная база данных",dx+10,y+160,dw-20,30,13,false,true,palette.muted);section_heading("Сведения проекта",dx+10,y+201,dw-20);label(store->project_details(pid),dx+10,y+238,dw-20,std::max(60.f,ph-340),12,false,true,palette.muted);auto backup_ctl=dense_button("Резервная копия всех данных","Резервная копия базы",dx+10,y+ph-85,dw-20,34,[&]{backup();});icon_visual(backup_ctl,18);}else label(store->project_details(state().selected_project),dx+10,y+86,dw-20,ph-139,12,false,true,palette.muted);auto open=dense_button("Открыть проект","Открыть",dx+10,y+ph-43,dw-20,34,[&]{push("project");},true);if(full)icon_visual(open,19);}
         else label("Выберите проект из таблицы.",dx+10,y+88,dw-20,70,13,false,true,palette.muted);
         y+=ph+10;if(state().project_page||rows.size()==50){const auto half=(w-8)/2;if(state().project_page)dense_button("Предыдущие 50","Предыдущие 50",0,y,half,32,[&]{--state().project_page;state().scroll=0;build();});if(rows.size()==50)dense_button("Следующие 50","Следующие 50",half+8,y,half,32,[&]{++state().project_page;state().scroll=0;build();});y+=40;}
         storage_panel(0,y,w*.60f);dense_button("Локальный плеер","Локальный плеер",w*.62f,y,w*.38f,34,[&]{push("media");},false,209);
@@ -5483,8 +5521,8 @@ struct App {
         chips({"Проекты","История","Отчёты","Хранилище"},w,8,true);
         float y=56;
         if(state().filter=="Проекты") {
-            const auto layout=dashboard::split(w,0.63f);
-            auto rows=store?store->projects(50,state().project_page*50):std::vector<std::pair<std::int64_t,std::string>>{};
+            const auto layout=dashboard::split(w,0.63f);auto field=edit(target_id,"Поиск по проектам",0,y,w*.60f,34);SendMessageW(field,EM_SETLIMITTEXT,128,0);dense_button("Поиск проекта","Найти",w*.61f,y,w*.25f,34,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);dense_button("Сбросить поиск проекта","×",w*.88f,y,w*.12f,34,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);y+=43;
+            auto rows=store?store->projects(50,state().project_page*50,values()[target_id]):std::vector<std::pair<std::int64_t,std::string>>{};
             const auto count=static_cast<int>(rows.size());
             const float header=54;
             const float pg=(state().project_page||count==50)?45.0f:0.0f;
@@ -5494,7 +5532,7 @@ struct App {
             if(layout.two)storage_panel(layout.second_x,y,layout.second);
             label("Мои проекты",16,y+12,layout.first-32,30,19,true,true);
             float row_y=y+header;
-            if(rows.empty()){label("Создайте первый проект.",16,row_y,layout.first-32,38,14,false,true,palette.muted);row_y+=body;}
+            if(rows.empty()){SetWindowLongPtrW(label(values()[target_id].empty()?"Создайте первый проект.":"Проекты по запросу не найдены.",16,row_y,layout.first-32,38,14,false,true,palette.muted),GWLP_ID,25012);row_y+=body;}
             for(const auto& [id,name]:rows){
                 const bool current=state().selected_project==id;
                 tile(name,current?"Выбранный проект · открыть":"Открыть проект",12,row_y,layout.first-24,56,[this,id]{
@@ -5566,7 +5604,7 @@ struct App {
         auto autostart=button(startup_known?(startup?"Автозапуск Windows: вкл.":"Автозапуск Windows: выкл."):"Автозапуск: не удалось прочитать",12,y+43,lw-24,34,[&]{toggle_windows_startup();build();},startup,nullptr,5361);EnableWindow(autostart,startup_known&&store&&!store->readonly());switch_visual(autostart,startup_known?"Запускать при входе в систему":"Автозапуск недоступен",startup);
         auto close_pref=button(close_to_tray?"Закрытие в трей: да":"Закрытие в трей: нет",12,y+(full?94.f:84.f),lw-24,36,[&]{if(!store||store->readonly())return;close_to_tray=!close_to_tray;store->set("close-to-tray-v1",close_to_tray?"1":"0");build();},close_to_tray,nullptr,5418);EnableWindow(close_pref,store&&!store->readonly());switch_visual(close_pref,"Сворачивать в трей при закрытии окна",close_to_tray);
         auto restore=button(intent.restore?"Восстанавливать маршруты: да":"Восстанавливать маршруты: нет",12,y+(full?145.f:126.f),lw-24,34,[&]{intent.restore=!intent.restore;save_runtime_intent();build();},intent.restore,nullptr,5362);EnableWindow(restore,store&&!store->readonly());switch_visual(restore,"Запоминать активную маршрутизацию",intent.restore);
-        label(close_to_tray?"Закрытие окна оставляет приложение в трее.":"Закрытие завершает приложение и останавливает маршрутизацию.",12,y+(full?186.f:170.f),lw-24,37,12,false,true,palette.muted);}
+        if(full){line(12,y+86,lw-24,1,palette.border);line(12,y+137,lw-24,1,palette.border);line(12,y+181,lw-24,1,palette.border);}label(close_to_tray?"Закрытие окна оставляет приложение в трее.":"Закрытие завершает приложение и останавливает маршрутизацию.",12,y+(full?186.f:170.f),lw-24,37,12,false,true,palette.muted);}
         float ly=settings_section==1?y:y+(full?241.f:219.f);
         panel(0,ly,lw,full?275.f:209.f);section_heading("Внешний вид",12,ly+9,lw-24);
         const float third=(lw-36)/3;
@@ -5583,11 +5621,12 @@ struct App {
         if(settings_section==1){dense_button("Сохранить","✓ Сохранить",0,ly,lw,34,[&]{persist_visual_settings();},true);return ly+44;}
         float ry=layout.two?y:ly;
         panel(rx,ry,rw,full?256.f:177.f);section_heading("Подключение",rx+12,ry+9,rw-24,5402);
-        label("Остальной трафик: "+std::string(route_fallback=="direct"?"Напрямую":route_fallback=="block"?"Блокировать":"Через сервер"),rx+12,ry+43,rw-24,27,14,true,true);
-        label("Общий DNS: "+route_dns_label(),rx+12,ry+74,rw-24,27,14,false,true,palette.muted);
-        auto routes=button("Настроить маршруты",rx+12,ry+106,rw-24,32,[&]{push("route-settings");},true);EnableWindow(routes,!route_busy());
-        label("Для выбранных зон Smart DNS действует свой провайдер.",rx+12,ry+145,rw-24,30,12,false,true,palette.muted);
-        if(full){dense_button("Настроить Smart DNS","Настроить Smart DNS",rx+12,ry+183,rw-24,34,[&]{open_section("smartdns");},true);label("Контроль и откат: "+route_status_text(),rx+12,ry+222,rw-24,28,12,false,true,palette.muted);}
+        const auto fallback_title=std::string(route_fallback=="direct"?"Напрямую":route_fallback=="block"?"Блокировать":"Через сервер");
+        if(full){const bool editable=store&&!store->readonly()&&!route_busy();const float fieldx=rx+rw*.43f,fieldw=rw*.57f-12;
+            label("Остальной трафик",rx+12,ry+49,rw*.43f-20,31,14,true,true);auto fallback=dense_button("Настроить остаточный маршрут",fallback_title+" ▾",fieldx,ry+44,fieldw,37,[&]{if(route_busy()||!store||store->readonly())return;HMENU m=CreatePopupMenu();if(!m)return;const char* titles[]={"Напрямую","Блокировать","Через сервер"};const char* modes[]={"direct","block","server"};for(int i=0;i<3;++i)AppendMenuW(m,MF_STRING|(route_fallback==modes[i]?MF_CHECKED:0),i+1,wide(titles[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&cmd<=3&&!route_busy()){route_fallback=modes[cmd-1];if(route_fallback!="direct"&&route_dns=="system")route_dns="auto";save_route_options();build();}},false,25020);icon_visual(fallback,15);EnableWindow(fallback,editable);
+            label("Общий DNS",rx+12,ry+91,rw*.43f-20,31,14,true,true);auto dns=dense_button("Настроить общий DNS",route_dns_label()+" ▾",fieldx,ry+86,fieldw,37,[&]{if(route_busy()||!store||store->readonly())return;HMENU m=CreatePopupMenu();if(!m)return;const char* titles[]={"Авто","Системный DNS","Google DoH","Cloudflare DoH"};const char* modes[]={"auto","system","google","cloudflare"};for(int i=0;i<4;++i)AppendMenuW(m,MF_STRING|(route_dns==modes[i]?MF_CHECKED:0)|(i==1&&route_fallback!="direct"?MF_GRAYED:0),i+1,wide(titles[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&cmd<=4&&!route_busy()&&(cmd!=2||route_fallback=="direct")){route_dns=modes[cmd-1];save_route_options();build();}},false,25021);icon_visual(dns,3);fit_text(dns,route_dns_label());EnableWindow(dns,editable);
+            auto routes=button("Настроить маршруты",rx+12,ry+130,rw-24,34,[&]{push("route-settings");},true);EnableWindow(routes,editable);auto smart=dense_button("Настроить Smart DNS","Настроить Smart DNS",rx+12,ry+172,rw-24,36,[&]{open_section("smartdns");},true);icon_visual(smart,3);label("Контроль и откат: "+route_status_text(),rx+12,ry+218,rw-24,32,12,false,true,palette.muted);
+        }else{label("Остальной трафик: "+fallback_title,rx+12,ry+43,rw-24,27,14,true,true);label("Общий DNS: "+route_dns_label(),rx+12,ry+74,rw-24,27,14,false,true,palette.muted);auto routes=button("Настроить маршруты",rx+12,ry+106,rw-24,32,[&]{push("route-settings");},true);EnableWindow(routes,!route_busy());label("Для выбранных зон Smart DNS действует свой провайдер.",rx+12,ry+145,rw-24,30,12,false,true,palette.muted);}
         ry+=full?267.f:188.f;
         panel(rx,ry,rw,full?254.f:174.f);section_heading("Компоненты",rx+12,ry+9,rw-24);
         auto file_state=[](const std::filesystem::path& file){std::error_code ec;return std::filesystem::is_regular_file(file,ec)&&!ec?"В комплекте":"Файл не найден";};
@@ -5663,12 +5702,14 @@ struct App {
             auto ctl=widget(L"STATIC","",next_id++,hx,reference?18.f:6.f,header_right,reference?84.f:56.f,0,hwnd);skin(ctl,13,false,false,true,palette.bg,palette.text);backdrops.push_back(ctl);
             auto sample=route_monitor.snapshot();const auto rx=sample.active&&sample.rx_per_sec?traffic_bytes(*sample.rx_per_sec,true):"—";const auto tx=sample.active&&sample.tx_per_sec?traffic_bytes(*sample.tx_per_sec,true):"—";
             if(reference&&root==3){std::uintmax_t bytes=0;for(const auto* name:{"contour.sqlite3","contour.sqlite3-wal","contour.sqlite3-shm"}){std::error_code ec;auto path=directory/name;if(std::filesystem::is_regular_file(path,ec)&&!ec){auto amount=std::filesystem::file_size(path,ec);if(!ec)bytes+=amount;}}make_label("Локальная база данных",hx+16,26,header_right-32,29,17,true,palette.accent,palette.panel);make_label("Использовано: "+std::to_string(bytes/1024)+" КБ · файлы SQLite",hx+16,62,header_right-32,29,16,false,palette.text,palette.panel);}
-            else if(reference){const float left=header_right*.58f;std::size_t total=0,enabled=0;try{if(store){const auto cards=routing_cards(*store);total=cards.size();enabled=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled;});}}catch(...){}
-                make_label(route_phase==RouteHostPhase::ready?"●  Туннель: активен":"○  Туннель: выключен",hx+13,24,left-18,24,16,true,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.panel);
-                make_label("DNS: "+route_dns_label(),hx+13,49,left-18,22,15,false,palette.muted,palette.panel);
-                make_label((route_phase==RouteHostPhase::ready?"Маршрутов: ":"Настроено: ")+std::to_string(enabled)+" / "+std::to_string(total),hx+13,74,left-18,22,15,false,palette.muted,palette.panel);
-                make_label("↓ "+rx,hx+left,29,header_right-left-14,28,18,true,palette.text,palette.panel);make_label("↑ "+tx,hx+left,65,header_right-left-14,28,18,true,palette.text,palette.panel);
-            }else{make_label(route_phase==RouteHostPhase::ready?"●  Туннель: активен":"○  Туннель: выключен",hx+9,12,header_right-18,24,12,true,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.panel);make_label("↓ "+rx+"   ↑ "+tx,hx+9,34,header_right-18,21,12,false,palette.text,palette.panel);}
+            else if(reference){const float left=header_right*.45f,spark=header_right*.21f;std::size_t total=0,enabled=0;try{if(store){const auto cards=routing_cards(*store);total=cards.size();enabled=std::count_if(cards.begin(),cards.end(),[](const auto& c){return c.enabled;});}}catch(...){}
+                SetWindowLongPtrW(make_label(route_phase==RouteHostPhase::ready?"●  Туннель: активен":"○  Туннель: выключен",hx+13,24,left-18,24,16,true,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.panel),GWLP_ID,25005);
+                route_header_dns="DNS: "+route_dns_label();route_header_count=std::to_string(enabled)+" / "+std::to_string(total);
+                SetWindowLongPtrW(make_label(route_header_dns,hx+13,49,left-18,22,15,false,palette.muted,palette.panel),GWLP_ID,25006);
+                SetWindowLongPtrW(make_label((route_phase==RouteHostPhase::ready?"Маршрутов: ":"Настроено: ")+route_header_count,hx+13,74,left-18,22,15,false,palette.muted,palette.panel),GWLP_ID,25007);
+                auto chart=widget(L"STATIC","График измеренного RX/TX текущего туннеля",25003,hx+left+4,30,spark-10,58,SS_NOTIFY,hwnd);SetWindowSubclass(chart,route_spark_proc,23,reinterpret_cast<DWORD_PTR>(this));
+                SetWindowLongPtrW(make_label("↓ "+rx,hx+left+spark,29,header_right-left-spark-14,28,18,true,palette.text,palette.panel),GWLP_ID,25001);SetWindowLongPtrW(make_label("↑ "+tx,hx+left+spark,65,header_right-left-spark-14,28,18,true,palette.text,palette.panel),GWLP_ID,25002);
+            }else{SetWindowLongPtrW(make_label(route_phase==RouteHostPhase::ready?"●  Туннель: активен":"○  Туннель: выключен",hx+9,12,header_right-18,24,12,true,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.panel),GWLP_ID,25005);SetWindowLongPtrW(make_label("↓ "+rx+"   ↑ "+tx,hx+9,34,header_right-18,21,12,false,palette.text,palette.panel),GWLP_ID,25004);}
         }
         if(routing_workspace&&!route_home){
             struct Tab{const char* title;const char* page;int id;};
