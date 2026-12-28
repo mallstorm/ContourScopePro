@@ -5431,7 +5431,9 @@ struct App {
         source_running=true;source_done=false;source_paused=false;{std::lock_guard lock(source_mutex);source_feedback="Нативные прокси / изолированные ядра · 0 / "+std::to_string(indexes.size());}
         const int native_budget=source_performance==0?4:source_performance==2?16:8,modern_budget=source_performance==2?4:source_performance==0?1:2;
         auto exe=bundled_xray();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd,native_budget,modern_budget,dir=directory,write_cache=store&&!store->readonly()](std::stop_token stop){
-            std::vector<std::size_t> native,modern;{std::lock_guard lock(source_mutex);for(auto i:indexes)if(i<source_rows.size())(classic_proxy_protocol(source_rows[i].profile)?native:modern).push_back(i);}
+            std::vector<std::size_t> native,modern;{std::lock_guard lock(source_mutex);for(auto i:indexes)if(i<source_rows.size())(classic_proxy_protocol(source_rows[i].profile)?native:modern).push_back(i);
+                auto rank=[&](std::size_t i){const auto& row=source_rows[i];if(row.measured_at.empty())return 0;if(row.previous_state=="reachable")return 1;if(row.previous_state=="inconclusive")return 2;return 3;};
+                auto order=[&](std::size_t a,std::size_t b){auto ra=rank(a),rb=rank(b);if(ra!=rb)return ra<rb;return source_rows[a].measured_at<source_rows[b].measured_at;};std::stable_sort(native.begin(),native.end(),order);std::stable_sort(modern.begin(),modern.end(),order);}
             std::atomic_size_t done{0},unknown{0};std::atomic<ULONGLONG> notified{0};
             ScanFailureGuard guard([&]{return probe_scan_controls(stop);},40);
             guard.prepare();
@@ -5575,7 +5577,7 @@ struct App {
             panel(0,y,w,good&&!source_running?112.f+extra:81.f);
             label(r.profile.protocol+" · "+r.profile.host+":"+std::to_string(r.profile.port),10,y+4,w*.67f-12,27,14,true,true);
             label(good?std::to_string(r.health->latency_ms)+" мс HTTPS":"—",w*.68f,y+4,w*.31f-9,27,13,true,true,good?palette.accent:palette.muted);
-            label(r.name+" · "+(r.health?r.health->detail:r.measured_at.empty()?"Не проверен":"История: "+r.previous_state+" · "+r.measured_at+(r.previous_state=="reachable"?" · "+std::to_string(r.previous_https_ms)+" мс HTTPS":"")+" · требуется свежая проверка"),10,y+34,w-20,42,12,false,true,good?palette.accent:palette.muted);
+            label(r.name+" · "+(r.health?r.health->detail:r.measured_at.empty()?"Не проверен":"История: "+std::string(r.previous_state=="reachable"?"Доступен ранее":r.previous_state=="inconclusive"?"Неопределённо":r.previous_state=="unexpected_http"?"HTTP не подтверждён":"Недоступен ранее")+" · "+r.measured_at+(r.previous_state=="reachable"?" · "+std::to_string(r.previous_https_ms)+" мс HTTPS":"")+" · требуется свежая проверка"),10,y+34,w-20,42,12,false,true,good?palette.accent:palette.muted);
             if(good&&!source_running){const float action=(w-28)/3;button("Сохранить",10,y+78,action,29,[this,index]{
                 if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");SubscriptionPlan plan;
                 {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||r.pinned_uri.empty())throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.pinned_uri);}

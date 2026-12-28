@@ -939,3 +939,5 @@ Production check loop uses common bounded two-lane scheduler, preserving adaptiv
 
 ### Held latest clean functional rebase
 All feature refinements through exact 4078d95 (30k shared dispatch) reconstructed on legacy successor 3136070 atop held repaint/process-lifetime child. Narrow paint/nav and process observation tests merged, actual startup fix retained. CI unverified, no main/Android changes.
+
+Source validation lanes prioritize not-yet-measured candidates, then previously working/inconclusive and older observations, while an explicit full check still dispatches every selected candidate. Historical state labels localized and never current health.
