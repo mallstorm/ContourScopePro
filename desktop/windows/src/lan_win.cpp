@@ -94,16 +94,23 @@ Fact tcp_probe(const std::string& target,unsigned short port,const std::optional
 }
 std::vector<LanScope> local_lan_scopes(){
     std::vector<LanScope> result;std::set<std::pair<unsigned,std::string>> known;
+    // Read Windows route/interface tables only. No packet is sent to establish ordering.
+    std::map<unsigned,std::uint64_t> defaults;PMIB_IPFORWARD_TABLE2 table=nullptr;if(GetIpForwardTable2(AF_INET,&table)==NO_ERROR&&table){
+        for(ULONG i=0;i<table->NumEntries;++i){const auto& row=table->Table[i];if(row.DestinationPrefix.PrefixLength!=0||row.DestinationPrefix.Prefix.si_family!=AF_INET||row.NextHop.si_family!=AF_INET||row.NextHop.Ipv4.sin_addr.S_un.S_addr==0)continue;MIB_IPINTERFACE_ROW iface{};InitializeIpInterfaceEntry(&iface);iface.Family=AF_INET;iface.InterfaceIndex=row.InterfaceIndex;const std::uint64_t metric=static_cast<std::uint64_t>(row.Metric)+(GetIpInterfaceEntry(&iface)==NO_ERROR?iface.Metric:0);auto [it,added]=defaults.emplace(row.InterfaceIndex,metric);if(!added)it->second=std::min(it->second,metric);}
+        FreeMibTable(table);
+    }
+    unsigned egress=0;SOCKADDR_INET destination{},source{};destination.Ipv4.sin_family=AF_INET;destination.Ipv4.sin_addr.S_un.S_addr=htonl(0xcb007101u);MIB_IPFORWARD_ROW2 best{};if(GetBestRoute2(nullptr,0,nullptr,&destination,0,&best,&source)==NO_ERROR)egress=best.InterfaceIndex; // TEST-NET-3 route lookup only.
     for(const auto& adapter:local_adapters()){
         if(!adapter.up||!adapter.index||!physical_type(adapter.type))continue;
+        MIB_IF_ROW2 info{};info.InterfaceIndex=adapter.index;const bool hardware=GetIfEntry2(&info)==NO_ERROR&&info.InterfaceAndOperStatusFlags.HardwareInterface!=0;
         std::istringstream addresses(adapter.addresses);std::string token;
         while(addresses>>token){if(token.find(':')!=std::string::npos||token.find('/')==std::string::npos)continue;
-            try{auto net=Subnet4::parse(token);LanScope scope{adapter.name,Subnet4::text(net.address),net.prefix,adapter.index};(void)lan_scan_subnet(scope);
-                if(known.emplace(adapter.index,scope.source).second){result.push_back(std::move(scope));if(result.size()>=32)return result;}}
+            try{auto net=Subnet4::parse(token);LanScope scope{adapter.name,Subnet4::text(net.address),net.prefix,adapter.index};(void)lan_scan_subnet(scope);scope.hardware=hardware;scope.gateway=!adapter.gateway.empty();scope.egress=adapter.index==egress;if(auto route=defaults.find(adapter.index);route!=defaults.end())scope.default_metric=route->second;
+                if(known.emplace(adapter.index,scope.source).second)result.push_back(std::move(scope));}
             catch(const std::exception&){}
         }
     }
-    return result;
+    prioritize_lan_scopes(result);if(result.size()>32)result.resize(32);return result;
 }
 std::string router_local_source(const std::string& host){
     auto ip=Subnet4::ip(host);
@@ -158,7 +165,7 @@ Report discover_lan(const LanScope& scope,const std::string& route,std::stop_tok
                     auto result=SendARP(htonl(Subnet4::ip(ip)),htonl(Subnet4::ip(scope.source)),physical,&length);
                     if(result==NO_ERROR&&length==6){
                         auto mac=mac_string(reinterpret_cast<const unsigned char*>(physical),length);
-                        std::lock_guard guard(lock);append(r,progress,{"Neighbor","observed",ip+" · "+mac+" · ARP/кэш Windows, доступность сервисов не проверена",0});++found;
+                        std::lock_guard guard(lock);append(r,progress,{"Neighbor","observed",ip+" · "+mac+" · интерфейс #"+std::to_string(scope.interface_index)+" · ARP/кэш Windows, доступность сервисов не проверена",0});++found;
                     }
                 }
                 auto n=done.fetch_add(1)+1;if(n%16==0||n==targets.size()){std::lock_guard guard(lock);append(r,progress,{"LAN","observed","Проверено "+std::to_string(n)+" / "+std::to_string(targets.size()),0});}

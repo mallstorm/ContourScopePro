@@ -9,6 +9,10 @@ namespace {
 std::uint32_t canonical_ip(const std::string& ip){auto n=Subnet4::ip(ip);if(Subnet4::text(n)!=ip)throw std::invalid_argument("Некорректный IPv4");return n;}
 unsigned port(const std::string& raw){auto s=trim(raw);unsigned n=0;auto r=std::from_chars(s.data(),s.data()+s.size(),n);if(s.empty()||s.size()>5||r.ec!=std::errc{}||r.ptr!=s.data()+s.size()||n==0||n>65535)throw std::invalid_argument("Порт должен быть 1–65535");return n;}
 }
+void prioritize_lan_scopes(std::vector<LanScope>& scopes){
+    auto rank=[](const LanScope& s){const bool has_default=s.default_metric!=UINT64_MAX;return s.hardware&&s.egress?0:s.hardware&&has_default?1:s.egress?2:has_default?3:s.hardware&&s.gateway?4:s.gateway?5:s.hardware?6:7;};
+    std::stable_sort(scopes.begin(),scopes.end(),[&](const LanScope& a,const LanScope& b){const auto ra=rank(a),rb=rank(b);if(ra!=rb)return ra<rb;if(a.default_metric!=b.default_metric)return a.default_metric<b.default_metric;if(a.interface_index!=b.interface_index)return a.interface_index<b.interface_index;return a.source<b.source;});
+}
 bool private_lan_ipv4(std::uint32_t n){
     return (n>>24)==10||(n>>20)==0xac1||(n>>16)==0xc0a8||(n>>16)==0xa9fe;
 }
