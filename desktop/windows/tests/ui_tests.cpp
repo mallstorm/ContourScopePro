@@ -643,7 +643,25 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==190)right(5401,5402);
                 }
                 snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
-                if(id==183&&!compact){invoke_id(5323);if(!until([&]{return child(hwnd,5410)&&child(hwnd,5113)&&child(hwnd,5114);}))throw std::runtime_error("Reference DNS catalog controls missing");snapshot(hwnd,evidence/L"design-expanded-dns-catalog.png");invoke_id(5322);if(!until([&]{return child(hwnd,5320)&&!child(hwnd,5410);}))throw std::runtime_error("Reference DNS catalog cannot return to comparison");}
+                if(id==183&&!compact){
+                    invoke_id(5323);if(!until([&]{return child(hwnd,5410)&&child(hwnd,5113)&&child(hwnd,5114)&&child(hwnd,5412);}))throw std::runtime_error("Reference DNS catalog controls missing");
+                    snapshot(hwnd,evidence/L"design-expanded-dns-catalog.png");
+                    auto read_text=[&](int key){auto ctl=child(hwnd,key);wchar_t b[512]{};DWORD_PTR count=0;if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&count);return std::wstring(b);};
+                    auto set_query=[&](const wchar_t* query){auto field=child(hwnd,10);DWORD_PTR result=0;if(!field||!SendMessageTimeoutW(field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(query),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Catalog query edit unavailable");invoke_name(L"Поиск DNS");};
+                    if(!IsWindowEnabled(child(hwnd,5413)))throw std::runtime_error("Catalog fixture unexpectedly fits only one page");
+                    invoke_id(5413);if(!until([&]{return read_text(5412).starts_with(L"2 /");}))throw std::runtime_error("Catalog next-page action failed");
+                    set_query(L"contour-nonexistent-fixture-provider");if(!until([&]{return child(hwnd,5411)&&!child(hwnd,5412);}))throw std::runtime_error("Catalog no-results filter failed");
+                    set_query(L"");if(!until([&]{return read_text(5412).starts_with(L"1 /");}))throw std::runtime_error("Catalog filter reset failed");
+                    invoke_id(5114);if(!until([&]{return read_text(5114)==L"✓ Выбран DoH"&&child(hwnd,5414)&&IsWindowEnabled(child(hwnd,5414));}))throw std::runtime_error("Catalog selection did not settle");
+                    std::string previous_runtime,selected_provider;{contour::Store fixture(data,true);previous_runtime=fixture.get("runtime-intent-v1");selected_provider=fixture.get("smart-dns-selected-v1");}
+                    invoke_id(5414);if(!until([&]{return child(hwnd,5415)!=nullptr;}))throw std::runtime_error("Assignment picker unavailable");
+                    invoke_name(L"Claude");HWND confirmation=nullptr;
+                    if(!until([&]{struct C{DWORD pid;HWND found;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetDlgItem(w,IDYES)){c->found=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));confirmation=c.found;return confirmation!=nullptr;}))throw std::runtime_error("Assignment confirmation absent");
+                    PostMessageW(confirmation,WM_COMMAND,MAKEWPARAM(IDYES,BN_CLICKED),0);
+                    if(!until([&]{return child(hwnd,5410)&&!child(hwnd,5415);}))throw std::runtime_error("Assignment did not return to catalog");
+                    {contour::Store fixture(data,true);auto cards=contour::routing_cards(fixture);auto card=std::find_if(cards.begin(),cards.end(),[](const auto& c){return c.name=="Claude";});if(card==cards.end()||card->provider_id!=selected_provider||fixture.get("runtime-intent-v1")!=previous_runtime)throw std::runtime_error("Assignment not persisted or runtime intent changed");}
+                    invoke_id(5322);if(!until([&]{return child(hwnd,5320)&&!child(hwnd,5410);}))throw std::runtime_error("Reference DNS catalog cannot return to comparison");
+                }
             }
         }
         invoke_id(184);if(!until([&]{return heading(L"Локальный шлюз")&&child(hwnd,274);}))throw std::runtime_error("DPI Start panel missing");

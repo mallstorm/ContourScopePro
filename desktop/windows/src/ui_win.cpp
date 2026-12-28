@@ -4746,10 +4746,10 @@ struct App {
         if(store&&!store->readonly()){store->set("smart-dns-selected-v1",id);store->set("smart-dns-selected-transport-v1",transport);}
         build();
     }
-    std::vector<DnsMatrixTarget> selected_dns_matrix_targets(){
+    std::vector<DnsMatrixTarget> selected_dns_matrix_targets(bool include_custom=true){
         capture();std::vector<DnsMatrixTarget> targets;std::set<std::string> seen;
         for(const auto& service:dns_matrix_services){auto domains=service_domains(service);if(service=="Telegram"&&domains.empty())domains={"telegram.org"};for(const auto& domain:domains)if(seen.insert(domain).second)targets.push_back({service,Url::parse("https://"+domain+"/")});}
-        auto custom=trim(values()[extra_id]);if(!custom.empty()){
+        auto custom=include_custom?trim(values()[extra_id]):std::string{};if(!custom.empty()){
             std::transform(custom.begin(),custom.end(),custom.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
             if(!public_source_hostname(custom))throw std::invalid_argument("Введите только публичное имя домена, без URL/IP");
             if(seen.insert(custom).second)targets.push_back({"Свой домен",Url::parse("https://"+custom+"/")});
@@ -4757,9 +4757,9 @@ struct App {
         if(targets.empty()||targets.size()>24)throw std::runtime_error("Выберите от 1 до 24 доменов");
         return targets;
     }
-    void start_dns_matrix(bool selected_only){
+    void start_dns_matrix(bool selected_only,bool catalog_only=false){
         if(dns_running||route_busy()){dns_feedback="Дождитесь проверки и отключите системный туннель";build();return;}
-        load_dns_selection();auto targets=selected_dns_matrix_targets();auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();
+        load_dns_selection();auto targets=selected_dns_matrix_targets(!catalog_only);auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();
         struct Attempt{std::string id,name,transport,endpoint;};
         std::vector<Attempt> attempts;
         for(const auto& p:registry.at("providers")){
@@ -4898,7 +4898,7 @@ struct App {
         return y+12;
     }
     float dns_catalog_assign_view(float w){
-        label("Назначить Smart DNS карточке",0,6,w,40,22,true);label("Выбранный DoH: "+selected_dns_label(dns_selected_id)+" · сохранение не запускает туннель",0,52,w,58,14,false,false,palette.muted);float y=118;
+        SetWindowLongPtrW(label("Назначить Smart DNS карточке",0,6,w,40,22,true),GWLP_ID,5415);label("Выбранный DoH: "+selected_dns_label(dns_selected_id)+" · сохранение не запускает туннель",0,52,w,58,14,false,false,palette.muted);float y=118;
         if(!store||store->readonly()||route_busy()||dns_selected_transport!="doh"||dns_selected_id.empty()){label("Назначение недоступно: остановите маршрутизацию и выберите DoH.",0,y,w,48,14);return y+58;}
         auto cards=routing_cards(*store);bool any=false;const auto provider=dns_selected_id;
         for(const auto& card:cards)if(card.mode==CardMode::smart_dns){any=true;tile(card.name,"Текущий провайдер: "+selected_dns_label(card.provider_id),0,y,w,64,[this,id=card.id,provider]{
@@ -4917,13 +4917,13 @@ struct App {
         std::vector<DnsMatrixRow> measured;{std::lock_guard lock(dns_mutex);measured=dns_matrix_rows;}
         const std::array<std::string,4> compatibility={"YouTube","Telegram","ChatGPT","Claude"};
         auto compatibility_fact=[](const DnsMatrixRow* result,const std::string& service){
-            if(!result)return std::string("—");unsigned tested=0,passed=0;
+            if(!result||!result->complete)return std::string("—");unsigned tested=0,passed=0;
             auto pass=[](const std::optional<ProfileHealth>& p){return p&&p->state==ProfileHealthState::reachable&&p->http_code>=200&&p->http_code<400;};
             for(const auto& host:result->hosts)if(host.target.service==service){++tested;if(pass(host.ipv4)||pass(host.ipv6))++passed;}
             if(!tested)return std::string("—");return passed==tested?std::string("✓"):passed?std::string("!"):std::string("×");
         };
         const DnsMatrixRow* chosen=nullptr;for(const auto& r:measured)if(r.id==dns_selected_id&&r.transport==dns_selected_transport)chosen=&r;
-        const std::array<std::pair<std::string,std::string>,4> facts={{{"Выбранный DNS",dns_selected_id.empty()?"Не выбран":selected_dns_label(dns_selected_id)},{"Задержка DNS",chosen&&chosen->dns_answered?std::to_string(chosen->avg_dns_ms)+" мс":"—"},{"Доступность HTTPS",chosen?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested):"Не измерена"},{"Совместимость","YouTube / TG / GPT / Claude"}}};
+        const std::array<std::pair<std::string,std::string>,4> facts={{{"Выбранный DNS",dns_selected_id.empty()?"Не выбран":selected_dns_label(dns_selected_id)},{"Задержка DNS",chosen&&chosen->dns_answered?std::to_string(chosen->avg_dns_ms)+" мс":"—"},{"Доступность HTTPS",chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested):"Не измерена"},{"Совместимость","YouTube / TG / GPT / Claude"}}};
         for(int i=0;i<4;++i){float x=i*(cw+12);panel(x,y,cw,108);section_heading(facts[i].first,x+10,y+10,cw-20);if(i<3){label(facts[i].second,x+13,y+34,cw-26,39,18,true,true,palette.accent);if(i==0)label(smart_dns_phase==SmartDnsGatewayPhase::listening?"Локальный шлюз: "+smart_dns_provider:"Локальный шлюз: выключен",x+13,y+75,cw-26,27,11,false,true,palette.muted);}else{float sw=(cw-16)/4;for(int k=0;k<4;++k){service_glyph(compatibility[k],x+8+k*sw,y+39,std::min(30.f,sw));auto fact=compatibility_fact(chosen,compatibility[k]);label(fact,x+8+k*sw,y+76,sw,23,12,true,true,fact=="✓"?palette.accent:palette.muted);}}}y+=120;
         const float searchw=w*.27f;edit(target_id,"Поиск провайдера / URL",0,y,searchw,36);
         dense_button("Поиск DNS","Найти",searchw+6,y,65,36,[&]{capture();dns_catalog_page=0;build();});
@@ -4932,23 +4932,27 @@ struct App {
         dense_button("Протокол каталога",dns_transport=="doh"?"DoH":dns_transport=="dot"?"DoT":"DoQ",searchw+84+fw,y,fw,36,[&]{if(!dns_running){dns_transport=dns_transport=="doh"?"dot":dns_transport=="dot"?"doq":"doh";dns_catalog_page=0;build();}});
         dense_button("Фильтр совместимости",dns_catalog_service,searchw+90+2*fw,y,fw,36,[&]{dns_catalog_service=dns_catalog_service=="Все"?"YouTube":dns_catalog_service=="YouTube"?"Telegram":dns_catalog_service=="Telegram"?"ChatGPT":dns_catalog_service=="ChatGPT"?"Claude":"Все";dns_catalog_page=0;build();});
         dense_button("Обновить реестр","⟳ Обновить",w-139,y,139,36,[&]{update_dns_registry();});y+=49;
-        panel(0,y,w,34);label("#",7,y+7,25,23,12,true,true);label("Провайдер",36,y+7,w*.21f-36,23,13,true,true);label("Регион",w*.21f,y+7,w*.10f,23,12,true,true);label("Протокол",w*.31f,y+7,w*.09f,23,12,true,true);label("Адрес / URL",w*.40f,y+7,w*.29f,23,12,true,true);label("Задержка",w*.66f,y+7,w*.08f,23,11,true,true);label("Доступность",w*.74f,y+7,w*.10f,23,11,true,true);for(int k=0;k<4;++k)service_glyph(compatibility[k],w*.84f+k*w*.04f,y+5,std::min(24.f,w*.04f-2));SetWindowLongPtrW(label("Каталог реальных провайдеров",0,y-1,1,1,1),GWLP_ID,5410);y+=38;
-        std::string query=values()[target_id];std::transform(query.begin(),query.end(),query.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});int index=0,shown_rows=0;std::string first_doh_id;RECT view_rect{};GetClientRect(viewport,&view_rect);const auto available_height=static_cast<float>(view_rect.bottom)/factor();const auto page_rows=static_cast<std::size_t>(std::clamp(static_cast<int>((available_height-y-111)/43),2,8));
+        panel(0,y,w,34);label("#",7,y+7,25,23,12,true,true);SetWindowLongPtrW(label("Провайдер",36,y+7,w*.21f-36,23,13,true,true),GWLP_ID,5410);label("Регион",w*.21f,y+7,w*.10f,23,12,true,true);label("Протокол",w*.31f,y+7,w*.09f,23,12,true,true);label("Адрес / URL",w*.40f,y+7,w*.29f,23,12,true,true);label("Задержка",w*.66f,y+7,w*.08f,23,11,true,true);label("Доступность",w*.74f,y+7,w*.10f,23,11,true,true);for(int k=0;k<4;++k)service_glyph(compatibility[k],w*.84f+k*w*.04f,y+5,std::min(24.f,w*.04f-2));y+=38;
+        std::string query=values()[target_id];std::transform(query.begin(),query.end(),query.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});int index=0;std::string first_doh_id;RECT view_rect{};GetClientRect(viewport,&view_rect);const auto available_height=static_cast<float>(view_rect.bottom)/factor();const auto page_rows=static_cast<std::size_t>(std::clamp(static_cast<int>((available_height-y-111)/43),2,8));
+        struct CatalogRow{std::string id,name,endpoint,region;const DnsMatrixRow* result;};std::vector<CatalogRow> filtered;
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& r:registry.at("providers")){
             auto id=r.value("id",""),name=r.value("name",id),endpoint=r.at("protocols").value(dns_transport,"");if(first_doh_id.empty()&&!r.at("protocols").value("doh","").empty())first_doh_id=id;if(endpoint.empty())continue;
             auto region=id=="geohide-eu"?"EU":id=="geohide-us"?"US":"—";if(dns_catalog_region!="Все"&&dns_catalog_region!=region)continue;
             auto searchable=name+" "+endpoint+" "+region;std::transform(searchable.begin(),searchable.end(),searchable.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});if(!query.empty()&&searchable.find(query)==std::string::npos)continue;
             const DnsMatrixRow* result=nullptr;for(const auto& m:measured)if(m.id==id&&m.transport==dns_transport)result=&m;
             if(dns_catalog_service!="Все"&&compatibility_fact(result,dns_catalog_service)!="✓")continue;
-            ++index;if(static_cast<std::size_t>(index-1)/page_rows!=dns_catalog_page)continue;++shown_rows;const bool selected=dns_selected_id==id&&dns_selected_transport==dns_transport;panel(0,y,w,40);label(std::to_string(index),7,y+9,26,24,12,false,true);provider_glyph(id,name,34,y+7,26);auto ctl=dense_button("Выбрать DNS "+name,name,60,y+3,w*.21f-64,34,[this,id]{choose_dns_matrix_provider(id,dns_transport);},selected,0,12);EnableWindow(ctl,!dns_running);
+            filtered.push_back({id,name,endpoint,region,result});
+        }}catch(const std::exception& e){label(e.what(),0,y,w,40,13);y+=45;}
+        const std::size_t pages=std::max<std::size_t>(1,(filtered.size()+page_rows-1)/page_rows);dns_catalog_page=std::min(dns_catalog_page,pages-1);index=static_cast<int>(filtered.size());
+        for(std::size_t i=dns_catalog_page*page_rows;i<std::min(filtered.size(),(dns_catalog_page+1)*page_rows);++i){const auto& row=filtered[i];const auto& id=row.id;const auto& name=row.name;const auto& endpoint=row.endpoint;const auto& region=row.region;auto result=row.result;const bool selected=dns_selected_id==id&&dns_selected_transport==dns_transport;panel(0,y,w,40);label(std::to_string(i+1),7,y+9,26,24,12,false,true);provider_glyph(id,name,34,y+7,26);auto ctl=dense_button("Выбрать DNS "+name,name,60,y+3,w*.21f-64,34,[this,id]{choose_dns_matrix_provider(id,dns_transport);},selected,0,12);EnableWindow(ctl,!dns_running);
             label(region,w*.21f,y+10,w*.10f-4,24,12,false,true,palette.muted);label("▣ "+dns_transport,w*.31f,y+10,w*.09f-4,24,12,false,true);label(endpoint,w*.40f,y+10,w*.26f-7,25,11,false,true);
             label(result&&result->dns_answered?std::to_string(result->avg_dns_ms)+" мс":"—",w*.66f,y+10,w*.08f-3,25,11,true,true,result?palette.accent:palette.muted);
-            label(result&&result->requested?std::to_string((100*result->https_ok)/result->requested)+"% · "+std::to_string(result->https_ok)+"/"+std::to_string(result->requested):"—",w*.74f,y+10,w*.10f-4,25,11,true,true,result?palette.accent:palette.muted);
+            label(result&&result->complete&&result->requested?std::to_string((100*result->https_ok)/result->requested)+"% · "+std::to_string(result->https_ok)+"/"+std::to_string(result->requested):"—",w*.74f,y+10,w*.10f-4,25,11,true,true,result?palette.accent:palette.muted);
             for(int k=0;k<4;++k){auto f=compatibility_fact(result,compatibility[k]);label(f,w*.84f+k*w*.04f,y+10,w*.04f,25,12,true,true,f=="✓"?palette.accent:palette.muted);}y+=43;
-        }}catch(const std::exception& e){label(e.what(),0,y,w,40,13);y+=45;}
-        if(index==0){label("Нет провайдеров по фильтрам",0,y,w,28,13,false,false,palette.muted);y+=35;}
-        else{auto pages=(static_cast<std::size_t>(index)+page_rows-1)/page_rows;if(dns_catalog_page>=pages){dns_catalog_page=pages-1;shown_rows=0;}auto prev=dense_button("Предыдущая страница","‹",0,y,45,27,[&]{if(dns_catalog_page) --dns_catalog_page;build();});EnableWindow(prev,dns_catalog_page>0);label(std::to_string(dns_catalog_page+1)+" / "+std::to_string(pages)+" · провайдеров "+std::to_string(index),52,y+5,250,24,12,false,false,palette.muted);auto next=dense_button("Следующая страница","›",w-45,y,45,27,[&]{++dns_catalog_page;build();});EnableWindow(next,dns_catalog_page+1<pages);y+=34;}
-        const float bw=dashboard::cell(w,4,9);dense_button("Тестировать выбранный","▶ Тестировать выбранный",0,y,bw,39,[&]{dns_matrix_services={"YouTube","Telegram","ChatGPT","Claude"};start_dns_matrix(true);},true);dense_button("Бенчмарк все","▥ Бенчмарк (все)",bw+9,y,bw,39,[&]{dns_matrix_services={"YouTube","Telegram","ChatGPT","Claude"};start_dns_matrix(false);});dense_button("Сравнить DNS","Сравнить",2*(bw+9),y,bw,39,[&]{dns_section=0;state().scroll=0;build();});auto assign=dense_button("Назначить DNS","✓ Назначить DNS",3*(bw+9),y,bw,39,[&]{push("dns-catalog-assign");},true);EnableWindow(assign,!route_busy()&&!dns_running&&!dns_selected_id.empty()&&dns_selected_transport=="doh");y+=47;
+        }
+        if(index==0){SetWindowLongPtrW(label("Нет провайдеров по фильтрам",0,y,w,28,13,false,false,palette.muted),GWLP_ID,5411);y+=35;}
+        else{auto prev=dense_button("Предыдущая страница","‹",0,y,45,27,[&]{if(dns_catalog_page) --dns_catalog_page;build();});EnableWindow(prev,dns_catalog_page>0);SetWindowLongPtrW(label(std::to_string(dns_catalog_page+1)+" / "+std::to_string(pages)+" · провайдеров "+std::to_string(index),52,y+5,250,24,12,false,false,palette.muted),GWLP_ID,5412);auto next=dense_button("Следующая страница","›",w-45,y,45,27,[&]{++dns_catalog_page;build();},false,5413);EnableWindow(next,dns_catalog_page+1<pages);y+=34;}
+        const float bw=dashboard::cell(w,4,9);dense_button("Тестировать выбранный","▶ Тестировать выбранный",0,y,bw,39,[&]{dns_matrix_services={"YouTube","Telegram","ChatGPT","Claude"};start_dns_matrix(true,true);},true);dense_button("Бенчмарк все","▥ Бенчмарк (все)",bw+9,y,bw,39,[&]{dns_matrix_services={"YouTube","Telegram","ChatGPT","Claude"};start_dns_matrix(false,true);});dense_button("Сравнить DNS","Сравнить",2*(bw+9),y,bw,39,[&]{dns_section=0;state().scroll=0;build();});auto assign=dense_button("Назначить DNS","✓ Назначить DNS",3*(bw+9),y,bw,39,[&]{push("dns-catalog-assign");},true,5414);EnableWindow(assign,!route_busy()&&!dns_running&&!dns_selected_id.empty()&&dns_selected_transport=="doh");y+=47;
         label("Дополнительные проверки текущего транспорта",0,y,w,27,14,true);y+=31;
         const std::array<std::string,7> catalog_services={"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube","RuTube"};const float svc_w=dashboard::cell(w,7,6);
         for(int i=0;i<7;++i){auto service=catalog_services[i];auto b=dense_button(service,service,i*(svc_w+6),y,svc_w,30,[this,service]{if(dns_running)return;dns_service=service;{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_feedback.clear();smart_dns_gateway_feedback.clear();}build();},dns_service==service);EnableWindow(b,!dns_running);}y+=38;
