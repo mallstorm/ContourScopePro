@@ -882,3 +882,5 @@ Server2025 compiled, but all UI entry points lacked visible top-level window and
 
 ### CI122 narrow visual/process-evidence follow-up (held)
 2022 all 114+2 media skips, true dark caption, hidden tray lifecycle, 1366×768 actual maximized workarea with taskbar. 2025 one diagnostic child snapshot failure without name/liveness. No child exemptions: require zero actual live children before diagnostic, poll live process parent inventory during and after, record names/PIDs and receipt, reject unqueryable/incomplete evidence. Prior owned modules must exit. Page changes explicitly redraw complete actual HWND/children before return; desktop evidence also forces repaint+actual DWM settle; ordinary PrintWindow reference captures unaffected. Sidebar hover/focus no longer mimics active nav fill, Settings shares flat navigation styling. Actual next CI and screenshots required.
+
+Diagnostic process receipt now identifies parent/child creation lifetimes as well as name/PID and live state. Only provably older unrelated entries from recycled numeric parent PID are excluded; unknown creation/access remains a failure. This is identity proof, not a blanket executable exemption.
