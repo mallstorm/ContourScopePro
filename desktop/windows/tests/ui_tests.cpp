@@ -1,4 +1,5 @@
 #include <array>
+#include <cmath>
 #include "loopback.hpp"
 #include "resource_memory.hpp"
 #include "contour/store.hpp"
@@ -386,6 +387,7 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);invoke_name(L"Общие папки · SMB3");if(!until([&]{return child(hwnd,4580)&&child(hwnd,4581)&&child(hwnd,4582)&&child(hwnd,4583)&&child(hwnd,4584);}))throw std::runtime_error("SMB3 form missing");if(!(GetWindowLongPtrW(child(hwnd,4584),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("SMB3 password not masked");snapshot(hwnd,evidence/L"27-smb3-form.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4580);}))throw std::runtime_error("Overview did not settle after SMB3");
         invoke_id(186);invoke_name(L"Поиск сервисов · mDNS / WS-Discovery");if(!until([&]{return child(hwnd,4587);}))throw std::runtime_error("LAN service discovery form missing");snapshot(hwnd,evidence/L"28-lan-services.png");invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4587);}))throw std::runtime_error("Overview did not settle after LAN discovery");
         invoke_id(183);
+        if(!until([&]{return child(hwnd,5322)&&child(hwnd,5323)&&child(hwnd,5324)&&child(hwnd,5416)&&child(hwnd,5417);}))throw std::runtime_error("Reference DNS workspace tabs absent");invoke_id(5322);
         if(!until([&]{return child(hwnd,5320)&&child(hwnd,5321)&&child(hwnd,5322)&&child(hwnd,5323)&&child(hwnd,5324);}))throw std::runtime_error("Smart DNS three-section comparison UI absent");
         snapshot(hwnd,evidence/L"29-smart-dns-comparison.png");
         invoke_id(5323);
@@ -606,7 +608,7 @@ int wmain(int argc,wchar_t** argv) {
             std::cout<<"Design screenshot fixture: five configured rules, no reachability or live traffic injected.\n";
         }
         for(bool compact:{false,true}){
-            SetWindowPos(hwnd,HWND_TOP,10,10,compact?680:1280,compact?550:760,SWP_SHOWWINDOW);
+            SetWindowPos(hwnd,HWND_TOP,10,10,compact?680:1586,compact?550:992,SWP_SHOWWINDOW);
             for(std::size_t i=0;i<design_pages.size();++i){
                 auto [id,title]=design_pages[i];invoke_id(id);
                 if(!until([&]{return heading(title);}))throw std::runtime_error("Unified design page did not open: "+std::to_string(id));
@@ -624,7 +626,7 @@ int wmain(int argc,wchar_t** argv) {
                 // Reference composition, not merely same colors. Actual native HWND landmarks
                 // must exist in the expected side-by-side or top-to-bottom arrangement.
                 if(!compact){
-                    std::cout<<"Design viewport "<<area.right<<"x"<<area.bottom<<" page "<<id<<"\n";
+                    RECT actual{};GetWindowRect(hwnd,&actual);auto dc=GetDC(hwnd);const int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);std::cout<<"Requested reference 1586x992; actual window "<<actual.right-actual.left<<"x"<<actual.bottom-actual.top<<" DPI "<<dpi<<" viewport "<<area.right<<"x"<<area.bottom<<" page "<<id<<"\n";
                     if(area.right<730)throw std::runtime_error("Expanded reference viewport too narrow for mandatory landmarks: "+std::to_string(area.right));
                     auto bounds=[&](int key){auto ctl=child(hwnd,key);if(!ctl)throw std::runtime_error("Approved layout landmark absent: "+std::to_string(key));RECT r{};GetWindowRect(ctl,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);return r;};
                     auto right=[&](int a,int b){auto x=bounds(a),y=bounds(b);if(y.left<x.right-4)throw std::runtime_error("Approved right panel not beside main panel: "+std::to_string(id));};
@@ -632,7 +634,7 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==100)right(5352,5381);
                     if(id==181)right(5383,5384);
                     if(id==182)below(5382,5360);
-                    if(id==183)below(5385,5386);
+                    if(id==183){invoke_id(5322);if(!until([&]{return child(hwnd,5385)&&child(hwnd,5386);}))throw std::runtime_error("Comparison landmarks absent");below(5385,5386);}
                     if(id==184)below(5387,5388);
                     if(id==185)below(5389,5390);
                     if(id==186)right(5391,5392);
@@ -642,9 +644,10 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==103)right(5399,5400);
                     if(id==190)right(5401,5402);
                 }
+                if(id==183&&!compact){snapshot(hwnd,evidence/L"design-expanded-dns-comparison.png");invoke_id(5323);if(!until([&]{return child(hwnd,5410);}))throw std::runtime_error("DNS catalog did not open");}
                 snapshot(hwnd,evidence/((compact?std::wstring(L"design-compact-"):std::wstring(L"design-expanded-"))+std::to_wstring(i+1)+L".png"));
                 if(id==183&&!compact){
-                    invoke_id(5323);if(!until([&]{return child(hwnd,5410)&&child(hwnd,5113)&&child(hwnd,5114)&&child(hwnd,5412);}))throw std::runtime_error("Reference DNS catalog controls missing");
+                    if(!until([&]{return child(hwnd,5410)&&child(hwnd,5113)&&child(hwnd,5114)&&child(hwnd,5412);}))throw std::runtime_error("Reference DNS catalog controls missing");
                     snapshot(hwnd,evidence/L"design-expanded-dns-catalog.png");
                     auto read_text=[&](int key){auto ctl=child(hwnd,key);wchar_t b[512]{};DWORD_PTR count=0;if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&count);return std::wstring(b);};
                     auto set_query=[&](const wchar_t* query){auto field=child(hwnd,10);DWORD_PTR result=0;if(!field||!SendMessageTimeoutW(field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(query),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Catalog query edit unavailable");invoke_name(L"Поиск DNS");};
@@ -664,6 +667,18 @@ int wmain(int argc,wchar_t** argv) {
                 }
             }
         }
+        // Exercise real app zoom controls at the requested ASUS-size window; CI screen may clamp the physical rectangle.
+        SetWindowPos(hwnd,HWND_TOP,10,10,1336,768,SWP_SHOWWINDOW);invoke_id(190);
+        for(int id:{5363,5364,5365,5366}){
+            if(!until([&]{return child(hwnd,id)!=nullptr;}))throw std::runtime_error("Visual scale control absent");
+            invoke_id(id);const std::array<double,4> expected={.80,.90,1.00,1.15};const auto zoom=expected[id-5363];
+            if(!until([&]{try{contour::Store saved(data,true);return std::abs(std::stod(saved.get("zoom"))-zoom)<.001;}catch(...){return false;}}))throw std::runtime_error("Visual scale not persisted");
+            RECT actual{},area{};GetWindowRect(hwnd,&actual);auto viewport=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);if(!viewport)throw std::runtime_error("Scale viewport absent");GetClientRect(viewport,&area);
+            auto dc=GetDC(hwnd);const int dpi=GetDeviceCaps(dc,LOGPIXELSX);ReleaseDC(hwnd,dc);std::cout<<"ASUS requested 1336x768; actual "<<actual.right-actual.left<<"x"<<actual.bottom-actual.top<<" system DPI "<<dpi<<" app scale "<<zoom<<" viewport "<<area.right<<"x"<<area.bottom<<"\n";
+            for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)){if(!IsWindowVisible(control))continue;RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))throw std::runtime_error("Horizontal overflow at app zoom "+std::to_string(zoom));}
+            snapshot(hwnd,evidence/(L"design-1336-scale-"+std::to_wstring(static_cast<int>(zoom*100))+L".png"));
+        }
+        invoke_id(5365);if(!until([&]{try{contour::Store saved(data,true);return std::abs(std::stod(saved.get("zoom"))-1.0)<.001;}catch(...){return false;}}))throw std::runtime_error("Could not restore default app scale");
         invoke_id(184);if(!until([&]{return heading(L"Локальный шлюз")&&child(hwnd,274);}))throw std::runtime_error("DPI Start panel missing");
         invoke_id(5342);if(!until([&]{return child(hwnd,5342)&&!child(hwnd,274);}))throw std::runtime_error("DPI strategy panel did not open");
         invoke_id(5340);if(!until([&]{return child(hwnd,274)!=nullptr;}))throw std::runtime_error("DPI Start panel did not restore");
