@@ -69,6 +69,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dwmapi.h>
+#include <psapi.h>
 #include <ole2.h>
 #include <uiautomation.h>
 #include <algorithm>
@@ -97,7 +98,7 @@ ID2D1Factory* factory=nullptr;
 IDWriteFactory* writer=nullptr;
 template<class T>void release(T*& p){if(p){p->Release();p=nullptr;}}
 D2D1_COLOR_F color(unsigned rgb){return D2D1::ColorF(rgb);}
-struct Palette {unsigned bg=0x09141b,panel=0x142630,border=0x2b444e,text=0xe1e8eb,muted=0x9bb0ba,accent=0x28e0cc,accentText=0x09221f,selected=0x123b3b,sidebar=0x08131a,footer=0x091820;};
+struct Palette {unsigned bg=0x09141b,panel=0x142630,border=0x2b444e,text=0xe1e8eb,muted=0x9bb0ba,accent=0x28e0cc,accentText=0x09221f,selected=0x10453f,sidebar=0x08131a,footer=0x091820;};
 struct Skin {
     ID2D1HwndRenderTarget* target=nullptr;
     ID2D1SolidColorBrush* brush=nullptr;
@@ -107,7 +108,8 @@ struct Skin {
     bool bold=false,button=false,card=false,draw_text=true,tile=false,active_tab=false,hero=false,navigation=false;
     int nav_icon=-1;
     std::wstring subtitle,visual_text;
-    bool brand=false,flat=false;
+    int service_mark=-1;
+    bool brand=false,flat=false,toggle_switch=false,checkbox=false;
     IDWriteTextFormat* detail_format=nullptr;
     ~Skin(){release(brush);release(target);release(format);release(detail_format);}
     void paint_nav_icon(float cy){
@@ -154,11 +156,41 @@ struct Skin {
                 target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-3,cy-3,cx+18,cy+9),6,6),brush,3.2f);
                 target->SetTransform(D2D1::Matrix3x2F::Identity());
             }
-            if((button||card)&&(!flat||active_tab||GetFocus()==hwnd)) {
+            if(service_mark>=0){
+                const auto cx=size.width*.5f,cy=size.height*.5f;const float r=std::min(cx,cy)-2;
+                auto point=[&](float x,float y){return D2D1::Point2F(cx+x,cy+y);};
+                if(service_mark==0){
+                    brush->SetColor(color(palette.text));for(int i=0;i<6;++i){const float a=i*1.04719755f;target->DrawEllipse(D2D1::Ellipse(point(std::cos(a)*r*.45f,std::sin(a)*r*.45f),r*.48f,r*.48f),brush,1.7f);}
+                }else if(service_mark==1){
+                    brush->SetColor(D2D1::ColorF(0xe58b58));for(int i=0;i<10;++i){float a=i*.6283185f;target->DrawLine(point(std::cos(a)*r*.25f,std::sin(a)*r*.25f),point(std::cos(a)*r,std::sin(a)*r),brush,1.7f);}
+                }else if(service_mark==2){
+                    brush->SetColor(D2D1::ColorF(0xed252b));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r,cy-r*.72f,cx+r,cy+r*.72f),4,4),brush);
+                    brush->SetColor(D2D1::ColorF(0xffffff));target->DrawLine(point(-r*.18f,-r*.36f),point(r*.42f,0),brush,3);target->DrawLine(point(r*.42f,0),point(-r*.18f,r*.36f),brush,3);target->DrawLine(point(-r*.18f,r*.36f),point(-r*.18f,-r*.36f),brush,3);
+                }else if(service_mark==3){
+                    brush->SetColor(D2D1::ColorF(0x12191f));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r,cy-r,cx+r,cy+r),4,4),brush);
+                    brush->SetColor(D2D1::ColorF(0xf4f6f7));target->DrawLine(point(-r*.42f,r*.55f),point(-r*.42f,-r*.55f),brush,2);target->DrawLine(point(-r*.42f,-r*.55f),point(r*.38f,-r*.55f),brush,2);target->DrawLine(point(r*.38f,-r*.55f),point(r*.38f,0),brush,2);target->DrawLine(point(r*.38f,0),point(-r*.42f,0),brush,2);target->DrawLine(point(0,0),point(r*.48f,r*.55f),brush,2);brush->SetColor(D2D1::ColorF(0xee2e37));target->FillEllipse(D2D1::Ellipse(point(r*.65f,-r*.66f),2.4f,2.4f),brush);
+                }else if(service_mark==4){
+                    brush->SetColor(D2D1::ColorF(0x279ad5));target->FillEllipse(D2D1::Ellipse(point(0,0),r,r),brush);brush->SetColor(D2D1::ColorF(0xffffff));target->DrawLine(point(-r*.55f,0),point(r*.58f,-r*.48f),brush,2);target->DrawLine(point(r*.58f,-r*.48f),point(r*.12f,r*.52f),brush,2);target->DrawLine(point(r*.12f,r*.52f),point(-r*.12f,r*.05f),brush,2);
+                }else{brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-r*.76f,cy-r*.76f,cx+r*.76f,cy+r*.76f),4,4),brush,1.5f);target->DrawLine(point(-r*.4f,0),point(r*.4f,0),brush,1.5f);target->DrawLine(point(0,-r*.4f),point(0,r*.4f),brush,1.5f);}
+            }
+            if((button||card)&&!toggle_switch&&(!flat||active_tab||GetFocus()==hwnd)) {
                 brush->SetColor(color(button?(active_tab?palette.selected:palette.panel):palette.panel));
                 target->FillRoundedRectangle(D2D1::RoundedRect(bounds,button?5.0f:7.0f,button?5.0f:7.0f),brush);
                 brush->SetColor(color(GetFocus()==hwnd||active_tab?palette.accent:palette.border));
                 target->DrawRoundedRectangle(D2D1::RoundedRect(bounds,button?5.0f:7.0f,button?5.0f:7.0f),brush,GetFocus()==hwnd?2.0f:1.0f);
+            }
+            if(checkbox){
+                const float cy=size.height*.5f;const bool checked=SendMessageW(hwnd,BM_GETCHECK,0,0)==BST_CHECKED;
+                brush->SetColor(color(checked?palette.accent:palette.border));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4,cy-7,18,cy+7),2,2),brush,1.5f);
+                if(checked){target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(4,cy-7,18,cy+7),2,2),brush);brush->SetColor(color(palette.accentText));target->DrawLine(D2D1::Point2F(7,cy),D2D1::Point2F(10,cy+3),brush,1.65f);target->DrawLine(D2D1::Point2F(10,cy+3),D2D1::Point2F(15,cy-3),brush,1.65f);}
+            }
+            if(toggle_switch){
+                const float cy=size.height*.5f,sw=34.f,sh=18.f;
+                brush->SetColor(color(active_tab?palette.accent:palette.border));
+                target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(8,cy-sh*.5f,8+sw,cy+sh*.5f),9,9),brush);
+                brush->SetColor(color(active_tab?palette.accentText:palette.muted));
+                target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(active_tab?33.f:17.f,cy),6.f,6.f),brush);
+                if(GetFocus()==hwnd){brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(bounds,5,5),brush,1);}
             }
             if(hero&&size.width>=420.0f) {
                 const auto cx=size.width-65.0f,cy=size.height*0.49f;
@@ -173,10 +205,10 @@ struct Skin {
                     target->FillEllipse(D2D1::Ellipse(point,2.1f,2.1f),brush);
                 brush->SetOpacity(1.0f);
             }
-            if(draw_text&&!brand) {
+            if(draw_text&&!brand&&service_mark<0) {
                 if(!format) {
                     writer->CreateTextFormat(L"Segoe UI",nullptr,bold?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,font,L"ru-RU",&format);
-                    if(format){format->SetWordWrapping(navigation?DWRITE_WORD_WRAPPING_NO_WRAP:DWRITE_WORD_WRAPPING_WRAP);format->SetParagraphAlignment(button&&!tile?DWRITE_PARAGRAPH_ALIGNMENT_CENTER:DWRITE_PARAGRAPH_ALIGNMENT_NEAR);format->SetTextAlignment(button&&!tile&&!navigation?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);}
+                    if(format){format->SetWordWrapping(navigation?DWRITE_WORD_WRAPPING_NO_WRAP:DWRITE_WORD_WRAPPING_WRAP);format->SetParagraphAlignment((button&&!tile)||checkbox?DWRITE_PARAGRAPH_ALIGNMENT_CENTER:DWRITE_PARAGRAPH_ALIGNMENT_NEAR);format->SetTextAlignment(button&&!tile&&!navigation&&!toggle_switch?DWRITE_TEXT_ALIGNMENT_CENTER:DWRITE_TEXT_ALIGNMENT_LEADING);}
                 }
                 if(navigation)paint_nav_icon(size.height*0.5f);
                 int n=GetWindowTextLengthW(hwnd);std::wstring text(static_cast<std::size_t>(n)+1,0);GetWindowTextW(hwnd,text.data(),n+1);
@@ -190,7 +222,7 @@ struct Skin {
                         brush->SetColor(color(palette.muted));
                         if(detail_format)target->DrawText(subtitle.data(),static_cast<UINT32>(subtitle.size()),detail_format,D2D1::RectF(15,35,size.width-13,size.height-5),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
-                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(navigation?30.0f:(button?8.0f:0),button?1.0f:0,size.width-(button?5.0f:0),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                } else if(format)target->DrawText(text.data(),static_cast<UINT32>(n),format,D2D1::RectF(toggle_switch?49.0f:checkbox?24.0f:navigation?30.0f:(button?8.0f:0),button?1.0f:0,size.width-(button?5.0f:0),size.height),brush,D2D1_DRAW_TEXT_OPTIONS_CLIP);
             }
             auto result=target->EndDraw();
             if(result==D2DERR_RECREATE_TARGET){release(brush);release(target);InvalidateRect(hwnd,nullptr,FALSE);}
@@ -206,6 +238,7 @@ LRESULT CALLBACK skin_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
     case WM_SIZE:if(s->target)s->target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));InvalidateRect(hwnd,nullptr,FALSE);break;
     case WM_SETFOCUS:if(s->button)automation_focus(hwnd);PostMessageW(GetParent(hwnd),focus_message,reinterpret_cast<WPARAM>(hwnd),0);[[fallthrough]];
     case WM_KILLFOCUS:case WM_ENABLE:InvalidateRect(hwnd,nullptr,FALSE);break;
+    case BM_SETCHECK:if(s->checkbox){auto result=DefSubclassProc(hwnd,msg,wp,lp);InvalidateRect(hwnd,nullptr,FALSE);return result;}break;
     case WM_GETOBJECT:if(s->button&&static_cast<LONG>(lp)==UiaRootObjectId)return automation_object(hwnd,wp,lp);break;
     case WM_NCDESTROY:{RemovePropW(hwnd,automation_tag_name);auto result=DefSubclassProc(hwnd,msg,wp,lp);RemoveWindowSubclass(hwnd,skin_proc,1);delete s;return result;}
     }
@@ -415,7 +448,19 @@ struct App {
         DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=font;style->visual_text=wide(visual);}
         return ctl;
     }
-    HWND section_heading(const std::string& name,float x,float y,float w,int id=0){auto ctl=label(name,x,y,w,24,16,true,true);if(id)SetWindowLongPtrW(ctl,GWLP_ID,id);return ctl;}
+    void service_glyph(const std::string& name,float x,float y,float size){
+        int icon=name=="ChatGPT"?0:name=="Claude"?1:name=="YouTube"?2:name=="RuTube"?3:name=="Telegram"?4:5;
+        auto ctl=widget(L"STATIC","",next_id++,x,y,size,size);skin(ctl,13,false,false,false,palette.panel,palette.accent);DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data))reinterpret_cast<Skin*>(data)->service_mark=icon;
+    }
+    void switch_visual(HWND ctl,const std::string& caption,bool state_on){
+        DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->toggle_switch=true;st->visual_text=wide(caption);st->active_tab=state_on;st->font=13;st->palette.bg=palette.panel;st->flat=true;}
+    }
+    HWND section_heading(const std::string& name,float x,float y,float w,int id=0){
+        auto ctl=label(name,x,y,w,24,16,true,true);if(id)SetWindowLongPtrW(ctl,GWLP_ID,id);
+        if(w>=150){int icon=7;if(name.find("DNS")!=std::string::npos)icon=3;else if(name.find("Стратег")!=std::string::npos||name.find("шлюз")!=std::string::npos||name.find("SOCKS")!=std::string::npos)icon=4;else if(name.find("Журнал")!=std::string::npos||name.find("Задач")!=std::string::npos)icon=9;else if(name.find("Маршрут")!=std::string::npos||name.find("Соединение")!=std::string::npos)icon=2;else if(name.find("трафик")!=std::string::npos||name.find("Задержка")!=std::string::npos)icon=5;else if(name.find("Проект")!=std::string::npos||name.find("Разделы")!=std::string::npos)icon=10;else if(name.find("сервер")!=std::string::npos)icon=1;else if(name.find("устройств")!=std::string::npos||name.find("Устройств")!=std::string::npos)icon=6;else if(name.find("действия")!=std::string::npos)icon=8;
+            DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->navigation=true;st->nav_icon=icon;st->active_tab=true;st->font=15;}}
+        return ctl;
+    }
     void line(float x,float y,float w,float h,unsigned rgb) {
         if(w<1||h<1)return;
         auto c=widget(L"STATIC","",next_id++,x,y,w,h);
@@ -1323,7 +1368,7 @@ struct App {
         panel(routex,routey,routew,rh);section_heading("Маршрутизация сервисов",routex+12,routey+10,routew-24,5381);
         if(cards.empty())label("Нет сохранённых правил",routex+12,routey+45,routew-24,48,14,false,true,palette.muted);
         for(std::size_t i=0;i<shown;++i){const auto& c=cards[i];const float row=routey+42+i*rowh;const auto name_w=routew*.39f;
-            label((c.enabled?"✓ ":"□ ")+c.name,routex+10,row,name_w-10,29,13,true,true,c.enabled?palette.text:palette.muted);
+            label(c.enabled?"✓":"□",routex+8,row+3,16,24,12,true,true,c.enabled?palette.accent:palette.muted);service_glyph(c.name,routex+25,row+2,24);label(c.name,routex+52,row+3,name_w-52,26,13,true,true,c.enabled?palette.text:palette.muted);
             std::string route=mode_label(c.mode);if(c.mode==CardMode::smart_dns)route+=" · "+selected_dns_label(c.provider_id);if(c.mode==CardMode::server)route+=" · "+selected_server_label(c.profile_id);
             dense_button("Настроить правило "+c.name,route+" ▾",routex+name_w,row,routew-name_w-11,29,[this,c]{if(!route_busy()){open_section("keys");edit_card(c);}},false,0,12);
         }
@@ -1366,7 +1411,11 @@ struct App {
             {"Телевидение и медиа","IPTV, спутники, камеры",{{"IPTV","tool:channels"},{"EPG","tv-guide"},{"Спутники","tool:satellite"},{"RTSP / ONVIF","onvif"},{"Локальный плеер","media"}}}
         };
         const float col=dashboard::cell(w,5,8);float maxh=0;for(const auto& group:groups)maxh=std::max(maxh,112+static_cast<float>(group.entries.size())*50);
-        for(std::size_t i=0;i<groups.size();++i){const auto& g=groups[i];const float x=i*(col+8),y=49;panel(x,y,col,maxh);auto title=label(g.title,x+9,y+8,col-18,42,15,true,true);if(i==0||i==4)SetWindowLongPtrW(title,GWLP_ID,i==0?5395:5396);label(g.detail,x+9,y+49,col-18,45,12,false,true,palette.muted);float ry=y+99;for(const auto& e:g.entries){dense_button(e.title,e.title,x+8,ry,col-16,43,[this,page=std::string(e.page)]{push(page);},false,0,12);ry+=50;}}
+        for(std::size_t i=0;i<groups.size();++i){const auto& g=groups[i];const float x=i*(col+8),y=49;panel(x,y,col,maxh);
+            const std::string group=i==1?"Моя сеть":i==4?"Телевидение":g.title;
+            auto title=dense_button(group,i==4&&col<178?"ТВ и медиа":g.title,x+8,y+8,col-16,42,[this,group,i]{if(i==2){push("tool:connections");return;}state().group=group;push("group");},false,i==0?5395:i==4?5396:0,14);
+            DWORD_PTR data=0;if(GetWindowSubclass(title,skin_proc,1,&data)){auto* st=reinterpret_cast<Skin*>(data);st->navigation=true;st->nav_icon=static_cast<int>(i==0?10:i==1?6:i==2?2:i==3?7:8);st->active_tab=true;st->flat=true;st->font=12;}
+            label(g.detail,x+9,y+49,col-18,45,12,false,true,palette.muted);float ry=y+99;for(const auto& e:g.entries){const std::string name=e.title;dense_button(name=="Моя сеть"?"Устройства локальной сети":name,name,x+8,ry,col-16,43,[this,page=std::string(e.page)]{push(page);},false,0,12);ry+=50;}}
         float y=49+maxh+9;label("Остальные инструменты доступны через поиск и категории.",0,y,w,34,12,false,false,palette.muted);return y+42;
     }
     float tool_catalog(float w) {
@@ -1462,7 +1511,7 @@ struct App {
         edit(target_id,"https://example.com",12,y+29,w*.53f-12,32);
         auto check=dense_button("Проверить ресурс","▶ Запустить",w*.55f,y+29,w*.23f-5,32,[&]{start(false,true);},true);EnableWindow(check,!running);
         auto stop=dense_button("Остановить","■ Стоп",w*.79f,y+29,w*.21f-12,32,[&]{cancel();});EnableWindow(stop,running);
-        auto consent=widget(L"BUTTON","Проверяю публичный или разрешённый ресурс",consent_id,12,y+61,w-24,24,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);y+=96;
+        auto consent=widget(L"BUTTON","Проверяю публичный или разрешённый ресурс",consent_id,12,y+61,w-24,24,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);skin(consent,12,false,false,false,palette.panel,palette.text);DWORD_PTR check_style=0;if(GetWindowSubclass(consent,skin_proc,1,&check_style))reinterpret_cast<Skin*>(check_style)->checkbox=true;y+=96;
         const std::array<std::string,10> services={"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube","RuTube","Telegram","Discord","Signal"};
         const float sw=dashboard::cell(w,5,6);for(int i=0;i<10;++i){auto svc=services[i];dense_button(svc,svc,(i%5)*(sw+6),y+(i/5)*32,sw,28,[this,svc]{blocking_service=svc;auto domains=blocking_domains(svc);if(!domains.empty())blocking_target(domains.front());},blocking_service==svc);}y+=69;
         if(!blocking_service.empty()){const auto domains=blocking_domains(blocking_service);const float dw=dashboard::cell(w,3,6);int j=0;for(const auto& host:domains){dense_button(host,host,(j%3)*(dw+6),y+(j/3)*31,dw,27,[this,host]{blocking_target(host);},false,0,12);++j;}y+=((j+2)/3)*31+3;}
@@ -4138,7 +4187,16 @@ struct App {
             PAINTSTRUCT ps{};HDC dc=msg==WM_PAINT?BeginPaint(hwnd,&ps):reinterpret_cast<HDC>(wp);RECT r{};GetClientRect(hwnd,&r);auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
             auto background=CreateSolidBrush(rgb(app->palette.panel));FillRect(dc,&r,background);DeleteObject(background);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,rgb(app->palette.text));
             auto sample=app->route_monitor.snapshot();double peak=1;bool measured=false;for(const auto& p:sample.points){if(p.rx_per_sec){peak=std::max(peak,*p.rx_per_sec);measured=true;}if(p.tx_per_sec){peak=std::max(peak,*p.tx_per_sec);measured=true;}}
-            if(!measured){const wchar_t* empty=L"Нет измеренной скорости";DrawTextW(dc,empty,-1,&r,DT_CENTER|DT_VCENTER|DT_SINGLELINE);}
+            if(!measured){
+                // Keep the approved chart structure even with no samples. No values or waveform are manufactured.
+                const int left=12,right=std::max(13L,r.right-12),top=23,bottom=std::max(24L,r.bottom-24);
+                auto grid=CreatePen(PS_SOLID,1,rgb(app->palette.border));auto old=SelectObject(dc,grid);
+                for(int i=0;i<=5;++i){int y=top+(bottom-top)*i/5;MoveToEx(dc,left,y,nullptr);LineTo(dc,right,y);}
+                for(int i=0;i<=8;++i){int x=left+(right-left)*i/8;MoveToEx(dc,x,top,nullptr);LineTo(dc,x,bottom);}
+                SelectObject(dc,old);DeleteObject(grid);
+                RECT center{left,top,right,bottom};SetTextColor(dc,rgb(app->palette.muted));DrawTextW(dc,L"Нет измеренной скорости",-1,&center,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                SetTextColor(dc,rgb(app->palette.accent));TextOutW(dc,left,r.bottom-19,L"↓ RX",4);SetTextColor(dc,RGB(65,158,236));TextOutW(dc,left+67,r.bottom-19,L"↑ TX",4);
+            }
             else{
                 int left=8,right=std::max(9L,r.right-8),top=26,bottom=std::max(27L,r.bottom-20);auto grid=CreatePen(PS_SOLID,1,rgb(app->palette.border));auto old=SelectObject(dc,grid);
                 for(int i=0;i<4;++i){int y=top+(bottom-top)*i/3;MoveToEx(dc,left,y,nullptr);LineTo(dc,right,y);}SelectObject(dc,old);DeleteObject(grid);
@@ -4353,8 +4411,8 @@ struct App {
         const float bar_h=wide?54.f:100.f;
         panel(0,y,w,bar_h);
         const float toggle_w=wide?std::min(255.f,w*.34f):w-20;
-        if(route_busy())dense_button("Отключить маршрутизацию",route_phase==RouteHostPhase::ready?"●  Маршрутизация включена":"◌  "+route_status_text(),10,y+10,toggle_w,34,[&]{stop_route();},true);
-        else if(!route_recovery_required)dense_button("Включить маршрутизацию","○  Маршрутизация выключена",10,y+10,toggle_w,34,[&]{start_route();});
+        if(route_busy()){auto ctl=dense_button("Отключить маршрутизацию","",10,y+10,toggle_w,34,[&]{stop_route();},true);switch_visual(ctl,route_phase==RouteHostPhase::ready?"Маршрутизация включена":route_status_text(),true);}
+        else if(!route_recovery_required){auto ctl=dense_button("Включить маршрутизацию","",10,y+10,toggle_w,34,[&]{start_route();});switch_visual(ctl,"Маршрутизация выключена",false);}
         else label("Запуск заблокирован до восстановления сети",10,y+7,toggle_w,40,13,true,true,palette.muted);
         const float ax=wide?toggle_w+18:10,ay=wide?y+10:y+54,aw=wide?(w-ax-26)/3:(w-36)/3;
         auto add=dense_button("Добавить карточку","+ Добавить правило",ax,ay,aw,34,[&]{RoutingCard c;c.name="Новая карточка";c.mode=CardMode::blocked;edit_card(std::move(c));},true,5382);
@@ -4389,14 +4447,15 @@ struct App {
             auto toggle=dense_button(card.enabled?"Выключить":"Включить",card.enabled?"✓":"□",8,y+12,27,30,toggle_action,card.enabled,0,16);
             HWND config{},removal{};
             if(wide){
-                label(card.name,43,y+6,w*.25f-48,25,15,true,true);
-                label(scope,43,y+31,w*.25f-48,21,11,false,true,palette.muted);
+                service_glyph(card.name,42,y+13,30);
+                label(card.name,79,y+6,w*.25f-84,25,15,true,true);
+                label(scope,79,y+31,w*.25f-84,21,11,false,true,palette.muted);
                 label(domains,w*.25f,y+8,w*.31f-10,43,12,false,true);
                 config=dense_button("Настроить",detail+"  ▾",w*.56f,y+10,w*.23f-6,35,configure,false,0,12);
                 label(state_text,w*.79f,y+10,w*.21f-65,36,12,true,true,card.enabled?palette.accent:palette.muted);
                 removal=dense_button("Удалить","×",w-32,y+12,25,30,remove,false,0,16);
             }else{
-                label(card.name,43,y+5,w-85,26,16,true,true);label(scope+" · "+state_text,43,y+32,w-52,23,12,false,true,palette.muted);
+                service_glyph(card.name,42,y+9,29);label(card.name,77,y+5,w-119,26,16,true,true);label(scope+" · "+state_text,77,y+32,w-86,23,12,false,true,palette.muted);
                 label(domains,10,y+56,w-20,31,12,false,true);
                 config=dense_button("Настроить",detail+"  ▾",10,y+92,w-50,33,configure);
                 removal=dense_button("Удалить","×",w-33,y+92,25,33,remove,false,0,16);
@@ -4726,8 +4785,7 @@ struct App {
         panel(0,y,w,40);label(dns_selection_text(),10,y+9,w*.48f,25,13,true,true,palette.accent);
         label("Проверено: "+std::to_string(finished)+" / "+std::to_string(total)+" · Общий DNS: "+route_dns_label(),w*.49f,y+9,w*.51f-10,25,12,false,true,palette.muted);y+=49;
         std::stable_sort(rows.begin(),rows.end(),dns_matrix_precedes);
-        std::vector<std::string> shown;for(const auto& service:svcs)if(dns_matrix_services.contains(service))shown.push_back(service);
-        if(shown.size()>5)shown.resize(5);
+        std::vector<std::string> shown={"ChatGPT","Claude","YouTube","RuTube"};for(const auto& service:svcs)if(shown.size()<5&&dns_matrix_services.contains(service)&&std::find(shown.begin(),shown.end(),service)==shown.end())shown.push_back(service);
         const float namew=w*.22f,dnsw=w*.13f,httpw=w*.13f,actionsw=94,service_x=namew+dnsw+httpw,servicew=(w-service_x-actionsw-8)/std::max<std::size_t>(shown.size(),1);
         panel(0,y,w,35);SetWindowLongPtrW(label("DNS-сервис",10,y+8,namew-14,24,13,true,true),GWLP_ID,5385);label("A/AAAA",namew,y+8,dnsw-5,24,12,true,true);label("HTTPS",namew+dnsw,y+8,httpw-5,24,12,true,true);
         for(std::size_t i=0;i<shown.size();++i)label(shown[i],service_x+i*servicew,y+8,servicew-3,24,11,true,true,palette.muted);
@@ -5338,8 +5396,8 @@ struct App {
         if(settings_section==3){panel(0,y,w,202);section_heading("Локальная защита данных",12,y+9,w-24);label("Профили серверов и защищённые настройки хранятся локально. Туннель запускается только после системного подтверждения; при потере контрольной связи выполняется откат.",12,y+44,w-24,78,14,false,true,palette.muted);dense_button("Резервная копия","Резервная копия",12,y+132,w-24,36,[&]{backup();});return y+212;}
         if(settings_section==4){panel(0,y,w,190);section_heading("Contour Scope Pro · Windows",12,y+9,w-24);label("0.1.5-dev · портативная x64 сборка",12,y+44,w-24,28,15,true,true);label("Локальное приложение Win32. Встроенные компоненты поставляются в архиве; WebView2 используется при наличии в системе.",12,y+84,w-24,70,14,false,true,palette.muted);return y+200;}
         if(settings_section!=1){panel(0,y,lw,168);SetWindowLongPtrW(label("Запуск и трей",12,y+9,lw-24,26,17,true,true),GWLP_ID,5401);
-        auto autostart=button(startup_known?(startup?"Автозапуск Windows: вкл.":"Автозапуск Windows: выкл."):"Автозапуск: не удалось прочитать",12,y+43,lw-24,34,[&]{toggle_windows_startup();build();},startup,nullptr,5361);EnableWindow(autostart,startup_known&&store&&!store->readonly());
-        auto restore=button(intent.restore?"Восстанавливать маршруты: да":"Восстанавливать маршруты: нет",12,y+84,lw-24,34,[&]{intent.restore=!intent.restore;save_runtime_intent();build();},intent.restore,nullptr,5362);EnableWindow(restore,store&&!store->readonly());
+        auto autostart=button(startup_known?(startup?"Автозапуск Windows: вкл.":"Автозапуск Windows: выкл."):"Автозапуск: не удалось прочитать",12,y+43,lw-24,34,[&]{toggle_windows_startup();build();},startup,nullptr,5361);EnableWindow(autostart,startup_known&&store&&!store->readonly());switch_visual(autostart,startup_known?"Запускать при входе в систему":"Автозапуск недоступен",startup);
+        auto restore=button(intent.restore?"Восстанавливать маршруты: да":"Восстанавливать маршруты: нет",12,y+84,lw-24,34,[&]{intent.restore=!intent.restore;save_runtime_intent();build();},intent.restore,nullptr,5362);EnableWindow(restore,store&&!store->readonly());switch_visual(restore,"Запоминать активную маршрутизацию",intent.restore);
         label("Закрытие окна сворачивает приложение в трей.",12,y+126,lw-24,37,12,false,true,palette.muted);}
         float ly=settings_section==1?y:y+179;
         panel(0,ly,lw,209);label("Внешний вид",12,ly+9,lw-24,28,17,true,true);
@@ -5370,6 +5428,28 @@ struct App {
         label("WebView2 · проверяется при открытии браузера",rx+12,ry+127,rw-24,35,13,false,true,palette.muted);
         ry+=185;
         const float end=std::max(ly,ry)+8;dense_button("Сохранить","✓ Сохранить",0,end,(w-8)/2,34,[&]{persist_visual_settings();},true);dense_button("Сбросить оформление","Сбросить оформление",(w+8)/2,end,(w-8)/2,34,[&]{theme="dark";zoom=1.0;persist_visual_settings();});return end+44;
+    }
+    std::uint64_t ui_cpu_previous=0,ui_time_previous=0;std::string ui_cpu_display="—";
+    std::string process_resource_text(){
+        FILETIME created{},exited{},kernel{},user{};
+        const auto now=GetTickCount64();
+        if(GetProcessTimes(GetCurrentProcess(),&created,&exited,&kernel,&user)){
+            auto ticks=[](FILETIME ft){return (static_cast<std::uint64_t>(ft.dwHighDateTime)<<32)|ft.dwLowDateTime;};
+            const auto cpu=ticks(kernel)+ticks(user);
+            if(ui_time_previous&&now>ui_time_previous+99&&cpu>=ui_cpu_previous){
+                SYSTEM_INFO si{};GetSystemInfo(&si);
+                const double pct=static_cast<double>(cpu-ui_cpu_previous)/(static_cast<double>(now-ui_time_previous)*100.0*std::max<DWORD>(1,si.dwNumberOfProcessors));
+                ui_cpu_display=std::to_string(static_cast<unsigned>(std::clamp(pct,0.0,100.0)+0.5))+"%";
+                ui_cpu_previous=cpu;ui_time_previous=now;
+            }else if(!ui_time_previous){ui_cpu_previous=cpu;ui_time_previous=now;}
+        }
+        std::string ram="—";
+        using QueryMemory=BOOL (WINAPI*)(HANDLE,PPROCESS_MEMORY_COUNTERS,DWORD);
+        if(auto module=GetModuleHandleW(L"kernel32.dll"))if(auto fn=reinterpret_cast<QueryMemory>(GetProcAddress(module,"K32GetProcessMemoryInfo"))){
+            PROCESS_MEMORY_COUNTERS counters{};counters.cb=sizeof(counters);
+            if(fn(GetCurrentProcess(),&counters,sizeof(counters)))ram=std::to_string(counters.WorkingSetSize/(1024*1024))+" МБ";
+        }
+        return "CPU: "+ui_cpu_display+" · RAM: "+ram;
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
@@ -5472,10 +5552,15 @@ struct App {
         }
         auto settings_ctl=button("Настройки",8,h-61,side-16,27,[&]{settings();},root==1&&state().page=="settings",hwnd,190);
         if(DWORD_PTR data=0;GetWindowSubclass(settings_ctl,skin_proc,1,&data)){auto* style=reinterpret_cast<Skin*>(data);style->font=expanded?15:13;style->palette.bg=palette.sidebar;style->navigation=true;style->nav_icon=11;}
-        {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,12,h-25,w*.48f,20,12,false,palette.muted,palette.footer);SetWindowLongPtrW(footer,GWLP_ID,227);}
-        make_label(route_phase==RouteHostPhase::ready?"Маршруты применены · доступ отдельно":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||smart_dns_phase==SmartDnsGatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",w*.49f,h-25,w*.49f-6,20,12,false,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.footer);
+        {std::lock_guard lock(connection_mutex);auto footer=make_label(connection,12,h-25,expanded?w*.20f:w*.33f,20,12,false,palette.muted,palette.footer);SetWindowLongPtrW(footer,GWLP_ID,227);}
+        if(expanded){
+            std::string local;try{auto scopes=local_lan_scopes();if(!scopes.empty())local="LAN: "+scopes.front().source+" · ";}catch(...){}
+            make_label(local+"DNS: "+route_dns_label(),w*.20f,h-25,w*.31f,20,11,false,palette.muted,palette.footer);
+            make_label(process_resource_text(),w*.79f,h-25,w*.21f-7,20,11,false,palette.muted,palette.footer);
+        }
+        make_label(route_phase==RouteHostPhase::ready?"Маршруты применены · доступ отдельно":(gateway_phase==GatewayPhase::listening||dpi_phase==GatewayPhase::listening||smart_dns_phase==SmartDnsGatewayPhase::listening||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::listening)?"Локальный шлюз работает":running?"Задача выполняется":"Туннель выключен",expanded?w*.52f:w*.35f,h-25,expanded?w*.26f:w*.63f-6,20,11,false,route_phase==RouteHostPhase::ready?palette.accent:palette.muted,palette.footer);
         float offset=0;auto page=state().page;
-        if(!page.empty()&&!root_page){button("Назад",0,0,105,30,[&]{back();});offset=40;}
+        if(!page.empty()&&(!root_page||!state().back.empty())){button("Назад",0,0,105,30,[&]{back();});offset=40;}
         // Put detail controls in a common translated content area without losing the viewport clip.
         const auto before=widgets.size();
         float end=0;

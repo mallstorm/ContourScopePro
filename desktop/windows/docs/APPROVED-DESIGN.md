@@ -41,3 +41,6 @@
 - Данные: разделы, список проектов, выбранный проект, реальные действия и резервная копия.
 - Настройки: компактные реальные вкладки и две колонки, действия сохранения/сброса.
 CI108 сохраняет native backend и доступные имена существующих UIA действий. Введены измеряемые landmark-координаты 5381–5402 и проверка side-by-side/top-to-bottom на настоящих окнах. Сам по себе успешный UIA тест **не означает визуальное совпадение**: обязательно сверить 12 фактических кадров с утверждёнными PNG, устранить существенные отклонения и только затем передать новый релиз. Данные и задачи, которых в базе нет, не подделывать. Не подменять отсутствующий функционал декоративной картинкой; явно указывать ограничения.
+
+
+CI108 actual screenshot review: 12 wide layouts now follow primary panel/table placement; the test desktop is narrower than the reference, and empty real measurements must stay empty. CI109 adds original callable category headings, visible reference-style switches, native service/icon details, honest empty chart grid, fixed ChatGPT/Claude/YouTube/RuTube columns, and measured local process resources. User feedback supersedes a palette-only result. Formal functional UI tests remain unchanged, including legacy catalog drill-down.
