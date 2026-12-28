@@ -315,7 +315,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
     media.calls = 0
     servers=[https,dns_h2,media]
-    combined_http=None;dpi_proc=None;vless_proc=None
+    combined_http=None;dpi_proc=None;vless_proc=None;preflight_proc=None;vless_server_log=root/"vless-server.log";preflight_log=root/"vless-preflight.log";user=""
     if combined:
         combined_http=http.server.ThreadingHTTPServer(("127.0.0.1",0),CombinedHttp);combined_http.calls=[];combined_http.lock=threading.Lock();servers.append(combined_http)
     workers = [threading.Thread(target=server.serve_forever, daemon=True) for server in servers]
@@ -343,14 +343,45 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             wait_owned_listener(dpi_proc,dpi_port)
             with socket.create_connection(("127.0.0.1",dpi_port),3) as sock:
                 sock.settimeout(3);sock.sendall(b"\x05\x01\x00");assert exact(sock,2)==b"\x05\x00"
-            vless_cfg={"log":{"loglevel":"warning"},"inbounds":[{"tag":"owned-vless","listen":"127.0.0.1","port":vless_port,"protocol":"vless","settings":{"clients":[{"id":user}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":str(cert),"keyFile":str(key)}]}}}],"outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"owned-only","protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(target_port)}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["owned-vless"],"ip":["198.18.100.3"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"domain":["full:server.contour.test"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"outboundTag":"deny"}]}}
+            vless_cfg={"log":{"loglevel":"debug"},"inbounds":[{"tag":"owned-vless","listen":"127.0.0.1","port":vless_port,"protocol":"vless","settings":{"clients":[{"id":user}],"decryption":"none"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"certificates":[{"certificateFile":str(cert),"keyFile":str(key)}]}}}],"outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"owned-only","protocol":"freedom","settings":{"redirect":"127.0.0.1:"+str(target_port),"firewall":[{"action":"allow","network":"tcp","ip":["127.0.0.1/32"],"port":str(target_port)},{"action":"block","delay":0,"logLevel":"warning"}]}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["owned-vless"],"ip":["198.18.100.3"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"domain":["full:server.contour.test"],"port":str(target_port),"outboundTag":"owned-only"},{"type":"field","inboundTag":["owned-vless"],"outboundTag":"deny"}]}}
             vless_path=root/"vless-owned.json";vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
-            vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            with vless_server_log.open("ab") as server_output:
+                vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=server_output,stderr=subprocess.STDOUT)
             wait_owned_listener(vless_proc,vless_port)
             # Verify the owned TLS listener against the actual SAN and generated fixture root before routing.
             with socket.create_connection(("127.0.0.1",vless_port),3) as raw:
                 with ssl.create_default_context(cafile=str(cert)).wrap_socket(raw,server_hostname="127.0.0.1") as tls_probe:
                     assert tls_probe.getpeercert(), "Missing owned VLESS TLS certificate"
+            # Independent real local Xray VLESS TLS positive before changing any system route.
+            # Same strict fixture CA and owned server firewall; exact destination is sent through SOCKS,
+            # never contacted directly. Its one receipt is separately recorded before TUN starts.
+            preflight_port=owned_free_port()
+            preflight_cfg={"log":{"loglevel":"debug"},"inbounds":[{"tag":"owned-control","listen":"127.0.0.1","port":preflight_port,"protocol":"socks","settings":{"auth":"noauth","udp":False}}],"outbounds":[{"tag":"deny","protocol":"blackhole"},{"tag":"owned-vless","protocol":"vless","settings":{"address":"127.0.0.1","port":vless_port,"id":user,"encryption":"none"},"streamSettings":{"network":"tcp","security":"tls","tlsSettings":{"serverName":"127.0.0.1","disableSystemRoot":True,"certificates":[{"certificateFile":str(cert),"usage":"verify"}]}}}],"routing":{"domainStrategy":"AsIs","rules":[{"type":"field","inboundTag":["owned-control"],"ip":["198.18.100.3"],"port":str(target_port),"outboundTag":"owned-vless"},{"type":"field","inboundTag":["owned-control"],"outboundTag":"deny"}]}}
+            preflight_path=root/"vless-control.json";preflight_path.write_text(json.dumps(preflight_cfg),encoding="utf-8")
+            with preflight_log.open("ab") as control_output:
+                preflight_proc=subprocess.Popen([str(core),"run","-config",str(preflight_path)],stdout=control_output,stderr=subprocess.STDOUT)
+            wait_owned_listener(preflight_proc,preflight_port)
+            with socket.create_connection(("127.0.0.1",preflight_port),3) as raw:
+                raw.settimeout(8);raw.sendall(b"\x05\x01\x00");assert exact(raw,2)==b"\x05\x00","Independent local VLESS SOCKS greeting failed"
+                raw.sendall(b"\x05\x01\x00\x01"+socket.inet_aton("198.18.100.3")+struct.pack("!H",target_port))
+                rep=exact(raw,4);assert rep[:3]==b"\x05\x00\x00",("Independent VLESS SOCKS connection",rep)
+                if rep[3]==1:exact(raw,4)
+                elif rep[3]==4:exact(raw,16)
+                elif rep[3]==3:exact(raw,exact(raw,1)[0])
+                else:raise AssertionError("Invalid independent SOCKS reply")
+                exact(raw,2);raw.sendall(b"GET /fixture HTTP/1.1\r\nHost: server.contour.test\r\nConnection: close\r\n\r\n")
+                reply=b""
+                while len(reply)<8192:
+                    block=raw.recv(4096)
+                    if not block:break
+                    reply+=block
+                    if b"200 OK" in reply and b"contour-tun-owned-fixture" in reply:break
+                assert b"200 OK" in reply and b"contour-tun-owned-fixture" in reply,("Independent real VLESS request failed",reply[:120])
+            with combined_http.lock:
+                assert combined_http.calls==["server.contour.test"],("Independent VLESS wrong target receipt",combined_http.calls)
+                combined_http.calls.clear()
+            stop_owned(preflight_proc)
+            print("PASS independent actual local VLESS TLS client/server and exact owned loopback firewall before TUN",flush=True)
             args[9]="--combined";args.extend([str(dpi_port),str(vless_port),user])
         proc = subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
         q = queue.Queue()
@@ -399,7 +430,8 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(bad_key),"-out",str(bad_cert),"-days","1","-subj","/CN=Contour untrusted CI fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
             vless_cfg["inbounds"][0]["streamSettings"]["tlsSettings"]["certificates"]=[{"certificateFile":str(bad_cert),"keyFile":str(bad_key)}]
             vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
-            vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+            with vless_server_log.open("ab") as server_output:
+                vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=server_output,stderr=subprocess.STDOUT)
             wait_owned_listener(vless_proc,vless_port)
             with socket.create_connection(("127.0.0.1",vless_port),3) as raw:
                 with ssl.create_default_context(cafile=str(bad_cert)).wrap_socket(raw,server_hostname="127.0.0.1") as tls_probe:
@@ -434,7 +466,16 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         assert set(tls) == set(live), tls
         owned_checks_done = True
     except Exception:
-        if (root/"xray.log").exists():
+        if combined:
+            # Preserve bounded, relevant owned-protocol traces even when ambient Windows DNS
+            # generates more log output; never print the generated VLESS UUID or private key.
+            for trace in (preflight_log,vless_server_log,root/"xray.log"):
+                if trace.is_file():
+                    lines=trace.read_text(errors="replace").splitlines()
+                    relevant=[line.replace(user,"[fixture-credential]") if user else line for line in lines if any(token in line.lower() for token in ("server.contour.test","dpi.contour.test","198.18.100.3","198.18.100.2","vless","certificate","firewall","127.0.0.1:"+str(vless_port if "vless_port" in locals() else 0)))]
+                    print("OWNED TRACE "+trace.name,flush=True)
+                    print("\n".join(relevant[-100:]),flush=True)
+        elif (root/"xray.log").exists():
             print((root/"xray.log").read_text(errors="replace")[-6000:])
         raise
     finally:
@@ -474,13 +515,16 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                     target_tls("post-rollback.ordinary.contour.test", https.server_port, cert, verify_dns=False)
                     print("PASS actual post-host read-only baseline recovery and owned direct strict TLS", flush=True)
         finally:
-            if trusted:
-                subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
-            stop_owned(dpi_proc);stop_owned(vless_proc)
-            for server, worker in zip(servers, workers):
-                server.shutdown()
-                worker.join(timeout=5)
-                server.server_close()
+            try:
+                stop_owned(preflight_proc);stop_owned(dpi_proc);stop_owned(vless_proc)
+            finally:
+                try:
+                    if trusted:subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
+                finally:
+                    for server, worker in zip(servers, workers):
+                        server.shutdown()
+                        worker.join(timeout=5)
+                        server.server_close()
     assert proc is not None and proc.returncode == 0 and "STOPPED" in output, "Full tunnel rollback unconfirmed"
     observed = [line.split() for line in output if line.startswith("MONITOR ")]
     assert len(observed) == 1 and len(observed[0]) == 6, "Actual Wintun aggregate monitor evidence missing"
