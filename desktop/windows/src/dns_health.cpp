@@ -106,7 +106,10 @@ Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string
                  {"tls",{{"enabled",true},{"server_name",endpoint.host},{"insecure",false}}}};
     // Local name resolution is used only to bootstrap the named resolver itself.
     // User queries can match exactly one owned diagnostic domain and its A/AAAA.
-    secure["domain_resolver"]="bootstrap";
+    if(!endpoint.pinned_peer.empty()){
+        if(!(public_source_ipv4(endpoint.pinned_peer)||public_source_ipv6(endpoint.pinned_peer)))throw std::invalid_argument("DoT/DoQ: public bootstrap address required");
+        secure["server"]=endpoint.pinned_peer; // original endpoint hostname remains the TLS identity
+    }else secure["domain_resolver"]="bootstrap";
     Json dns={{"servers",Json::array({Json{{"type","local"},{"tag","bootstrap"}},secure})},
               {"rules",Json::array({Json{{"domain",Json::array({target})},{"query_type",Json::array({"A","AAAA"})},{"action","route"},{"server","selected"},{"remove_client_subnet",true}},Json{{"action","reject"},{"method","default"}}})},
               {"final","selected"},{"disable_cache",true}};

@@ -96,6 +96,8 @@ public:
     NativeSmartDnsGateway();~NativeSmartDnsGateway();
     NativeSmartDnsGateway(const NativeSmartDnsGateway&)=delete;NativeSmartDnsGateway& operator=(const NativeSmartDnsGateway&)=delete;
     void start(const Url& endpoint);
+    void start(const SecureDnsEndpoint& endpoint);
+    void start_secure_fixture(const SecureDnsEndpoint& endpoint,unsigned short target_port);
     // Owned fixture restricted to loopback resolver and exact synthetic hostname/port.
     void start_fixture(const Url& endpoint);
     void request_stop() noexcept;

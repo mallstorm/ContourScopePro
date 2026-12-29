@@ -1,5 +1,5 @@
 """Owned Windows DoT and DoQ fixtures with a temporary trusted root; no public DNS."""
-import asyncio,ctypes,hashlib,os,pathlib,shutil,socket,socketserver,ssl,struct,subprocess,sys,tempfile,threading,time
+import http.server,asyncio,ctypes,hashlib,os,pathlib,shutil,socket,socketserver,ssl,struct,subprocess,sys,tempfile,threading,time
 if os.name!="nt" or os.environ.get("GITHUB_ACTIONS")!="true" or not ctypes.windll.shell32.IsUserAnAdmin():
     print("Requires disposable elevated Windows CI");sys.exit(77)
 from aioquic.asyncio.server import QuicServer
@@ -27,8 +27,13 @@ class Answers:
         while q[off]:
             length=q[off];assert length<=63;off+=1;labels.append(q[off:off+length]);off+=length
         off+=1;typ,cls=struct.unpack_from("!HH",q,off);end=off+4
-        assert b".".join(labels).lower()==b"contour-owned-dns.test" and cls==1 and typ in (1,28)
+        name=b".".join(labels).lower();assert name in (b"contour-owned-dns.test",b"contour-ci.example.com") and cls==1 and typ in (1,28)
         with self.lock:self.count+=1;self.seen.append(typ);mode=self.mode
+        if name==b"contour-ci.example.com":
+            assert mode in ("gateway","gateway_reject"),(name,mode)
+            if mode=="gateway_reject":return struct.pack("!6H",qid,0x8183,1,0,0,0)+q[12:end]
+            payload=socket.inet_pton(socket.AF_INET if typ==1 else socket.AF_INET6,"127.0.0.1" if typ==1 else "::1")
+            return struct.pack("!6H",qid,0x8180,1,1,0,0)+q[12:end]+b"\xc0\x0c"+struct.pack("!HHIH",typ,1,30,len(payload))+payload
         if mode=="dns_error":return struct.pack("!6H",qid,0x8183,1,0,0,0)+q[12:end]
         payload=socket.inet_pton(socket.AF_INET if typ==1 else socket.AF_INET6,"203.0.113.9" if typ==1 else "2001:db8::42")
         return struct.pack("!6H",qid,0x8180,1,1,0,0)+q[12:end]+b"\xc0\x0c"+struct.pack("!HHIH",typ,1,30,len(payload))+payload
@@ -111,7 +116,12 @@ class QuicFixture:
         if self.thread.is_alive():raise RuntimeError("DoQ fixture did not stop")
         if self.error:raise self.error
         if self.errors:raise RuntimeError(f"Owned DoQ stream errors: {self.errors!r}")
-with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(("127.0.0.1",0),Handler) as dot:
+class Target(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        assert self.path=="/owned" and self.headers["Host"]=="contour-ci.example.com"
+        self.server.hits+=1;self.send_response(200);self.end_headers();self.wfile.write(b"owned-secure-dns")
+with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(("127.0.0.1",0),Handler) as dot,http.server.ThreadingHTTPServer(("127.0.0.1",0),Target) as target:
+    target.hits=0;target_thread=threading.Thread(target=target.serve_forever);target_thread.start()
     root=pathlib.Path(tmp);cert=root/"cert.pem";key=root/"key.pem";der=root/"cert.cer";trusted=False
     subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(cert),"-days","1","-subj","/CN=Contour CI secure DNS fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
@@ -124,6 +134,11 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
         endpoints=[("dot",dot.server_address[1],dot.answers),("doq",quic.port,quic.answers)]
         for kind,p,answers in endpoints:
             subprocess.run([str(test),kind,f"127.0.0.1:{p}","reject"],check=True,timeout=65);assert answers.count==0,f"Untrusted certificate reached DNS query: {kind} {answers.seen}"
+        for kind,p,answers in endpoints:
+            with answers.lock:answers.mode="gateway"
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","gateway_reject",str(target.server_port)],check=True,timeout=70)
+            assert answers.count==0 and target.hits==0,"Untrusted secure gateway leaked request"
+            with answers.lock:answers.mode="answered"
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15);trusted=True
         def verify_queries(kind,answers,offset):
             # sing-box 1.14.11 TLS queryMultiplexer enables probeReuse. Each
@@ -149,8 +164,16 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
             offset=exercise(kind,p,answers,"answered",0)
             with answers.lock:answers.mode="dns_error"
             exercise(kind,p,answers,"dns_error",offset)
+        for kind,p,answers in endpoints:
+            with answers.lock:answers.mode="gateway";before=answers.count
+            hits=target.hits
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","gateway",str(target.server_port)],check=True,timeout=70)
+            assert target.hits==hits+1 and answers.count>before,"Actual selected secure gateway target not reached"
+            with answers.lock:answers.mode="gateway_reject";before=answers.count
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","gateway_reject",str(target.server_port)],check=True,timeout=70)
+            assert target.hits==hits+1 and answers.count>before,"NXDOMAIN must not reach target"
         print("PASS owned DoT/TLS and DoQ/QUIC A/AAAA, certificate rejection, NXDOMAIN, no fallback")
     finally:
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)
         try:quic.stop()
-        finally:dot.shutdown();listener.join()
+        finally:dot.shutdown();listener.join();target.shutdown();target_thread.join()

@@ -137,7 +137,7 @@ namespace {
 class SmartDnsFront {
     using Clock=std::chrono::steady_clock;
     struct Worker{std::shared_ptr<std::atomic_bool> done;std::jthread thread;};
-    Winsock wsa_;Socket listener_;Url endpoint_;bool fixture_=false;std::optional<GatewayProfile> upstream_;
+    Winsock wsa_;Socket listener_;Url endpoint_;std::optional<SecureDnsEndpoint> secure_;unsigned short secure_fixture_port_=0;bool fixture_=false;std::optional<GatewayProfile> upstream_;
     unsigned short port_=0;std::string password_;
     std::shared_ptr<std::atomic_bool> lease_=std::make_shared<std::atomic_bool>(false);
     std::atomic_bool done_{false};std::jthread acceptor_;
@@ -205,10 +205,17 @@ class SmartDnsFront {
         if(!active(stop))return false;out.s=candidate.s;candidate.s=INVALID_SOCKET;return true;
     }
     bool resolve_connect(Socket& backend,const std::string& domain,unsigned short port,std::stop_token stop)const{
-        // Use only validated A/AAAA returned by the selected DoH; never local target DNS or fallback provider.
+        // Bootstrap only the selected resolver hostname, never the requested target.
+        auto selected=secure_;if(selected&&!fixture_){
+            std::vector<std::string> peers;
+            if(public_source_ipv4(selected->host)||public_source_ipv6(selected->host))peers.push_back(selected->host);else peers=resolve_source_host(selected->host,stop);
+            auto it=std::find_if(peers.begin(),peers.end(),[](const auto& ip){return public_source_ipv4(ip)||public_source_ipv6(ip);});if(it==peers.end()||!active(stop))return false;
+            selected->pinned_peer=*it;
+        }
+        // Use only validated A/AAAA returned by the selected transport; never local target DNS or fallback provider.
         for(std::uint16_t type:{std::uint16_t(1),std::uint16_t(28)}){
             if(!active(stop))return false;
-            const auto dns=probe_doh(endpoint_,domain,type,stop);
+            const auto dns=selected?probe_secure_dns(*selected,domain,type,stop):probe_doh(endpoint_,domain,type,stop);
             if(dns.state!=DnsHealthState::answered)continue;
             unsigned tries=0;
             for(const auto& ip:dns.values){
@@ -348,7 +355,7 @@ class SmartDnsFront {
         if(!read_exact(raw,&len,1,deadline,stop)||!len||!read_exact(raw,name.data(),len,deadline,stop)||!read_exact(raw,h,2,deadline,stop))return;
         const unsigned short port=static_cast<unsigned short>((h[0]<<8)|h[1]);
         auto host=std::string(reinterpret_cast<const char*>(name.data()),len);
-        if(!port||!public_source_hostname(host)||(fixture_&&(host!="contour-ci.example.com"||port!=endpoint_.port))){reply(raw,2,stop);return;}
+        if(!port||!public_source_hostname(host)||(fixture_&&(host!="contour-ci.example.com"||port!=(secure_?secure_fixture_port_:endpoint_.port)))){reply(raw,2,stop);return;}
         Socket backend;
         if(!resolve_connect(backend,host,port,stop)){reply(raw,4,stop);return;}
         if(reply(raw,0,stop))relay_tcp(raw,backend.s,stop,[this]{return lease_->load();});
@@ -365,7 +372,7 @@ class SmartDnsFront {
                     Socket accepted;accepted.s=accept(listener_.s,nullptr,nullptr);
                     if(accepted.s==INVALID_SOCKET){if(WSAGetLastError()==WSAEWOULDBLOCK)continue;break;}
                     if(!SetHandleInformation(reinterpret_cast<HANDLE>(accepted.s),HANDLE_FLAG_INHERIT,0))continue;
-                    if(workers.size()>=8)continue;
+                    if(workers.size()>=(secure_?4u:8u))continue;
                     auto done=std::make_shared<std::atomic_bool>(false);auto raw=accepted.s;
                     std::jthread t([this,raw,done](std::stop_token st){try{serve(raw,st);}catch(...){}done->store(true);});
                     accepted.s=INVALID_SOCKET;workers.push_back({done,std::move(t)});
@@ -387,6 +394,7 @@ class SmartDnsFront {
     }
 public:
     SmartDnsFront(Url endpoint,bool fixture):endpoint_(std::move(endpoint)),fixture_(fixture),password_(random_password()){start_listener();}
+    SmartDnsFront(SecureDnsEndpoint endpoint,unsigned short fixture_port):secure_(std::move(endpoint)),secure_fixture_port_(fixture_port),fixture_(fixture_port!=0),password_(random_password()){start_listener();}
     explicit SmartDnsFront(GatewayProfile profile):upstream_(std::move(profile)),password_(random_password()){start_listener();}
     ~SmartDnsFront(){request_stop();if(acceptor_.joinable())acceptor_.join();if(!password_.empty())SecureZeroMemory(password_.data(),password_.size());if(upstream_&&!upstream_->password.empty())SecureZeroMemory(upstream_->password.data(),upstream_->password.size());}
     void request_stop()noexcept{lease_->store(false);if(acceptor_.joinable())acceptor_.request_stop();}
@@ -416,6 +424,21 @@ void NativeSmartDnsGateway::start_impl(const Url& endpoint,bool fixture){
         p.session=std::make_unique<SmartDnsFront>(endpoint,fixture);
         p.phase=SmartDnsGatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
     }catch(const std::exception& e){p.phase=SmartDnsGatewayPhase::error;p.error=e.what();}
+}
+void NativeSmartDnsGateway::start(const SecureDnsEndpoint& endpoint){
+    auto& p=*p_;if(p.session)throw std::runtime_error("Остановите текущий Smart DNS шлюз");p.error.clear();
+    try{
+        const auto address=(endpoint.host.find(':')!=std::string::npos?"["+endpoint.host+"]":endpoint.host)+":"+std::to_string(endpoint.port);
+        auto checked=parse_secure_dns_endpoint(address,endpoint.transport,true);
+        if(checked.host!=endpoint.host||checked.port!=endpoint.port||!endpoint.port||!endpoint.pinned_peer.empty())throw std::invalid_argument("Smart DNS: неверный адрес DoT/DoQ");
+        p.session=std::make_unique<SmartDnsFront>(std::move(checked),0);
+        p.phase=SmartDnsGatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    }catch(const std::exception& e){p.phase=SmartDnsGatewayPhase::error;p.error=e.what();}
+}
+void NativeSmartDnsGateway::start_secure_fixture(const SecureDnsEndpoint& endpoint,unsigned short target_port){
+    auto& p=*p_;if(p.session||endpoint.host!="127.0.0.1"||!endpoint.port||!target_port||!endpoint.pinned_peer.empty())throw std::invalid_argument("Owned secure DNS fixture only");
+    wchar_t hosted[32]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted")throw std::invalid_argument("Owned hosted fixture only");
+    p.session=std::make_unique<SmartDnsFront>(endpoint,target_port);p.error.clear();p.phase=SmartDnsGatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
 }
 void NativeSmartDnsGateway::request_stop()noexcept{
     auto& p=*p_;if(p.session){p.session->request_stop();p.phase=SmartDnsGatewayPhase::stopping;}else{p.phase=SmartDnsGatewayPhase::off;p.error.clear();}

@@ -8,7 +8,7 @@ struct DnsWireAnswer {unsigned rcode=0,addresses=0;bool truncated=false;std::vec
 std::string dns_wire_query(std::string domain,std::uint16_t type);
 DnsWireAnswer dns_wire_answer(const std::string& query,const std::string& reply);
 enum class SecureDnsTransport { dot, doq };
-struct SecureDnsEndpoint {SecureDnsTransport transport=SecureDnsTransport::dot;std::string host;unsigned short port=853;};
+struct SecureDnsEndpoint {SecureDnsTransport transport=SecureDnsTransport::dot;std::string host;unsigned short port=853;std::string pinned_peer;};
 SecureDnsEndpoint parse_secure_dns_endpoint(std::string raw,SecureDnsTransport transport,bool public_only=true);
 Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port);
 enum class DnsHealthState { answered, no_address, dns_error, transport_error, cancelled };

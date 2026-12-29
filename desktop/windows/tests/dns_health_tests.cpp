@@ -49,6 +49,11 @@ int main(int argc,char** argv){try{
     require(cfg["inbounds"][0]["listen"]=="127.0.0.1"&&cfg["dns"]["servers"][1]["type"]=="tls"&&cfg["dns"]["servers"][1]["tls"]["insecure"]==false,"Strict TLS probe config");
     require(cfg["dns"]["rules"][0]["domain"][0]=="chatgpt.com"&&cfg["dns"]["rules"][1]["action"]=="reject"&&cfg["route"]["final"]=="deny","Scoped no fallback DNS probe");
     rejected([&]{secure_dns_probe_config(dot,"private.i2p",18530);});
+    for(auto endpoint:{dot,doq}){
+        endpoint.pinned_peer="1.1.1.1";auto pinned=secure_dns_probe_config(endpoint,"chatgpt.com",18530);auto server=pinned["dns"]["servers"][1];
+        require(server["server"]=="1.1.1.1"&&server["tls"]["server_name"]==endpoint.host&&server["tls"]["insecure"]==false&&!server.contains("domain_resolver"),"Numeric bootstrap pin preserves certificate identity");
+        endpoint.pinned_peer="127.0.0.1";rejected([&]{secure_dns_probe_config(endpoint,"chatgpt.com",18530);});
+    }
     if(argc==3&&std::string(argv[1])=="--emit-secure"){auto dir=std::filesystem::path(argv[2]);std::filesystem::create_directories(dir);for(auto transport:{SecureDnsTransport::dot,SecureDnsTransport::doq}){
         auto endpoint=parse_secure_dns_endpoint("127.0.0.1:1853",transport,false);std::ofstream out(dir/(transport==SecureDnsTransport::dot?"dot.json":"doq.json"));out<<secure_dns_probe_config(endpoint,"chatgpt.com",18530).dump();require(bool(out),"Fixture write");}}
     if(argc==3&&std::string(argv[1])=="--registry"){std::ifstream in(argv[2]);Json registry;in>>registry;validate_dns_registry(registry);}
