@@ -111,12 +111,38 @@ int wmain(int argc,wchar_t** argv){
                 need(remove_browser_page_bookmark(ledger,origin+"/second-page")&&!remove_browser_page_bookmark(ledger,origin+"/second-page")&&read_browser_page_bookmarks(ledger).size()==2,"Exact independent bookmark removal");
                 const auto before_private_pages=ledger.get("browser-page-bookmarks-dpapi-v1");
                 std::cout<<"PASS actual WebView2 separate same-origin and SPA page sources, Back/Forward/popstate and cancelled document fail-closed, explicit preview/query stripping, DPAPI exact bookmark reopen/duplicate/removal, no origin ledger mutation\n"<<std::flush;
+                // Only the disposable, explicitly created ordinary profile. Never run on an external browser.
+                BrowserDataReceipt lost{BrowserDataPhase::clearing,BrowserDataKind::site_data,7,""};
+                lost.abandon();need(lost.phase==BrowserDataPhase::uncertain&&!lost.complete(7,true)&&!lost.complete(8,true),"Missing/stale callback promoted to success");
+                BrowserDataReceipt unsupported{BrowserDataPhase::preparing,BrowserDataKind::history,9,""};unsupported.abandon();need(unsupported.phase==BrowserDataPhase::failed&&!unsupported.complete(9,true),"Unsubmitted clear promoted to success");
+                browser.navigate(origin+"/data-seed");need(reached(browser,"Contour data seeded"),"Owned cookies/localStorage not seeded");
+                auto check_clear=[&](BrowserDataKind kind){
+                    need(browser.clear_browser_data(kind),"Profile clear refused: "+browser.browser_data_receipt().detail);
+                    need(until([&]{browser.snapshot();return !browser.browser_data_receipt().pending();},35),"Clear completion timeout");
+                    auto receipt=browser.browser_data_receipt();need(receipt.phase==BrowserDataPhase::succeeded&&receipt.operation&&receipt.kind==kind,"Actual API callback failed: "+receipt.detail);
+                    need(!browser.confirmed_page_source()&&browser.snapshot().address=="about:blank","Clear did not invalidate previous page proof");
+                };
+                // A late explicit external override cannot authorize an operation on any profile.
+                need(SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",L"C:\\not-contour-owned"),"Fixture override");
+                const auto refused=!browser.clear_browser_data(BrowserDataKind::site_data);SetEnvironmentVariableW(L"WEBVIEW2_USER_DATA_FOLDER",nullptr);
+                need(refused&&browser.browser_data_receipt().phase==BrowserDataPhase::refused,"External UDF override accepted");
+                browser.navigate(origin+"/data-check");need(reached(browser,"Contour data exists"),"Declined/refused data clear mutated actual cookie/storage");
+                browser.navigate(origin+"/cache-one");need(reached(browser,"Contour cache ready"),"Owned cache initial resource");
+                browser.navigate(origin+"/cache-two");need(reached(browser,"Contour cache ready"),"Owned cache second resource");
+                check_clear(BrowserDataKind::disk_cache);
+                browser.navigate(origin+"/cache-three");need(reached(browser,"Contour cache ready"),"Owned resource after disk-cache callback");
+                browser.navigate(origin+"/data-check");need(reached(browser,"Contour data exists"),"Disk cache clear unexpectedly removed cookies/localStorage");
+                check_clear(BrowserDataKind::site_data);
+                browser.navigate(origin+"/data-check");need(reached(browser,"Contour data absent"),"Cookies/localStorage survived actual site-data clear");
+                check_clear(BrowserDataKind::history);need(!browser.snapshot().can_back&&!browser.snapshot().can_forward,"History clear left old navigation controls enabled");
+                need(ledger.get("browser-site-ledger-dpapi-v1")==before_private&&ledger.get("browser-page-bookmarks-dpapi-v1")==before_private_pages,"WebView2 clear touched independent Contour ledger");
+                std::cout<<"PASS actual isolated WebView2 cache/site data/history callbacks, cookie+localStorage before/after, external UDF refused, history stack disabled, independent ledger unchanged; missing/stale callback guard\n"<<std::flush;
                 browser.start(root,BrowserMode::tor,static_cast<unsigned short>(proxy));browser.navigate("http://xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion/");
                 if(!reached(browser,"Contour fixture tor"))throw std::runtime_error("Tor browser proxy fixture: "+browser.snapshot().detail);
-                need(!browser.confirmed_page_source()&&!record_browser_visit(ledger,browser.snapshot())&&!save_browser_favorite(ledger,browser.snapshot())&&ledger.get("browser-site-ledger-dpapi-v1")==before_private&&ledger.get("browser-page-bookmarks-dpapi-v1")==before_private_pages,"Actual Tor page entered ordinary protected history or bookmarks");std::cout<<"PASS actual Tor-mode remote hostname through verified local proxy\n"<<std::flush;
+                need(!browser.clear_browser_data(BrowserDataKind::site_data)&&browser.browser_data_receipt().phase==BrowserDataPhase::refused,"Private WebView data clear permitted");need(!browser.confirmed_page_source()&&!record_browser_visit(ledger,browser.snapshot())&&!save_browser_favorite(ledger,browser.snapshot())&&ledger.get("browser-site-ledger-dpapi-v1")==before_private&&ledger.get("browser-page-bookmarks-dpapi-v1")==before_private_pages,"Actual Tor page entered ordinary protected history or bookmarks");std::cout<<"PASS actual Tor-mode remote hostname through verified local proxy\n"<<std::flush;
                 browser.start(root,BrowserMode::i2p,static_cast<unsigned short>(proxy));browser.navigate("http://contour-fixture.i2p/");
                 if(!reached(browser,"Contour fixture i2p"))throw std::runtime_error("I2P browser proxy fixture: "+browser.snapshot().detail);
-                need(!browser.confirmed_page_source()&&!record_browser_visit(ledger,browser.snapshot())&&!save_browser_favorite(ledger,browser.snapshot())&&ledger.get("browser-site-ledger-dpapi-v1")==before_private&&ledger.get("browser-page-bookmarks-dpapi-v1")==before_private_pages,"Actual I2P page entered ordinary protected history or bookmarks");
+                need(!browser.clear_browser_data(BrowserDataKind::history)&&browser.browser_data_receipt().phase==BrowserDataPhase::refused,"I2P clear permitted");need(!browser.confirmed_page_source()&&!record_browser_visit(ledger,browser.snapshot())&&!save_browser_favorite(ledger,browser.snapshot())&&ledger.get("browser-site-ledger-dpapi-v1")==before_private&&ledger.get("browser-page-bookmarks-dpapi-v1")==before_private_pages,"Actual I2P page entered ordinary protected history or bookmarks");
                 set_browser_history_enabled(ledger,false);const auto disabled=ledger.get("browser-site-ledger-dpapi-v1");need(!record_browser_visit(ledger,completed)&&ledger.get("browser-site-ledger-dpapi-v1")==disabled,"Disabled history saved another ordinary visit");clear_browser_history(ledger);{Store reopened(ledger_dir,true);const auto saved=read_browser_ledger(reopened);need(!saved.history_enabled&&saved.history.empty()&&saved.favorites.size()==1&&saved.favorites.front().origin==origin,"History clear affected unrelated favorites or preference");}
                 need(remove_browser_favorite(ledger,origin)&&read_browser_ledger(ledger).favorites.empty(),"Explicit favorite removal failed");
                 std::cout<<"PASS private Tor/I2P exclusion, disable, clear and independent favorite removal\n"<<std::flush;

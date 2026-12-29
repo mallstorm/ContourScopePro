@@ -969,11 +969,21 @@ int wmain(int argc,wchar_t** argv) {
                         if(!until(first_open))throw std::runtime_error("Remaining exact page bookmark open control missing");invoke_id(25574);
                         if(!until([&]{try{auto c=child(hwnd,25571);return c&&IsWindowEnabled(c)&&!child(hwnd,25573)&&browser_done()&&status.find(L"HTTP 200")!=std::wstring::npos&&read_edit(10)==contour::wide(old_bookmark->url);}catch(...){return false;}},65))throw std::runtime_error("Explicit page bookmark did not open exact actual page");
                         {contour::Store saved(data,true);const auto site=contour::read_browser_ledger(saved);if(site.history_enabled||site.history.size()!=1||site.history.front().origin!=later_origin||site.favorites.size()!=1)throw std::runtime_error("Page bookmark open/remove altered disabled origin ledger");}
+                        snapshot(hwnd,evidence/L"design-expanded-browser-owned-loopback.png");
                         std::ofstream(evidence/L"browser-page-bookmarks-ordinary.txt")<<"Actual owned WebView2 explicit page preview denied then accepted on previous loaded page while address draft was unsubmitted; distinct second actual page, exact DPAPI reopen, explicit remove and open, origin ledger independent.\n";
+                        std::string saved_sites,saved_pages;{contour::Store saved(data,true);saved_sites=saved.get("browser-site-ledger-dpapi-v1");saved_pages=saved.get("browser-page-bookmarks-dpapi-v1");}
+                        if(!until([&]{auto c=child(hwnd,25577);return c&&IsWindowEnabled(c);}))throw std::runtime_error("Actual ordinary WebView2 data action missing");
+                        invoke_id(25577);answer_page_bookmark(L"Данные встроенного браузера",L"Вы можете выйти из аккаунтов",L"",IDNO);
+                        if(!until([&]{return child(hwnd,25571)&&IsWindowEnabled(child(hwnd,25571))&&browser_done()&&status.find(L"HTTP 200")!=std::wstring::npos;}))throw std::runtime_error("Declined data clear changed actual page");
+                        invoke_id(25576);answer_page_bookmark(L"Данные встроенного браузера",L"дисковый кэш",L"",IDYES);
+                        if(!until([&]{auto ctl=child(hwnd,278);wchar_t name[2048]{};DWORD_PTR got=0;return ctl&&SendMessageTimeoutW(ctl,WM_GETTEXT,2048,reinterpret_cast<LPARAM>(name),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(name).find(L"WebView2 подтвердил очистку выбранных данных")!=std::wstring::npos;},40))throw std::runtime_error("Actual GUI WebView2 cache callback missing");
+                        {contour::Store saved(data,true);if(saved.get("browser-site-ledger-dpapi-v1")!=saved_sites||saved.get("browser-page-bookmarks-dpapi-v1")!=saved_pages)throw std::runtime_error("Actual WebView2 clear modified Contour protected ledger");}
+                        snapshot(hwnd,evidence/L"browser-webview-data-cleared.png");std::ofstream(evidence/L"browser-webview-data-cleared.txt")<<"Actual ordinary UI site-data logout warning declined; existing page retained. Explicit disk cache accepted -> real callback success. Independent history and bookmarks unchanged.\n";
+
 
                     }
                     // WebView2 is optional. Capture real page or actual runtime/error receipt, never inject an image.
-                    snapshot(hwnd,evidence/L"design-expanded-browser-owned-loopback.png");
+                    if(!std::filesystem::exists(evidence/L"design-expanded-browser-owned-loopback.png"))snapshot(hwnd,evidence/L"design-expanded-browser-owned-loopback.png");
                     invoke_name(L"Сети");if(!until([&]{return child(hwnd,5393)!=nullptr;}))throw std::runtime_error("Browser did not return to home screen");
                 }
                 if(id==183&&!compact){
