@@ -119,13 +119,24 @@ int wmain(int argc,wchar_t** argv){try{
         bool fallback=false;try{check_gateway(b,fixture.port);}catch(...){fallback=true;}require(fallback,"DPI outage silently fell back");
         b.stop();
         {auto presets=dpi_strategies();require(presets.size()==32,"Expected all 32 Windows presets");std::set<std::wstring> unique;for(const auto& [strategy,name]:presets)require(unique.insert(dpi_arguments(dpi_options(strategy))).second,"Duplicate Windows DPI command");}
+        std::cout<<"PASS Xray chain and supervised stop; starting all 32 owned preset listeners\n"<<std::flush;
+        unsigned preset_index=0;
         for(const auto& [strategy,name]:dpi_strategies()){
+            const auto began=std::chrono::steady_clock::now();std::cout<<"START DPI preset "<<++preset_index<<"/32 "<<name<<"\n"<<std::flush;
             dpi.start(module,strategy);
             for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            require(dpi.poll()==GatewayPhase::listening,name.c_str());
-            auto candidate=dpi.port();dpi.stop();
+            if(dpi.poll()!=GatewayPhase::listening)throw std::runtime_error("Preset "+name+": "+dpi.error());
+            const auto listening=std::chrono::steady_clock::now();
+            auto binding=dpi.probe_binding();require(binding&&binding->valid(),"Preset owned SOCKS listener not confirmed");
+            auto child=memory_owned_child(GetCurrentProcessId(),module);require(WaitForSingleObject(child.handle,0)==WAIT_TIMEOUT,"Preset exact child not live");
+            auto candidate=dpi.port();const auto stopping=std::chrono::steady_clock::now();dpi.stop();
+            require(WaitForSingleObject(child.handle,0)==WAIT_OBJECT_0&&!binding->valid()&&dpi.poll()==GatewayPhase::off,"Preset exact child or owned lease remained after stop");
             bool closed=false;try{Sock socket;connect_local(socket,candidate);}catch(...){closed=true;}require(closed,"Strategy listener remains after stop");
-        }
+            const auto ended=std::chrono::steady_clock::now();const auto start_ms=std::chrono::duration_cast<std::chrono::milliseconds>(listening-began).count(),stop_ms=std::chrono::duration_cast<std::chrono::milliseconds>(ended-stopping).count();
+            std::cout<<"PASS DPI preset "<<preset_index<<"/32 "<<name<<" live SOCKS, exact child exited, lease invalid and port closed; start_ms="<<start_ms<<" stop_ms="<<stop_ms<<"\n"<<std::flush;
+            require(start_ms<=15000&&stop_ms<=3000,"Individual preset lifecycle exceeded bound");
+        }require(preset_index==32,"Not all 32 presets executed");
+        std::cout<<"PASS 32 native owned preset lifecycle receipts; testing constructor and untreated control\n"<<std::flush;
         dpi.start(path);require(dpi.poll()==GatewayPhase::error,"Wrong executable accepted as DPI");
         const DpiOptions custom{"2+s","1+s","3+s"};
         require(dpi_arguments(custom)==L" --tlsrec 1+s --split 2+s --disorder 3+s","Typed constructor output mismatch");
@@ -145,7 +156,7 @@ int wmain(int argc,wchar_t** argv){try{
         DpiOptions untreated;untreated.passthrough=true;require(dpi_arguments(untreated).empty()&&dpi_options_from_json(dpi_options_json(untreated))==untreated,"Explicit untreated control options invalid");dpi.start(module,untreated);for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));require(dpi.poll()==GatewayPhase::listening,"Untreated control listener absent");check_dpi_http(dpi.port(),fixture.port);dpi.stop();
         dpi.start(module,custom);for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
         require(dpi.poll()==GatewayPhase::listening,dpi.error().c_str());auto custom_port=dpi.port();auto custom_binding=dpi.probe_binding();require(custom_binding&&custom_binding->valid(),"Custom DPI listener ownership missing");check_dpi_http(custom_port,fixture.port);dpi.stop();require(!custom_binding->valid()&&dpi.poll()==GatewayPhase::off,"Custom DPI stop failed");bool custom_closed=false;try{Sock socket;connect_local(socket,custom_port);}catch(...){custom_closed=true;}require(custom_closed,"Custom DPI listener remained");
-        std::cout<<"PASS all nine Windows DPI presets launch, handshake and stop; public strategy efficacy not claimed\n";
+        std::cout<<"PASS all 32 Windows DPI presets launch, handshake and stop; public strategy efficacy not claimed\n";
         std::cout<<"PASS supervised native DPI, actual HTTP via authenticated Xray upstream, stop, no fallback, wrong executable rejected\n";
     }
     std::cout<<"PASS authenticated loopback, real HTTP through two Xray processes, no fallback, stop, missing core\n";return 0;
