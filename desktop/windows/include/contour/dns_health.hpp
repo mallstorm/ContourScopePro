@@ -24,7 +24,7 @@ enum class DnsHealthState { answered, no_address, dns_error, transport_error, ca
 struct DnsHealth {DnsHealthState state=DnsHealthState::transport_error;unsigned addresses=0,rcode=0;int http_code=0;std::int64_t latency_ms=0;std::string detail,http_protocol;std::vector<std::string> values;std::string endpoint_peer;bool request_attempted=false,valid_resolver_reply=false,upstream_nonresponse=false;};
 #ifdef _WIN32
 DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop={});
-DnsHealth probe_custom_doh_fixture(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop={});
+DnsHealth probe_custom_dns_fixture(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop={});
 DnsHealth probe_custom_dns(const std::string& endpoint,const std::string& transport,const std::string& domain,std::uint16_t type,std::stop_token stop={});
 DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop={});
 #endif

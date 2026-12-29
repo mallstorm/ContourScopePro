@@ -55,6 +55,12 @@ int main(int argc,char** argv){try{
     if(argc!=4&&argc!=5)throw std::runtime_error("transport, endpoint, expectation required");
     const std::string transport=argv[1],expect=argv[3];if(transport!="dot"&&transport!="doq")throw std::runtime_error("unknown transport");
     auto endpoint=parse_secure_dns_endpoint(argv[2],transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,false);
+    if(transport=="dot"&&(expect=="custom-strict"||expect=="custom-strict-reject")){
+        auto strict=parse_custom_dns_endpoint(argv[2],"dot",false);auto missing=probe_secure_dns(strict,"contour-owned-dns.test",1);need(missing.state==DnsHealthState::transport_error&&!missing.request_attempted&&missing.detail.find("публичный IP")!=std::string::npos,"Strict custom DoT missing pin must not launch/query");
+        strict.pinned_peer="127.0.0.1";auto actual=probe_custom_dns_fixture(strict,"contour-owned-dns.test",1);if(expect=="custom-strict")need(actual.state==DnsHealthState::answered&&actual.valid_resolver_reply&&actual.values==std::vector<std::string>{"203.0.113.9"},"Owned strict custom DoT response");else need(!actual.valid_resolver_reply&&actual.state!=DnsHealthState::answered,"Untrusted strict custom DoT accepted");
+        std::cout<<"PASS actual strict custom DoT owned fixture and production missing-pin guard "<<expect<<"\n";return 0;
+    }
+    if(argc==5&&expect=="custom-gateway"){auto strict=parse_custom_dns_endpoint(argv[2],"dot",false);gateway_test(strict,static_cast<unsigned short>(std::stoi(argv[4])),true);std::cout<<"PASS actual strict custom DoT owned local gateway\n";return 0;}
     if(argc==5&&(expect=="availability"||expect=="availability_reject")){
         DnsAvailabilityProvider provider{"owned",{{transport,argv[2],{}}}};need(observe_dns_availability(provider,[&](const auto&,const std::string& domain){return probe_secure_dns(endpoint,domain,1);},[]{return true;},{"contour-owned-dns.test","contour-ci.example.com"}),"Actual owned availability dispatch");
         const auto& sample=provider.transports.front();if(expect=="availability")need(sample.attempts.size()==1&&dns_health_evidence(sample)==DnsAvailabilityEvidence::usable,"Actual owned healthy transport rating");else need(sample.attempts.size()==2&&std::none_of(sample.attempts.begin(),sample.attempts.end(),[](const auto& r){return r.valid_resolver_reply;}),"Actual invalid TLS did not receive a DNS reply");

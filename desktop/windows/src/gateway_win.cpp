@@ -214,7 +214,7 @@ class SmartDnsFront {
         // Use only validated A/AAAA returned by the selected transport; never local target DNS or fallback provider.
         for(std::uint16_t type:{std::uint16_t(1),std::uint16_t(28)}){
             if(!active(stop))return false;
-            const auto dns=selected?probe_secure_dns(*selected,domain,type,stop):probe_doh(endpoint_,domain,type,stop);
+            DnsHealth dns;if(selected&&fixture_&&(selected->strict_public_bootstrap||selected->transport==SecureDnsTransport::doh)){auto owned=*selected;owned.pinned_peer="127.0.0.1";dns=probe_custom_dns_fixture(owned,domain,type,stop);}else dns=selected?probe_secure_dns(*selected,domain,type,stop):probe_doh(endpoint_,domain,type,stop);
             if(dns.state!=DnsHealthState::answered)continue;
             unsigned tries=0;
             for(const auto& ip:dns.values){
@@ -558,6 +558,7 @@ void NativeGateway::start_dns_probe(const std::filesystem::path& exe,const Secur
     stop();auto& p=*p_;
     try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
+        if((endpoint.strict_public_bootstrap||endpoint.transport==SecureDnsTransport::doh)&&!(public_source_ipv4(endpoint.pinned_peer)||public_source_ipv6(endpoint.pinned_peer)))throw std::invalid_argument("Свой DNS: необходим подтверждённый публичный IP");
         p.port=free_port();auto config=secure_dns_probe_config(endpoint,domain,p.port).dump();
         const auto actual=exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe";
         launch_core(actual,true,std::move(config));
@@ -566,7 +567,7 @@ void NativeGateway::start_dns_probe(const std::filesystem::path& exe,const Secur
 void NativeGateway::start_dns_route(const std::filesystem::path& exe,const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,bool fixture){
     stop();auto& p=*p_;try{
         if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
-        if(fixture){wchar_t hosted[32]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted")throw std::runtime_error("Owned DNS bridge fixture requires hosted CI");}
+        if(fixture){wchar_t hosted[32]{},ci[8]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted"||GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Owned DNS bridge fixture requires hosted CI");}
         p.port=free_port();auto cfg=secure_dns_route_config(endpoint,domains,p.port,fixture);
         launch_core(exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe",true,cfg.dump());p.dns_route_fixture=fixture;
     }catch(const std::exception& e){p.fail(e.what());}

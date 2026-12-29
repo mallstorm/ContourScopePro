@@ -58,6 +58,8 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
             subprocess.run([str(test),kind,f"127.0.0.1:{p}","availability_reject","1"],check=True,timeout=65)
             assert answers.count==0,"Untrusted availability probe leaked DNS query"
             with answers.lock:answers.mode="answered"
+        subprocess.run([str(test),"dot",f"127.0.0.1:{dot.server_address[1]}","custom-strict-reject"],check=True,timeout=50)
+        assert dot.answers.count==0,"Untrusted custom DoT sent DNS"
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15);trusted=True
         def verify_queries(kind,answers,offset):
             # sing-box 1.14.11 TLS queryMultiplexer enables probeReuse. Each
@@ -108,6 +110,18 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
             subprocess.run([str(test),kind,f"127.0.0.1:{p}","availability","1"],check=True,timeout=40)
             with answers.lock:observed=answers.requests[offset:].copy()
             assert observed and all(name==b"contour-owned-dns.test" for name,_ in observed),("Healthy availability repeated or queried a different name",kind,observed)
+        with dot.answers.lock:dot.answers.mode="answered";offset=len(dot.answers.requests)
+        subprocess.run([str(test),"dot",f"127.0.0.1:{dot.server_address[1]}","custom-strict"],check=True,timeout=50)
+        with dot.answers.lock:
+            observed=dot.answers.requests[offset:].copy()
+            assert observed and all(name==b"contour-owned-dns.test" and typ in (1,28) for name,typ in observed) and (b"contour-owned-dns.test",1) in observed,"Strict custom DoT unexpected query"
+            dot.answers.mode="gateway";offset=len(dot.answers.requests)
+        hits=target.hits
+        subprocess.run([str(test),"dot",f"127.0.0.1:{dot.server_address[1]}","custom-gateway",str(target.server_port)],check=True,timeout=70)
+        with dot.answers.lock:
+            observed=dot.answers.requests[offset:].copy()
+            assert observed and all(name==b"contour-ci.example.com" and typ in (1,28) for name,typ in observed),"Strict custom DoT gateway unexpected query"
+        assert target.hits==hits+1,"Strict custom DoT gateway did not reach owned target"
         print("PASS owned DoT/TLS and DoQ/QUIC A/AAAA, certificate rejection, NXDOMAIN, no fallback")
     finally:
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)

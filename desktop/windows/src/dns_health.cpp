@@ -143,7 +143,8 @@ Json merge_custom_dns_registry(Json registry,const std::vector<CustomDnsProfile>
     for(const auto& p:checked)registry["providers"].push_back({{"id",p.id},{"name",p.name},{"enabled",false},{"protocols",{{p.transport,p.endpoint}}}});
     return registry;
 }
-Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port){
+static Json secure_dns_probe_config_impl(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port,bool scoped_route_builder){
+    if(!scoped_route_builder&&(endpoint.strict_public_bootstrap||endpoint.transport==SecureDnsTransport::doh)&&!(public_source_ipv4(endpoint.pinned_peer)||public_source_ipv6(endpoint.pinned_peer)))throw std::invalid_argument("Свой DNS: необходим подтверждённый публичный IP");
     if(!port||!endpoint.port||endpoint.host.empty())throw std::invalid_argument("DoT/DoQ: недопустимый порт или адрес");
     auto address=(endpoint.host.find(':')!=std::string::npos?"["+endpoint.host+"]":endpoint.host)+":"+std::to_string(endpoint.port);
     auto valid=parse_secure_dns_endpoint(endpoint.transport==SecureDnsTransport::doh?canonical_custom_dns_endpoint(endpoint):address,endpoint.transport,false);if(valid.host!=endpoint.host||valid.port!=endpoint.port||valid.https_path!=endpoint.https_path)throw std::invalid_argument("DoT/DoQ: некорректный адрес");
@@ -164,12 +165,13 @@ Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string
             {"outbounds",Json::array({Json{{"type","block"},{"tag","deny"}}})},{"route",{{"rules",Json::array({Json{{"inbound",Json::array({"dns-probe"})},{"action","hijack-dns"}}})},{"final","deny"},{"default_domain_resolver","bootstrap"}}}};
     if(endpoint.transport==SecureDnsTransport::doh&&!endpoint.pinned_peer.empty()){result["dns"]["servers"]=Json::array({secure});result["route"].erase("default_domain_resolver");}return result;
 }
+Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port){return secure_dns_probe_config_impl(endpoint,domain,port,false);}
 Json secure_dns_route_config(const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,unsigned short port,bool fixture){
     if(!port||!endpoint.port||domains.empty()||domains.size()>128)throw std::invalid_argument("Invalid scoped DNS bridge");
     if(fixture){const bool owned_name=endpoint.transport==SecureDnsTransport::doh&&(endpoint.host=="contour-ci.example.com"||endpoint.host=="wrong.contour-ci.example.com");if((endpoint.host!="127.0.0.1"&&!owned_name)||endpoint.pinned_peer!="127.0.0.1")throw std::invalid_argument("Owned loopback DNS fixture required");}
     else if(!(public_source_ipv4(endpoint.pinned_peer)||public_source_ipv6(endpoint.pinned_peer)))throw std::invalid_argument("Public DNS bridge endpoint pin required");
     // Reuse the validated strict TLS settings; the serving bridge never has a system bootstrap resolver.
-    auto original=endpoint;original.pinned_peer.clear();auto cfg=secure_dns_probe_config(original,domains.front(),port);
+    auto original=endpoint;original.pinned_peer.clear();auto cfg=secure_dns_probe_config_impl(original,domains.front(),port,true);
     auto server=cfg["dns"]["servers"][1];server["server"]=endpoint.pinned_peer;server.erase("domain_resolver");
     Json exact=Json::array(),suffix=Json::array();
     for(const auto& raw:domains){auto domain=normalize_route_domain(raw);if(!private_domain_namespace(domain).empty())throw std::invalid_argument("Private namespace cannot use external DNS");exact.push_back(domain);suffix.push_back("."+domain);}

@@ -819,8 +819,9 @@ static DnsHealth probe_secure_dns_impl(const SecureDnsEndpoint& endpoint,const s
 }
 
 DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){return probe_secure_dns_impl(endpoint,domain,type,stop,false);}
-DnsHealth probe_custom_doh_fixture(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
-    if(endpoint.transport!=SecureDnsTransport::doh||endpoint.pinned_peer!="127.0.0.1"||(endpoint.host!="contour-ci.example.com"&&endpoint.host!="wrong.contour-ci.example.com")||domain!="contour-ci.example.com")throw std::invalid_argument("Owned custom DoH fixture required");
+DnsHealth probe_custom_dns_fixture(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
+    const bool named_doh=endpoint.transport==SecureDnsTransport::doh&&(endpoint.host=="contour-ci.example.com"||endpoint.host=="wrong.contour-ci.example.com");
+    if((endpoint.transport!=SecureDnsTransport::doh&&endpoint.transport!=SecureDnsTransport::dot)||endpoint.pinned_peer!="127.0.0.1"||(endpoint.host!="127.0.0.1"&&!named_doh)||(domain!="contour-ci.example.com"&&domain!="contour-owned-dns.test"))throw std::invalid_argument("Owned custom DNS fixture required");
     return probe_secure_dns_impl(endpoint,domain,type,stop,true);
 }
 
