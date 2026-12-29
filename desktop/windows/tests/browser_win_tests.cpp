@@ -38,6 +38,18 @@ void verify_bridge(unsigned short upstream){
     need(received.find(bridge.probe_title())!=std::string::npos&&bridge.probe_observed(),"Real bridge challenge HTML");
     std::cout<<"PASS direct owned SOCKS bridge and HTTP challenge independently of WebView2\n";
 }
+void activate_owned_spa(HWND window){
+    // A real trusted user gesture on the owned fixture page. Chromium's history
+    // manipulation intervention intentionally skips entries added without activation.
+    ShowWindow(window,SW_SHOW);SetForegroundWindow(window);
+    need(until([&]{return GetForegroundWindow()==window;},3),"Owned browser fixture not foreground");
+    RECT rc{};need(GetClientRect(window,&rc)&&rc.right>150&&rc.bottom>150,"Owned browser fixture bounds");
+    POINT point{rc.right/2,rc.bottom/2};need(ClientToScreen(window,&point),"Owned SPA click coordinates");
+    auto hit=WindowFromPoint(point);need(hit&&(hit==window||IsChild(window,hit)),"Owned SPA click target covered by another window");
+    need(SetCursorPos(point.x,point.y),"Owned SPA cursor");
+    INPUT clicks[2]{};clicks[0].type=INPUT_MOUSE;clicks[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;clicks[1].type=INPUT_MOUSE;clicks[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
+    need(SendInput(2,clicks,sizeof(INPUT))==2,"Owned trusted click not dispatched");
+}
 bool reached(NativeBrowser& b,const std::string& title){
     until([&]{auto s=b.snapshot();return s.phase==BrowserPhase::error||s.phase==BrowserPhase::unavailable||(s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200);},65);
     auto s=b.snapshot();return s.phase==BrowserPhase::ready&&s.title==title&&s.http_code==200;
@@ -82,7 +94,8 @@ int wmain(int argc,wchar_t** argv){
                 const auto second_page=browser.confirmed_page_source();need(second_page&&second_page->source==origin+"/second-page"&&second_page->navigation!=first_page->navigation&&save_browser_page_bookmark(ledger,*second_page,origin+"/second-page"),"Actual second same-origin page not saved");
                 browser.navigate(origin+"/spa-entry");if(!reached(browser,"Contour fixture web"))throw std::runtime_error("Owned SPA bookmark document failed");
                 const auto before_spa=browser.confirmed_page_source();need(before_spa&&before_spa->source==origin+"/spa-entry","Initial actual SPA document source missing");
-                need(until([&]{auto current=browser.confirmed_page_source();return current&&current->source==origin+"/spa-current?fixture_token=never_persist#private-fragment"&&current->same_document&&current->navigation==before_spa->navigation;},8),"Actual SPA history location not observed");
+                activate_owned_spa(window);
+                need(until([&]{auto current=browser.confirmed_page_source();return current&&current->source==origin+"/spa-current?fixture_token=never_persist#private-fragment"&&current->same_document&&current->navigation==before_spa->navigation&&browser.snapshot().title=="Contour fixture SPA activated";},8),"Actual trusted SPA history location not observed");
                 const auto spa=browser.confirmed_page_source();const auto spa_preview=browser_page_bookmark_candidate(spa->mode,spa->source);need(spa_preview&&spa_preview->removed_query_fragment&&spa_preview->url==origin+"/spa-current"&&save_browser_page_bookmark(ledger,*spa,spa_preview->url),"Current actual SPA address was not saved");
                 browser.back();const bool back_ok=until([&]{auto page=browser.confirmed_page_source();return page&&page->source==origin+"/spa-entry"&&page->navigation==before_spa->navigation;},8);
                 if(!back_ok){auto observed=browser.snapshot();throw std::runtime_error("Actual same-document Back/popstate source not confirmed: phase "+std::to_string(static_cast<int>(observed.phase))+" address "+observed.address+" HTTP "+std::to_string(observed.http_code)+" completed "+std::to_string(observed.completed_navigation)+" detail "+observed.detail);}

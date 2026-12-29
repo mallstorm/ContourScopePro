@@ -9,7 +9,7 @@ class Web(http.server.BaseHTTPRequestHandler):
         path=urllib.parse.urlsplit(self.path).path;self.server.paths.append(path)
         body=b"<html><title>Contour fixture web</title><body>Owned web</body></html>"
         if path=="/slow-page":time.sleep(3)
-        if path=="/spa-entry":body=b"<html><title>Contour fixture web</title><body>Owned SPA<script>setTimeout(function(){history.pushState({},'', '/spa-current?fixture_token=never_persist#private-fragment');},2500);</script></body></html>"
+        if path=="/spa-entry":body=b"<html><title>Contour fixture web</title><body><button style='position:fixed;inset:0;width:100%;height:100%' id='own'>Owned SPA: click</button><script>document.getElementById('own').addEventListener('click',function(e){if(!e.isTrusted||!navigator.userActivation.isActive){document.title='Untrusted SPA activation';return;}history.pushState({},'', '/spa-current?fixture_token=never_persist#private-fragment');document.title='Contour fixture SPA activated';},{once:true});</script></body></html>"
         try:
             self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
         except (BrokenPipeError,ConnectionResetError):pass
