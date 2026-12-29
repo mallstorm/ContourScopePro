@@ -15,15 +15,22 @@ struct Hash{BCRYPT_HASH_HANDLE h{};~Hash(){if(h)BCryptDestroyHash(h);}};
 enum class Location{ok,missing,unsafe};
 bool equal_path(const std::filesystem::path& a,const std::filesystem::path& b){const auto x=a.wstring(),y=b.wstring();return CompareStringOrdinal(x.c_str(),-1,y.c_str(),-1,TRUE)==CSTR_EQUAL;}
 bool under_path(const std::filesystem::path& file,const std::filesystem::path& root){auto i=file.begin(),j=root.begin();for(;j!=root.end();++j,++i){if(i==file.end()||!equal_path(*i,*j))return false;}return true;}
-bool local_syntax(std::filesystem::path& file){
-    const auto initial=file.root_name().wstring();if(!initial.empty()&&(initial.size()!=2||initial[1]!=L':'))return false;
-    std::error_code error;file=std::filesystem::absolute(file,error).lexically_normal().make_preferred();if(error||file.root_name().wstring().size()!=2||file.root_name().wstring()[1]!=L':')return false;
-    const auto drive=GetDriveTypeW(file.root_path().c_str());if(drive!=DRIVE_FIXED&&drive!=DRIVE_REMOVABLE&&drive!=DRIVE_CDROM&&drive!=DRIVE_RAMDISK)return false;
+bool safe_components(const std::filesystem::path& file){
     for(const auto& part:file.relative_path()){
-        auto name=part.wstring();if(name.empty()||name.find(L':')!=std::wstring::npos||name.back()==L'.'||name.back()==L' ')return false;
+        auto name=part.wstring();if(name.empty()||name==L"."||name==L".."||name.find(L':')!=std::wstring::npos||name.back()==L'.'||name.back()==L' ')return false;
         auto stem=name.substr(0,name.find(L'.'));std::transform(stem.begin(),stem.end(),stem.begin(),[](wchar_t ch){return static_cast<wchar_t>(towupper(ch));});
         if(stem==L"CON"||stem==L"PRN"||stem==L"AUX"||stem==L"NUL"||(stem.size()==4&&(stem.starts_with(L"COM")||stem.starts_with(L"LPT"))&&stem[3]>=L'1'&&stem[3]<=L'9'))return false;
     }return true;
+}
+bool local_syntax(std::filesystem::path& file){
+    // Validate the actual raw spelling before the Win32 absolute-path helper
+    // can trim a trailing dot/space or normalize a traversal. This audit and
+    // safe export accept concrete local files, not dot-relative components.
+    const auto initial=file.root_name().wstring();if(!initial.empty()&&(initial.size()!=2||initial[1]!=L':'||!file.has_root_directory()))return false;
+    if(!safe_components(file))return false;
+    std::error_code error;file=std::filesystem::absolute(file,error).lexically_normal().make_preferred();if(error||file.root_name().wstring().size()!=2||file.root_name().wstring()[1]!=L':')return false;
+    const auto drive=GetDriveTypeW(file.root_path().c_str());if(drive!=DRIVE_FIXED&&drive!=DRIVE_REMOVABLE&&drive!=DRIVE_CDROM&&drive!=DRIVE_RAMDISK)return false;
+    return safe_components(file);
 }
 Location location_attributes(const std::filesystem::path& file,bool directory){
     auto current=file.root_path();for(const auto& part:file.relative_path()){current/=part;const auto attrs=GetFileAttributesW(current.c_str());if(attrs==INVALID_FILE_ATTRIBUTES){const auto code=GetLastError();return code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND?Location::missing:Location::unsafe;}if(attrs&FILE_ATTRIBUTE_REPARSE_POINT)return Location::unsafe;}

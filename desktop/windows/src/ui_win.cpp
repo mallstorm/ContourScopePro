@@ -69,6 +69,7 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dlgs.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <d2d1.h>
@@ -769,10 +770,20 @@ struct App {
         auto it=std::find_if(history.begin(),history.end(),[&](const auto& r){return r.id==state().selected;});
         if(it!=history.end())return *it;if(store)return store->report(state().selected);return {};
     }
-    std::filesystem::path file_dialog(bool save,const wchar_t* filter,const wchar_t* extension,const wchar_t* title=nullptr) {
+    static UINT_PTR CALLBACK project_save_hook(HWND hook,UINT msg,WPARAM,LPARAM data){
+        if(msg==WM_NOTIFY&&data){auto* notification=reinterpret_cast<OFNOTIFYW*>(data);if(notification->hdr.code==CDN_INITDONE){auto dialog=GetParent(hook);if(dialog){
+            // Standard Explorer-style common dialog, fully initialized by Windows.
+            SetPropW(dialog,L"Contour.ProjectSaveDialog",reinterpret_cast<HANDLE>(1));
+            if(auto edit=GetDlgItem(dialog,edt1))SetPropW(edit,L"Contour.ProjectSaveName",reinterpret_cast<HANDLE>(1));
+            if(auto combo=GetDlgItem(dialog,cmb13))EnumChildWindows(combo,[](HWND child,LPARAM){wchar_t cls[64]{};GetClassNameW(child,cls,64);if(std::wstring(cls)==L"Edit"){SetPropW(child,L"Contour.ProjectSaveName",reinterpret_cast<HANDLE>(1));return FALSE;}return TRUE;},0);
+        }}}
+        if(msg==WM_NCDESTROY){if(auto dialog=GetParent(hook)){RemovePropW(dialog,L"Contour.ProjectSaveDialog");EnumChildWindows(dialog,[](HWND child,LPARAM){RemovePropW(child,L"Contour.ProjectSaveName");return TRUE;},0);}}
+        return 0;
+    }
+    std::filesystem::path file_dialog(bool save,const wchar_t* filter,const wchar_t* extension,const wchar_t* title=nullptr,bool project_save=false) {
         std::vector<wchar_t> file(32768);OPENFILENAMEW ofn{sizeof(ofn)};ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter;ofn.lpstrFile=file.data();ofn.nMaxFile=static_cast<DWORD>(file.size());
         std::error_code ec;auto initial=directory.wstring();if(!initial.empty()&&std::filesystem::is_directory(directory,ec)&&!ec)ofn.lpstrInitialDir=initial.c_str();
-        ofn.lpstrDefExt=extension;ofn.lpstrTitle=title;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+        ofn.lpstrDefExt=extension;ofn.lpstrTitle=title;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);if(project_save&&save){ofn.Flags|=OFN_ENABLEHOOK;ofn.lpfnHook=project_save_hook;}
         if(save?GetSaveFileNameW(&ofn):GetOpenFileNameW(&ofn))return file.data();
         if(auto error=CommDlgExtendedError())throw std::runtime_error("Ошибка системного окна выбора файла · код "+std::to_string(error));
         return {};
@@ -5954,7 +5965,7 @@ struct App {
         if(!store)throw std::runtime_error("Локальная база недоступна");
         const auto bytes=store->project_export(id).dump(2);const auto preview=wide("Экспорт содержит только следующие метаданные. Имя проекта и адрес сайта сами могут быть чувствительными. Сохранённые пароли, профили, настройки, история, пути и параметры URL не включаются. Проверьте содержимое перед сохранением.\r\n\r\n"+bytes);
         if(MessageBoxW(hwnd,preview.c_str(),L"Предпросмотр экспорта проекта",MB_YESNO|MB_ICONINFORMATION)!=IDYES)return;
-        auto path=file_dialog(true,L"Project metadata JSON\0*.json\0\0",L"json",L"Сохранение метаданных проекта");if(path.empty())return;
+        auto path=file_dialog(true,L"Project metadata JSON\0*.json\0\0",L"json",L"Сохранение метаданных проекта",true);if(path.empty())return;
         const auto app_directory=bundled_xray().parent_path().parent_path().parent_path();if(!safe_project_export_destination(path,directory,app_directory))throw std::runtime_error("Выберите отдельный локальный JSON-файл вне файлов базы и модулей приложения.");
         auto temporary=path;temporary+=L".part-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
         HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY,nullptr);if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("Не удалось создать временный экспорт");
