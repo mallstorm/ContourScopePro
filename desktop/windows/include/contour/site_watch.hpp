@@ -23,6 +23,8 @@ struct SiteWatch {
 enum class WatchNotice { unavailable,recovered,certificate,content_changed };
 std::string validate_watch_target(const std::string&);
 bool valid_watch_interval(int);
+// Configuration identity excludes attempt timestamps/results; a history update does not stale an unchanged editor.
+bool same_watch_configuration(const SiteWatch& a,const SiteWatch& b) noexcept;
 std::int64_t watch_now();
 Json site_watches_json(const std::vector<SiteWatch>&);
 std::vector<SiteWatch> site_watches_from_json(const Json&);

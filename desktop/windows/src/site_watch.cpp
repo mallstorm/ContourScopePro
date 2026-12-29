@@ -25,6 +25,7 @@ std::string validate_watch_target(const std::string& raw){
     auto url=Url::parse(value);if(url.host=="onion"||url.host=="i2p"||url.host.ends_with(".onion")||url.host.ends_with(".i2p"))throw std::invalid_argument("Приватный адрес не направляется в обычный мониторинг");
     return url.string();
 }
+bool same_watch_configuration(const SiteWatch& a,const SiteWatch& b) noexcept{return a.target==b.target&&a.rule.expected_code==b.rule.expected_code&&a.rule.marker==b.rule.marker&&a.interval_minutes==b.interval_minutes&&a.enabled==b.enabled&&a.watch_content==b.watch_content;}
 bool valid_watch_interval(int n){return n==15||n==60||n==360||n==720||n==1440;}
 std::int64_t watch_now(){return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();}
 Json site_watches_json(const std::vector<SiteWatch>& watches){
