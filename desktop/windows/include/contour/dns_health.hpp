@@ -12,7 +12,7 @@ struct SecureDnsEndpoint {SecureDnsTransport transport=SecureDnsTransport::dot;s
 SecureDnsEndpoint parse_secure_dns_endpoint(std::string raw,SecureDnsTransport transport,bool public_only=true);
 Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port);
 enum class DnsHealthState { answered, no_address, dns_error, transport_error, cancelled };
-struct DnsHealth {DnsHealthState state=DnsHealthState::transport_error;unsigned addresses=0,rcode=0;int http_code=0;std::int64_t latency_ms=0;std::string detail,http_protocol;std::vector<std::string> values;};
+struct DnsHealth {DnsHealthState state=DnsHealthState::transport_error;unsigned addresses=0,rcode=0;int http_code=0;std::int64_t latency_ms=0;std::string detail,http_protocol;std::vector<std::string> values;std::string endpoint_peer;};
 #ifdef _WIN32
 DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop={});
 DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop={});

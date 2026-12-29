@@ -1,5 +1,6 @@
 #include "contour/batch.hpp"
 #include "contour/dns_provider_mark.hpp"
+#include "contour/dns_region.hpp"
 #include <set>
 #include "contour/import.hpp"
 #include "contour/store.hpp"
@@ -22,6 +23,13 @@ struct Directory {
 }
 int main(){
  try{
+    using R=DnsRegionKind;
+    require(declared_dns_region("geohide-eu","eu.geohide.ru").kind==R::declared&&declared_dns_region("geohide-us","us.geohide.ru").key=="US","GeoHide provider-declared regions, not measured countries");
+    require(declared_dns_region("magicdns","dns.magicdns.ru").key=="DE + FI"&&declared_dns_region("magicdns-alt","api.magicinfo.art").key=="DE + FI"&&declared_dns_region("magicdns-ru","ru.magicdns.ru").key=="RU-релей","MagicDNS declared nodes and reserve relay");
+    require(declared_dns_region("malw-link-cloudflare","5u35p8m9i7.cloudflare-gateway.com").kind==R::anycast&&declared_dns_region("malw-link","dns.malw.link").kind==R::unknown,"Only exact documented Cloudflare Gateway variant is Anycast");
+    require(declared_dns_region("geohide-eu","eu.geohide.ru.example.com").kind==R::unknown&&declared_dns_region("magicdns","ru.magicdns.ru").kind==R::unknown&&declared_dns_region("dns-ai","dns.dns-ai.ru").kind==R::unknown&&declared_dns_region("geodema","dns.geodema.love").kind==R::unknown,"Region not guessed from suffix, mismatched endpoint, name or service exit");
+    auto local=local_dns_peer_region({{"8.8.8.8","US"},{"1.1.1.1","US"}},"2026-12-29T00:00:00Z");require(local.kind==R::by_ip&&local.key=="US по IP"&&local.detail.find("8.8.8.8")!=std::string::npos,"Synthetic local DB country agreement tagged IP only");
+    require(local_dns_peer_region({{"8.8.8.8","US"},{"1.1.1.1","AU"}},"now").kind==R::unknown&&local_dns_peer_region({{"8.8.8.8","ZZ"}},"now").kind==R::unknown&&local_dns_peer_region({{"127.0.0.1","RU"}},"now").kind==R::unknown&&local_dns_peer_region({},"now").kind==R::unknown,"Conflicting, missing or private peer geolocation unknown");
     using M=DnsProviderMark;
     const std::pair<std::string_view,M> marks[]={{"dns-ai",M::ai},{"geohide-eu",M::geohide},{"geohide-us",M::geohide},{"comss-one",M::comss},{"xbox-dns",M::xbox},{"malw-link",M::malw},{"malw-link-cloudflare",M::malw},{"bezmezhau",M::bezmezhau},{"geodema",M::geodema},{"webshift",M::webshift},{"magicdns-ru",M::magic},{"magicdns",M::magic},{"magicdns-alt",M::magic},{"dagami",M::dagami},{"dagami-test",M::dagami}};
     std::set<M> families;for(auto [id,mark]:marks){require(dns_provider_mark(id)==mark,"Known DNS provider family mark");families.insert(mark);}require(families.size()==10,"Ten distinct real provider families");

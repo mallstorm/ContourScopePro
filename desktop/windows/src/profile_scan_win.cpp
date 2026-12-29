@@ -740,7 +740,16 @@ DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t 
         if(!WinHttpSendRequest(request.h,header,static_cast<DWORD>(-1L),packet.data(),length,length,0)){check();fail("DoH: отправка HTTPS");}
         check();if(!WinHttpReceiveResponse(request.h,nullptr)){check();fail("DoH: ответ HTTPS");}check();
         DWORD status=0,size=sizeof(status);if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&size,WINHTTP_NO_HEADER_INDEX))fail("DoH: код HTTP");
-        result.http_code=static_cast<int>(status);DWORD used=0;size=sizeof(used);
+        result.http_code=static_cast<int>(status);
+        // This is the remote socket address of the authenticated DoH HTTPS
+        // connection, not an A/AAAA target answer. Optional on older Windows.
+        WINHTTP_CONNECTION_INFO info{};info.cbSize=sizeof(info);DWORD info_size=sizeof(info);
+        if(WinHttpQueryOption(request.h,WINHTTP_OPTION_CONNECTION_INFO,&info,&info_size)){
+            const auto* addr=reinterpret_cast<const sockaddr*>(&info.RemoteAddress);char buffer[INET6_ADDRSTRLEN]{};
+            if(addr->sa_family==AF_INET){auto* v4=reinterpret_cast<const sockaddr_in*>(addr);if(InetNtopA(AF_INET,const_cast<IN_ADDR*>(&v4->sin_addr),buffer,sizeof(buffer)))result.endpoint_peer=buffer;}
+            else if(addr->sa_family==AF_INET6){auto* v6=reinterpret_cast<const sockaddr_in6*>(addr);if(InetNtopA(AF_INET6,const_cast<IN6_ADDR*>(&v6->sin6_addr),buffer,sizeof(buffer)))result.endpoint_peer=buffer;}
+        }
+        DWORD used=0;size=sizeof(used);
         if(WinHttpQueryOption(request.h,WINHTTP_OPTION_HTTP_PROTOCOL_USED,&used,&size))result.http_protocol=(used&WINHTTP_PROTOCOL_FLAG_HTTP2)?"HTTP/2":"HTTP/1.x";
         if(status!=200)throw std::runtime_error("DoH HTTP "+std::to_string(status));
         std::array<wchar_t,256> mime{};size=static_cast<DWORD>(mime.size()*sizeof(wchar_t));

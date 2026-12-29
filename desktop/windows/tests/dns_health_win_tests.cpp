@@ -100,7 +100,7 @@ int main(int argc,char** argv){try{
         std::cout<<"PASS DNS HTTPS exact address "<<expected<<"\n";return 0;
     }
     auto a=probe_doh(url,"chatgpt.com",1),aaaa=probe_doh(url,"chatgpt.com",28);
-    if(expected=="answered"||expected=="answered_h2"){if(a.state!=DnsHealthState::answered||aaaa.state!=DnsHealthState::answered||a.addresses!=1||aaaa.addresses!=1)throw std::runtime_error(a.detail+" / "+aaaa.detail);if(expected=="answered_h2"&&(a.http_protocol!="HTTP/2"||aaaa.http_protocol!="HTTP/2"))throw std::runtime_error("HTTP/2 ALPN not negotiated: "+a.http_protocol+" / "+aaaa.http_protocol);}
+    if(expected=="answered"||expected=="answered_h2"){if(a.state!=DnsHealthState::answered||aaaa.state!=DnsHealthState::answered||a.addresses!=1||aaaa.addresses!=1)throw std::runtime_error(a.detail+" / "+aaaa.detail);if(url.host=="127.0.0.1"&&(a.endpoint_peer!="127.0.0.1"||aaaa.endpoint_peer!="127.0.0.1"))throw std::runtime_error("Actual authenticated DoH peer not captured: "+a.endpoint_peer+" / "+aaaa.endpoint_peer);if(expected=="answered_h2"&&(a.http_protocol!="HTTP/2"||aaaa.http_protocol!="HTTP/2"))throw std::runtime_error("HTTP/2 ALPN not negotiated: "+a.http_protocol+" / "+aaaa.http_protocol);}
     else if(expected=="no_address"){if(a.state!=DnsHealthState::no_address||aaaa.state!=DnsHealthState::no_address)throw std::runtime_error("unrelated answer passed");}
     else if(expected=="dns_error"){if(a.state!=DnsHealthState::dns_error||a.rcode!=3||aaaa.state!=DnsHealthState::dns_error)throw std::runtime_error("NXDOMAIN not distinguished");}
     else if(expected=="reject"){if(a.state!=DnsHealthState::transport_error||aaaa.state!=DnsHealthState::transport_error)throw std::runtime_error("invalid DoH accepted");}
