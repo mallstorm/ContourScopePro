@@ -13,7 +13,8 @@ if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.g
 
 core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
 combined = len(sys.argv)==6 and sys.argv[4]=="--combined"
-secure = len(sys.argv)==5 and sys.argv[4]=="--secure"
+secure_loss = len(sys.argv)==5 and sys.argv[4]=="--secure-loss"
+secure = len(sys.argv)==5 and sys.argv[4] in ("--secure","--secure-loss")
 if len(sys.argv)!=4 and not combined and not secure: raise RuntimeError("Unexpected fixture command")
 dpi_module = pathlib.Path(sys.argv[5]).resolve() if combined else None
 if combined: assert hashlib.sha256(dpi_module.read_bytes()).hexdigest()=="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4", "Pinned ByeDPI mismatch"
@@ -517,7 +518,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             if proc is not None:
                 if proc.poll() is None:
                     try:
-                        proc.stdin.write("STOP\n")
+                        proc.stdin.write("KILL_DNS\n" if secure_loss and owned_checks_done else "STOP\n")
                         proc.stdin.flush()
                     except OSError:
                         pass
@@ -542,11 +543,12 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                     assert len(baseline_rows) == len(stop_rows) == 1, "Actual durable baseline/stop receipts missing"
                     native = json.loads(stop_rows[0])
                     if secure:assert native["dns_bridges_exited"] is True,native
+                    if secure_loss:assert len([line for line in output if line.startswith("DNS_BRIDGE_LOSS ") and line.endswith(" restored")])==1,"Actual owned DNS bridge loss not observed"
                     assert all(native.get(k) is True for k in ("restored", "core_exited", "adapter_absent", "routes_match", "dns_match", "wfp_match")), native
                     proof = subprocess.run([str(supervisor), "--assess-recovery"], input=baseline_rows[0]+"\n", capture_output=True, text=True, timeout=15)
                     assert proof.returncode == 0, (proof.stdout, proof.stderr)
                     assessed = json.loads(proof.stdout)
-                    assert all(assessed.get(k) is True for k in ("confirmed", "host_absent", "adapter_absent", "routes_match", "dns_match", "wfp_match")), assessed
+                    assert all(assessed.get(k) is True for k in ("confirmed", "host_absent", "route_children_absent", "adapter_absent", "routes_match", "dns_match", "wfp_match")), assessed
                     target_tls("post-rollback.ordinary.contour.test", https.server_port, cert, verify_dns=False)
                     print("PASS actual post-host read-only baseline recovery and owned direct strict TLS", flush=True)
         finally:

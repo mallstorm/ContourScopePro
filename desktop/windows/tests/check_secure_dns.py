@@ -10,7 +10,7 @@ if not openssl:
     if path.is_file():openssl=str(path)
 if not openssl:raise RuntimeError("OpenSSL fixture tool unavailable")
 class Answers:
-    def __init__(self):self.count=0;self.seen=[];self.mode="answered";self.lock=threading.Lock()
+    def __init__(self):self.count=0;self.seen=[];self.requests=[];self.mode="answered";self.lock=threading.Lock()
     def reply(self,q):
         assert len(q)>=17
         qid,flags,qd,an,ns,ar=struct.unpack_from("!6H",q);assert qd==1 and an==0 and ns==0 and not flags&0x8000
@@ -18,9 +18,11 @@ class Answers:
         while q[off]:
             length=q[off];assert length<=63;off+=1;labels.append(q[off:off+length]);off+=length
         off+=1;typ,cls=struct.unpack_from("!HH",q,off);end=off+4
-        name=b".".join(labels).lower();assert name in (b"contour-owned-dns.test",b"contour-ci.example.com") and cls==1 and typ in (1,28)
+        name=b".".join(labels).lower()
+        with self.lock:self.requests.append((name,typ))
+        assert name in (b"contour-owned-dns.test",b"contour-ci.example.com",b"child.contour-ci.example.com") and cls==1 and typ in (1,28)
         with self.lock:self.count+=1;self.seen.append(typ);mode=self.mode
-        if name==b"contour-ci.example.com":
+        if name in (b"contour-ci.example.com",b"child.contour-ci.example.com"):
             assert mode in ("gateway","gateway6","gateway_reject"),(name,mode)
             if mode=="gateway_reject":return struct.pack("!6H",qid,0x8183,1,0,0,0)+q[12:end]
             if mode=="gateway6" and typ==1:return struct.pack("!6H",qid,0x8180,1,0,0,0)+q[12:end]
@@ -95,6 +97,11 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
             subprocess.run([str(test),kind,f"127.0.0.1:{p}","gateway_reject",str(target.server_port)],check=True,timeout=70)
             assert target.hits==hits+1 and target6.hits==hits6+1 and answers.count>before,"NXDOMAIN must not reach target"
             verify_queries(kind,answers,before)
+            with answers.lock:answers.mode="gateway";offset=len(answers.requests)
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","scope","1"],check=True,timeout=45)
+            with answers.lock:observed=answers.requests[offset:].copy()
+            assert set(name for name,_ in observed)=={b"contour-ci.example.com",b"child.contour-ci.example.com"} and all(typ in (1,28) for _,typ in observed),("Unscoped bridge request leaked",kind,observed)
+            assert all((name,1) in observed for name in (b"contour-ci.example.com",b"child.contour-ci.example.com")),("Expected exact/subdomain queries missing",kind,observed)
         print("PASS owned DoT/TLS and DoQ/QUIC A/AAAA, certificate rejection, NXDOMAIN, no fallback")
     finally:
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)

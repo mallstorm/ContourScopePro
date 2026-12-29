@@ -4,6 +4,7 @@
 #include <memory>
 #include <stop_token>
 #include <functional>
+#include <cstdint>
 namespace contour {
 enum class TunnelRunPhase { off, starting, ready, error };
 struct TunnelFixture {
@@ -24,6 +25,7 @@ public:
     void start_fixture(const std::filesystem::path& xray,const TunnelFixture& fixture);
     // Disposable full fixture only, records core diagnostics without user profiles.
     void start_full_fixture(const std::filesystem::path& xray,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls=false);
+    std::uint32_t terminate_owned_dns_fixture(); // exact hosted disposable fixture only
     TunnelRunPhase poll(std::stop_token stop={});
     bool stop() noexcept; // true only if the graceful stop and baseline restoration were observed
     std::string error() const;

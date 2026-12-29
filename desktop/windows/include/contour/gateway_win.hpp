@@ -46,7 +46,8 @@ public:
     void start_pool_fixture(const std::filesystem::path& xray,std::vector<GatewayProfile> profiles,unsigned rotation_seconds=0,bool score_mode=false);
     void start_dns_probe(const std::filesystem::path& xray,const SecureDnsEndpoint& endpoint,const std::string& domain);
     void start_dns_route(const std::filesystem::path& xray,const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,bool fixture=false);
-    std::shared_ptr<void> owned_dns_process()const; // duplicated observation handle; does not keep child alive
+    std::shared_ptr<void> owned_dns_process()const;
+    std::uint32_t terminate_owned_dns_fixture(); // duplicated observation handle; does not keep child alive
     GatewayProfile local_profile(std::size_t index) const;
     std::optional<std::size_t> rotation_slot()const noexcept;
     struct RatingSnapshot{std::optional<std::size_t> preferred;std::vector<ServerRating> ratings;std::uint64_t now_ms=0;};

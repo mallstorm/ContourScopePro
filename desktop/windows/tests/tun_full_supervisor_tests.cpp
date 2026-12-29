@@ -60,7 +60,7 @@ int wmain(int argc,wchar_t** argv){try{
     std::cout<<"READY"<<std::endl;
     // An independent local watchdog always stops the disposable full tunnel,
     // even if parent/runner connectivity is lost or its command never arrives.
-    bool expected=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(secure_split?65:40);
+    bool expected=false,bridge_loss=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(secure_split?65:40);
     HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
     std::string last_telemetry;
     while(std::chrono::steady_clock::now()<until){
@@ -71,12 +71,13 @@ int wmain(int argc,wchar_t** argv){try{
             auto receipt=wire.dump();if(receipt!=last_telemetry){last_telemetry=receipt;std::cout<<"POOL "<<receipt<<std::endl;}
         }
         DWORD available=0;if(!PeekNamedPipe(input,nullptr,0,nullptr,&available,nullptr))break;
-        if(available){std::string command;expected=static_cast<bool>(std::getline(std::cin,command))&&command=="STOP";break;}
+        if(available){std::string command;const bool read=static_cast<bool>(std::getline(std::cin,command));bridge_loss=read&&secure_split&&command=="KILL_DNS";expected=read&&(command=="STOP"||bridge_loss);break;}
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     bool monitor_ok=true;RouteMonitorSnapshot observed,stopped;
     auto measured_after_baseline=[&](const RouteMonitorSnapshot& sample){return sample.active&&sample.available&&(sample.total_rx>baseline.total_rx||sample.total_tx>baseline.total_tx)&&std::any_of(sample.points.begin(),sample.points.end(),[&](const auto& point){return point.time_ms>baseline.last_ms&&((point.rx_per_sec&&*point.rx_per_sec>0)||(point.tx_per_sec&&*point.tx_per_sec>0));});};
     if(monitor){for(int n=0;n<35;++n){observed=monitor->snapshot();if(measured_after_baseline(observed))break;std::this_thread::sleep_for(std::chrono::milliseconds(100));}monitor_ok=measured_after_baseline(observed);monitor->select("");stopped=monitor->snapshot();monitor_ok=monitor_ok&&!stopped.active&&!stopped.available&&stopped.total_rx>=observed.total_rx&&stopped.total_tx>=observed.total_tx;}
+    if(bridge_loss){auto pid=run.terminate_owned_dns_fixture();if(!pid||run.poll()!=TunnelRunPhase::error||run.error().find("Owned protected DNS bridge disconnected")==std::string::npos||!run.rollback_confirmed())throw std::runtime_error("Owned DNS bridge loss not detected and restored");std::cout<<"DNS_BRIDGE_LOSS "<<pid<<" restored"<<std::endl;}
     if(!run.stop())throw std::runtime_error(run.error());
     if(split){const auto checks=run.rollback_status();if(secure_split&&!checks.value("dns_bridges_exited",false))throw std::runtime_error("Owned protected DNS bridge exits not confirmed");if(!run.rollback_confirmed()||!checks.value("core_exited",false)||!checks.value("adapter_absent",false)||!checks.value("routes_match",false)||!checks.value("dns_match",false)||!checks.value("wfp_match",false))throw std::runtime_error("Actual native rollback did not verify every baseline component");std::cout<<"RECOVERY_BASELINE "<<saved_baseline.dump()<<std::endl;std::cout<<"RECOVERY_STOP "<<checks.dump()<<std::endl;}
     if(monitor){std::this_thread::sleep_for(std::chrono::milliseconds(1100));const auto later=monitor->snapshot();monitor_ok=monitor_ok&&!later.active&&later.total_rx==stopped.total_rx&&later.total_tx==stopped.total_tx;if(monitor_ok)std::cout<<"MONITOR "<<baseline.total_rx<<" "<<baseline.total_tx<<" "<<observed.total_rx<<" "<<observed.total_tx<<" "<<observed.points.size()<<std::endl;}

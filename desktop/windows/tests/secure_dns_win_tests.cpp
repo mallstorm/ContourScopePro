@@ -1,5 +1,6 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #include "contour/dns_health.hpp"
 #include "contour/gateway_win.hpp"
 #include <thread>
@@ -9,6 +10,25 @@
 using namespace contour;
 namespace {
 void need(bool yes,const char* msg){if(!yes)throw std::runtime_error(msg);}
+void bridge_scope_test(SecureDnsEndpoint endpoint){
+    WSADATA w{};need(WSAStartup(MAKEWORD(2,2),&w)==0,"bridge scope Winsock");struct Wsa{~Wsa(){WSACleanup();}} cleanup;
+    endpoint.pinned_peer=endpoint.host;NativeGateway gateway;gateway.start_dns_route(bundled_xray(),endpoint,{"contour-ci.example.com"},true);
+    for(int i=0;i<100&&gateway.poll()==GatewayPhase::starting;++i)std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    need(gateway.poll()==GatewayPhase::listening,"scoped native DNS bridge listener");auto handle=gateway.owned_dns_process();need(bool(handle),"owned bridge process");
+    auto query=[&](const std::string& name,unsigned short type,bool permitted){
+        struct Socket{SOCKET s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}} client;need(client.s!=INVALID_SOCKET,"bridge scope socket");DWORD timeout=8000;setsockopt(client.s,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<const char*>(&timeout),sizeof(timeout));
+        sockaddr_in addr{};addr.sin_family=AF_INET;addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);addr.sin_port=htons(gateway.port());need(connect(client.s,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0,"bridge scope connect");
+        auto q=dns_wire_query(name,type==28?28:1);if(type!=1&&type!=28){q[q.size()-4]=static_cast<char>(type>>8);q[q.size()-3]=static_cast<char>(type&255);}
+        std::string frame;frame+=static_cast<char>(q.size()>>8);frame+=static_cast<char>(q.size()&255);frame+=q;size_t n=0;while(n<frame.size()){int got=send(client.s,frame.data()+n,static_cast<int>(frame.size()-n),0);need(got>0,"scope wire send");n+=got;}
+        auto read=[&](size_t size){std::string data(size,'\0');size_t at=0;while(at<size){int r=recv(client.s,data.data()+at,static_cast<int>(size-at),0);if(r<=0)return std::string{};at+=r;}return data;};
+        auto len=read(2);if(len.empty()){need(!permitted,"Allowed scoped DNS query dropped");return;}
+        auto body=read((static_cast<unsigned char>(len[0])<<8)|static_cast<unsigned char>(len[1]));need(body.size()>=12,"Malformed scope reply");
+        if(permitted){auto a=dns_wire_answer(q,body);need(a.rcode==0&&a.values==std::vector<std::string>{"127.0.0.1"},"Allowed exact scoped A response");}
+        else need(body[6]==0&&body[7]==0,"Disallowed bridge query produced answer");
+    };
+    query("other.example.com",1,false);query("notcontour-ci.example.com",1,false);query("contour-ci.example.com",65,false);query("contour-ci.example.com",1,true);query("child.contour-ci.example.com",1,true);
+    gateway.stop();need(WaitForSingleObject(handle.get(),5000)==WAIT_OBJECT_0,"Scoped DNS child exit not confirmed");
+}
 void gateway_test(const SecureDnsEndpoint& endpoint,unsigned short target_port,bool allowed){
     WSADATA w{};need(WSAStartup(MAKEWORD(2,2),&w)==0,"fixture Winsock");struct Wsa{~Wsa(){WSACleanup();}} cleanup;
     NativeSmartDnsGateway gateway;gateway.start_secure_fixture(endpoint,target_port);
@@ -34,6 +54,7 @@ int main(int argc,char** argv){try{
     if(argc!=4&&argc!=5)throw std::runtime_error("transport, endpoint, expectation required");
     const std::string transport=argv[1],expect=argv[3];if(transport!="dot"&&transport!="doq")throw std::runtime_error("unknown transport");
     auto endpoint=parse_secure_dns_endpoint(argv[2],transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,false);
+    if(argc==5&&expect=="scope"){bridge_scope_test(endpoint);std::cout<<"PASS native bridge scope "<<transport<<"\n";return 0;}
     if(argc==5){gateway_test(endpoint,static_cast<unsigned short>(std::stoi(argv[4])),expect=="gateway"||expect=="gateway6");std::cout<<"PASS native secure gateway "<<transport<<" "<<expect<<"\n";return 0;}
     for(auto type:{1,28}){
         auto r=probe_secure_dns(endpoint,"contour-owned-dns.test",static_cast<std::uint16_t>(type));

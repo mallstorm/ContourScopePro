@@ -102,6 +102,18 @@ std::string guard_digest(const std::set<std::wstring>& guards){Json list=Json::a
 std::optional<bool> adapter_absent(const GUID& guid){PMIB_IF_TABLE2 table=nullptr;if(GetIfTable2(&table)!=NO_ERROR||!table)return {};Mib memory{table};for(ULONG i=0;i<table->NumEntries;++i)if(InlineIsEqualGUID(table->Table[i].InterfaceGuid,guid))return false;return true;}
 std::uint64_t creation_time(HANDLE process){FILETIME c{},e{},k{},u{};if(!GetProcessTimes(process,&c,&e,&k,&u))return 0;return (static_cast<std::uint64_t>(c.dwHighDateTime)<<32)|c.dwLowDateTime;}
 std::optional<bool> recorded_host_absent(DWORD pid,std::uint64_t created){Handle process;process.h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);if(!process.h){return GetLastError()==ERROR_INVALID_PARAMETER?std::optional<bool>(true):std::nullopt;}if(WaitForSingleObject(process.h,0)==WAIT_OBJECT_0)return true;auto actual=creation_time(process.h);if(!actual)return {};return actual!=created;}
+std::optional<bool> recorded_route_children_absent(DWORD parent,std::uint64_t created){
+    Handle snapshot;snapshot.h=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);if(snapshot.h==INVALID_HANDLE_VALUE)return {};
+    PROCESSENTRY32W row{sizeof(row)};if(!Process32FirstW(snapshot.h,&row))return {};
+    do{
+        if(row.th32ParentProcessID!=parent||(_wcsicmp(row.szExeFile,L"xray.exe")&&_wcsicmp(row.szExeFile,L"sing-box.exe")))continue;
+        Handle child;child.h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,row.th32ProcessID);
+        if(!child.h){if(GetLastError()==ERROR_INVALID_PARAMETER)continue;return {};}
+        const auto state=WaitForSingleObject(child.h,0);if(state==WAIT_OBJECT_0)continue;if(state!=WAIT_TIMEOUT)return {};
+        const auto birth=creation_time(child.h);if(!birth)return {};if(birth>=created)return false;
+    }while(Process32NextW(snapshot.h,&row));
+    if(GetLastError()!=ERROR_NO_MORE_FILES)return {};return true;
+}
 bool checked_true(const Json& checks,const char* key){auto it=checks.find(key);return it!=checks.end()&&it->is_boolean()&&it->get<bool>();}
 Json restoration_checks(const GUID& guid,const std::string& routes,const std::string& dns,const std::string& wfp){
     Json result={{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr}};
@@ -205,15 +217,15 @@ void legacy_current_observations(Json& result){
 }
 }
 Json assess_route_recovery(const Json& receipt,bool ordinary,std::stop_token stop){
-    Json result={{"baseline_valid",false},{"host_absent",nullptr},{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr},{"ordinary_https",nullptr},{"confirmed",false}};
+    Json result={{"baseline_valid",false},{"host_absent",nullptr},{"route_children_absent",nullptr},{"adapter_absent",nullptr},{"routes_match",nullptr},{"dns_match",nullptr},{"wfp_match",nullptr},{"ordinary_https",nullptr},{"confirmed",false}};
     if(!valid_route_recovery_baseline(receipt)){// Legacy preview: report current observations only, never clear without an exact saved baseline.
         legacy_process_observations(result);
         try{Winsock w;legacy_current_observations(result);if(ordinary&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;Json after;legacy_process_observations(after);legacy_current_observations(after);bool stable=true;for(const char* key:{"other_named_route_hosts","named_xray_processes","contour_named_adapters","legacy_ambiguous_wintun","legacy_peer_routes","legacy_peer_addresses","legacy_peer_dns","xray_guard_count","legacy_egress_valid","legacy_current_digest"})if(!result.contains(key)||!after.contains(key)||result[key]!=after[key])stable=false;result["legacy_state_stable"]=stable;if(stable)result["boot"]=after.at("boot");}}catch(...){}
         auto zero=[&](const char* name){auto i=result.find(name);return i!=result.end()&&i->is_number_unsigned()&&i->get<std::uint64_t>()==0;};
         result["legacy_current_clean"]=checked_true(result,"legacy_state_stable")&&checked_true(result,"legacy_elevated")&&zero("other_named_route_hosts")&&zero("named_xray_processes")&&zero("contour_named_adapters")&&zero("legacy_ambiguous_wintun")&&zero("legacy_peer_routes")&&zero("legacy_peer_addresses")&&zero("legacy_peer_dns")&&zero("xray_guard_count")&&checked_true(result,"legacy_egress_valid")&&checked_true(result,"ordinary_https")&&result.contains("legacy_current_digest");
         return result;}result["baseline_valid"]=true;
-    try{Winsock w;auto host=recorded_host_absent(receipt.at("host_pid").get<DWORD>(),receipt.at("host_created").get<std::uint64_t>());if(host)result["host_absent"]=*host;auto checks=restoration_checks(parse_guid(receipt.at("guid").get<std::string>()),receipt.at("routes").get<std::string>(),receipt.at("dns").get<std::string>(),receipt.at("wfp").get<std::string>());for(const char* key:{"adapter_absent","routes_match","dns_match","wfp_match"})result[key]=checks.at(key);if(ordinary&&checked_true(result,"host_absent")&&checked_true(checks,"restored")&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;}
-        result["confirmed"]=checked_true(result,"host_absent")&&checked_true(checks,"restored")&&(!ordinary||checked_true(result,"ordinary_https"));
+    try{Winsock w;auto host=recorded_host_absent(receipt.at("host_pid").get<DWORD>(),receipt.at("host_created").get<std::uint64_t>());if(host)result["host_absent"]=*host;auto children=recorded_route_children_absent(receipt.at("host_pid").get<DWORD>(),receipt.at("host_created").get<std::uint64_t>());if(children)result["route_children_absent"]=*children;auto checks=restoration_checks(parse_guid(receipt.at("guid").get<std::string>()),receipt.at("routes").get<std::string>(),receipt.at("dns").get<std::string>(),receipt.at("wfp").get<std::string>());for(const char* key:{"adapter_absent","routes_match","dns_match","wfp_match"})result[key]=checks.at(key);if(ordinary&&checked_true(result,"host_absent")&&checked_true(result,"route_children_absent")&&checked_true(checks,"restored")&&!stop.stop_requested()){auto controls=probe_route_connectivity(7,stop);result["ordinary_https"]=!stop.stop_requested()&&route_connectivity_healthy(controls);result["ordinary_codes"]=controls.code;auto after_children=recorded_route_children_absent(receipt.at("host_pid").get<DWORD>(),receipt.at("host_created").get<std::uint64_t>());result["route_children_absent"]=after_children?Json(*after_children):Json(nullptr);}
+        result["confirmed"]=checked_true(result,"host_absent")&&checked_true(result,"route_children_absent")&&checked_true(checks,"restored")&&(!ordinary||checked_true(result,"ordinary_https"));
     }catch(...){}return result;
 }
 struct NativeTunnelRun::Impl {
@@ -306,6 +318,7 @@ struct NativeTunnelRun::Impl {
 };
 NativeTunnelRun::NativeTunnelRun():p_(std::make_unique<Impl>()){}
 NativeTunnelRun::~NativeTunnelRun(){stop();}
+std::uint32_t NativeTunnelRun::terminate_owned_dns_fixture(){auto& p=*p_;if(!p.full||!p.name.starts_with(L"ContourLabFull-")||p.phase!=TunnelRunPhase::ready||p.dns_bridges.empty())throw std::runtime_error("Owned full DNS fixture required");return p.dns_bridges.front()->terminate_owned_dns_fixture();}
 bool NativeTunnelRun::stop()noexcept{return p_->stop();}
 std::string NativeTunnelRun::error()const{return p_->error;}
 bool NativeTunnelRun::rollback_confirmed()const{return p_->rollback_verified;}

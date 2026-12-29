@@ -478,10 +478,10 @@ std::optional<GatewayProbeBinding> NativeSmartDnsGateway::probe_binding()const{
 struct NativeGateway::Impl {
     Handle process,job;DWORD pid=0;unsigned short port=0;std::string user,pass,error;
     std::unique_ptr<SmartDnsFront> native_socks;
-    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;bool score_mode=false;std::vector<unsigned short> rating_ports;std::jthread rating_worker;
+    std::vector<SingBoxEndpoint> endpoints;bool socks_ingress=false,pool_fixture=false,dns_route_fixture=false;std::unique_ptr<NativeGateway> pool_bridge;std::vector<GatewayProfile> pending_pool;std::filesystem::path pending_pool_exe;unsigned rotation_seconds=0;std::vector<unsigned short> rotation_slots;std::unique_ptr<RotationFront> rotation_front;bool score_mode=false;std::vector<unsigned short> rating_ports;std::jthread rating_worker;
     struct RatingSession{std::mutex mutex;std::vector<ServerRating> stats;std::uint64_t now_ms=0;std::shared_ptr<std::atomic_int> preferred=std::make_shared<std::atomic_int>(-1);std::shared_ptr<std::atomic<std::uint64_t>> tick=std::make_shared<std::atomic<std::uint64_t>>(0);};std::shared_ptr<RatingSession> rating;
     GatewayPhase phase=GatewayPhase::off;std::chrono::steady_clock::time_point deadline;
-    void stop() noexcept {if(rating_worker.joinable())rating_worker.request_stop();native_socks.reset();rotation_front.reset();if(rating_worker.joinable())rating_worker.join();rating.reset();rating_ports.clear();score_mode=false;rotation_slots.clear();rotation_seconds=0;if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
+    void stop() noexcept {if(rating_worker.joinable())rating_worker.request_stop();native_socks.reset();rotation_front.reset();if(rating_worker.joinable())rating_worker.join();rating.reset();rating_ports.clear();score_mode=false;rotation_slots.clear();rotation_seconds=0;if(job.h)TerminateJobObject(job.h,0);if(process.h)WaitForSingleObject(process.h,1000);process.close();job.close();pid=0;port=0;socks_ingress=false;pool_fixture=false;dns_route_fixture=false;pool_bridge.reset();pending_pool.clear();pending_pool_exe.clear();user.clear();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();for(auto& e:endpoints){if(!e.password.empty())SecureZeroMemory(e.password.data(),e.password.size());}endpoints.clear();phase=GatewayPhase::off;error.clear();}
     void fail(const std::string& message){stop();phase=GatewayPhase::error;error=message;}
 };
 NativeGateway::NativeGateway():p_(std::make_unique<Impl>()){}
@@ -568,13 +568,18 @@ void NativeGateway::start_dns_route(const std::filesystem::path& exe,const Secur
         if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
         if(fixture){wchar_t hosted[32]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted")throw std::runtime_error("Owned DNS bridge fixture requires hosted CI");}
         p.port=free_port();auto cfg=secure_dns_route_config(endpoint,domains,p.port,fixture);
-        launch_core(exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe",true,cfg.dump());
+        launch_core(exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe",true,cfg.dump());p.dns_route_fixture=fixture;
     }catch(const std::exception& e){p.fail(e.what());}
 }
 std::shared_ptr<void> NativeGateway::owned_dns_process()const{
     const auto& p=*p_;if(p.phase!=GatewayPhase::listening||p.socks_ingress||!p.process.h||!listener_owned(p.port,p.pid))return {};
     HANDLE h=nullptr;if(!DuplicateHandle(GetCurrentProcess(),p.process.h,GetCurrentProcess(),&h,SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,0))return {};
     return std::shared_ptr<void>(h,[](void* v){if(v)CloseHandle(v);});
+}
+std::uint32_t NativeGateway::terminate_owned_dns_fixture(){
+    auto& p=*p_;wchar_t hosted[32]{},ci[8]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted"||GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!p.dns_route_fixture||p.phase!=GatewayPhase::listening||!p.process.h||!listener_owned(p.port,p.pid)||GetProcessId(p.process.h)!=p.pid)throw std::runtime_error("Only exact owned disposable DNS bridge may be terminated");
+    FILETIME created{},ended{},kernel{},user{};if(!GetProcessTimes(p.process.h,&created,&ended,&kernel,&user)||WaitForSingleObject(p.process.h,0)!=WAIT_TIMEOUT)throw std::runtime_error("Owned DNS process lifetime mismatch");
+    const auto pid=p.pid;if(!TerminateProcess(p.process.h,71)||WaitForSingleObject(p.process.h,5000)!=WAIT_OBJECT_0)throw std::runtime_error("Owned DNS bridge fixture termination failed");return pid;
 }
 void NativeGateway::launch_core(const std::filesystem::path& actual,bool alternate,std::string config){
     auto& p=*p_;
