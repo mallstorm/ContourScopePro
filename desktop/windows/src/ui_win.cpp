@@ -5277,13 +5277,14 @@ struct App {
         if(smart_dns_busy()||dns_running||route_busy())return;
         auto registry=read_registry(L"dns-registry.json");
         for(const auto& row:registry.at("providers"))if(row.value("id","")==id){
-            const auto transport=dns_selected_transport;const auto endpoint=row.at("protocols").value(transport,"");if(endpoint.empty())return;
+            const auto transport=dns_selected_transport;const auto endpoint=row.at("protocols").value(transport,"");if(endpoint.empty()){std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback="Выбранный транспорт отсутствует в актуальном реестре. Выберите DNS заново.";}if(endpoint.empty()){MessageBoxW(hwnd,L"Выбранный транспорт отсутствует в актуальном реестре. Выберите DNS заново.",L"Smart DNS",MB_OK|MB_ICONWARNING);build();return;}
             smart_dns_provider=row.value("name",id)+(transport=="dot"?" · DoT":transport=="doq"?" · DoQ":" · DoH");smart_dns_provider_id=id;
             {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();smart_dns_gateway_rows.clear();}
             if(transport=="doh")smart_dns_core.start(Url::parse(endpoint));else smart_dns_core.start(parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq));smart_dns_phase=smart_dns_core.poll();
             if(smart_dns_phase!=SmartDnsGatewayPhase::off)SetTimer(hwnd,smart_dns_timer,400,nullptr);
             tray();build();return;
         }
+        {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback="Выбранный провайдер отсутствует в актуальном реестре. Выберите DNS заново.";}MessageBoxW(hwnd,L"Выбранный провайдер отсутствует в актуальном реестре. Выберите DNS заново.",L"Smart DNS",MB_OK|MB_ICONWARNING);build();
     }
     void stop_smart_dns_gateway(){
         smart_dns_core.request_stop();smart_dns_phase=smart_dns_core.poll();
@@ -5632,7 +5633,7 @@ struct App {
         }else{
             auto ctl=button(dns_selected_transport=="doh"?"Запустить шлюз выбранного DoH":dns_selected_transport=="dot"?"Запустить шлюз выбранного DoT":"Запустить шлюз выбранного DoQ",0,y,w,40,[&]{start_smart_dns_gateway(dns_selected_id); },true,nullptr,5325);
             EnableWindow(ctl,!dns_running&&!route_busy()&&!dns_selected_id.empty());y+=48;
-            if(dns_selected_transport!="doh"){label("DoT / DoQ: DNS через TLS / QUIC. При недоступности выбранного сервера запрос не переключается на DoH.",0,y,w,48,13,false,false,palette.muted);y+=55;}
+            if(dns_selected_transport!="doh"){label("DoT / DoQ: TLS / QUIC без fallback. До 4 одновременных соединений; отдельный защищённый DNS-процесс на запрос A/AAAA может добавить задержку. Слушатель не подтверждает доступность сервера.",0,y,w,84,13,false,false,palette.muted);y+=91;}
         }
         std::string note;std::vector<std::pair<std::string,ProfileHealth>> checks;
         {std::lock_guard lock(dns_mutex);note=smart_dns_gateway_feedback;checks=smart_dns_gateway_rows;}

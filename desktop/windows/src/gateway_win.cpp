@@ -219,7 +219,7 @@ class SmartDnsFront {
             if(dns.state!=DnsHealthState::answered)continue;
             unsigned tries=0;
             for(const auto& ip:dns.values){
-                const bool allowed=fixture_?(type==1&&ip=="127.0.0.1"):(type==1?public_source_ipv4(ip):public_source_ipv6(ip));
+                const bool allowed=fixture_?((type==1&&ip=="127.0.0.1")||(secure_&&type==28&&ip=="::1")):(type==1?public_source_ipv4(ip):public_source_ipv6(ip));
                 if(!allowed)continue;
                 if(tries++==2)break;
                 if(connect_to(backend,ip,port,stop))return true;
@@ -431,6 +431,10 @@ void NativeSmartDnsGateway::start(const SecureDnsEndpoint& endpoint){
         const auto address=(endpoint.host.find(':')!=std::string::npos?"["+endpoint.host+"]":endpoint.host)+":"+std::to_string(endpoint.port);
         auto checked=parse_secure_dns_endpoint(address,endpoint.transport,true);
         if(checked.host!=endpoint.host||checked.port!=endpoint.port||!endpoint.port||!endpoint.pinned_peer.empty())throw std::invalid_argument("Smart DNS: неверный адрес DoT/DoQ");
+        if(auto compatibility=native_modern_core_error(native_windows_version());!compatibility.empty())throw std::runtime_error(compatibility);
+        const auto actual=bundled_xray().parent_path().parent_path()/L"sing-box"/L"sing-box.exe";
+        Handle checked_core;checked_core.h=CreateFileW(actual.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
+        if(checked_core.h==INVALID_HANDLE_VALUE||!verify_native_file(checked_core.h,"221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"))throw std::runtime_error("sing-box 1.14.11 missing or SHA-256 mismatch");
         p.session=std::make_unique<SmartDnsFront>(std::move(checked),0);
         p.phase=SmartDnsGatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
     }catch(const std::exception& e){p.phase=SmartDnsGatewayPhase::error;p.error=e.what();}
