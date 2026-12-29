@@ -1,13 +1,18 @@
 """Native browser rendering and proxy verification. All content and TCP endpoints owned locally."""
-import http.server,pathlib,queue,socket,socketserver,subprocess,sys,threading
+import http.server,pathlib,queue,socket,socketserver,subprocess,sys,threading,urllib.parse,time
 sys.stdout.reconfigure(encoding="utf-8",errors="backslashreplace")
 sys.stderr.reconfigure(encoding="utf-8",errors="backslashreplace")
 exe=pathlib.Path(sys.argv[1]).resolve()
 class Web(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.server.count+=1
+        path=urllib.parse.urlsplit(self.path).path;self.server.paths.append(path)
         body=b"<html><title>Contour fixture web</title><body>Owned web</body></html>"
-        self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        if path=="/slow-page":time.sleep(3)
+        if path=="/spa-entry":body=b"<html><title>Contour fixture web</title><body>Owned SPA<script>setTimeout(function(){history.pushState({},'', '/spa-current?fixture_token=never_persist#private-fragment');},2500);</script></body></html>"
+        try:
+            self.send_response(200);self.send_header("Content-Type","text/html");self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+        except (BrokenPipeError,ConnectionResetError):pass
     def log_message(self,*args):pass
 class Socks(socketserver.BaseRequestHandler):
     def read(self,n):
@@ -41,7 +46,7 @@ class Socks(socketserver.BaseRequestHandler):
             body=f"<html><title>{title}</title><body>Owned private fixture</body></html>".encode()
             self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "+str(len(body)).encode()+b"\r\nConnection: close\r\n\r\n"+body)
         except OSError:pass
-web=http.server.ThreadingHTTPServer(("127.0.0.1",0),Web);web.count=0
+web=http.server.ThreadingHTTPServer(("127.0.0.1",0),Web);web.count=0;web.paths=[]
 socks=socketserver.ThreadingTCPServer(("127.0.0.1",0),Socks);socks.daemon_threads=True;socks.domains=[];socks.attempts=[]
 threading.Thread(target=web.serve_forever,daemon=True).start()
 threading.Thread(target=socks.serve_forever,daemon=True).start()
@@ -56,6 +61,7 @@ try:
     while True:
         line=messages.get(timeout=75);print(line,flush=True)
         if line=="STOP-SOCKS":
+            assert {"/private-path","/second-page","/spa-entry","/slow-page"}.issubset(set(web.paths)) and "/spa-current" not in web.paths,web.paths
             assert web.count>=1 and "xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion" in socks.domains and "contour-fixture.i2p" in socks.domains,(web.count,socks.domains)
             socks.shutdown();socks.server_close();stopped=True
             p.stdin.write("CONTINUE\n");p.stdin.flush()

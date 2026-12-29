@@ -372,7 +372,7 @@ struct App {
     std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
     std::mutex smb_mutex;std::shared_ptr<SmbClient> smb_client;SmbListing smb_listing;std::string smb_note;bool smb_busy=false;std::atomic_bool smb_discard=false;std::size_t smb_page=0;
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
-    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false,browser_address_dirty=false,browser_syncing_address=false;float browser_y=0,browser_height=0,browser_width=0;std::string browser_pending_address,browser_ledger_feedback;std::uint64_t browser_last_sequence=0;
+    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false,browser_address_dirty=false,browser_syncing_address=false;float browser_y=0,browser_height=0,browser_width=0;std::string browser_pending_address,browser_ledger_feedback,browser_bookmark_feedback;std::uint64_t browser_last_sequence=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;unsigned gateway_pool_rotation=0;bool gateway_pool_score=false;std::string gateway_pool_filter;
     struct DbipUiResult {std::string note;std::vector<std::pair<DbIpKind,DbIpRow>> rows;};
@@ -752,7 +752,7 @@ struct App {
         if(root==1&&state().page=="tool:dpi")return "Локальный шлюз · ByeDPI";
         if(root==1&&state().page=="tool:blocking")return "Диагностика сети";
         if(root==1&&state().page=="tool:devices")return "Моя сеть";
-        if(root==1&&(state().page=="tool:anon"||state().page=="browser"))return "Браузер и приватные сети";
+        if(root==1&&(state().page=="tool:anon"||state().page=="browser"||state().page=="browser-bookmarks"))return "Браузер и приватные сети";
         if(root==1&&routing_workspace_page(state().page))return "Маршрутизация";
         if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}
         return std::array<std::string,4>{"Обзор сети","Инструменты","Задачи","Данные и проекты"}[root];
@@ -775,6 +775,7 @@ struct App {
         if(page=="tool:dpi")return "Локальный SOCKS5, стратегии и подтверждённые проверки";
         if(page=="tool:blocking")return "Проверка DNS, TCP, TLS и HTTP на текущем маршруте";
         if(page=="tool:devices")return "Адаптеры, устройства и сервисы локальной сети";
+        if(page=="browser-bookmarks")return "Закладки обычных веб-страниц · сохранены только вручную";
         if(page=="tool:anon"||page=="browser")return "Встроенный веб-браузер и собственные локальные шлюзы";
         return "Сетевые инструменты и диагностика";
     }
@@ -3706,7 +3707,7 @@ struct App {
     void open_browser(BrowserMode mode,const std::string& address={}){
         if(mode==BrowserMode::tor&&(tor_core.poll()!=TorPhase::ready||!tor_core.port())){MessageBoxW(hwnd,L"Сначала подключите Tor и дождитесь готовности сети.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
         if(mode==BrowserMode::i2p&&(i2p_core.poll()!=GatewayPhase::listening||!i2p_core.port())){MessageBoxW(hwnd,L"Сначала запустите локальный шлюз I2P.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
-        if(browser)browser->close();browser_last_sequence=0;browser_address_dirty=false;browser_syncing_address=false;browser_ledger_feedback.clear();browser_mode=mode;browser_start_pending=true;browser_pending_address=address;state().inputs["browser"].clear();if(!address.empty())state().inputs["browser"][target_id]=address;if(state().page=="browser"){state().scroll=0;build();}else push("browser");
+        if(browser)browser->close();browser_last_sequence=0;browser_address_dirty=false;browser_syncing_address=false;browser_ledger_feedback.clear();browser_bookmark_feedback.clear();browser_mode=mode;browser_start_pending=true;browser_pending_address=address;state().inputs["browser"].clear();if(!address.empty())state().inputs["browser"][target_id]=address;if(state().page=="browser"){state().scroll=0;build();}else push("browser");
     }
     bool browser_history_enabled(){
         if(!store)return false;try{return read_browser_ledger(*store).history_enabled;}catch(...){return false;}
@@ -3738,11 +3739,55 @@ struct App {
         if(favorites&&cmd>=1000&&static_cast<std::size_t>(cmd-1000)<rows.size()){remove_browser_favorite(*store,rows[cmd-1000].origin);return;}
         if(!favorites&&cmd==2000&&MessageBoxW(hwnd,L"Удалить все сохранённые адреса из истории Контура? Избранное и данные профиля WebView2 не затрагиваются.",L"История сайтов",MB_YESNO|MB_ICONQUESTION)==IDYES)clear_browser_history(*store);
     }
+
+    std::optional<std::pair<BrowserPageSource,BrowserPageBookmarkCandidate>> current_browser_page_bookmark(){
+        if(!browser||browser_mode!=BrowserMode::web||root!=1||state().page!="browser")return {};
+        const auto actual=browser->confirmed_page_source();if(!actual)return {};
+        const auto candidate=browser_page_bookmark_candidate(actual->mode,actual->source);if(!candidate)return {};
+        return std::pair{*actual,*candidate};
+    }
+    void browser_save_page_bookmark(){
+        if(!store||store->readonly())throw std::runtime_error("Хранилище закладок недоступно");
+        auto current=current_browser_page_bookmark();if(!current)throw std::runtime_error("Нет подтверждённого адреса обычной веб-страницы");
+        const auto& [receipt,candidate]=*current;
+        std::string preview="Сохранить именно этот адрес страницы в защищённом локальном хранилище?\n\n"+candidate.url+"\n\n";
+        if(candidate.removed_query_fragment)preview+="Параметры запроса и фрагмент исключены. Страница может открыться иначе.\n";
+        if(receipt.same_document)preview+="Это текущий адрес внутри уже загруженного документа, не новая проверка HTTP.\n";
+        preview+="Путь может содержать приватную информацию или ключи. Не сохраняйте такой адрес, если он чувствительный. История и избранное сайтов не меняются.";
+        if(MessageBoxW(hwnd,wide(preview).c_str(),L"Закладка страницы",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        auto again=current_browser_page_bookmark();
+        if(!again||again->first!=receipt||again->second.url!=candidate.url||!store||store->readonly())throw std::runtime_error("Адрес страницы изменился. Сохранение не выполнено");
+        if(!save_browser_page_bookmark(*store,receipt,candidate.url))throw std::runtime_error("Не удалось сохранить подтверждённую закладку");
+        browser_bookmark_feedback="Последняя закладка страницы сохранена";if(auto ctl=GetDlgItem(viewport,25572)){SetWindowTextW(ctl,wide(browser_bookmark_feedback).c_str());InvalidateRect(ctl,nullptr,FALSE);}
+    }
+    void open_browser_bookmarks(){
+        if(!store)throw std::runtime_error("Хранилище закладок недоступно");
+        if(state().page=="browser"&&browser_mode!=BrowserMode::web)return;
+        push("browser-bookmarks");
+    }
+    float browser_bookmarks_view(float w){
+        label("Закладки страниц",0,8,w,38,22,true);
+        label("Только вручную сохранённые обычные HTTP(S) страницы. Путь остаётся точным, параметры и фрагменты не сохраняются. Открытие выполняется только по вашей команде в обычном веб-режиме.",0,50,w,76,13,false,false,palette.muted);float y=133;
+        try{
+            if(!store)throw std::runtime_error("Хранилище закладок недоступно");const auto pages=read_browser_page_bookmarks(*store);
+            auto summary=label("Сохранено: "+std::to_string(pages.size()),0,y,w,34,15,true);SetWindowLongPtrW(summary,GWLP_ID,25573);y+=42;
+            if(pages.empty()){label("Закладок страниц пока нет",0,y,w,40,14);return y+48;}
+            for(std::size_t i=0;i<pages.size();++i){
+                const auto page=pages[i];panel(0,y,w,102);fit_text(label(page.url,10,y+6,w-20,30,15,true,true),page.url);label(page.saved,10,y+40,w-20,24,12,false,true,palette.muted);
+                auto open=dense_button("Открыть закладку "+page.url,"Открыть страницу",10,y+68,(w-28)/2,29,[this,page]{back();open_browser(BrowserMode::web,page.url);},true,i==0?25574:0);
+                auto remove=dense_button("Удалить закладку "+page.url,"Удалить",18+(w-28)/2,y+68,(w-28)/2,29,[this,page]{if(!store||store->readonly())return;const auto preview="Удалить только эту закладку страницы?\n\n"+page.url+"\n\nИстория, избранное и данные WebView2 не меняются.";if(MessageBoxW(hwnd,wide(preview).c_str(),L"Удаление закладки",MB_YESNO|MB_ICONQUESTION)==IDYES){if(!remove_browser_page_bookmark(*store,page.url))throw std::runtime_error("Закладка уже недоступна");build();}},false,i==0?25575:0);EnableWindow(remove,!store->readonly());y+=111;
+            }
+        }catch(const std::exception& e){label(e.what(),0,y,w,55,14,false,false,palette.muted);y+=63;}
+        return y+12;
+    }
     float browser_ledger_controls(float x,float y,float w,bool current){
         const bool enabled=browser_history_enabled();const float column=dashboard::cell(w,2,6);auto toggle=dense_button(enabled?"История обычного веба: вкл.":"История обычного веба: выкл.",enabled?"История: вкл.":"История: выкл.",x,y,column,31,[&]{browser_toggle_history();},enabled,25250);
         EnableWindow(toggle,store&&!store->readonly());auto history_btn=dense_button("Открыть историю сайтов","История",x+column+6,y,column,31,[&]{show_browser_ledger(false);},false,25251);EnableWindow(history_btn,bool(store));y+=37;
         auto favorites=dense_button("Открыть избранное","Избранное",x,y,current?column:w,31,[&]{show_browser_ledger(true);},false,25252);EnableWindow(favorites,bool(store));
         if(current){auto save=dense_button("Добавить текущий сайт в избранное","☆ Сохранить",x+column+6,y,column,31,[&]{browser_save_current();},false,25253);EnableWindow(save,store&&!store->readonly()&&browser&&current_browser_site(browser->snapshot()));}y+=37;
+        auto bookmarks=dense_button("Закладки отдельных страниц","Закладки страниц",x,y,current?column:w,31,[&]{open_browser_bookmarks();},false,25570);EnableWindow(bookmarks,bool(store));
+        if(current){auto bookmark=dense_button("Сохранить текущую веб-страницу","☆ Страница",x+column+6,y,column,31,[&]{browser_save_page_bookmark();},false,25571);EnableWindow(bookmark,store&&!store->readonly()&&current_browser_page_bookmark().has_value());}y+=37;
+        if(current){auto saved=label(browser_bookmark_feedback.empty()?"Страницы сохраняются только вручную":browser_bookmark_feedback,x,y,w,30,12,false,true,palette.muted);SetWindowLongPtrW(saved,GWLP_ID,25572);y+=34;}
         const std::string notice=browser_ledger_feedback.empty()?"Только сайты без пути и параметров. Tor/I2P не записываются. Профиль WebView2 отдельно.":browser_ledger_feedback;
         auto status=label(notice,x,y,w,57,12,false,true,palette.muted);SetWindowLongPtrW(status,GWLP_ID,25254);return y+63;
     }
@@ -3750,7 +3795,7 @@ struct App {
         if(!browser)return;auto snapshot=browser->snapshot();
         if(!browser_visible)return;
         if(snapshot.mode==BrowserMode::web&&snapshot.completed_navigation&&snapshot.completed_navigation!=browser_last_sequence){browser_last_sequence=snapshot.completed_navigation;try{if(store&&!store->readonly())record_browser_visit(*store,snapshot);}catch(...){browser_ledger_feedback="Не удалось записать историю Контура";if(auto ctl=GetDlgItem(viewport,25254))SetWindowTextW(ctl,wide(browser_ledger_feedback).c_str());}}
-        if(auto save=GetDlgItem(viewport,25253))EnableWindow(save,store&&!store->readonly()&&current_browser_site(snapshot));
+        if(auto save=GetDlgItem(viewport,25253))EnableWindow(save,store&&!store->readonly()&&current_browser_site(snapshot));if(auto page=GetDlgItem(viewport,25571))EnableWindow(page,store&&!store->readonly()&&current_browser_page_bookmark().has_value());
         if(snapshot.phase==BrowserPhase::ready&&!browser_pending_address.empty()){auto next=std::move(browser_pending_address);browser_pending_address.clear();browser->navigate(next);}
         if(auto status=GetDlgItem(viewport,278)){auto detail=snapshot.detail;if(!snapshot.title.empty())detail=snapshot.title+" · "+detail;SetWindowTextW(status,wide(detail).c_str());InvalidateRect(status,nullptr,FALSE);}
         if(!browser_address_dirty&&!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
@@ -3776,7 +3821,7 @@ struct App {
             edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",inputx,y,w-inputx-89,34);
             dense_button("Перейти","Перейти",w-82,y,82,34,[&]{browser_go_address();},true);y+=43;
             auto status=label("Браузер запускается…",0,y,left,36,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);y+=42;
-            browser_y=y;browser_width=left;browser_height=std::clamp(w*.58f,350.f,600.f);
+            browser_y=y;browser_width=left;browser_height=std::clamp(w*.58f,browser_mode==BrowserMode::web?430.f:350.f,600.f);
             panel(dx,y,dw,browser_height);section_heading("Режим подключения",dx+10,y+8,dw-20);
             label(browser_mode_label(),dx+10,y+40,dw-20,34,17,true,true,palette.accent);
             label(browser_mode==BrowserMode::web?"Системный WebView2":browser_mode==BrowserMode::tor?tor_status():i2p_status(),dx+10,y+78,dw-20,75,13,false,true,palette.muted);
@@ -3806,7 +3851,7 @@ struct App {
         tab_visual(dense_button("Браузер I2P","I2P",2*(tab+6),y,tab,31,[&]{open_browser(BrowserMode::i2p);}),"I2P",2,tab,15.f);y+=40;
         edit(target_id,"https://example.org",0,y,w-103,35);
         dense_button("Перейти","Перейти",w-95,y,95,35,[&]{auto address=value(target_id);open_browser(BrowserMode::web,address);},true);y+=44;
-        const float bw=w*.69f-4,dx=bw+8,dw=w-dx,ph=reference_body(w)?560.f:420.f;
+        const float bw=w*.69f-4,dx=bw+8,dw=w-dx,ph=reference_body(w)?560.f:465.f;
         panel(0,y,bw,ph);label("Новая вкладка",12,y+9,bw-24,24,13,true,true,palette.muted);line(1,y+38,bw-2,1,palette.border);
         SetWindowLongPtrW(label("Встроенный веб-браузер",22,y+112,bw-44,44,23,true,true),GWLP_ID,5393);label("Откройте адрес в строке выше или выберите режим подключения.",22,y+160,bw-44,70,15,false,true,palette.muted);
         dense_button("Обычный веб","Открыть браузер",22,y+240,bw-44,35,[&]{open_browser(BrowserMode::web);},true);
@@ -6672,7 +6717,7 @@ struct App {
         const bool header_status=expanded&&(root==2||root==3||route_home||state().page=="tool:smartdns"||state().page=="tool:blocking"||state().page=="tool:anon"||state().page=="browser");
         const float header_right=header_status?std::min(dns_workspace?(reference?330.f:248.f):(reference?550.f:330.f),contentw*(dns_workspace?.35f:(reference?.44f:.36f))):0.f;
         const float titlew=contentw-header_right-(header_status?8.f:0.f);
-        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:(route_home||state().page=="route-traffic"||state().page=="route-app-sockets")?2:(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign")?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
+        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:(route_home||state().page=="route-traffic"||state().page=="route-app-sockets")?2:(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign")?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser"||state().page=="browser-bookmarks")?7:8;
         const auto heading_group=static_cast<UINT_PTR>(next_id);const float heading_y=reference?20.f:8.f,heading_h=reference?49.f:34.f,heading_icon_h=reference?44.f:34.f;auto heading_icon=widget(L"STATIC","",next_id++,side+14,row_center(heading_y,heading_h,heading_icon_h),reference?64.f:30.f,heading_icon_h,0,hwnd);SetPropW(heading_icon,L"Contour.RowCenter",reinterpret_cast<HANDLE>(heading_group));skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;if(reference){st->nav_center=30.f;st->nav_scale=1.8f;}}
         auto heading=make_label(section_title(),side+(reference?90.f:49.f),heading_y,titlew-(reference?76.f:35.f),heading_h,reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);SetPropW(heading,L"Contour.RowCenter",reinterpret_cast<HANDLE>(heading_group));if(DWORD_PTR d=0;GetWindowSubclass(heading,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->row_text_center=true;
         if(expanded)make_label(section_description(),side+(reference?90.f:49.f),reference?(tall_reference?69.f:67.f):40.f,titlew-(reference?76.f:35.f),reference?(tall_reference?34.f:26.f):25.f,reference?16.f:12.f,false,palette.muted);
@@ -6817,6 +6862,7 @@ struct App {
         else if(page=="camera-video")end=camera_video_view(contentw);
         else if(page=="rdp")end=rdp_view(contentw);
         else if(page=="browser")end=browser_view(contentw);
+        else if(page=="browser-bookmarks")end=browser_bookmarks_view(contentw);
         else if(page=="report")end=report_view(contentw,h-shell_height-offset);
         else if(page=="probe")end=probe_form(contentw);
         else if(page=="batch")end=batch_form(contentw);
