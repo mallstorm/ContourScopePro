@@ -1293,3 +1293,8 @@ if(WIN32 AND CONTOUR_XRAY_DIR AND CONTOUR_DPI_DIR AND CONTOUR_SUB_TEST_PYTHON AN
   add_test(NAME windows-selective-combined-native-dpi-vless-tun COMMAND "${CONTOUR_SUB_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smart_dns_split_tun.py" "${CONTOUR_XRAY_DIR}/xray.exe" $<TARGET_FILE:contour-tun-lab-client> $<TARGET_FILE:contour-tun-full-test> --combined "${CONTOUR_DPI_DIR}/ciadpi.exe")
   set_tests_properties(windows-selective-combined-native-dpi-vless-tun PROPERTIES TIMEOUT 240 SKIP_RETURN_CODE 77 LABELS "requires-administrator-disposable-ci" RUN_SERIAL TRUE)
 endif()
+
+if(WIN32 AND CONTOUR_XRAY_DIR AND CONTOUR_SUB_TEST_PYTHON AND TARGET contour-tun-full-test AND "$ENV{GITHUB_ACTIONS}" STREQUAL "true" AND "$ENV{RUNNER_ENVIRONMENT}" STREQUAL "github-hosted")
+  add_test(NAME windows-selective-dot-doq-full-tun COMMAND "${CONTOUR_SUB_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smart_dns_split_tun.py" "${CONTOUR_XRAY_DIR}/xray.exe" $<TARGET_FILE:contour-tun-lab-client> $<TARGET_FILE:contour-tun-full-test> --secure)
+  set_tests_properties(windows-selective-dot-doq-full-tun PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "requires-administrator-disposable-ci" RUN_SERIAL TRUE)
+endif()

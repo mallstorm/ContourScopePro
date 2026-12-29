@@ -13,7 +13,7 @@ struct ProcessRouteCard {
     bool score_best=false;
     std::string card_id; // optional opaque stored routing-card ID, never a profile URI
 };
-struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;};
+struct SmartDnsDomainPolicy {std::string provider_id,doh_url;std::vector<std::string> domains;std::string transport="doh";unsigned short local_dns_port=0;};
 struct TunnelOptions {
     std::string interface_name,guid;
     std::string gateway4="198.18.0.1/30",gateway6="fd89:434f:4e54::1/126";

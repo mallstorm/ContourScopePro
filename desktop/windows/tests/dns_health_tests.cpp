@@ -52,6 +52,7 @@ int main(int argc,char** argv){try{
     for(auto endpoint:{dot,doq}){
         endpoint.pinned_peer="1.1.1.1";auto pinned=secure_dns_probe_config(endpoint,"chatgpt.com",18530);auto server=pinned["dns"]["servers"][1];
         require(server["server"]=="1.1.1.1"&&server["tls"]["server_name"]==endpoint.host&&server["tls"]["insecure"]==false&&!server.contains("domain_resolver"),"Numeric bootstrap pin preserves certificate identity");
+        auto bridge=secure_dns_route_config(endpoint,{"chatgpt.com","openai.com"},18531);require(bridge["dns"]["servers"].size()==1&&bridge["dns"]["servers"][0]["server"]=="1.1.1.1"&&bridge["dns"]["rules"][0]["domain_suffix"]==Json::array({".chatgpt.com",".openai.com"})&&!bridge["route"].contains("default_domain_resolver"),"Scoped bridge, no bootstrap DNS at runtime");
         endpoint.pinned_peer="127.0.0.1";rejected([&]{secure_dns_probe_config(endpoint,"chatgpt.com",18530);});
     }
     if(argc==3&&std::string(argv[1])=="--emit-secure"){auto dir=std::filesystem::path(argv[2]);std::filesystem::create_directories(dir);for(auto transport:{SecureDnsTransport::dot,SecureDnsTransport::doq}){

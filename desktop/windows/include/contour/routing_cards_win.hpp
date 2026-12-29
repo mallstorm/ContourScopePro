@@ -12,6 +12,7 @@ struct RoutingCard {
     bool enabled=true,auto_reserve=false;
     unsigned rotation_seconds=0;
     bool score_best=false;
+    std::string dns_transport="doh"; // old encrypted cards implicitly DoH
 };
 std::string new_card_id();
 std::vector<RoutingCard> routing_cards(const Store& store);

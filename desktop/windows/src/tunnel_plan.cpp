@@ -1,4 +1,5 @@
 #include "contour/tunnel_plan.hpp"
+#include "contour/dns_health.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -204,6 +205,7 @@ void validate_tunnel_options(const TunnelOptions& o){
         std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(GatewayProfile::parse("socks5://validation:synthetic-validation@127.0.0.1:"+std::to_string(61000+n)));
         test=tunnel_bind_bridge(test,"C:/ContourValidation/Modules/sing-box/sing-box.exe",local);
     }
+    unsigned short validation_port=61100;std::map<std::pair<std::string,std::string>,std::pair<unsigned short,std::size_t>> secure_groups;for(auto& policy:test.smart_dns)if(policy.transport!="doh"){if(policy.local_dns_port)invalid("Untrusted prebound DNS policy");auto key=std::make_pair(policy.transport,policy.doh_url);if(!secure_groups.contains(key)){if(secure_groups.size()>=8)invalid("At most 8 distinct protected DNS endpoints");secure_groups[key]={validation_port++,0};}auto& group=secure_groups.at(key);group.second+=policy.domains.size();if(group.second>128)invalid("At most 128 domains per protected DNS endpoint");policy.local_dns_port=group.first;}
     (void)tunnel_config(test);
 }
 Json tunnel_config(const TunnelOptions& o){
@@ -236,14 +238,17 @@ Json tunnel_config(const TunnelOptions& o){
     std::vector<std::string> dns_claims;std::size_t dns_index=0;
     if(o.smart_dns.size()>32)invalid("Too many Smart DNS policies");
     for(const auto& policy:o.smart_dns){
-        const auto url=Url::parse(policy.doh_url);if(policy.provider_id.empty()||!url.secure()||url.path=="/"||policy.doh_url.find('#')!=std::string::npos||policy.domains.empty()||policy.domains.size()>64)invalid("Invalid Smart DNS policy");
+        if(policy.provider_id.empty()||policy.domains.empty()||policy.domains.size()>64)invalid("Invalid Smart DNS policy");
+        const bool protected_transport=policy.transport=="dot"||policy.transport=="doq";
+        if(protected_transport){const auto endpoint=parse_secure_dns_endpoint(policy.doh_url,policy.transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,false);if(endpoint.port==53)invalid("Protected DNS port 53 conflicts with system DNS capture");if(!policy.local_dns_port)invalid("Protected DNS requires owned bridge");}
+        else {const auto url=Url::parse(policy.doh_url);if(policy.transport!="doh"||policy.local_dns_port||!url.secure()||url.path=="/"||policy.doh_url.find('#')!=std::string::npos)invalid("Invalid DoH policy");}
         Json match=Json::array();for(const auto& raw:policy.domains){auto d=normalize_route_domain(raw);if(!private_domain_namespace(d).empty())invalid("Private network cannot use ordinary Smart DNS");
             for(const auto& previous:dns_claims)if(d==previous||d.ends_with("."+previous)||previous.ends_with("."+d))invalid("Conflicting shared DNS domain policies");
             dns_claims.push_back(d);match.push_back("domain:"+d);
         }
         auto tag="dns-smart-"+std::to_string(++dns_index);auto exit=tag+"-direct";
-        dns_servers.push_back(Json{{"address",policy.doh_url},{"domains",match},{"skipFallback",true},{"tag",tag}});
-        out.push_back(tagged(GatewayProfile::parse("direct"),exit));rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({tag})},{"outboundTag",exit}});
+        dns_servers.push_back(Json{{"address",protected_transport?"tcp+local://127.0.0.1:"+std::to_string(policy.local_dns_port):policy.doh_url},{"domains",match},{"skipFallback",true},{"tag",tag}});
+        if(!protected_transport){out.push_back(tagged(GatewayProfile::parse("direct"),exit));rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({tag})},{"outboundTag",exit}});}
     }
     // Pinned Xray autoOutboundsInterface resolves local DNS via the other interfaces, not the TUN peer.
     // Match-specific Smart DNS takes priority; disableFallbackIfMatch prevents fallback to ordinary DNS.

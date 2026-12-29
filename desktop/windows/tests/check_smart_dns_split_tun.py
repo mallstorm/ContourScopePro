@@ -13,7 +13,8 @@ if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.g
 
 core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
 combined = len(sys.argv)==6 and sys.argv[4]=="--combined"
-if len(sys.argv)!=4 and not combined: raise RuntimeError("Unexpected fixture command")
+secure = len(sys.argv)==5 and sys.argv[4]=="--secure"
+if len(sys.argv)!=4 and not combined and not secure: raise RuntimeError("Unexpected fixture command")
 dpi_module = pathlib.Path(sys.argv[5]).resolve() if combined else None
 if combined: assert hashlib.sha256(dpi_module.read_bytes()).hexdigest()=="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4", "Pinned ByeDPI mismatch"
 openssl = shutil.which("openssl")
@@ -80,6 +81,14 @@ def dns_reply(raw, host, typ, end, index):
         ip = ipaddress.ip_address(address).packed
         packet += b"\xc0\x0c" + struct.pack("!HHIH", typ, 1, 0, len(ip)) + ip
     return packet
+
+class RouteAnswers:
+    def __init__(self,index,lock,calls):self.index=index;self.lock=lock;self.calls=calls;self.drop=False
+    def reply(self,raw):
+        name,typ,end=question(raw);assert typ in (1,28) and (name==DNS_SUFFIXES[self.index] or name.endswith("."+DNS_SUFFIXES[self.index])),(self.index,name,typ)
+        with self.lock:self.calls.append((self.index,name,typ));drop=self.drop
+        if drop:raise OSError("Owned selected resolver deliberately omitted response")
+        return dns_reply(raw,name,typ,end,self.index)
 
 class OwnedHttps(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -315,6 +324,11 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
     media.calls = 0
     servers=[https,dns_h2,media]
+    dot=None;quic=None;secure_calls=[]
+    if secure:
+        from secure_dns_fixture import DotServer,Handler,QuicFixture
+        dot=DotServer(("127.0.0.1",0),Handler);dot.context=ctx;dot.answers=RouteAnswers(0,https.lock,secure_calls);servers.append(dot)
+        quic=QuicFixture(cert,key,RouteAnswers(1,https.lock,secure_calls))
     combined_http=None;dpi_proc=None;vless_proc=None;preflight_proc=None;vless_server_log=root/"vless-server.log";preflight_log=root/"vless-preflight.log";user=""
     if combined:
         combined_http=http.server.ThreadingHTTPServer(("127.0.0.1",0),CombinedHttp);combined_http.calls=[];combined_http.lock=threading.Lock();servers.append(combined_http)
@@ -329,6 +343,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     try:
         subprocess.run(["certutil", "-f", "-addstore", "Root", str(der)], check=True, timeout=15)
         trusted = True
+        if secure:quic.start()
         allowed, denied = root/"selected-browser.exe", root/"other-browser.exe"
         shutil.copy2(client, allowed)
         shutil.copy2(client, denied)
@@ -336,6 +351,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         log = root/"xray.log"
         base = f"https://127.0.0.1:{dns_h2.server_address[1]}"
         args=[str(supervisor),str(core),"ContourLabFull-"+guid[:8],guid,str(allowed),str(denied),str(media.server_address[1]),base+"/alpha",str(log),"--split",base+"/beta",base+"/common"]
+        if secure:args[9]="--secure-split";args.extend([str(dot.server_address[1]),str(quic.port)])
         if combined:
             dpi_port=owned_free_port();vless_port=owned_free_port();user=str(uuid.uuid4());target_port=combined_http.server_port
             while vless_port==dpi_port:vless_port=owned_free_port()
@@ -408,6 +424,8 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             assert query_dns(name, 28) == AAAA_MARKERS[i], name
         negative = f"negative-{tag}.{DNS_SUFFIXES[0]}"
         query_dns(negative, 1, negative=True)
+        if secure:
+            negative2=f"negative-{tag}.{DNS_SUFFIXES[1]}";query_dns(negative2,1,negative=True)
         # Actual media route, separate from Smart DNS, through the selected
         # process+Host rule to owned SOCKS; DNS comes from common resolver.
         assert query_dns("media.contour.test", 1) == MEDIA_IP
@@ -450,8 +468,24 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         live = [f"live-{tag}.{zone}" for zone in DNS_SUFFIXES]
         for host in live:
             target_tls(host, https.server_port, cert)
+        if secure:
+            # New, uncached names: owned protected servers deliberately withhold responses; common must not answer either.
+            for i,answer in enumerate((dot.answers,quic.answers)):
+                failed=f"withheld-{tag}.{DNS_SUFFIXES[i]}"
+                with https.lock:answer.drop=True
+                try:query_dns(failed,1,negative=True)
+                except socket.timeout:pass # fail closed without an answer is allowed only on the deliberate failure
+                finally:
+                    with https.lock:answer.drop=False
+                with https.lock:
+                    assert {idx for idx,host,_ in secure_calls if host==failed}=={i} and not any(host==failed for _,host,_ in https.dns_calls),"Withheld protected query not observed or leaked"
+            assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after protected endpoint failures"
         with https.lock:
             calls, tls = list(https.dns_calls), list(https.tls_calls)
+            if secure:
+                assert all(idx==2 for idx,_,_ in calls),("Protected DNS leaked to DoH",calls)
+                assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"DoQ negative did not reach selected server"
+                calls+=list(secure_calls)
         for i, name in enumerate(names):
             for typ in (1, 28):
                 observed = [idx for idx, hostname, kind in calls if hostname == name and kind == typ]
@@ -507,6 +541,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                     stop_rows = [line.removeprefix("RECOVERY_STOP ") for line in output if line.startswith("RECOVERY_STOP ")]
                     assert len(baseline_rows) == len(stop_rows) == 1, "Actual durable baseline/stop receipts missing"
                     native = json.loads(stop_rows[0])
+                    if secure:assert native["dns_bridges_exited"] is True,native
                     assert all(native.get(k) is True for k in ("restored", "core_exited", "adapter_absent", "routes_match", "dns_match", "wfp_match")), native
                     proof = subprocess.run([str(supervisor), "--assess-recovery"], input=baseline_rows[0]+"\n", capture_output=True, text=True, timeout=15)
                     assert proof.returncode == 0, (proof.stdout, proof.stderr)
@@ -521,6 +556,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 try:
                     if trusted:subprocess.run(["certutil", "-delstore", "Root", thumb], check=True, timeout=15)
                 finally:
+                    if quic is not None and hasattr(quic,"thread"):quic.stop()
                     for server, worker in zip(servers, workers):
                         server.shutdown()
                         worker.join(timeout=5)

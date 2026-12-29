@@ -956,7 +956,13 @@ int wmain(int argc,wchar_t** argv) {
             for(const auto& protocol:{L"DoT",L"DoQ"}){
                 invoke_id(25441);const auto count=std::wstring(L"провайдеров ")+(std::wstring(protocol)==L"DoT"?L"12":L"3");
                 if(!until([&]{return secure_text(5412).find(count)!=std::wstring::npos&&child(hwnd,5410);}))throw std::runtime_error("Secure catalog transport selection unavailable");
-                invoke_name(L"Выбрать DNS DNS-AI");if(!until([&]{return secure_text(25442)==std::wstring(L"DNS-AI · ")+protocol;}))throw std::runtime_error("Selected secure protocol not reflected");invoke_id(5324);
+                invoke_name(L"Выбрать DNS DNS-AI");if(!until([&]{return secure_text(25442)==std::wstring(L"DNS-AI · ")+protocol;}))throw std::runtime_error("Selected secure protocol not reflected");
+                std::string previous_runtime;{contour::Store fixture(data,true);previous_runtime=fixture.get("runtime-intent-v1");}
+                invoke_id(5414);if(!until([&]{return child(hwnd,5415)!=nullptr;}))throw std::runtime_error("Protected DNS assignment picker missing");invoke_name(L"Claude");HWND confirmation=nullptr;
+                if(!until([&]{struct C{DWORD pid;HWND found;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetDlgItem(w,IDYES)){c->found=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));confirmation=c.found;return confirmation!=nullptr;}))throw std::runtime_error("Protected DNS assignment confirmation absent");
+                PostMessageW(confirmation,WM_COMMAND,MAKEWPARAM(IDYES,BN_CLICKED),0);if(!until([&]{return child(hwnd,5410)&&!child(hwnd,5415);}))throw std::runtime_error("Protected DNS assignment did not return");
+                {contour::Store fixture(data,true);auto cards=contour::routing_cards(fixture);auto card=std::find_if(cards.begin(),cards.end(),[](const auto& c){return c.name=="Claude";});auto expected_transport=std::wstring(protocol)==L"DoT"?"dot":"doq";if(card==cards.end()||card->provider_id!="dns-ai"||card->dns_transport!=expected_transport||fixture.get("runtime-intent-v1")!=previous_runtime)throw std::runtime_error("Protected DNS exact selection not persisted or runtime changed");}
+                invoke_id(5324);
                 const auto expected=std::wstring(L"Запустить шлюз выбранного ")+protocol;
                 if(!until([&]{return child(hwnd,5325)&&IsWindowEnabled(child(hwnd,5325))&&secure_text(5325)==expected;}))throw std::runtime_error("Selected secure DNS gateway start not available");
                 invoke_id(5325);if(!until([&]{return child(hwnd,5115)&&child(hwnd,5116)&&child(hwnd,5117);},20))throw std::runtime_error("Secure native listener missing");

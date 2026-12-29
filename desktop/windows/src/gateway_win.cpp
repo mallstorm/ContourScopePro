@@ -563,6 +563,19 @@ void NativeGateway::start_dns_probe(const std::filesystem::path& exe,const Secur
         launch_core(actual,true,std::move(config));
     }catch(const std::exception& e){p.fail(e.what());}
 }
+void NativeGateway::start_dns_route(const std::filesystem::path& exe,const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,bool fixture){
+    stop();auto& p=*p_;try{
+        if(!exe.is_absolute())throw std::runtime_error("Bundled core path invalid");
+        if(fixture){wchar_t hosted[32]{};if(GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted")throw std::runtime_error("Owned DNS bridge fixture requires hosted CI");}
+        p.port=free_port();auto cfg=secure_dns_route_config(endpoint,domains,p.port,fixture);
+        launch_core(exe.parent_path().parent_path()/L"sing-box"/L"sing-box.exe",true,cfg.dump());
+    }catch(const std::exception& e){p.fail(e.what());}
+}
+std::shared_ptr<void> NativeGateway::owned_dns_process()const{
+    const auto& p=*p_;if(p.phase!=GatewayPhase::listening||p.socks_ingress||!p.process.h||!listener_owned(p.port,p.pid))return {};
+    HANDLE h=nullptr;if(!DuplicateHandle(GetCurrentProcess(),p.process.h,GetCurrentProcess(),&h,SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,0))return {};
+    return std::shared_ptr<void>(h,[](void* v){if(v)CloseHandle(v);});
+}
 void NativeGateway::launch_core(const std::filesystem::path& actual,bool alternate,std::string config){
     auto& p=*p_;
     struct Wipe {std::string& value;~Wipe(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} wipe{config};

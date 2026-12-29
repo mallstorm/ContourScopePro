@@ -11,7 +11,7 @@ using namespace contour;
 int wmain(int argc,wchar_t** argv){try{
     wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true")throw std::runtime_error("Disposable CI full-tunnel fixture only");
     if(argc==2&&std::wstring(argv[1])==L"--assess-recovery"){std::string raw;if(!std::getline(std::cin,raw)||raw.size()>4096)throw std::runtime_error("Missing recovery proof");auto result=assess_route_recovery(Json::parse(raw),false);std::cout<<result.dump()<<std::endl;return result.value("confirmed",false)?0:1;}
-    const bool combined=argc==15&&std::wstring(argv[9])==L"--combined";const bool split=(argc==12&&std::wstring(argv[9])==L"--split")||combined;const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score&&!split)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
+    const bool combined=argc==15&&std::wstring(argv[9])==L"--combined";const bool secure_split=argc==14&&std::wstring(argv[9])==L"--secure-split";const bool split=(argc==12&&std::wstring(argv[9])==L"--split")||combined||secure_split;const bool alternate=argc==10&&std::wstring(argv[9])==L"--singbox";const bool private_fixture=argc==11&&std::wstring(argv[9])==L"--private";const bool rotation=argc==11&&std::wstring(argv[9])==L"--rotation";const bool score=argc==11&&std::wstring(argv[9])==L"--score";if(argc!=9&&!alternate&&!private_fixture&&!rotation&&!score&&!split)throw std::runtime_error("core, name, GUID, allowed client, denied client, local SOCKS port, local DoH URL");
     auto port=std::stoul(argv[6]);if(!port||port>65535)throw std::runtime_error("Invalid local SOCKS fixture port");
     TunnelOptions plan;plan.interface_name=utf8(argv[2]);plan.guid=utf8(argv[3]);
     if(!plan.interface_name.starts_with("ContourLabFull-"))throw std::runtime_error("Invalid full fixture name");
@@ -27,6 +27,11 @@ int wmain(int argc,wchar_t** argv){try{
         plan.doh_url=ordinary.string();plan.smart_dns={{"alpha",endpoint.string(),{"alpha.contour.test"}},{"beta",second.string(),{"beta.contour.test"}}};
         plan.cards={{allowed,GatewayProfile::parse("direct"),{"alpha.contour.test"}},{allowed,GatewayProfile::parse("direct"),{"beta.contour.test"}},
                     {allowed,GatewayProfile::parse("socks5://127.0.0.1:"+std::to_string(port)),{"media.contour.test"},true},{denied,std::nullopt,{}}};
+        if(secure_split){
+            // Separate owned DoT and DoQ loopback endpoints; ordinary DoH retained.
+            const auto dot_port=std::stoul(argv[12]),doq_port=std::stoul(argv[13]);if(!dot_port||dot_port>65535||!doq_port||doq_port>65535||dot_port==doq_port)throw std::runtime_error("Invalid owned bridge ports");
+            plan.smart_dns={{"alpha","127.0.0.1:"+std::to_string(dot_port),{"alpha.contour.test"},"dot"},{"beta","127.0.0.1:"+std::to_string(doq_port),{"beta.contour.test"},"doq"}};
+        }
         if(combined){
             auto dpi_port=std::stoul(argv[12]),vless_port=std::stoul(argv[13]);if(!dpi_port||dpi_port>65535||!vless_port||vless_port>65535||dpi_port==vless_port||dpi_port==port||vless_port==port)throw std::runtime_error("Combined fixture requires separate local ports");
             // Test only: production tunnel configuration is unchanged. Test harness owns the real processes.
@@ -55,7 +60,7 @@ int wmain(int argc,wchar_t** argv){try{
     std::cout<<"READY"<<std::endl;
     // An independent local watchdog always stops the disposable full tunnel,
     // even if parent/runner connectivity is lost or its command never arrives.
-    bool expected=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(40);
+    bool expected=false;const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(secure_split?65:40);
     HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
     std::string last_telemetry;
     while(std::chrono::steady_clock::now()<until){
@@ -73,7 +78,7 @@ int wmain(int argc,wchar_t** argv){try{
     auto measured_after_baseline=[&](const RouteMonitorSnapshot& sample){return sample.active&&sample.available&&(sample.total_rx>baseline.total_rx||sample.total_tx>baseline.total_tx)&&std::any_of(sample.points.begin(),sample.points.end(),[&](const auto& point){return point.time_ms>baseline.last_ms&&((point.rx_per_sec&&*point.rx_per_sec>0)||(point.tx_per_sec&&*point.tx_per_sec>0));});};
     if(monitor){for(int n=0;n<35;++n){observed=monitor->snapshot();if(measured_after_baseline(observed))break;std::this_thread::sleep_for(std::chrono::milliseconds(100));}monitor_ok=measured_after_baseline(observed);monitor->select("");stopped=monitor->snapshot();monitor_ok=monitor_ok&&!stopped.active&&!stopped.available&&stopped.total_rx>=observed.total_rx&&stopped.total_tx>=observed.total_tx;}
     if(!run.stop())throw std::runtime_error(run.error());
-    if(split){const auto checks=run.rollback_status();if(!run.rollback_confirmed()||!checks.value("core_exited",false)||!checks.value("adapter_absent",false)||!checks.value("routes_match",false)||!checks.value("dns_match",false)||!checks.value("wfp_match",false))throw std::runtime_error("Actual native rollback did not verify every baseline component");std::cout<<"RECOVERY_BASELINE "<<saved_baseline.dump()<<std::endl;std::cout<<"RECOVERY_STOP "<<checks.dump()<<std::endl;}
+    if(split){const auto checks=run.rollback_status();if(secure_split&&!checks.value("dns_bridges_exited",false))throw std::runtime_error("Owned protected DNS bridge exits not confirmed");if(!run.rollback_confirmed()||!checks.value("core_exited",false)||!checks.value("adapter_absent",false)||!checks.value("routes_match",false)||!checks.value("dns_match",false)||!checks.value("wfp_match",false))throw std::runtime_error("Actual native rollback did not verify every baseline component");std::cout<<"RECOVERY_BASELINE "<<saved_baseline.dump()<<std::endl;std::cout<<"RECOVERY_STOP "<<checks.dump()<<std::endl;}
     if(monitor){std::this_thread::sleep_for(std::chrono::milliseconds(1100));const auto later=monitor->snapshot();monitor_ok=monitor_ok&&!later.active&&later.total_rx==stopped.total_rx&&later.total_tx==stopped.total_tx;if(monitor_ok)std::cout<<"MONITOR "<<baseline.total_rx<<" "<<baseline.total_tx<<" "<<observed.total_rx<<" "<<observed.total_tx<<" "<<observed.points.size()<<std::endl;}
     if(!monitor_ok)throw std::runtime_error("Actual Wintun monitor did not observe post-baseline traffic while owned split fixture ran, or preserve stopped snapshot");
     if(!run.card_pool_telemetry().empty())throw std::runtime_error("Card pool telemetry survived stop");

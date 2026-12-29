@@ -11,6 +11,7 @@ enum class SecureDnsTransport { dot, doq };
 struct SecureDnsEndpoint {SecureDnsTransport transport=SecureDnsTransport::dot;std::string host;unsigned short port=853;std::string pinned_peer;};
 SecureDnsEndpoint parse_secure_dns_endpoint(std::string raw,SecureDnsTransport transport,bool public_only=true);
 Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port);
+Json secure_dns_route_config(const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,unsigned short port,bool fixture=false);
 enum class DnsHealthState { answered, no_address, dns_error, transport_error, cancelled };
 struct DnsHealth {DnsHealthState state=DnsHealthState::transport_error;unsigned addresses=0,rcode=0;int http_code=0;std::int64_t latency_ms=0;std::string detail,http_protocol;std::vector<std::string> values;std::string endpoint_peer;};
 #ifdef _WIN32

@@ -116,6 +116,18 @@ Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string
     return {{"log",{{"disabled",true}}},{"dns",dns},{"inbounds",Json::array({Json{{"type","direct"},{"tag","dns-probe"},{"listen","127.0.0.1"},{"listen_port",port},{"network","tcp"},{"override_address","127.0.0.1"},{"override_port",53}}})},
             {"outbounds",Json::array({Json{{"type","block"},{"tag","deny"}}})},{"route",{{"rules",Json::array({Json{{"inbound",Json::array({"dns-probe"})},{"action","hijack-dns"}}})},{"final","deny"},{"default_domain_resolver","bootstrap"}}}};
 }
+Json secure_dns_route_config(const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,unsigned short port,bool fixture){
+    if(!port||!endpoint.port||domains.empty()||domains.size()>128)throw std::invalid_argument("Invalid scoped DNS bridge");
+    if(fixture){if(endpoint.host!="127.0.0.1"||endpoint.pinned_peer!="127.0.0.1")throw std::invalid_argument("Owned loopback DNS fixture required");}
+    else if(!(public_source_ipv4(endpoint.pinned_peer)||public_source_ipv6(endpoint.pinned_peer)))throw std::invalid_argument("Public DNS bridge endpoint pin required");
+    // Reuse the validated strict TLS settings; the serving bridge never has a system bootstrap resolver.
+    auto original=endpoint;original.pinned_peer.clear();auto cfg=secure_dns_probe_config(original,domains.front(),port);
+    auto server=cfg["dns"]["servers"][1];server["server"]=endpoint.pinned_peer;server.erase("domain_resolver");
+    Json exact=Json::array(),suffix=Json::array();
+    for(const auto& raw:domains){auto domain=normalize_route_domain(raw);if(!private_domain_namespace(domain).empty())throw std::invalid_argument("Private namespace cannot use external DNS");exact.push_back(domain);suffix.push_back("."+domain);}
+    cfg["dns"]["servers"]=Json::array({server});cfg["dns"]["rules"][0]["domain"]=exact;cfg["dns"]["rules"][0]["domain_suffix"]=suffix;
+    cfg["route"].erase("default_domain_resolver");return cfg;
+}
 void validate_dns_registry(const Json& registry){
     if(!registry.is_object()||registry.value("version",0)!=1)throw std::invalid_argument("Неподдерживаемая версия реестра DNS");
     auto updated=registry.at("updated").get<std::string>();
