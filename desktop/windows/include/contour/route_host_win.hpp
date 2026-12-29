@@ -20,7 +20,8 @@ public:
     std::string stage()const;
     Json rollback_status()const;
     bool accept_verified_recovery(const Json& assessment);
-    std::vector<CardPoolTelemetry> card_pool_telemetry()const; // fresh same-session private pipe observations
+    std::vector<CardPoolTelemetry> card_pool_telemetry()const;
+    std::vector<RouteTrafficRow> route_traffic()const; // fresh same-session private pipe observations
     std::string adapter_guid()const; // exact identity of the currently ready owned interface
 };
 // Explicit, elevated, read-only recovery inspection; never installs or removes routes.

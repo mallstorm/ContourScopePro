@@ -209,7 +209,8 @@ void validate_tunnel_options(const TunnelOptions& o){
     unsigned short validation_port=61100;std::map<std::pair<std::string,std::string>,std::pair<unsigned short,std::size_t>> secure_groups;for(auto& policy:test.smart_dns)if(smart_dns_uses_bridge(policy)){if(policy.local_dns_port)invalid("Untrusted prebound DNS policy");auto key=std::make_pair(policy.transport,policy.doh_url);if(!secure_groups.contains(key)){if(secure_groups.size()>=8)invalid("At most 8 distinct protected DNS endpoints");secure_groups[key]={validation_port++,0};}auto& group=secure_groups.at(key);group.second+=policy.domains.size();if(group.second>128)invalid("At most 128 domains per protected DNS endpoint");policy.local_dns_port=group.first;}
     (void)tunnel_config(test);
 }
-Json tunnel_config(const TunnelOptions& o){
+Json tunnel_config(const TunnelOptions& o,std::vector<RouteTrafficGroup>* traffic){
+    if(traffic)traffic->clear();
     if(o.interface_name.empty()||o.interface_name.size()>32||!std::all_of(o.interface_name.begin(),o.interface_name.end(),[](unsigned char c){return std::isalnum(c)||c=='-'||c=='_';})||!uuid(o.guid))invalid("Invalid tunnel identity");
     // Peer addresses (not the Windows-owned local interface addresses): packets to the
     // local /30 or /126 address can be consumed by the host stack instead of Wintun.
@@ -255,7 +256,7 @@ Json tunnel_config(const TunnelOptions& o){
     // Match-specific Smart DNS takes priority; disableFallbackIfMatch prevents fallback to ordinary DNS.
     dns_servers.push_back(o.system_common_dns?"localhost":o.doh_url);
     std::map<std::string,std::vector<std::string>> claims;
-    Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::size_t observed_count=0;
+    Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::map<std::string,std::vector<std::string>> reserve_traffic;std::size_t observed_count=0;
     struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered,private_ordered;std::size_t index=0;
     for(const auto& card:o.cards){
         if(card_pool(card))invalid("Card rotation requires authenticated runtime binding");
@@ -288,8 +289,8 @@ Json tunnel_config(const TunnelOptions& o){
                 observed_count+=group.size();if(observed_count>24)invalid("Too many automatically monitored servers (max 24)");
                 auto id=std::to_string(++index),primary="observed-app-"+id+"-primary",reserve_prefix="observed-app-"+id+"-reserve-",reserve_balancer="reserve-"+id,loop="reserve-loop-"+id,loop_in="reserve-in-"+id;
                 balancer="primary-"+id;reserve_groups.emplace(std::move(key),balancer);
-                out.push_back(tagged(*card.exit,primary));
-                std::size_t r=0;for(const auto& reserve:card.reserves)out.push_back(tagged(reserve,reserve_prefix+std::to_string(++r)));
+                out.push_back(tagged(*card.exit,primary));reserve_traffic[balancer].push_back(primary);
+                std::size_t r=0;for(const auto& reserve:card.reserves){auto tag=reserve_prefix+std::to_string(++r);out.push_back(tagged(reserve,tag));reserve_traffic[balancer].push_back(std::move(tag));}
                 // Keep the primary while its HTTPS connection probe responds; select the
                 // lowest-latency observed reserve only when primary is unavailable.
                 balancers.push_back(Json{{"tag",balancer},{"selector",Json::array({primary})},{"strategy",{{"type","leastPing"}}},{"fallbackTag",loop}});
@@ -298,6 +299,10 @@ Json tunnel_config(const TunnelOptions& o){
                 rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({loop_in})},{"balancerTag",reserve_balancer}});
             }
         }else if(card.exit){chosen="app-"+std::to_string(++index);out.push_back(tagged(*card.exit,chosen));}
+        if(traffic&&card.exit&&!card.card_id.empty()){
+            if(!valid_route_card_id(card.card_id))invalid("Invalid traffic card identity");
+            traffic->push_back({{card.card_id},balancer.empty()?std::vector<std::string>{chosen}:reserve_traffic.at(balancer)});
+        }
         const int priority=domains.empty()?2:path.empty()?1:0;
         auto emit_rule=[&](const std::vector<std::string>& selected,std::vector<Ranked>& into,bool force_deny=false){
             Json rule={{"type","field"},{"inboundTag",Json::array({"tun"})}};
@@ -335,6 +340,71 @@ Json tunnel_config(const TunnelOptions& o){
         // application content or HTTP 204 correctness. No direct fallback is introduced.
         config["observatory"]={{"subjectSelector",Json::array({"observed-app-"})},{"probeURL","https://www.gstatic.com/generate_204"},{"probeInterval","30s"},{"enableConcurrency",true}};
     }
+    if(traffic)merge_route_traffic_groups(*traffic);
     return config;
 }
+
+namespace {
+template<class T> void sort_unique(std::vector<T>& v){std::sort(v.begin(),v.end());v.erase(std::unique(v.begin(),v.end()),v.end());}
+bool intersects(const std::vector<std::string>& a,const std::vector<std::string>& b){return std::any_of(a.begin(),a.end(),[&](const auto& x){return std::find(b.begin(),b.end(),x)!=b.end();});}
+bool checked_add(std::uint64_t& total,std::uint64_t v){if(v>std::numeric_limits<std::uint64_t>::max()-total)return false;total+=v;return true;}
+std::optional<std::uint64_t> traffic_number(const Json& j){if(j.is_null())return {};if(!j.is_number_unsigned())invalid("Invalid route traffic count");return j.get<std::uint64_t>();}
+Json traffic_value(const std::optional<std::uint64_t>& v){return v?Json(*v):Json(nullptr);}
+}
+void merge_route_traffic_groups(std::vector<RouteTrafficGroup>& groups,const std::vector<std::string>& shared_cards){
+    for(auto& g:groups){sort_unique(g.card_ids);sort_unique(g.tags);}
+    for(std::size_t i=0;i<groups.size();++i)for(std::size_t j=i+1;j<groups.size();){
+        auto& a=groups[i];const auto& b=groups[j];
+        const bool shared_binding=!shared_cards.empty()&&intersects(a.card_ids,shared_cards)&&intersects(b.card_ids,shared_cards);
+        if(intersects(a.card_ids,b.card_ids)||intersects(a.tags,b.tags)||shared_binding){
+            a.card_ids.insert(a.card_ids.end(),b.card_ids.begin(),b.card_ids.end());a.tags.insert(a.tags.end(),b.tags.begin(),b.tags.end());sort_unique(a.card_ids);sort_unique(a.tags);
+            groups.erase(groups.begin()+j);j=i+1; // repeat after transitive union
+        }else ++j;
+    }
+    std::sort(groups.begin(),groups.end(),[](const auto& a,const auto& b){return a.card_ids<b.card_ids;});
+}
+void add_private_route_metrics(Json& config,unsigned short port,const std::string& password){
+    if(!port||password.size()!=48||!std::all_of(password.begin(),password.end(),[](unsigned char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');})||config.contains("metrics")||config.contains("api"))invalid("Invalid private metrics binding");
+    constexpr auto inlet="contour-private-metrics-in",outlet="contour-private-metrics-out";
+    for(const auto& row:config.at("inbounds"))if(row.value("tag","")==inlet)invalid("Duplicate metrics inlet");
+    for(const auto& row:config.at("outbounds"))if(row.value("tag","")==outlet)invalid("Duplicate metrics outlet");
+    config["stats"]=Json::object();config["policy"]["system"]={{"statsOutboundUplink",true},{"statsOutboundDownlink",true}};
+    config["metrics"]={{"tag",outlet}}; // no metrics.listen; only the internal Xray handler
+    config["inbounds"].push_back(Json{{"tag",inlet},{"listen","127.0.0.1"},{"port",port},{"protocol","socks"},{"settings",{{"auth","password"},{"accounts",Json::array({Json{{"user","contour-metrics"},{"pass",password}}})},{"udp",false}}}});
+    auto& rules=config["routing"]["rules"];
+    rules.insert(rules.begin(),Json{{"type","field"},{"inboundTag",Json::array({inlet})},{"outboundTag","deny"}});
+    rules.insert(rules.begin(),Json{{"type","field"},{"inboundTag",Json::array({inlet})},{"network","tcp"},{"ip",Json::array({"127.0.0.1"})},{"port",1},{"outboundTag",outlet}});
+}
+std::vector<RouteTrafficRow> decode_route_traffic(const Json& j){
+    if(!j.is_array()||j.size()>128)invalid("Invalid route traffic rows");std::vector<RouteTrafficRow> rows;std::set<std::string> ids;
+    for(const auto& item:j){pool_telemetry_fields(item,{"cards","up","down","up_rate","down_rate"});RouteTrafficRow row;
+        if(!item["cards"].is_array()||item["cards"].empty()||item["cards"].size()>128)invalid("Invalid traffic cards");
+        for(const auto& card:item["cards"]){if(!card.is_string())invalid("Invalid traffic card");auto id=card.get<std::string>();if(!valid_route_card_id(id)||!ids.insert(id).second)invalid("Duplicate or invalid traffic card");row.card_ids.push_back(std::move(id));}
+        row.uplink=traffic_number(item["up"]);row.downlink=traffic_number(item["down"]);row.up_per_sec=traffic_number(item["up_rate"]);row.down_per_sec=traffic_number(item["down_rate"]);
+        if(bool(row.uplink)!=bool(row.downlink)||bool(row.up_per_sec)!=bool(row.down_per_sec)||(row.up_per_sec&&!row.uplink))invalid("Incomplete traffic receipt");rows.push_back(std::move(row));
+    }return rows;
+}
+Json encode_route_traffic(const std::vector<RouteTrafficRow>& rows){Json result=Json::array();for(const auto& row:rows)result.push_back(Json{{"cards",row.card_ids},{"up",traffic_value(row.uplink)},{"down",traffic_value(row.downlink)},{"up_rate",traffic_value(row.up_per_sec)},{"down_rate",traffic_value(row.down_per_sec)}});(void)decode_route_traffic(result);return result;}
+RouteTrafficAccumulator::RouteTrafficAccumulator(std::vector<RouteTrafficGroup> groups):groups_(std::move(groups)),previous_(groups_.size()){}
+std::vector<RouteTrafficRow> RouteTrafficAccumulator::observe(const std::string& raw,std::uint64_t tick){
+    Json doc;bool valid=false;
+    try{
+        if(raw.empty()||raw.size()>128*1024)throw std::runtime_error("Unusable metrics");
+        std::vector<std::set<std::string>> objects;bool duplicate=false;
+        doc=Json::parse(raw,[&](int,Json::parse_event_t event,Json& parsed){if(event==Json::parse_event_t::object_start)objects.emplace_back();else if(event==Json::parse_event_t::object_end){if(!objects.empty())objects.pop_back();}else if(event==Json::parse_event_t::key){if(objects.empty()||!objects.back().insert(parsed.get<std::string>()).second)duplicate=true;}return true;});
+        valid=!duplicate&&doc.contains("stats")&&doc["stats"].is_object()&&doc["stats"].contains("outbound")&&doc["stats"]["outbound"].is_object();
+    }catch(...){}
+    std::vector<RouteTrafficRow> rows;
+    for(std::size_t i=0;i<groups_.size();++i){const auto& g=groups_[i];auto& last=previous_[i];RouteTrafficRow row;row.card_ids=g.card_ids;
+        std::uint64_t up=0,down=0;std::vector<std::pair<std::uint64_t,std::uint64_t>> values;bool complete=valid&&!g.tags.empty();
+        if(complete)try{const auto& counts=doc["stats"]["outbound"];for(const auto& tag:g.tags){const auto& one=counts.at(tag);auto u=traffic_number(one.at("uplink")),d=traffic_number(one.at("downlink"));if(!u||!d||!checked_add(up,*u)||!checked_add(down,*d)){complete=false;break;}values.emplace_back(*u,*d);}}catch(...){complete=false;}
+        if(complete){row.uplink=up;row.downlink=down;const auto elapsed=tick>last.tick?tick-last.tick:0;bool delta=last.tick&&elapsed>=500&&elapsed<=6000&&last.raw.size()==values.size();std::uint64_t du=0,dd=0;
+            if(delta)for(std::size_t n=0;n<values.size();++n){auto [u,d]=values[n];auto [pu,pd]=last.raw[n];if(u<pu||d<pd||!checked_add(du,u-pu)||!checked_add(dd,d-pd)){delta=false;break;}}
+            if(delta&&du<=std::numeric_limits<std::uint64_t>::max()/1000&&dd<=std::numeric_limits<std::uint64_t>::max()/1000){row.up_per_sec=du*1000/elapsed;row.down_per_sec=dd*1000/elapsed;}
+            last={std::move(values),tick};
+        }else last={};
+        rows.push_back(std::move(row));
+    }return rows;
+}
+
 }

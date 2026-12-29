@@ -1300,4 +1300,6 @@ if(WIN32 AND CONTOUR_XRAY_DIR AND CONTOUR_SUB_TEST_PYTHON AND TARGET contour-tun
   set_tests_properties(windows-selective-dot-doq-full-tun windows-protected-dns-bridge-loss-full-tun PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "requires-administrator-disposable-ci" RUN_SERIAL TRUE)
   add_test(NAME windows-custom-doh-dot-full-tun COMMAND "${CONTOUR_SUB_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smart_dns_split_tun.py" "${CONTOUR_XRAY_DIR}/xray.exe" $<TARGET_FILE:contour-tun-lab-client> $<TARGET_FILE:contour-tun-full-test> --custom-dns)
   set_tests_properties(windows-custom-doh-dot-full-tun PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "requires-administrator-disposable-ci" RUN_SERIAL TRUE)
+  add_test(NAME windows-private-route-traffic-full-tun COMMAND "${CONTOUR_SUB_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smart_dns_split_tun.py" "${CONTOUR_XRAY_DIR}/xray.exe" $<TARGET_FILE:contour-tun-lab-client> $<TARGET_FILE:contour-tun-full-test> --traffic)
+  set_tests_properties(windows-private-route-traffic-full-tun PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "requires-administrator-disposable-ci" RUN_SERIAL TRUE)
 endif()

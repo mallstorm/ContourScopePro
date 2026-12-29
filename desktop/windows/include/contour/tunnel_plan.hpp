@@ -66,5 +66,24 @@ std::vector<CardPoolPlan> tunnel_card_pools(const TunnelOptions& options);
 TunnelOptions tunnel_bind_card_pools(const TunnelOptions& options,const std::vector<GatewayProfile>& local_exits,const std::vector<std::string>& internal_paths);
 void validate_tunnel_options(const TunnelOptions& options);
 // Pure config builder for Xray >= 26.12.22; does not install a driver or start a tunnel.
-Json tunnel_config(const TunnelOptions& options);
+struct RouteTrafficGroup {
+    std::vector<std::string> card_ids,tags; // tags remain private to the native host
+};
+struct RouteTrafficRow {
+    std::vector<std::string> card_ids;
+    std::optional<std::uint64_t> uplink,downlink,up_per_sec,down_per_sec;
+};
+void merge_route_traffic_groups(std::vector<RouteTrafficGroup>& groups,const std::vector<std::string>& shared_cards={});
+Json encode_route_traffic(const std::vector<RouteTrafficRow>& rows);
+std::vector<RouteTrafficRow> decode_route_traffic(const Json& wire);
+class RouteTrafficAccumulator {
+    struct Previous{std::vector<std::pair<std::uint64_t,std::uint64_t>> raw;std::uint64_t tick=0;};
+    std::vector<RouteTrafficGroup> groups_;std::vector<Previous> previous_;
+public:
+    explicit RouteTrafficAccumulator(std::vector<RouteTrafficGroup> groups);
+    std::vector<RouteTrafficRow> observe(const std::string& raw,std::uint64_t tick);
+};
+// Optional native-only private metrics listener. No raw stats endpoint in the ordinary plan.
+void add_private_route_metrics(Json& config,unsigned short port,const std::string& password);
+Json tunnel_config(const TunnelOptions& options,std::vector<RouteTrafficGroup>* traffic=nullptr);
 }

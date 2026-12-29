@@ -24,7 +24,7 @@ public:
     // Disposable CI only: strict lab namespace and two isolated benchmark routes.
     void start_fixture(const std::filesystem::path& xray,const TunnelFixture& fixture);
     // Disposable full fixture only, records core diagnostics without user profiles.
-    void start_full_fixture(const std::filesystem::path& xray,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls=false);
+    void start_full_fixture(const std::filesystem::path& xray,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls=false,bool traffic_fixture=false);
     std::uint32_t terminate_owned_dns_fixture(); // exact hosted disposable fixture only
     TunnelRunPhase poll(std::stop_token stop={});
     bool stop() noexcept; // true only if the graceful stop and baseline restoration were observed
@@ -33,6 +33,9 @@ public:
     void set_stage_observer(std::function<void(const std::string&)> observer);
     Json rollback_status() const;
     std::vector<CardPoolTelemetry> card_pool_telemetry() const;
+    std::vector<RouteTrafficRow> route_traffic() const;
+    bool verify_owned_metrics_fixture(unsigned short owned_port) const;
+    bool owned_metrics_fixture_closed() const;
 };
 // Safe digests only, plus exact adapter GUID and host process lifetime. No server credentials or addresses.
 Json capture_route_recovery_baseline(const std::string& guid);

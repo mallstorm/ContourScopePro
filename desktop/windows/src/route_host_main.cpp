@@ -139,7 +139,7 @@ int wmain(int argc,wchar_t** argv){
                     if(stop.stop_requested()){const bool graceful=run.stop();finish(run.rollback_confirmed()?"stopped":"error","rollback",graceful?"":run.error());return;}
                     if(phase==TunnelRunPhase::off){finish("error","unexpected-supervisor-stop","Tunnel stopped before readiness");return;}
                     Json current={{"state",state_name(phase)},{"stage",phase==TunnelRunPhase::ready?"ready":"interface-route-dns-wfp-readiness"},{"detail",""}};
-                    if(phase==TunnelRunPhase::ready){current["interface_guid"]=plan.guid;try{current["card_pools"]=encode_card_pool_telemetry(run.card_pool_telemetry());}catch(...){current["card_pools"]=Json::array();}}
+                    if(phase==TunnelRunPhase::ready){current["interface_guid"]=plan.guid;try{current["card_pools"]=encode_card_pool_telemetry(run.card_pool_telemetry());}catch(...){current["card_pools"]=Json::array();}try{current["route_traffic"]=encode_route_traffic(run.route_traffic());}catch(...){current["route_traffic"]=Json::array();}}
                     state.publish(std::move(current));
                     const auto now=std::chrono::steady_clock::now();if(now-last_check>=std::chrono::seconds(1)){
                         try{for(const auto& [kind,binding]:local)if(verified_module(root,static_cast<DWORD>(parent),kind,binding.first)!=binding.second)throw std::runtime_error("Local gateway changed");}

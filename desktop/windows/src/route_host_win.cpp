@@ -7,6 +7,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <set>
 namespace contour {
 namespace {
 struct Launch {routepipe::Handle pipe,process;DWORD pid=0;};
@@ -39,9 +40,9 @@ std::string get_detail(const Json& response){
 }
 }
 struct NativeRouteHost::Impl {
-    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error,adapter,stage;Json rollback=Json::object();std::vector<CardPoolTelemetry> pools;ULONGLONG pool_tick=0;bool uncertain=false;std::jthread worker;
-    void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);if(value!=RouteHostPhase::ready){adapter.clear();pools.clear();pool_tick=0;}}
-    void ready(std::string guid,std::vector<CardPoolTelemetry> telemetry){std::lock_guard lock(mutex);phase=RouteHostPhase::ready;error.clear();adapter=std::move(guid);pools=std::move(telemetry);pool_tick=GetTickCount64();}
+    mutable std::mutex mutex;RouteHostPhase phase=RouteHostPhase::off;std::string error,adapter,stage;Json rollback=Json::object();std::vector<CardPoolTelemetry> pools;std::vector<RouteTrafficRow> traffic;ULONGLONG pool_tick=0;bool uncertain=false;std::jthread worker;
+    void state(RouteHostPhase value,std::string detail={}){std::lock_guard lock(mutex);phase=value;error=std::move(detail);if(value!=RouteHostPhase::ready){adapter.clear();pools.clear();traffic.clear();pool_tick=0;}}
+    void ready(std::string guid,std::vector<CardPoolTelemetry> telemetry,std::vector<RouteTrafficRow> rows){std::lock_guard lock(mutex);phase=RouteHostPhase::ready;error.clear();adapter=std::move(guid);pools=std::move(telemetry);traffic=std::move(rows);pool_tick=GetTickCount64();}
     void pending(bool value){std::lock_guard lock(mutex);uncertain=value;}
     void observation(std::string next,Json receipt=Json::object()){std::lock_guard lock(mutex);if(!next.empty())stage=std::move(next);if(receipt.is_object()&&!receipt.empty())rollback=std::move(receipt);}
     void reset_receipt(){std::lock_guard lock(mutex);stage="awaiting-admin";rollback=Json::object();}
@@ -61,6 +62,11 @@ std::vector<CardPoolTelemetry> NativeRouteHost::card_pool_telemetry()const{
     std::lock_guard lock(p_->mutex);const auto now=GetTickCount64();
     if(p_->phase!=RouteHostPhase::ready||!p_->pool_tick||now<p_->pool_tick||now-p_->pool_tick>3500)return {};
     return p_->pools;
+}
+std::vector<RouteTrafficRow> NativeRouteHost::route_traffic()const{
+    std::lock_guard lock(p_->mutex);const auto now=GetTickCount64();
+    if(p_->phase!=RouteHostPhase::ready||!p_->pool_tick||now<p_->pool_tick||now-p_->pool_tick>3500)return {};
+    return p_->traffic;
 }
 void NativeRouteHost::start(Json request,std::function<bool(const Json&)> persist_baseline){
     auto& p=*p_;auto current=phase();
@@ -82,6 +88,8 @@ void NativeRouteHost::start(Json request,std::function<bool(const Json&)> persis
         };
         try{
             if(stop.stop_requested()){routepipe::wipe(request);p.state(RouteHostPhase::off);return;}
+            std::set<std::string> expected_traffic_cards;
+            if(request.contains("cards")&&request["cards"].is_array())for(const auto& card:request["cards"])if(card.is_object()&&card.value("mode","")!="block"&&card.contains("card_id")&&card["card_id"].is_string()){auto id=card["card_id"].get<std::string>();if(valid_route_card_id(id))expected_traffic_cards.insert(std::move(id));}
             launch_host(host,routepipe::self_path().parent_path()/L"ContourRouteHost.exe",false);
             if(stop.stop_requested()){routepipe::wipe(request);p.state(RouteHostPhase::off);return;}
             p.state(RouteHostPhase::starting);p.observation("plan-delivery");
@@ -110,7 +118,8 @@ void NativeRouteHost::start(Json request,std::function<bool(const Json&)> persis
                     else if(status=="stopping"&&acknowledged){received_initial=true;p.state(RouteHostPhase::stopping,get_detail(response));}
                     else if(status=="ready"&&acknowledged){received_initial=true;auto it=response.find("interface_guid");if(it==response.end()||!it->is_string()||it->get<std::string>()!=baseline.at("guid").get<std::string>())throw std::runtime_error("Ready adapter GUID differs from acknowledged recovery receipt");std::vector<CardPoolTelemetry> telemetry;
                         if(response.contains("card_pools"))try{telemetry=decode_card_pool_telemetry(response.at("card_pools"));}catch(...){telemetry.clear();}
-                        p.ready(it->get<std::string>(),std::move(telemetry));}
+                        std::vector<RouteTrafficRow> traffic;if(response.contains("route_traffic"))try{traffic=decode_route_traffic(response.at("route_traffic"));for(const auto& row:traffic)for(const auto& id:row.card_ids)if(!expected_traffic_cards.contains(id))throw std::runtime_error("Foreign route traffic card");}catch(...){traffic.clear();}
+                        p.ready(it->get<std::string>(),std::move(telemetry),std::move(traffic));}
                     else if(status=="error"||status=="stopped"){finish_response(response,false);return;}
                     else throw std::runtime_error("Unexpected route host status before durable baseline or invalid host reply");
                 }else if(code==routepipe::Io::closed||code==routepipe::Io::error)throw std::runtime_error("Route host connection lost; private pipe receive closed or failed");

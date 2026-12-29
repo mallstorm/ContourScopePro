@@ -5,7 +5,7 @@ not a claim of Internet or physical Windows 10 behavior. No public fixture targe
 """
 import base64, ctypes, hashlib, http.server, ipaddress, os, pathlib, queue
 import random, shutil, socket, socketserver, ssl, struct, subprocess, sys
-import tempfile, threading, uuid, urllib.parse
+import tempfile, threading, uuid, urllib.parse, time
 
 if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or not ctypes.windll.shell32.IsUserAnAdmin():
     print("Requires disposable hosted elevated Windows CI")
@@ -14,9 +14,10 @@ if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.g
 core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
 combined = len(sys.argv)==6 and sys.argv[4]=="--combined"
 custom = len(sys.argv)==5 and sys.argv[4]=="--custom-dns"
+traffic = len(sys.argv)==5 and sys.argv[4]=="--traffic"
 secure_loss = len(sys.argv)==5 and sys.argv[4]=="--secure-loss"
 secure = len(sys.argv)==5 and sys.argv[4] in ("--secure","--secure-loss")
-if len(sys.argv)!=4 and not combined and not secure and not custom: raise RuntimeError("Unexpected fixture command")
+if len(sys.argv)!=4 and not combined and not secure and not custom and not traffic: raise RuntimeError("Unexpected fixture command")
 dpi_module = pathlib.Path(sys.argv[5]).resolve() if combined else None
 if combined: assert hashlib.sha256(dpi_module.read_bytes()).hexdigest()=="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4", "Pinned ByeDPI mismatch"
 openssl = shutil.which("openssl")
@@ -308,6 +309,13 @@ class CombinedHttp(http.server.BaseHTTPRequestHandler):
         body=b"contour-tun-owned-fixture"
         self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
 
+class MetricsSentinel(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*_):pass
+    def do_GET(self):
+        with self.server.lock:self.server.calls+=1
+        body=b"owned-metrics-escape-must-not-reach"
+        self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body)
+
 with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     root = pathlib.Path(tmp)
     cert, key, der = root/"cert.pem", root/"key.pem", root/"cert.cer"
@@ -328,6 +336,8 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
     media.calls = 0
     servers=[https,dns_h2,media]
+    if traffic:
+        sentinel=http.server.ThreadingHTTPServer(('127.0.0.1',0),MetricsSentinel);sentinel.lock=threading.Lock();sentinel.calls=0;servers.append(sentinel)
     dot=None;quic=None;secure_calls=[]
     if secure or custom:
         from secure_dns_fixture import DotServer,Handler,QuicFixture
@@ -355,6 +365,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         log = root/"xray.log"
         base = f"https://127.0.0.1:{dns_h2.server_address[1]}"
         args=[str(supervisor),str(core),"ContourLabFull-"+guid[:8],guid,str(allowed),str(denied),str(media.server_address[1]),base+"/alpha",str(log),"--split",base+"/beta",base+"/common"]
+        if traffic:args[9]="--traffic";args.append(str(sentinel.server_port))
         if secure:args[9]="--secure-split";args.extend([str(dot.server_address[1]),str(quic.port)])
         if custom:args[9]="--custom-split";args[7]=f"https://127.0.0.1:{dns_h2.server_address[1]}/alpha";args.append(str(dot.server_address[1]))
         if combined:
@@ -438,6 +449,27 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         assert result.returncode == 0 and media.calls == 1, (result.stdout, result.stderr, media.calls)
         result = subprocess.run([str(denied), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
         assert result.returncode != 0 and media.calls == 1, "Unselected process reached media gateway"
+        if traffic:
+            assert "TRAFFIC_PRIVATE authenticated-exact-destination-no-fallback" in output,"Native metrics authentication/destination proof absent"
+            with sentinel.lock:assert sentinel.calls==0,"Private metrics request escaped to an owned independent destination"
+            def next_traffic(predicate):
+                deadline=time.monotonic()+12
+                while time.monotonic()<deadline:
+                    line=q.get(timeout=max(0.1,deadline-time.monotonic()))
+                    if line is None:raise RuntimeError("Metrics supervisor exited: "+str(output))
+                    if line.startswith("TRAFFIC "):
+                        rows=json.loads(line.removeprefix("TRAFFIC "))
+                        assert [r["cards"] for r in rows]==[["fixture-dns"],["fixture-media"]],rows
+                        media_row=rows[1]
+                        if predicate(media_row):return media_row
+                raise RuntimeError("No measured owned traffic: "+str(output[-12:]))
+            baseline_traffic=next_traffic(lambda row: isinstance(row["up"],int) and row["up"]>0 and isinstance(row["down"],int) and row["down"]>0)
+            result=subprocess.run([str(allowed),MEDIA_IP,str(MEDIA_PORT),"--host","media.contour.test"],capture_output=True,text=True,timeout=10)
+            assert result.returncode==0 and media.calls==2,(result.stdout,result.stderr,media.calls)
+            observed_traffic=next_traffic(lambda row: isinstance(row["up"],int) and row["up"]>baseline_traffic["up"] and isinstance(row["down"],int) and row["down"]>baseline_traffic["down"] and isinstance(row["up_rate"],int) and row["up_rate"]>0 and isinstance(row["down_rate"],int) and row["down_rate"]>0)
+            print("PASS actual private Xray selected-card counters increased after second owned request",baseline_traffic,observed_traffic,flush=True)
+            with sentinel.lock:assert sentinel.calls==0,"Private metrics destination unexpectedly reached"
+
         if combined:
             for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
                 assert query_dns(host,1)==ip
@@ -587,3 +619,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     print("PASS actual Wintun monitor observed aggregate delta during owned fixture traffic and preserved stopped totals")
     print("PASS full Wintun separate A/AAAA DNS zones, no negative fallback, Windows DNS + strict loopback TLS, independent media process route, rollback")
     if custom:print("PASS owned custom DoH/DoT scoped bridge under real full TUN, refusal no fallback and baseline rollback")
+    if traffic:
+        assert output.count("TRAFFIC_CLOSED exact-listener-absent-and-no-snapshot")==1,"Private metrics listener termination missing"
+        with sentinel.lock:assert sentinel.calls==0,"Metrics sentinel was contacted"
+        print("PASS private authenticated selected-card counters, no destination escape or stale listener, real TUN rollback")

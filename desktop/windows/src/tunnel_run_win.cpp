@@ -7,6 +7,9 @@
 #include <wintrust.h>
 #include <softpub.h>
 #include <objbase.h>
+#include <bcrypt.h>
+#include <curl/curl.h>
+#include <mutex>
 #include "contour/tunnel_run_win.hpp"
 #include "contour/route_monitor_win.hpp"
 #include "contour/gateway_win.hpp"
@@ -229,8 +232,101 @@ Json assess_route_recovery(const Json& receipt,bool ordinary,std::stop_token sto
         result["confirmed"]=checked_true(result,"host_absent")&&checked_true(result,"route_children_absent")&&checked_true(checks,"restored")&&(!ordinary||checked_true(result,"ordinary_https"));
     }catch(...){}return result;
 }
+
+namespace {
+struct RouteMetricsBinding {
+    unsigned short port=0;std::string password;std::vector<RouteTrafficGroup> groups;
+    RouteMetricsBinding()=default;RouteMetricsBinding(RouteMetricsBinding&&)=default;RouteMetricsBinding& operator=(RouteMetricsBinding&&)=default;
+    RouteMetricsBinding(const RouteMetricsBinding&)=delete;RouteMetricsBinding& operator=(const RouteMetricsBinding&)=delete;
+    ~RouteMetricsBinding(){if(!password.empty())SecureZeroMemory(password.data(),password.size());}
+};
+std::optional<RouteMetricsBinding> prepare_route_metrics(Json& config,std::vector<RouteTrafficGroup> groups)noexcept{
+    if(groups.empty())return {};
+    try{
+        struct Socket{SOCKET s=INVALID_SOCKET;~Socket(){if(s!=INVALID_SOCKET)closesocket(s);}} socket_handle;
+        socket_handle.s=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);if(socket_handle.s==INVALID_SOCKET)return {};
+        BOOL exclusive=TRUE;if(setsockopt(socket_handle.s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&exclusive),sizeof(exclusive)))return {};
+        sockaddr_in a{};a.sin_family=AF_INET;a.sin_addr.s_addr=htonl(INADDR_LOOPBACK);if(bind(socket_handle.s,reinterpret_cast<sockaddr*>(&a),sizeof(a)))return {};
+        int size=sizeof(a);if(getsockname(socket_handle.s,reinterpret_cast<sockaddr*>(&a),&size))return {};
+        RouteMetricsBinding binding;binding.port=ntohs(a.sin_port);binding.groups=std::move(groups);
+        std::array<unsigned char,24> random{};if(BCryptGenRandom(nullptr,random.data(),static_cast<ULONG>(random.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return {};
+        for(auto c:random){binding.password+="0123456789abcdef"[c>>4];binding.password+="0123456789abcdef"[c&15];}SecureZeroMemory(random.data(),random.size());
+        auto amended=config;add_private_route_metrics(amended,binding.port,binding.password);config=std::move(amended);return std::optional<RouteMetricsBinding>(std::move(binding));
+    }catch(...){return {};}
+}
+bool metrics_listener_owned(HANDLE process,DWORD pid,unsigned short port)noexcept{
+    try{
+        if(!process||GetProcessId(process)!=pid||WaitForSingleObject(process,0)!=WAIT_TIMEOUT||!port)return false;
+        DWORD bytes=0;GetExtendedTcpTable(nullptr,&bytes,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0);if(!bytes||bytes>8*1024*1024)return false;
+        std::vector<unsigned char> raw(bytes);if(GetExtendedTcpTable(raw.data(),&bytes,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0)!=NO_ERROR)return false;
+        const auto* table=reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(raw.data());unsigned matches=0;
+        for(DWORD i=0;i<table->dwNumEntries;++i){const auto& row=table->table[i];if(ntohs(static_cast<unsigned short>(row.dwLocalPort))==port){if(row.dwOwningPid!=pid||row.dwLocalAddr!=htonl(INADDR_LOOPBACK))return false;++matches;}}
+        return matches==1&&WaitForSingleObject(process,0)==WAIT_TIMEOUT;
+    }catch(...){return false;}
+}
+struct MetricsQuery {
+    HANDLE process=nullptr;DWORD pid=0;unsigned short port=0;std::stop_token stop;std::string body;
+    ~MetricsQuery(){if(!body.empty())SecureZeroMemory(body.data(),body.size());}
+};
+size_t metrics_body(char* ptr,size_t size,size_t count,void* user){
+    auto& c=*static_cast<MetricsQuery*>(user);constexpr std::size_t cap=128*1024;if(c.stop.stop_requested()||(size&&count>cap/size))return 0;const auto n=size*count;if(n>cap-c.body.size())return 0;
+    try{c.body.append(ptr,n);return n;}catch(...){return 0;}
+}
+int metrics_progress(void* user,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<MetricsQuery*>(user)->stop.stop_requested()?1:0;}
+curl_socket_t metrics_socket(void* user,curlsocktype purpose,struct curl_sockaddr* address){
+    const auto& c=*static_cast<MetricsQuery*>(user);if(purpose!=CURLSOCKTYPE_IPCXN||!address||address->family!=AF_INET||address->addrlen<sizeof(sockaddr_in)||c.stop.stop_requested()||!metrics_listener_owned(c.process,c.pid,c.port))return CURL_SOCKET_BAD;
+    const auto* a=reinterpret_cast<const sockaddr_in*>(&address->addr);if(a->sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||ntohs(a->sin_port)!=c.port)return CURL_SOCKET_BAD;
+    return socket(address->family,address->socktype,address->protocol);
+}
+std::string query_route_metrics(HANDLE process,DWORD pid,const RouteMetricsBinding& b,std::stop_token stop,unsigned short destination=1,bool incorrect=false)noexcept{
+    try{
+        if(stop.stop_requested()||!metrics_listener_owned(process,pid,b.port))return {};
+        struct Runtime{CURLcode code=curl_global_init(CURL_GLOBAL_DEFAULT);~Runtime(){if(code==CURLE_OK)curl_global_cleanup();}};static Runtime runtime;if(runtime.code!=CURLE_OK)return {};
+        struct Easy{CURL* h=curl_easy_init();~Easy(){if(h)curl_easy_cleanup(h);}} easy;if(!easy.h)return {};
+        MetricsQuery context{process,pid,b.port,stop};const auto proxy="127.0.0.1:"+std::to_string(b.port),url="http://127.0.0.1:"+std::to_string(destination)+"/debug/vars";
+        auto set=[&](CURLoption option,auto value){return curl_easy_setopt(easy.h,option,value)==CURLE_OK;};
+        if(!set(CURLOPT_URL,url.c_str())||!set(CURLOPT_PROXY,proxy.c_str())||!set(CURLOPT_PROXYTYPE,static_cast<long>(CURLPROXY_SOCKS5))||!set(CURLOPT_NOPROXY,"")||!set(CURLOPT_PROXYUSERNAME,"contour-metrics")||!set(CURLOPT_PROXYPASSWORD,incorrect?"invalid-owned-fixture-password":b.password.c_str())||!set(CURLOPT_SOCKS5_AUTH,static_cast<long>(CURLAUTH_BASIC))||!set(CURLOPT_PROTOCOLS_STR,"http")||!set(CURLOPT_FOLLOWLOCATION,0L)||!set(CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED))||!set(CURLOPT_CONNECTTIMEOUT_MS,900L)||!set(CURLOPT_TIMEOUT_MS,1800L)||!set(CURLOPT_NOSIGNAL,1L)||!set(CURLOPT_WRITEFUNCTION,metrics_body)||!set(CURLOPT_WRITEDATA,&context)||!set(CURLOPT_XFERINFOFUNCTION,metrics_progress)||!set(CURLOPT_XFERINFODATA,&context)||!set(CURLOPT_NOPROGRESS,0L)||!set(CURLOPT_OPENSOCKETFUNCTION,metrics_socket)||!set(CURLOPT_OPENSOCKETDATA,&context))return {};
+        long status=0;if(curl_easy_perform(easy.h)!=CURLE_OK||curl_easy_getinfo(easy.h,CURLINFO_RESPONSE_CODE,&status)!=CURLE_OK||status!=200||stop.stop_requested()||!metrics_listener_owned(process,pid,b.port))return {};
+        return std::move(context.body);
+    }catch(...){return {};}
+}
+class RouteMetricsCollector {
+    Handle process_;DWORD pid_=0;unsigned short last_port_=0;std::optional<RouteMetricsBinding> binding_;std::jthread worker_;mutable std::mutex mutex_;std::vector<RouteTrafficRow> rows_;std::uint64_t tick_=0;
+public:
+    bool install(HANDLE process,DWORD pid,std::optional<RouteMetricsBinding> binding)noexcept{
+        try{if(!binding||!DuplicateHandle(GetCurrentProcess(),process,GetCurrentProcess(),&process_.h,0,FALSE,DUPLICATE_SAME_ACCESS))return false;pid_=pid;last_port_=binding->port;binding_=std::move(binding);return true;}catch(...){process_.close();return false;}
+    }
+    void ready()noexcept{
+        if(!binding_||worker_.joinable())return;
+        try{worker_=std::jthread([this](std::stop_token stop){
+            try{Winsock winsock;RouteTrafficAccumulator accumulator(binding_->groups);
+                while(!stop.stop_requested()){
+                    auto raw=query_route_metrics(process_.h,pid_,*binding_,stop);const auto tick=GetTickCount64();auto rows=accumulator.observe(raw,tick);if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());
+                    if(stop.stop_requested())break;{std::lock_guard lock(mutex_);rows_=std::move(rows);tick_=tick;}
+                    for(int n=0;n<20&&!stop.stop_requested();++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                }
+            }catch(...){}
+        });}catch(...){}
+    }
+    void request_stop()noexcept{if(worker_.joinable())worker_.request_stop();}
+    void finish()noexcept{request_stop();try{if(worker_.joinable())worker_.join();}catch(...){}binding_.reset();process_.close();pid_=0;std::lock_guard lock(mutex_);rows_.clear();tick_=0;}
+    ~RouteMetricsCollector(){finish();}
+    std::vector<RouteTrafficRow> snapshot()const{
+        std::lock_guard lock(mutex_);const auto now=GetTickCount64();if(!tick_||now<tick_||now-tick_>4500)return {};return rows_;
+    }
+    bool fixture_listener_absent()const noexcept{
+        try{if(!last_port_||binding_||process_.h)return false;DWORD size=0;GetExtendedTcpTable(nullptr,&size,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0);if(!size||size>8*1024*1024)return false;std::vector<unsigned char> raw(size);if(GetExtendedTcpTable(raw.data(),&size,FALSE,AF_INET,TCP_TABLE_OWNER_PID_LISTENER,0)!=NO_ERROR)return false;const auto* t=reinterpret_cast<const MIB_TCPTABLE_OWNER_PID*>(raw.data());for(DWORD i=0;i<t->dwNumEntries;++i)if(ntohs(static_cast<unsigned short>(t->table[i].dwLocalPort))==last_port_)return false;return true;}catch(...){return false;}
+    }
+    bool fixture_isolated(unsigned short owned_port)const{
+        if(!binding_||!owned_port||owned_port==1||owned_port==binding_->port)return false;
+        auto good=query_route_metrics(process_.h,pid_,*binding_,{});auto wrong=query_route_metrics(process_.h,pid_,*binding_,{},1,true);auto escaped=query_route_metrics(process_.h,pid_,*binding_,{},owned_port);
+        const bool ok=!good.empty()&&wrong.empty()&&escaped.empty();for(auto* s:{&good,&wrong,&escaped})if(!s->empty())SecureZeroMemory(s->data(),s->size());return ok;
+    }
+};
+void wipe_metrics_config(Json& cfg)noexcept{try{if(cfg.contains("metrics")){auto& pass=cfg.at("inbounds").back().at("settings").at("accounts").at(0).at("pass").get_ref<std::string&>();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();}}catch(...){}}
+}
 struct NativeTunnelRun::Impl {
-    Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> dns_bridges;std::vector<std::shared_ptr<void>> dns_processes;std::vector<std::unique_ptr<NativeGateway>> card_pools;std::vector<CardPoolTelemetry> card_meta;
+    Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> dns_bridges;std::vector<std::shared_ptr<void>> dns_processes;std::vector<std::unique_ptr<NativeGateway>> card_pools;std::vector<CardPoolTelemetry> card_meta;RouteMetricsCollector metrics;
     std::vector<Prefix> routes,addresses,dns_addresses;std::vector<std::string> baseline,baseline_dns;std::set<std::wstring> guard_baseline;
     Json acknowledged_baseline,rollback_receipt={{"restored",true},{"no_mutation",true},{"graceful",true}};bool rollback_verified=true;std::string readiness_issue;std::function<void(const std::string&)> stage_observer;
     void notify(const std::string& stage)noexcept{if(stage_observer)try{stage_observer(stage);}catch(...){}}
@@ -251,8 +347,8 @@ struct NativeTunnelRun::Impl {
     }
     std::string rollback_summary()const{auto state=[&](const char* key){auto it=rollback_receipt.find(key);return it==rollback_receipt.end()||!it->is_boolean()?std::string("unknown"):it->get<bool>()?"ok":"not confirmed";};return "rollback: core="+state("core_exited")+", adapter="+state("adapter_absent")+", routes="+state("routes_match")+", DNS="+state("dns_match")+", WFP="+state("wfp_match");}
     bool stop() noexcept{
-        direct_control_before.reset();direct_control_mask=0;
-        if(!started&&!pending_restore){process.close();job.close();bridge.reset();dns_bridges.clear();const bool had_dns=!dns_processes.empty()||rollback_receipt.contains("dns_bridges_exited");bool dns_exited=true;for(auto& child:dns_processes)dns_exited&=WaitForSingleObject(child.get(),4000)==WAIT_OBJECT_0;if(dns_exited)dns_processes.clear();card_pools.clear();card_meta.clear();phase=TunnelRunPhase::off;if(rollback_receipt.value("no_mutation",false)){rollback_verified=dns_exited;rollback_receipt={{"restored",dns_exited},{"no_mutation",true},{"graceful",dns_exited}};if(had_dns)rollback_receipt["dns_bridges_exited"]=dns_exited;}return rollback_verified;}
+        direct_control_before.reset();direct_control_mask=0;metrics.request_stop();
+        if(!started&&!pending_restore){process.close();job.close();metrics.finish();bridge.reset();dns_bridges.clear();const bool had_dns=!dns_processes.empty()||rollback_receipt.contains("dns_bridges_exited");bool dns_exited=true;for(auto& child:dns_processes)dns_exited&=WaitForSingleObject(child.get(),4000)==WAIT_OBJECT_0;if(dns_exited)dns_processes.clear();card_pools.clear();card_meta.clear();phase=TunnelRunPhase::off;if(rollback_receipt.value("no_mutation",false)){rollback_verified=dns_exited;rollback_receipt={{"restored",dns_exited},{"no_mutation",true},{"graceful",dns_exited}};if(had_dns)rollback_receipt["dns_bridges_exited"]=dns_exited;}return rollback_verified;}
         notify("rollback");bool graceful=rollback_receipt.value("no_mutation",false)||rollback_receipt.value("graceful",true);bool core_exited=true;DWORD core_code=rollback_receipt.value("core_exit_code",0u);
         if(process.h&&WaitForSingleObject(process.h,0)==WAIT_TIMEOUT){
             graceful=job.h&&GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT,pid)!=FALSE&&WaitForSingleObject(process.h,10000)==WAIT_OBJECT_0;
@@ -266,7 +362,7 @@ struct NativeTunnelRun::Impl {
         try{const auto routes_hash=recovery_digest(baseline),dns_hash=recovery_digest(baseline_dns),wfp_hash=guard_digest(guard_baseline);auto until=std::chrono::steady_clock::now()+std::chrono::seconds(8);
             do{checks=restoration_checks(guid,routes_hash,dns_hash,wfp_hash);restored=core_exited&&checked_true(checks,"restored");if(restored)break;std::this_thread::sleep_for(std::chrono::milliseconds(150));}while(std::chrono::steady_clock::now()<until);
         }catch(...){restored=false;}rollback_receipt=std::move(checks);rollback_receipt["restored"]=restored;rollback_receipt["core_exited"]=core_exited;if(had_dns)rollback_receipt["dns_bridges_exited"]=dns_exited;if(core_exited)rollback_receipt["core_exit_code"]=core_code;rollback_receipt["graceful"]=graceful;rollback_receipt["no_mutation"]=false;rollback_verified=restored;
-        pending_restore=!restored;phase=graceful&&restored?TunnelRunPhase::off:TunnelRunPhase::error;
+        metrics.finish();pending_restore=!restored;phase=graceful&&restored?TunnelRunPhase::off:TunnelRunPhase::error;
         if(!restored)error="Tunnel stop: "+rollback_summary();
         else if(!graceful)error="Tunnel ended without graceful acknowledgement; "+rollback_summary();
         else error.clear();return graceful&&restored;
@@ -340,6 +436,14 @@ std::vector<CardPoolTelemetry> NativeTunnelRun::card_pool_telemetry()const{
         if(item.preferred&&!item.ratings[*item.preferred].eligible)item.preferred.reset();
     }
     return result;
+}
+std::vector<RouteTrafficRow> NativeTunnelRun::route_traffic()const{return p_->phase==TunnelRunPhase::ready?p_->metrics.snapshot():std::vector<RouteTrafficRow>{};}
+bool NativeTunnelRun::verify_owned_metrics_fixture(unsigned short owned_port)const{
+    wchar_t ci[8]{},hosted[32]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted"||!p_->name.starts_with(L"ContourLabFull-")||p_->phase!=TunnelRunPhase::ready)return false;
+    return p_->metrics.fixture_isolated(owned_port);
+}
+bool NativeTunnelRun::owned_metrics_fixture_closed()const{
+    wchar_t ci[8]{},hosted[32]{};return GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)==4&&std::wstring(ci)==L"true"&&GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)==13&&std::wstring(hosted)==L"github-hosted"&&p_->name.starts_with(L"ContourLabFull-")&&p_->phase==TunnelRunPhase::off&&p_->metrics.fixture_listener_absent();
 }
 void NativeTunnelRun::start(const std::filesystem::path& exe,const TunnelOptions& plan,const Json& acknowledged,std::stop_token stop){p_->acknowledged_baseline=acknowledged;start_common(exe,plan,false,{},stop);}
 void NativeTunnelRun::start_common(const std::filesystem::path& exe,const TunnelOptions& plan,bool fixture,const std::filesystem::path& log,std::stop_token stop){
@@ -454,15 +558,15 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
             p_->notify("ordinary-https-before");before=probe_route_connectivity(mask,stop);
             if(!route_connectivity_healthy(*before))throw std::runtime_error("Ordinary HTTPS control before Smart DNS failed: "+std::to_string(before->code[0])+"/"+std::to_string(before->code[1])+"/"+std::to_string(before->code[2])+"; system routes unchanged");
         }
-        if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");p_->notify("tunnel-launch");auto cfg=tunnel_config(bound);if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log,std::move(dns_bridges),std::move(dns_processes));
-        if(p_->phase==TunnelRunPhase::starting){p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);p_->direct_control_before=std::move(before);p_->direct_control_mask=mask;}
+        if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");p_->notify("tunnel-launch");std::vector<RouteTrafficGroup> traffic;auto cfg=tunnel_config(bound,fixture?nullptr:&traffic);for(const auto& group:card_meta)merge_route_traffic_groups(traffic,group.card_ids);auto metrics=prepare_route_metrics(cfg,std::move(traffic));if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log,std::move(dns_bridges),std::move(dns_processes));wipe_metrics_config(cfg);
+        if(p_->phase==TunnelRunPhase::starting){p_->metrics.install(p_->process.h,p_->pid,std::move(metrics));p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);p_->direct_control_before=std::move(before);p_->direct_control_mask=mask;}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
-void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls){
+void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls,bool traffic_fixture){
     try{
         wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");
         if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()||std::any_of(plan.smart_dns.begin(),plan.smart_dns.end(),[](const auto& p){return smart_dns_uses_bridge(p);})){if(owned_vless_tls)throw std::runtime_error("Owned VLESS trust fixture requires native direct configuration");start_common(exe,plan,true,log);return;}
-        Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";
+        Winsock w;std::vector<RouteTrafficGroup> traffic;auto cfg=tunnel_config(plan,traffic_fixture?&traffic:nullptr);auto metrics=prepare_route_metrics(cfg,std::move(traffic));if(traffic_fixture&&!metrics)throw std::runtime_error("Owned traffic metrics binding unavailable");cfg["log"]["loglevel"]=traffic_fixture?"warning":"debug";
         if(owned_vless_tls){
             // This option is never exposed by the ordinary authenticated route host or profile importer.
             // Pinned Xray v26.12.22 uses its bundled CA set by default for TLS outbounds.
@@ -477,7 +581,7 @@ void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const 
             }
             if(found!=1)throw std::runtime_error("Owned VLESS fixture requires exactly one native TLS outbound");
         }
-        p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);
+        p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log);wipe_metrics_config(cfg);if(p_->phase==TunnelRunPhase::starting&&traffic_fixture&&!p_->metrics.install(p_->process.h,p_->pid,std::move(metrics)))throw std::runtime_error("Owned traffic metrics process binding failed");
     }catch(const std::exception& e){p_->fail(e.what());}
 }
 void NativeTunnelRun::start_fixture(const std::filesystem::path& exe,const TunnelFixture& f){
@@ -509,7 +613,7 @@ TunnelRunPhase NativeTunnelRun::poll(std::stop_token stop){
                 }
                 p.direct_control_before.reset();p.direct_control_mask=0;
             }
-            p.phase=TunnelRunPhase::ready;
+            p.phase=TunnelRunPhase::ready;p.metrics.ready();
             if(p.full&&p.physical_guard.available()){
                 const auto now=GetTickCount64();if(now>=p.physical_next_ms){p.physical_next_ms=now+1000;p.physical_state=p.physical_guard.observe(read_physical_route_network(p.physical_guid),now);if(p.physical_state==PhysicalDriftState::changed){p.fail("Observed physical egress or DNS changed/lost; owned tunnel stopped for baseline verification");return p.phase;}}
                 if(p.physical_state==PhysicalDriftState::suspect)p.notify("physical-egress-recheck");
