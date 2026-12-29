@@ -66,7 +66,7 @@ std::filesystem::path private_profile(const std::filesystem::path& base){
 }
 struct Session:std::enable_shared_from_this<Session>{
     HWND notify{},surface{};UINT message=0;BrowserSnapshot state;BrowserProxyBridge bridge;
-    std::filesystem::path profile;bool unique_profile=false,closed=false,configured=false,verified=false,probe_completed=false,page_navigation_pending=false,pending_document=false;std::string last_completed_source;int last_completed_http=0;
+    std::filesystem::path profile;bool unique_profile=false,closed=false,configured=false,verified=false,probe_completed=false,page_navigation_pending=false,pending_document=false,history_traversal_pending=false;std::string last_completed_source;int last_completed_http=0;
     std::chrono::steady_clock::time_point probe_deadline,startup_deadline;std::string queued;UINT64 probe_navigation_id=0,active_navigation_id=0;
     int width=0,height=0;
     ComPtr<ICoreWebView2Environment> environment;ComPtr<ICoreWebView2Controller> controller;ComPtr<ICoreWebView2> web;
@@ -87,7 +87,7 @@ struct Session:std::enable_shared_from_this<Session>{
         if(!allow(value)&&!(private_mode()&&!verified&&browser_private_host_allowed(state.mode,parse_uri(value).host)&&(parse_uri(value).scheme=="http"||parse_uri(value).scheme=="https"))){error("Адрес не разрешён в выбранном режиме");return;}
         if(!configured){if(state.phase==BrowserPhase::starting)queued=std::move(url);return;}
         if(!web||(private_mode()&&!verified)){queued=std::move(url);return;}
-        active_navigation_id=0;page_navigation_pending=true;pending_document=false;state.address=url;state.http_code=0;state.phase=BrowserPhase::loading;state.detail="Загрузка…";
+        active_navigation_id=0;page_navigation_pending=true;pending_document=false;history_traversal_pending=false;state.address=url;state.http_code=0;state.phase=BrowserPhase::loading;state.detail="Загрузка…";
         if(FAILED(web->Navigate(value.c_str()))){page_navigation_pending=false;error("Не удалось открыть адрес");}else post();
     }
     void geometry(){if(controller){RECT r{0,0,width,height};controller->put_Bounds(r);}}
@@ -126,7 +126,7 @@ struct Session:std::enable_shared_from_this<Session>{
                 if(!success||http!=200){COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->error("Проверка приватного прокси не пройдена (HTTP "+std::to_string(http)+", WebView "+std::to_string(static_cast<int>(code))+", "+s->bridge.probe_diagnostics()+")");s->configured=false;if(s->controller)s->controller->Close();s->bridge.stop();return S_OK;}
                 s->probe_completed=true;s->try_probe();return S_OK;
             }
-            UINT64 navigation=0;if(FAILED(args->get_NavigationId(&navigation))||!s->pending_document||!s->active_navigation_id||navigation!=s->active_navigation_id)return S_OK;s->page_navigation_pending=false;s->pending_document=false;
+            UINT64 navigation=0;if(FAILED(args->get_NavigationId(&navigation))||!s->pending_document||!s->active_navigation_id||navigation!=s->active_navigation_id)return S_OK;s->page_navigation_pending=false;s->pending_document=false;s->history_traversal_pending=false;
             TaskString source,title;s->web->get_Source(&source.value);s->web->get_DocumentTitle(&title.value);
             s->state.address=text(source.value);s->state.title=text(title.value);s->state.http_code=http;
             if(success){++s->state.completed_navigation;if(!s->private_mode()){s->last_completed_source=s->state.address;s->last_completed_http=http;}s->state.phase=BrowserPhase::ready;s->state.detail=http?"HTTP "+std::to_string(http):"Страница загружена";}
@@ -138,12 +138,16 @@ struct Session:std::enable_shared_from_this<Session>{
         // Keep the prior successful document evidence, update the actual source only;
         // never increment the origin-history sequence or borrow another origin.
         web->add_SourceChanged(Callback<ICoreWebView2SourceChangedEventHandler>([weak](ICoreWebView2* sender,ICoreWebView2SourceChangedEventArgs* args)->HRESULT{
-            auto s=weak.lock();if(!s||s->closed||s->private_mode()||s->pending_document||!s->state.completed_navigation||s->last_completed_http<200||s->last_completed_http>=400)return S_OK;
-            BOOL new_document=TRUE;if(FAILED(args->get_IsNewDocument(&new_document))||new_document)return S_OK;
+            auto s=weak.lock();if(!s||s->closed||s->private_mode()||!s->state.completed_navigation||s->last_completed_http<200||s->last_completed_http>=400)return S_OK;
+            BOOL new_document=TRUE;if(FAILED(args->get_IsNewDocument(&new_document)))return S_OK;
+            if(new_document){s->history_traversal_pending=false;return S_OK;}
+            // Actual SourceChanged explicitly confirms a same-document history traversal.
+            // NavigationStarting alone may be fired even for native GoBack/GoForward.
+            if(s->pending_document&&!s->history_traversal_pending)return S_OK;
             try{TaskString source;if(FAILED(sender->get_Source(&source.value))||!source.value)return S_OK;auto actual=text(source.value);
                 if(Url::parse(actual).origin()!=Url::parse(s->last_completed_source).origin())return S_OK;
-                if(s->state.phase!=BrowserPhase::ready&&!(s->state.phase==BrowserPhase::loading&&s->page_navigation_pending&&s->state.address==actual))return S_OK;
-                s->page_navigation_pending=false;s->state.address=std::move(actual);s->state.phase=BrowserPhase::ready;s->state.http_code=s->last_completed_http;s->state.detail="Адрес внутри загруженной страницы";s->update_nav();s->post();
+                if(s->state.phase!=BrowserPhase::ready&&!(s->state.phase==BrowserPhase::loading&&s->page_navigation_pending&&(s->history_traversal_pending||s->state.address==actual)))return S_OK;
+                s->history_traversal_pending=false;s->pending_document=false;s->active_navigation_id=0;s->page_navigation_pending=false;s->state.address=std::move(actual);s->state.phase=BrowserPhase::ready;s->state.http_code=s->last_completed_http;s->state.detail="Адрес внутри загруженной страницы";s->update_nav();s->post();
             }catch(...){}return S_OK;
         }).Get(),&token);
         web->add_HistoryChanged(Callback<ICoreWebView2HistoryChangedEventHandler>([weak](ICoreWebView2*,IUnknown*)->HRESULT{auto s=weak.lock();if(s&&!s->closed&&!s->private_mode()){s->update_nav();s->post();}return S_OK;}).Get(),&token);
@@ -236,10 +240,10 @@ void NativeBrowser::start(const std::filesystem::path& data,BrowserMode mode,uns
     state->post();
 }
 void NativeBrowser::navigate(std::string url){if(p_->session)p_->session->navigate(std::move(url));}
-void NativeBrowser::back(){if(auto s=p_->session;s&&s->web&&(!s->private_mode()||s->verified)){BOOL ok=FALSE;s->web->get_CanGoBack(&ok);if(ok){s->page_navigation_pending=true;s->pending_document=false;s->active_navigation_id=0;(void)s->web->GoBack();}}}
-void NativeBrowser::forward(){if(auto s=p_->session;s&&s->web&&(!s->private_mode()||s->verified)){BOOL ok=FALSE;s->web->get_CanGoForward(&ok);if(ok){s->page_navigation_pending=true;s->pending_document=false;s->active_navigation_id=0;(void)s->web->GoForward();}}}
-void NativeBrowser::reload(){if(auto s=p_->session;s&&s->web){s->page_navigation_pending=true;s->pending_document=false;s->active_navigation_id=0;(void)s->web->Reload();}}
-void NativeBrowser::stop_loading(){if(auto s=p_->session;s&&s->web)s->web->Stop();}
+void NativeBrowser::back(){if(auto s=p_->session;s&&s->web&&(!s->private_mode()||s->verified)){BOOL ok=FALSE;s->web->get_CanGoBack(&ok);if(ok){s->page_navigation_pending=true;s->pending_document=false;s->history_traversal_pending=true;s->active_navigation_id=0;if(FAILED(s->web->GoBack()))s->history_traversal_pending=false;}}}
+void NativeBrowser::forward(){if(auto s=p_->session;s&&s->web&&(!s->private_mode()||s->verified)){BOOL ok=FALSE;s->web->get_CanGoForward(&ok);if(ok){s->page_navigation_pending=true;s->pending_document=false;s->history_traversal_pending=true;s->active_navigation_id=0;if(FAILED(s->web->GoForward()))s->history_traversal_pending=false;}}}
+void NativeBrowser::reload(){if(auto s=p_->session;s&&s->web){s->page_navigation_pending=true;s->pending_document=false;s->history_traversal_pending=false;s->active_navigation_id=0;(void)s->web->Reload();}}
+void NativeBrowser::stop_loading(){if(auto s=p_->session;s&&s->web){s->history_traversal_pending=false;s->web->Stop();}}
 void NativeBrowser::resize(int width,int height){if(auto s=p_->session){s->width=width;s->height=height;s->geometry();}}
 void NativeBrowser::close()noexcept{p_->generation=0;if(p_->session){p_->session->close();p_->session.reset();}p_->fallback={};}
 std::optional<BrowserPageSource> NativeBrowser::confirmed_page_source()const{
