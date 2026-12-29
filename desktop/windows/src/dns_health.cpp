@@ -163,7 +163,7 @@ static Json secure_dns_probe_config_impl(const SecureDnsEndpoint& endpoint,const
               {"final","selected"},{"disable_cache",true}};
     auto result=Json{{"log",{{"disabled",true}}},{"dns",dns},{"inbounds",Json::array({Json{{"type","direct"},{"tag","dns-probe"},{"listen","127.0.0.1"},{"listen_port",port},{"network","tcp"},{"override_address","127.0.0.1"},{"override_port",53}}})},
             {"outbounds",Json::array({Json{{"type","block"},{"tag","deny"}}})},{"route",{{"rules",Json::array({Json{{"inbound",Json::array({"dns-probe"})},{"action","hijack-dns"}}})},{"final","deny"},{"default_domain_resolver","bootstrap"}}}};
-    if(endpoint.transport==SecureDnsTransport::doh&&!endpoint.pinned_peer.empty()){result["dns"]["servers"]=Json::array({secure});result["route"].erase("default_domain_resolver");}return result;
+    if((endpoint.strict_public_bootstrap||endpoint.transport==SecureDnsTransport::doh)&&!endpoint.pinned_peer.empty()){result["dns"]["servers"]=Json::array({secure});result["route"].erase("default_domain_resolver");}return result;
 }
 Json secure_dns_probe_config(const SecureDnsEndpoint& endpoint,const std::string& domain,unsigned short port){return secure_dns_probe_config_impl(endpoint,domain,port,false);}
 Json secure_dns_route_config(const SecureDnsEndpoint& endpoint,const std::vector<std::string>& domains,unsigned short port,bool fixture){
