@@ -35,6 +35,7 @@
 namespace contour {
 namespace {
 struct Handle {HANDLE h=nullptr;~Handle(){close();}void close(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);h=nullptr;}};
+struct SecureStringWipe {std::string& value;~SecureStringWipe(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}};
 struct Mib {void* p=nullptr;~Mib(){if(p)FreeMibTable(p);}};
 struct Wfp {HANDLE h=nullptr;~Wfp(){if(h)FwpmEngineClose0(h);}};
 struct WfpMemory {void* p=nullptr;~WfpMemory(){if(p)FwpmFreeMemory0(&p);}};
@@ -234,6 +235,12 @@ Json assess_route_recovery(const Json& receipt,bool ordinary,std::stop_token sto
 }
 
 namespace {
+void wipe_metrics_config(Json& cfg)noexcept{
+    try{if(!cfg.is_object()||!cfg.contains("inbounds")||!cfg["inbounds"].is_array())return;for(auto& inbound:cfg["inbounds"])if(inbound.is_object()&&inbound.value("tag","")=="contour-private-metrics-in"){
+        auto& pass=inbound.at("settings").at("accounts").at(0).at("pass").get_ref<std::string&>();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();
+    }}catch(...){}
+}
+struct MetricsConfigWipe{Json& value;~MetricsConfigWipe(){wipe_metrics_config(value);}};
 struct RouteMetricsBinding {
     unsigned short port=0;std::string password;std::vector<RouteTrafficGroup> groups;
     RouteMetricsBinding()=default;RouteMetricsBinding(RouteMetricsBinding&&)=default;RouteMetricsBinding& operator=(RouteMetricsBinding&&)=default;
@@ -251,7 +258,7 @@ std::optional<RouteMetricsBinding> prepare_route_metrics(Json& config,std::vecto
         RouteMetricsBinding binding;binding.port=ntohs(a.sin_port);binding.groups=std::move(groups);
         std::array<unsigned char,24> random{};if(BCryptGenRandom(nullptr,random.data(),static_cast<ULONG>(random.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)<0)return {};
         for(auto c:random){binding.password+="0123456789abcdef"[c>>4];binding.password+="0123456789abcdef"[c&15];}SecureZeroMemory(random.data(),random.size());
-        auto amended=config;add_private_route_metrics(amended,binding.port,binding.password);config=std::move(amended);return std::optional<RouteMetricsBinding>(std::move(binding));
+        auto amended=config;MetricsConfigWipe wipe_amended{amended};add_private_route_metrics(amended,binding.port,binding.password);auto result=std::optional<RouteMetricsBinding>(std::move(binding));config=std::move(amended);return result;
     }catch(...){return {};}
 }
 bool metrics_listener_owned(HANDLE process,DWORD pid,unsigned short port)noexcept{
@@ -301,7 +308,7 @@ public:
         try{worker_=std::jthread([this](std::stop_token stop){
             try{Winsock winsock;RouteTrafficAccumulator accumulator(binding_->groups);
                 while(!stop.stop_requested()){
-                    auto raw=query_route_metrics(process_.h,pid_,*binding_,stop);const auto tick=GetTickCount64();auto rows=accumulator.observe(raw,tick);if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());
+                    auto raw=query_route_metrics(process_.h,pid_,*binding_,stop);SecureStringWipe wipe_raw{raw};const auto tick=GetTickCount64();auto rows=accumulator.observe(raw,tick);if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());
                     if(stop.stop_requested())break;{std::lock_guard lock(mutex_);rows_=std::move(rows);tick_=tick;}
                     for(int n=0;n<20&&!stop.stop_requested();++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 }
@@ -319,11 +326,11 @@ public:
     }
     bool fixture_isolated(unsigned short owned_port)const{
         if(!binding_||!owned_port||owned_port==1||owned_port==binding_->port)return false;
-        auto good=query_route_metrics(process_.h,pid_,*binding_,{});auto wrong=query_route_metrics(process_.h,pid_,*binding_,{},1,true);auto escaped=query_route_metrics(process_.h,pid_,*binding_,{},owned_port);
-        const bool ok=!good.empty()&&wrong.empty()&&escaped.empty();for(auto* s:{&good,&wrong,&escaped})if(!s->empty())SecureZeroMemory(s->data(),s->size());return ok;
+        auto good=query_route_metrics(process_.h,pid_,*binding_,{});SecureStringWipe wipe_good{good};auto wrong=query_route_metrics(process_.h,pid_,*binding_,{},1,true);SecureStringWipe wipe_wrong{wrong};auto escaped=query_route_metrics(process_.h,pid_,*binding_,{},owned_port);SecureStringWipe wipe_escaped{escaped};
+        return !good.empty()&&wrong.empty()&&escaped.empty();
     }
 };
-void wipe_metrics_config(Json& cfg)noexcept{try{if(cfg.contains("metrics")){auto& pass=cfg.at("inbounds").back().at("settings").at("accounts").at(0).at("pass").get_ref<std::string&>();if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());pass.clear();}}catch(...){}}
+
 }
 struct NativeTunnelRun::Impl {
     Handle process,job;DWORD pid=0;GUID guid{};std::wstring name;std::unique_ptr<NativeGateway> bridge;std::vector<std::unique_ptr<NativeGateway>> dns_bridges;std::vector<std::shared_ptr<void>> dns_processes;std::vector<std::unique_ptr<NativeGateway>> card_pools;std::vector<CardPoolTelemetry> card_meta;RouteMetricsCollector metrics;
@@ -386,7 +393,7 @@ struct NativeTunnelRun::Impl {
             Handle core,driver;core.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
             auto driver_path=exe.parent_path()/L"wintun.dll";driver.h=CreateFileW(driver_path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
             if(core.h==INVALID_HANDLE_VALUE||!verify_native_file(core.h)||driver.h==INVALID_HANDLE_VALUE||!verify_native_file(driver.h,"e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce")||!signed_wintun(driver_path))throw std::runtime_error("Pinned Xray / signed Wintun verification failed");
-            auto payload=config.dump();if(payload.empty()||payload.size()>512*1024)throw std::runtime_error("Tunnel config exceeds bound");
+            auto payload=config.dump();SecureStringWipe wipe_payload{payload};if(payload.empty()||payload.size()>512*1024)throw std::runtime_error("Tunnel config exceeds bound");
             SECURITY_ATTRIBUTES security{sizeof(security),nullptr,TRUE};Handle input,writer,nul;
             if(!CreatePipe(&input.h,&writer.h,&security,65536)||!SetHandleInformation(writer.h,HANDLE_FLAG_INHERIT,0))throw std::runtime_error("Tunnel stdin pipe failed");
             nul.h=diagnostic_log.empty()?CreateFileW(L"NUL",GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,nullptr):CreateFileW(diagnostic_log.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&security,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
@@ -558,7 +565,7 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
             p_->notify("ordinary-https-before");before=probe_route_connectivity(mask,stop);
             if(!route_connectivity_healthy(*before))throw std::runtime_error("Ordinary HTTPS control before Smart DNS failed: "+std::to_string(before->code[0])+"/"+std::to_string(before->code[1])+"/"+std::to_string(before->code[2])+"; system routes unchanged");
         }
-        if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");p_->notify("tunnel-launch");std::vector<RouteTrafficGroup> traffic;auto cfg=tunnel_config(bound,fixture?nullptr:&traffic);for(const auto& group:card_meta)merge_route_traffic_groups(traffic,group.card_ids);auto metrics=prepare_route_metrics(cfg,std::move(traffic));if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log,std::move(dns_bridges),std::move(dns_processes));wipe_metrics_config(cfg);
+        if(stop.stop_requested())throw std::runtime_error("Route start cancelled before mutation");p_->notify("tunnel-launch");std::vector<RouteTrafficGroup> traffic;auto cfg=tunnel_config(bound,fixture?nullptr:&traffic);MetricsConfigWipe wipe_config{cfg};for(const auto& group:card_meta)merge_route_traffic_groups(traffic,group.card_ids);auto metrics=prepare_route_metrics(cfg,std::move(traffic));if(fixture)cfg["log"]["loglevel"]="debug";p_->launch(exe,cfg,plan.interface_name,plan.guid,{Prefix::parse("0.0.0.0/0"),Prefix::parse("::/0")},{Prefix::parse(plan.gateway4),Prefix::parse(plan.gateway6)},true,log,std::move(dns_bridges),std::move(dns_processes));wipe_metrics_config(cfg);
         if(p_->phase==TunnelRunPhase::starting){p_->metrics.install(p_->process.h,p_->pid,std::move(metrics));p_->bridge=std::move(bridge);p_->card_pools=std::move(card_pools);p_->card_meta=std::move(card_meta);p_->direct_control_before=std::move(before);p_->direct_control_mask=mask;}
     }catch(const std::exception& e){p_->fail(e.what());}
 }
@@ -566,7 +573,7 @@ void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const 
     try{
         wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");
         if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()||std::any_of(plan.smart_dns.begin(),plan.smart_dns.end(),[](const auto& p){return smart_dns_uses_bridge(p);})){if(owned_vless_tls)throw std::runtime_error("Owned VLESS trust fixture requires native direct configuration");start_common(exe,plan,true,log);return;}
-        Winsock w;std::vector<RouteTrafficGroup> traffic;auto cfg=tunnel_config(plan,traffic_fixture?&traffic:nullptr);auto metrics=prepare_route_metrics(cfg,std::move(traffic));if(traffic_fixture&&!metrics)throw std::runtime_error("Owned traffic metrics binding unavailable");cfg["log"]["loglevel"]=traffic_fixture?"warning":"debug";
+        Winsock w;std::vector<RouteTrafficGroup> traffic;auto cfg=tunnel_config(plan,traffic_fixture?&traffic:nullptr);MetricsConfigWipe wipe_config{cfg};auto metrics=prepare_route_metrics(cfg,std::move(traffic));if(traffic_fixture&&!metrics)throw std::runtime_error("Owned traffic metrics binding unavailable");cfg["log"]["loglevel"]=traffic_fixture?"warning":"debug";
         if(owned_vless_tls){
             // This option is never exposed by the ordinary authenticated route host or profile importer.
             // Pinned Xray v26.12.22 uses its bundled CA set by default for TLS outbounds.
