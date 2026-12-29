@@ -3781,6 +3781,12 @@ struct App {
         }catch(const std::exception& e){label(e.what(),0,y,w,55,14,false,false,palette.muted);y+=63;}
         return y+12;
     }
+    static std::string browser_data_status_text(const BrowserDataReceipt& receipt){
+        if(receipt.phase==BrowserDataPhase::idle)return "Очистка данных только по вашей команде";
+        const auto kind=receipt.kind==BrowserDataKind::disk_cache?"Дисковый кэш":receipt.kind==BrowserDataKind::site_data?"Cookies и данные сайтов":"История WebView2";
+        const auto phase=receipt.phase==BrowserDataPhase::preparing?"подготовка":receipt.phase==BrowserDataPhase::clearing?"очистка":receipt.phase==BrowserDataPhase::succeeded?"подтверждено":receipt.phase==BrowserDataPhase::refused?"отклонено":receipt.phase==BrowserDataPhase::uncertain?"не подтверждено":"ошибка";
+        return std::string(kind)+" · "+phase+(receipt.detail.empty()?"":" · "+receipt.detail);
+    }
     void browser_clear_data(BrowserDataKind kind){
         if(!store||store->readonly()||!browser||browser_mode!=BrowserMode::web||root!=1||state().page!="browser"||browser->browser_data_receipt().pending())return;
         const auto session=browser->ordinary_data_session();if(!session)return;
@@ -3805,6 +3811,7 @@ struct App {
             auto cache=dense_button("Очистить дисковый кэш WebView2","Кэш",x,y,column,31,[&]{browser_clear_data(BrowserDataKind::disk_cache);},false,25576);EnableWindow(cache,available);
             auto history=dense_button("Очистить историю профиля WebView2","История WebView2",x+column+6,y,column,31,[&]{browser_clear_data(BrowserDataKind::history);},false,25578);EnableWindow(history,available);y+=37;
             auto sites=dense_button("Очистить cookies и данные сайтов WebView2","Cookies и данные сайтов",x,y,w,31,[&]{browser_clear_data(BrowserDataKind::site_data);},false,25577);EnableWindow(sites,available);y+=37;
+            auto receipt=label(browser?browser_data_status_text(browser->browser_data_receipt()):"Очистка данных только по вашей команде",x,y,w,48,12,false,false,palette.muted);SetWindowLongPtrW(receipt,GWLP_ID,25583);y+=52;
         }
         const std::string notice=browser_ledger_feedback.empty()?"Только сайты без пути и параметров. Tor/I2P не записываются. Профиль WebView2 отдельно.":browser_ledger_feedback;
         auto status=label(notice,x,y,w,57,12,false,true,palette.muted);SetWindowLongPtrW(status,GWLP_ID,25254);return y+63;
@@ -3812,7 +3819,8 @@ struct App {
     void refresh_browser(){
         if(!browser)return;auto snapshot=browser->snapshot();
         if(!browser_visible)return;
-        const bool clear_pending=browser->browser_data_receipt().pending();
+        const auto clear_receipt=browser->browser_data_receipt();const bool clear_pending=clear_receipt.pending();
+        if(auto c=GetDlgItem(viewport,25583)){auto text=wide(browser_data_status_text(clear_receipt));SetWindowTextW(c,text.c_str());InvalidateRect(c,nullptr,FALSE);}
         if(auto c=GetDlgItem(viewport,25579))EnableWindow(c,!clear_pending&&snapshot.can_back);
         if(auto c=GetDlgItem(viewport,25580))EnableWindow(c,!clear_pending&&snapshot.can_forward);
         if(auto c=GetDlgItem(viewport,25581))EnableWindow(c,!clear_pending&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::loading||snapshot.phase==BrowserPhase::error));
@@ -3822,7 +3830,7 @@ struct App {
         if(auto save=GetDlgItem(viewport,25253))EnableWindow(save,store&&!store->readonly()&&current_browser_site(snapshot));if(auto page=GetDlgItem(viewport,25571))EnableWindow(page,store&&!store->readonly()&&current_browser_page_bookmark().has_value());
         if(snapshot.phase==BrowserPhase::ready&&!browser_pending_address.empty()){auto next=std::move(browser_pending_address);browser_pending_address.clear();browser->navigate(next);}
         if(auto status=GetDlgItem(viewport,278)){auto detail=snapshot.detail;if(!snapshot.title.empty())detail=snapshot.title+" · "+detail;SetWindowTextW(status,wide(detail).c_str());InvalidateRect(status,nullptr,FALSE);}
-        if(!browser_address_dirty&&!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
+        if(!clear_pending&&!browser_address_dirty&&!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
             auto field=GetDlgItem(viewport,target_id);if(field&&GetFocus()!=field){auto next=wide(snapshot.address);int n=GetWindowTextLengthW(field);std::wstring current(static_cast<std::size_t>(n)+1,0);GetWindowTextW(field,current.data(),n+1);current.resize(n);if(current!=next){browser_syncing_address=true;SetWindowTextW(field,next.c_str());browser_syncing_address=false;}}
         }
     }
@@ -3845,7 +3853,7 @@ struct App {
             edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",inputx,y,w-inputx-89,34);
             dense_button("Перейти","Перейти",w-82,y,82,34,[&]{browser_go_address();},true,25582);y+=43;
             auto status=label("Браузер запускается…",0,y,left,36,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);y+=42;
-            browser_y=y;browser_width=left;browser_height=std::clamp(w*.58f,browser_mode==BrowserMode::web?550.f:350.f,600.f);
+            browser_y=y;browser_width=left;browser_height=std::clamp(w*.58f,browser_mode==BrowserMode::web?590.f:350.f,600.f);
             panel(dx,y,dw,browser_height);section_heading("Режим подключения",dx+10,y+8,dw-20);
             label(browser_mode_label(),dx+10,y+40,dw-20,34,17,true,true,palette.accent);
             label(browser_mode==BrowserMode::web?"Системный WebView2":browser_mode==BrowserMode::tor?tor_status():i2p_status(),dx+10,y+78,dw-20,75,13,false,true,palette.muted);
