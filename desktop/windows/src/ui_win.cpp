@@ -324,7 +324,7 @@ struct App {
     std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
     std::mutex smb_mutex;std::shared_ptr<SmbClient> smb_client;SmbListing smb_listing;std::string smb_note;bool smb_busy=false;std::atomic_bool smb_discard=false;std::size_t smb_page=0;
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
-    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0,browser_width=0;std::string browser_pending_address,browser_ledger_feedback;std::uint64_t browser_last_sequence=0;
+    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false,browser_address_dirty=false,browser_syncing_address=false;float browser_y=0,browser_height=0,browser_width=0;std::string browser_pending_address,browser_ledger_feedback;std::uint64_t browser_last_sequence=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;unsigned gateway_pool_rotation=0;bool gateway_pool_score=false;std::string gateway_pool_filter;
     struct DbipUiResult {std::string note;std::vector<std::pair<DbIpKind,DbIpRow>> rows;};
@@ -3577,7 +3577,7 @@ struct App {
     void open_browser(BrowserMode mode,const std::string& address={}){
         if(mode==BrowserMode::tor&&(tor_core.poll()!=TorPhase::ready||!tor_core.port())){MessageBoxW(hwnd,L"Сначала подключите Tor и дождитесь готовности сети.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
         if(mode==BrowserMode::i2p&&(i2p_core.poll()!=GatewayPhase::listening||!i2p_core.port())){MessageBoxW(hwnd,L"Сначала запустите локальный шлюз I2P.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
-        if(browser)browser->close();browser_last_sequence=0;browser_ledger_feedback.clear();browser_mode=mode;browser_start_pending=true;browser_pending_address=address;state().inputs["browser"].clear();if(!address.empty())state().inputs["browser"][target_id]=address;if(state().page=="browser"){state().scroll=0;build();}else push("browser");
+        if(browser)browser->close();browser_last_sequence=0;browser_address_dirty=false;browser_syncing_address=false;browser_ledger_feedback.clear();browser_mode=mode;browser_start_pending=true;browser_pending_address=address;state().inputs["browser"].clear();if(!address.empty())state().inputs["browser"][target_id]=address;if(state().page=="browser"){state().scroll=0;build();}else push("browser");
     }
     bool browser_history_enabled(){
         if(!store)return false;try{return read_browser_ledger(*store).history_enabled;}catch(...){return false;}
@@ -3605,7 +3605,7 @@ struct App {
             if(favorites){auto remove=CreatePopupMenu();if(remove){for(std::size_t n=0;n<rows.size();++n)AppendMenuW(remove,MF_STRING,1000+static_cast<UINT_PTR>(n),wide(rows[n].origin).c_str());AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(remove),L"Удалить из избранного");}}
             else AppendMenuW(menu,MF_STRING,2000,L"Очистить историю Контура…");}
         POINT point{};GetCursorPos(&point);auto cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,0,hwnd,nullptr);DestroyMenu(menu);
-        if(cmd>=1&&static_cast<std::size_t>(cmd)<=rows.size()){const auto origin=rows[cmd-1].origin;if(browser&&state().page=="browser"&&browser_mode==BrowserMode::web){browser->navigate(origin);refresh_browser();}else open_browser(BrowserMode::web,origin);return;}
+        if(cmd>=1&&static_cast<std::size_t>(cmd)<=rows.size()){const auto origin=rows[cmd-1].origin;if(browser&&state().page=="browser"&&browser_mode==BrowserMode::web){browser_address_dirty=false;browser->navigate(origin);refresh_browser();}else open_browser(BrowserMode::web,origin);return;}
         if(favorites&&cmd>=1000&&static_cast<std::size_t>(cmd-1000)<rows.size()){remove_browser_favorite(*store,rows[cmd-1000].origin);return;}
         if(!favorites&&cmd==2000&&MessageBoxW(hwnd,L"Удалить все сохранённые адреса из истории Контура? Избранное и данные профиля WebView2 не затрагиваются.",L"История сайтов",MB_YESNO|MB_ICONQUESTION)==IDYES)clear_browser_history(*store);
     }
@@ -3624,10 +3624,11 @@ struct App {
         if(auto save=GetDlgItem(viewport,25253))EnableWindow(save,store&&!store->readonly()&&current_browser_site(snapshot));
         if(snapshot.phase==BrowserPhase::ready&&!browser_pending_address.empty()){auto next=std::move(browser_pending_address);browser_pending_address.clear();browser->navigate(next);}
         if(auto status=GetDlgItem(viewport,278)){auto detail=snapshot.detail;if(!snapshot.title.empty())detail=snapshot.title+" · "+detail;SetWindowTextW(status,wide(detail).c_str());InvalidateRect(status,nullptr,FALSE);}
-        if(!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
-            auto field=GetDlgItem(viewport,target_id);if(field&&GetFocus()!=field){auto next=wide(snapshot.address);int n=GetWindowTextLengthW(field);std::wstring current(static_cast<std::size_t>(n)+1,0);GetWindowTextW(field,current.data(),n+1);current.resize(n);if(current!=next)SetWindowTextW(field,next.c_str());}
+        if(!browser_address_dirty&&!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
+            auto field=GetDlgItem(viewport,target_id);if(field&&GetFocus()!=field){auto next=wide(snapshot.address);int n=GetWindowTextLengthW(field);std::wstring current(static_cast<std::size_t>(n)+1,0);GetWindowTextW(field,current.data(),n+1);current.resize(n);if(current!=next){browser_syncing_address=true;SetWindowTextW(field,next.c_str());browser_syncing_address=false;}}
         }
     }
+    void browser_go_address(){if(!browser)return;auto address=value(target_id);if(address.empty())return;browser->navigate(address);if(browser->snapshot().phase!=BrowserPhase::error)browser_address_dirty=false;refresh_browser();}
     float browser_view(float w){
         browser_visible=true;
         if(!browser_surface){browser_surface=CreateWindowExW(0,L"STATIC",L"Встроенный браузер",WS_CHILD,0,0,1,1,viewport,reinterpret_cast<HMENU>(279),instance,nullptr);if(!browser_surface)throw std::runtime_error("Browser surface unavailable");browser=std::make_unique<NativeBrowser>(hwnd,browser_message,browser_surface);}
@@ -3639,12 +3640,12 @@ struct App {
             dense_button("I2P","I2P",2*(tabs+6),y,tabs,31,[&]{open_browser(BrowserMode::i2p);},browser_mode==BrowserMode::i2p);
             dense_button("Сети","Режим подключения",3*(tabs+6),y,tabs,31,[&]{browser->close();back();});y+=40;
             const float nav=30;
-            dense_button("←","←",0,y,nav,34,[&]{browser->back();});
-            dense_button("→","→",nav+5,y,nav,34,[&]{browser->forward();});
-            dense_button("Обновить","↻",2*(nav+5),y,nav,34,[&]{browser->reload();});
+            dense_button("←","←",0,y,nav,34,[&]{browser_address_dirty=false;browser->back();});
+            dense_button("→","→",nav+5,y,nav,34,[&]{browser_address_dirty=false;browser->forward();});
+            dense_button("Обновить","↻",2*(nav+5),y,nav,34,[&]{browser_address_dirty=false;browser->reload();});
             const float inputx=3*(nav+5);
             edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",inputx,y,w-inputx-89,34);
-            dense_button("Перейти","Перейти",w-82,y,82,34,[&]{auto address=value(target_id);if(!address.empty())browser->navigate(address);refresh_browser();},true);y+=43;
+            dense_button("Перейти","Перейти",w-82,y,82,34,[&]{browser_go_address();},true);y+=43;
             auto status=label("Браузер запускается…",0,y,left,36,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);y+=42;
             browser_y=y;browser_width=left;browser_height=std::clamp(w*.58f,350.f,600.f);
             panel(dx,y,dw,browser_height);section_heading("Режим подключения",dx+10,y+8,dw-20);
@@ -3657,9 +3658,9 @@ struct App {
             return y+browser_height+12;
         }
         label("Браузер · "+browser_mode_label(),0,8,w,32,21,true);
-        float buttons=(w-24)/4;button("←",0,48,buttons,32,[&]{browser->back();});button("→",buttons+8,48,buttons,32,[&]{browser->forward();});button("Обновить",2*(buttons+8),48,buttons,32,[&]{browser->reload();});button("Сети",3*(buttons+8),48,buttons,32,[&]{browser->close();back();});
+        float buttons=(w-24)/4;button("←",0,48,buttons,32,[&]{browser_address_dirty=false;browser->back();});button("→",buttons+8,48,buttons,32,[&]{browser_address_dirty=false;browser->forward();});button("Обновить",2*(buttons+8),48,buttons,32,[&]{browser_address_dirty=false;browser->reload();});button("Сети",3*(buttons+8),48,buttons,32,[&]{browser->close();back();});
         float inputw=std::max(100.f,w-92);edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",0,89,inputw,37);
-        button("Перейти",inputw+8,89,84,37,[&]{auto address=value(target_id);if(!address.empty())browser->navigate(address);refresh_browser();},true);
+        button("Перейти",inputw+8,89,84,37,[&]{browser_go_address();},true);
         auto status=label("Браузер запускается…",0,135,w,44,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);
         browser_y=184;browser_width=w;browser_height=std::clamp(w*0.96f,290.f,480.f);
         if(browser_start_pending){browser_start_pending=false;
@@ -6636,6 +6637,7 @@ struct App {
         case WM_COMMAND:
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_route_stop){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
+            if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&!browser_syncing_address&&root==1&&state().page=="browser"&&LOWORD(wp)==target_id)browser_address_dirty=true;
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="tool:satellite"&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id)&&dish_geometry){dish_geometry.reset();if(auto c=GetDlgItem(viewport,4641)){SetWindowTextW(c,L"Координаты изменены. Рассчитайте направление заново.");InvalidateRect(c,nullptr,FALSE);}if(auto c=GetDlgItem(viewport,4642))InvalidateRect(c,nullptr,FALSE);}
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="media-mask"&&!mask_busy&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id||LOWORD(wp)==extra_id)){
                 clear_mask_plan(mask_plan);ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);if(auto ctl=GetDlgItem(viewport,4931))EnableWindow(ctl,FALSE);
