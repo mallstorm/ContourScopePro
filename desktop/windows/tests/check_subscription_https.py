@@ -65,9 +65,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(answer)
 
     def do_HEAD(self):
-        if self.path in ("/matrix-200","/matrix-403") and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
+        if self.path in ("/matrix-200","/matrix-403","/matrix-switch") and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
             self.server.matrix_head_calls+=1
-            self.send_response(200 if self.path=="/matrix-200" else 403);self.send_header("Content-Length","0");self.end_headers();return
+            if self.path=="/matrix-switch":self.server.matrix_switch_calls+=1
+            self.send_response(200 if self.path=="/matrix-200" or (self.path=="/matrix-switch" and self.server.matrix_switch_calls==1) else 403);self.send_header("Content-Length","0");self.end_headers();return
         if self.path=="/dns-service" and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
             self.server.dns_head_calls+=1
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
@@ -311,7 +312,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -402,7 +403,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         dns("/dns-access","access-reject")
         dns("/dns-access","gateway-reject")
         dns("/dns-matrix","matrix-reject")
-        assert server.matrix_dns_calls==0 and server.matrix_head_calls==0,"Untrusted matrix reached application endpoints"
+        assert server.matrix_dns_calls==0 and server.matrix_head_calls==0 and server.matrix_switch_calls==0,"Untrusted matrix reached application endpoints"
         assert server.dns_head_calls==0 and server.dns_get_calls==0 and server.dns_access_calls==0,"Untrusted target/resolver received application request"
         lookup("/lookup","reject")
         classic("http",False);classic("https",False)
@@ -482,7 +483,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=5:assert server.dns_head_calls==1,"Expected exactly one HEAD to the address actually returned by DoH"
         dns("/dns-access","gateway")
         dns("/dns-matrix","matrix")
-        if len(sys.argv)>=5:assert server.matrix_dns_calls==8 and server.matrix_head_calls==4,"Matrix per-target DNS and HTTPS counts differed"
+        if len(sys.argv)>=5:assert server.matrix_dns_calls==13 and server.matrix_head_calls==6 and server.matrix_switch_calls==2,"Matrix per-target DNS and HTTPS counts differed"
         if len(sys.argv)>=5:assert server.dns_head_calls==2 and server.dns_get_calls==1 and server.dns_access_calls==3,"Native gateway target/DNS request counts differed"
         if len(sys.argv)>=5:
             h2server=socketserver.ThreadingTCPServer(("127.0.0.1",0),H2Handler);h2server.daemon_threads=True;h2server.probes=0

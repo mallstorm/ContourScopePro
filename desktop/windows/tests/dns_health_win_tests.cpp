@@ -93,6 +93,24 @@ int main(int argc,char** argv){try{
             if(!row.complete||row.https_ok||row.http_response||row.dns_answered)throw std::runtime_error("Untrusted matrix reported success");
         }else{
             if(!row.complete||row.hosts.size()!=2||row.https_ok!=1||row.http_response!=2||row.dns_answered!=2||!row.hosts[0].ipv4||!row.hosts[1].ipv4||row.hosts[0].ipv4->http_code!=200||row.hosts[1].ipv4->http_code!=403)throw std::runtime_error("Measured matrix lost distinct HTTP outcomes");
+            DnsObservationClock clock;const auto network_a=clock.observe("owned-A",7);
+            const auto required=dns_target_signature(targets);
+            if(!dns_matrix_current(row,url.string(),required,network_a,clock.stamp,true))throw std::runtime_error("Fresh owned matrix rejected");
+            if(dns_matrix_current(row,url.string()+"/different",required,network_a,clock.stamp,true)||dns_matrix_current(row,url.string(),dns_target_signature({targets.front()}),network_a,clock.stamp,true)||dns_matrix_current(row,url.string(),required,network_a,clock.stamp,false))throw std::runtime_error("Mismatched endpoint/target/cancel accepted");
+            const std::vector<DnsMatrixTarget> same_targets{{"Same",target("/matrix-switch")}};
+            const auto same_required=dns_target_signature(same_targets);
+            auto pass_a=probe_dns_matrix_fixture(url,same_targets);
+            if(!dns_matrix_current(pass_a,url.string(),same_required,network_a,clock.stamp,true)||pass_a.https_ok!=1)throw std::runtime_error("Current A switch fixture did not pass");
+            const auto network_b=clock.observe("owned-B",7);
+            if(dns_matrix_current(row,url.string(),required,network_a,network_b,true)||dns_matrix_current(pass_a,url.string(),same_required,network_a,network_b,true))throw std::runtime_error("Old network A matrix visible on B");
+            auto fail_b=probe_dns_matrix_fixture(url,same_targets);
+            if(!dns_matrix_current(fail_b,url.string(),same_required,network_b,clock.stamp,true)||fail_b.https_ok||!fail_b.hosts.front().ipv4||fail_b.hosts.front().ipv4->http_code!=403||pass_a.id!=fail_b.id||pass_a.transport!=fail_b.transport||pass_a.endpoint!=fail_b.endpoint)throw std::runtime_error("Current B failure on same endpoint and target set not distinguished");
+            const auto again_a=clock.observe("owned-A",7);
+            if(dns_matrix_current(row,url.string(),required,network_a,again_a,true))throw std::runtime_error("A/B/A revived previous result");
+            unsigned calls=0;auto interrupted=probe_dns_matrix_fixture(url,targets,{},[&]{if(++calls==2){clock.observe("owned-B",7);clock.observe("owned-A",7);}return dns_observation_current(again_a,clock.stamp,true);});
+            if(interrupted.complete||dns_matrix_current(interrupted,url.string(),required,again_a,clock.stamp,true))throw std::runtime_error("Observed transition during real query accepted");
+            clock.observe("owned-A",8);if(dns_matrix_current(row,url.string(),required,network_a,clock.stamp,true))throw std::runtime_error("Route epoch change accepted");
+            std::cout<<"PASS owned DNS evidence endpoint and complete target scope, A/B/A, cancelled and mid-run invalidation\n";
             auto other=probe_dns_matrix_fixture(url,{{"First",target("/matrix-403")},{"Second",target("/matrix-403")}});
             if(!other.complete||other.https_ok||other.http_response!=2||!dns_matrix_precedes(row,other)||dns_matrix_precedes(other,row))throw std::runtime_error("Matrix ranking did not prefer observed successful HTTP");
             std::stop_source cancelled;cancelled.request_stop();if(probe_dns_matrix_fixture(url,targets,cancelled.get_token()).complete)throw std::runtime_error("Cancelled matrix marked complete");

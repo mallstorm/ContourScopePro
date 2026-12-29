@@ -809,24 +809,25 @@ DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& 
 }
 
 namespace {
-DnsMatrixRow matrix_probe(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,bool fixture,std::stop_token stop){
-    DnsMatrixRow row;row.id=std::move(id);row.name=std::move(name);row.transport=std::move(transport);row.requested=targets.size();
+DnsMatrixRow matrix_probe(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,bool fixture,std::stop_token stop,const std::function<bool()>& unchanged){
+    const auto fresh=[&]{return !stop.stop_requested()&&(!unchanged||unchanged());};
+    DnsMatrixRow row;row.id=std::move(id);row.name=std::move(name);row.transport=std::move(transport);row.endpoint=endpoint;row.requested=targets.size();
     if(targets.empty()||targets.size()>24)return row;
     long long sum=0;std::size_t measurements=0;
     for(const auto& target:targets){
-        if(stop.stop_requested())break;
+        if(!fresh())break;
         DnsMatrixHost host;host.target=target;
         if(!target.target.secure()||!public_source_hostname(target.target.host)||(fixture&&target.target.host!="contour-ci.example.com"))return row;
         try{
             if(row.transport=="doh"){
                 auto url=Url::parse(endpoint);
-                host.a=probe_doh(url,target.target.host,1,stop);host.aaaa=probe_doh(url,target.target.host,28,stop);
+                host.a=probe_doh(url,target.target.host,1,stop);if(!fresh())break;host.aaaa=probe_doh(url,target.target.host,28,stop);
             }else if(row.transport=="dot"||row.transport=="doq"){
                 auto secure=parse_secure_dns_endpoint(endpoint,row.transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);
-                host.a=probe_secure_dns(secure,target.target.host,1,stop);host.aaaa=probe_secure_dns(secure,target.target.host,28,stop);
+                host.a=probe_secure_dns(secure,target.target.host,1,stop);if(!fresh())break;host.aaaa=probe_secure_dns(secure,target.target.host,28,stop);
             }else return row;
             auto https=[&](const DnsHealth& answer,bool v6)->std::optional<ProfileHealth>{
-                if(stop.stop_requested()||answer.state!=DnsHealthState::answered)return {};
+                if(!fresh()||answer.state!=DnsHealthState::answered)return {};
                 for(const auto& ip:answer.values){
                     const bool permitted=fixture?(!v6&&ip=="127.0.0.1"):(v6?public_source_ipv6(ip):public_source_ipv4(ip));
                     if(permitted)return fixture?probe_dns_address_https_fixture(target.target,ip,stop):probe_dns_address_https(target.target,ip,stop);
@@ -834,7 +835,7 @@ DnsMatrixRow matrix_probe(std::string id,std::string name,std::string transport,
             };
             host.ipv4=https(host.a,false);host.ipv6=https(host.aaaa,true);
         }catch(const std::exception& e){host.a.detail=host.aaaa.detail=e.what();}
-        if(stop.stop_requested())break;
+        if(!fresh())break;
         const auto response=[](const std::optional<ProfileHealth>& p){return p&&p->state==ProfileHealthState::reachable&&p->http_code>=100&&p->http_code<=599;};
         const auto ok=[&](const std::optional<ProfileHealth>& p){return response(p)&&p->http_code>=200&&p->http_code<400;};
         if(ok(host.ipv4)||ok(host.ipv6))++row.https_ok;
@@ -846,18 +847,25 @@ DnsMatrixRow matrix_probe(std::string id,std::string name,std::string transport,
         row.hosts.push_back(std::move(host));
     }
     row.avg_dns_ms=measurements?sum/static_cast<long long>(measurements):0;
-    row.complete=!stop.stop_requested()&&row.hosts.size()==row.requested;return row;
+    row.complete=fresh()&&row.hosts.size()==row.requested;return row;
 }
 }
-DnsMatrixRow probe_dns_matrix(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop){
+DnsMatrixRow probe_dns_matrix(std::string id,std::string name,std::string transport,const std::string& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop,const std::function<bool()>& unchanged){
     if(transport=="doh"){
         try{auto url=Url::parse(endpoint);if(!url.secure()||!(public_source_hostname(url.host)||public_source_ipv4(url.host)||public_source_ipv6(url.host)))return {};}catch(...){return {};}
     }
-    return matrix_probe(std::move(id),std::move(name),std::move(transport),endpoint,targets,false,stop);
+    return matrix_probe(std::move(id),std::move(name),std::move(transport),endpoint,targets,false,stop,unchanged);
 }
-DnsMatrixRow probe_dns_matrix_fixture(const Url& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop){
+DnsMatrixRow probe_dns_matrix_fixture(const Url& endpoint,const std::vector<DnsMatrixTarget>& targets,std::stop_token stop,const std::function<bool()>& unchanged){
     if(!endpoint.secure()||endpoint.host!="127.0.0.1"||std::any_of(targets.begin(),targets.end(),[&](const auto& t){return t.target.host!="contour-ci.example.com"||t.target.port!=endpoint.port;}))return {};
-    return matrix_probe("fixture","Owned","doh",endpoint.string(),targets,true,stop);
+    return matrix_probe("fixture","Owned","doh",endpoint.string(),targets,true,stop,unchanged);
+}
+DnsTargetSignature dns_target_signature(const std::vector<DnsMatrixTarget>& targets){
+    DnsTargetSignature sig;for(const auto& t:targets)sig.emplace(t.service,t.target.string());return sig;
+}
+bool dns_matrix_current(const DnsMatrixRow& row,const std::string& endpoint,const DnsTargetSignature& required,const DnsObservationStamp& initial,const DnsObservationStamp& now,bool batch_complete){
+    if(!dns_observation_current(initial,now,batch_complete)||!row.complete||endpoint.empty()||row.endpoint!=endpoint||required.empty()||row.requested!=required.size()||row.hosts.size()!=required.size())return false;
+    std::vector<DnsMatrixTarget> actual;for(const auto& host:row.hosts)actual.push_back(host.target);return dns_target_signature(actual)==required;
 }
 bool dns_matrix_precedes(const DnsMatrixRow& a,const DnsMatrixRow& b) noexcept{
     if(a.complete!=b.complete)return a.complete;
