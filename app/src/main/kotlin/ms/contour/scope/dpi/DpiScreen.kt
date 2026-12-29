@@ -255,6 +255,7 @@ private fun SearchTab(vm: DpiViewModel) {
     val context = LocalContext.current
     val progress by vm.search.progress.collectAsState()
     val results by vm.search.results.collectAsState()
+    val dpiState by DpiRuntime.state.collectAsState()
     val strategyImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importStrategies(uri)
     }
@@ -271,8 +272,8 @@ private fun SearchTab(vm: DpiViewModel) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 if (vm.cfg.mode == "proxy") Text("Сейчас выбран SOCKS5: YouTube-приложение само его не использует. Для него настройте DPI VPN или маршрутизацию.", style = MaterialTheme.typography.bodySmall, color = tones.warn, modifier = Modifier.padding(bottom = 6.dp))
                 if (vm.cfg.mode != "vpn_only" || vm.cfg.apps != setOf("com.google.android.youtube")) {
-                    OutlinedButton(vm::prepareYoutubeVpn, enabled = !vm.searching && !DpiRuntime.running &&
-                        DpiRuntime.state.value.phase != DpiPhase.STARTING, modifier = Modifier.fillMaxWidth()) { Text("Настроить DPI VPN только для YouTube") }
+                    OutlinedButton(vm::prepareYoutubeVpn, enabled = !vm.searching &&
+                        (dpiState.phase == DpiPhase.STOPPED || dpiState.phase == DpiPhase.ERROR), modifier = Modifier.fillMaxWidth()) { Text("Настроить DPI VPN только для YouTube") }
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DpiSites.groups.forEach { g -> FilterChip(g.id in vm.groups, { vm.toggleGroup(g.id) }, label = { Text(g.title) }, enabled = !vm.searching) }
