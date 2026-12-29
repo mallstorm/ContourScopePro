@@ -5776,7 +5776,7 @@ struct App {
     float custom_dns_view(float w){
         load_dns_selection();label("Свои Smart DNS профили",0,8,w,36,21,true);label("Локальные профили DoH / DoT, отдельные от реестра. Сохранение и выбор не запускают туннель.",0,50,w,52,13,false,false,palette.muted);
         const bool editable=custom_dns_editable();float y=108;const float half=(w-8)/2;
-        auto type=dense_button("Транспорт своего DNS",custom_dns_transport=="doh"?"DoH · HTTPS":"DoT · TLS",0,y,half,35,[&]{if(custom_dns_editable()&&custom_dns_edit_id.empty()){capture();custom_dns_transport=custom_dns_transport=="doh"?"dot":"doh";build();}},false,25461);EnableWindow(type,editable&&custom_dns_edit_id.empty());
+        const std::string transport_label=custom_dns_transport=="doh"?"DoH · HTTPS":"DoT · TLS";auto type=dense_button("Транспорт своего DNS: "+transport_label,transport_label,0,y,half,35,[&]{if(custom_dns_editable()&&custom_dns_edit_id.empty()){capture();custom_dns_transport=custom_dns_transport=="doh"?"dot":"doh";build();}},false,25461);EnableWindow(type,editable&&custom_dns_edit_id.empty());
         auto fresh=dense_button("Новый профиль DNS","＋ Новый",half+8,y,half,35,[&]{reset_custom_dns_editor();},false,25464);EnableWindow(fresh,editable);y+=42;
         auto name=edit(target_id,"Название профиля",0,y,w,36);EnableWindow(name,editable);SendMessageW(name,EM_SETLIMITTEXT,128,0);y+=43;
         auto endpoint=edit(code_id,custom_dns_transport=="doh"?"https://dns.example.com/dns-query":"dns.example.com:853",0,y,w,36);EnableWindow(endpoint,editable);SendMessageW(endpoint,EM_SETLIMITTEXT,512,0);y+=43;
