@@ -746,7 +746,7 @@ struct App {
     std::string section_title() {
         if(root==1&&state().page=="settings")return "Настройки";
         if(root==1&&scanner_workspace_page(state().page))return "Сканер серверов";
-        if(root==1&&state().page=="tool:smartdns")return "Smart DNS";
+        if(root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign"))return "Smart DNS";
         if(root==1&&state().page=="tool:dpi")return "Локальный шлюз · ByeDPI";
         if(root==1&&state().page=="tool:blocking")return "Диагностика сети";
         if(root==1&&state().page=="tool:devices")return "Моя сеть";
@@ -767,6 +767,8 @@ struct App {
         if(page=="route-monitor"&&scanner_context)return "Мониторинг текущих маршрутов и подключений";
         if(routing_workspace_page(page))return "Приложения и домены · Smart DNS, DPI, серверы и прямой выход";
         if(page=="tool:smartdns")return "Подбор DNS и назначение провайдеров отдельным сервисам";
+        if(page=="dns-custom")return "Свои защищённые DNS-профили · создание, проверка и назначение";
+        if(page=="dns-catalog-assign")return "Назначение выбранного DNS отдельной карточке маршрутизации";
         if(page=="tool:dpi")return "Локальный SOCKS5, стратегии и подтверждённые проверки";
         if(page=="tool:blocking")return "Проверка DNS, TCP, TLS и HTTP на текущем маршруте";
         if(page=="tool:devices")return "Адаптеры, устройства и сервисы локальной сети";
@@ -6599,7 +6601,7 @@ struct App {
         const bool header_status=expanded&&(root==2||root==3||route_home||state().page=="tool:smartdns"||state().page=="tool:blocking"||state().page=="tool:anon"||state().page=="browser");
         const float header_right=header_status?std::min(dns_workspace?(reference?330.f:248.f):(reference?550.f:330.f),contentw*(dns_workspace?.35f:(reference?.44f:.36f))):0.f;
         const float titlew=contentw-header_right-(header_status?8.f:0.f);
-        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:route_home?2:state().page=="tool:smartdns"?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
+        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:route_home?2:(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign")?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser")?7:8;
         const auto heading_group=static_cast<UINT_PTR>(next_id);const float heading_y=reference?20.f:8.f,heading_h=reference?49.f:34.f,heading_icon_h=reference?44.f:34.f;auto heading_icon=widget(L"STATIC","",next_id++,side+14,row_center(heading_y,heading_h,heading_icon_h),reference?64.f:30.f,heading_icon_h,0,hwnd);SetPropW(heading_icon,L"Contour.RowCenter",reinterpret_cast<HANDLE>(heading_group));skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;if(reference){st->nav_center=30.f;st->nav_scale=1.8f;}}
         auto heading=make_label(section_title(),side+(reference?90.f:49.f),heading_y,titlew-(reference?76.f:35.f),heading_h,reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);SetPropW(heading,L"Contour.RowCenter",reinterpret_cast<HANDLE>(heading_group));if(DWORD_PTR d=0;GetWindowSubclass(heading,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->row_text_center=true;
         if(expanded)make_label(section_description(),side+(reference?90.f:49.f),reference?(tall_reference?69.f:67.f):40.f,titlew-(reference?76.f:35.f),reference?(tall_reference?34.f:26.f):25.f,reference?16.f:12.f,false,palette.muted);
