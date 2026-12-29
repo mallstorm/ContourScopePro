@@ -21,7 +21,7 @@ int main(){try{
     need(tunnel_config(options)["dns"]["servers"][0]["address"]=="https://ru.magicdns.ru/dns-query","Smart DNS mapping");
 
     need(all[0].dns_transport=="doh","Legacy DoH default");registry["providers"][0]["protocols"]["dot"]="tls.example.net";registry["providers"][0]["protocols"]["doq"]="quic.example.net";
-    for(const auto transport:{"dot","doq"}){chat.dns_transport=transport;save_routing_card(store,chat);need(routing_cards(store)[0].dns_transport==transport&&make_tunnel_request(store,"block","","google",false)["cards"][0]["dns_transport"]==transport,"Exact secure card stored and sent");auto secure=compile_routing_cards(store,base,registry);need(secure.smart_dns[0].transport==transport&&secure.smart_dns[0].doh_url==registry["providers"][0]["protocols"][transport],"Exact protected endpoint compiled");}
+    for(const auto transport:{"dot","doq"}){chat.dns_transport=transport;save_routing_card(store,chat);need(routing_cards(store)[0].dns_transport==transport&&make_tunnel_request(store,"block","","google",false)["cards"][0]["dns_transport"]==transport,"Exact secure card stored and sent");auto secure=compile_routing_cards(store,base,registry);need(secure.smart_dns[0].transport==transport&&secure.smart_dns[0].doh_url==registry["providers"][0]["protocols"][transport].get<std::string>(),"Exact protected endpoint compiled");}
     chat.dns_transport="doh";save_routing_card(store,chat);
     save_profile(store,"socks5://reserve:private-other@127.0.0.1:3129");auto reserve_id=saved_profiles(store).back().id;yt.reserve={reserve_id};yt.auto_reserve=false;save_routing_card(store,yt);
     auto manual=compile_routing_cards(store,base,registry);need(manual.cards[1].reserves.empty(),"Manual primary should not start reserve monitor");
