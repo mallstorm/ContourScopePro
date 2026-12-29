@@ -76,6 +76,9 @@ struct Report {
     std::string result;
     std::vector<Fact> facts;
 };
+// Timing aggregates actual reported samples; TLS here is WinHTTP HTTPS send, not an isolated handshake.
+struct DiagnosticTiming {std::string stage,label;std::int64_t elapsed_ms=0;unsigned samples=0,failed=0;};
+std::array<DiagnosticTiming,5> diagnostic_timings(const Report& report);
 // Interprets observed facts only; a suspected failure stage is not proof of censorship.
 std::string blocking_conclusion(const Report& report);
 void to_json(Json& j, const Fact& fact);

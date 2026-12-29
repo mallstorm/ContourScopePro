@@ -274,6 +274,17 @@ void from_json(const Json& j,Report& r) {
     r.state=task_state_from(j.at("state").get<std::string>());j.at("result").get_to(r.result);j.at("facts").get_to(r.facts);
 }
 
+std::array<DiagnosticTiming,5> diagnostic_timings(const Report& report){
+    std::array<DiagnosticTiming,5> out={{{"DNS","DNS (резолвер)"},{"TCP","TCP (отдельный probe)"},{"TLS","HTTPS send (TLS + запрос)"},{"HTTP","HTTP (ожидание ответа)"},{"TLS/HTTP","TLS/HTTP (смешанная ошибка)"}}};
+    if(report.result=="imported_history")return out;
+    for(const auto& fact:report.facts){auto it=std::find_if(out.begin(),out.end(),[&](const auto& timing){return timing.stage==fact.stage;});if(it==out.end()||fact.elapsed_ms<0||fact.elapsed_ms>120000)continue;
+        const bool failed=fact.state=="error"||fact.state=="timeout";
+        const bool measured=failed||(fact.stage=="HTTP"?fact.state=="response":fact.stage=="TLS/HTTP"?false:fact.state=="ok");
+        if(!measured||it->samples>=32)continue;
+        ++it->samples;if(failed)++it->failed;it->elapsed_ms+=fact.elapsed_ms;
+    }
+    return out;
+}
 std::string blocking_conclusion(const Report& report){
     if(report.state==TaskState::cancelled||report.state==TaskState::interrupted)return "Проверка остановлена. Данных недостаточно для вывода.";
     const auto failed=[&](const char* stage){return std::find_if(report.facts.begin(),report.facts.end(),[&](const Fact& f){return f.stage==stage&&(f.state=="error"||f.state=="timeout");});};

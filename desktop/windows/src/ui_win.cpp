@@ -1602,6 +1602,38 @@ struct App {
         button("Результаты",third+6,48,third,34,[&]{blocking_tab("blocking-results");},state().page=="blocking-results");
         button("Справка",2*(third+6),48,third,34,[&]{blocking_tab("blocking-help");},state().page=="blocking-help");
     }
+    std::optional<Report> blocking_latest_report(){
+        if(blocking_report_id&&running){auto r=snapshot();if(r.id==blocking_report_id&&r.title=="Диагностика блокировок")return r;}
+        if(blocking_report_id)for(const auto& r:history)if(r.id==blocking_report_id&&r.title=="Диагностика блокировок")return r;
+        return {};
+    }
+    void blocking_set_trace(bool enabled){if(running||blocking_trace_enabled==enabled)return;blocking_trace_enabled=enabled;blocking_report_id=0;build();}
+    void blocking_toggle_reference(){if(running)return;blocking_reference_enabled=!blocking_reference_enabled;blocking_report_id=0;build();}
+    float blocking_modes(float y,float w){
+        const auto third=dashboard::cell(w,3,6);
+        auto quick=dense_button(blocking_trace_enabled?"Быстрая диагностика":"Быстрая диагностика (выбрана)","Быстрая",0,y,third,31,[&]{blocking_set_trace(false);},!blocking_trace_enabled,25260);
+        auto full=dense_button(blocking_trace_enabled?"Полная диагностика с ICMP (выбрана)":"Полная диагностика с ICMP","Полная + ICMP",third+6,y,third,31,[&]{blocking_set_trace(true);},blocking_trace_enabled,25261);
+        auto reference=dense_button(blocking_reference_enabled?"Сравнить DNS с Cloudflare: да":"Сравнить DNS с Cloudflare: нет",blocking_reference_enabled?"✓ Сравнить DNS":"○ Сравнить DNS",2*(third+6),y,third,31,[&]{blocking_toggle_reference();},blocking_reference_enabled,25262);
+        for(auto ctl:{quick,full,reference})EnableWindow(ctl,!running);
+        return y+40;
+    }
+    float diagnostic_timing_panel(const std::optional<Report>& report,float x,float y,float w,bool current,std::int64_t common_peak=0){
+        const auto timings=diagnostic_timings(report.value_or(Report{}));std::int64_t peak=common_peak;for(const auto& row:timings)if(row.samples)peak=std::max(peak,row.elapsed_ms);
+        panel(x,y,w,208);section_heading("Длительность измеренных этапов",x+10,y+6,w-20);
+        const auto scope=report?std::string("Измерение ")+report->started+" · "+report->target:"Нет измерений";
+        auto title=label(scope,x+10,y+35,w-20,21,12,false,true,palette.muted);if(current){SetWindowLongPtrW(title,GWLP_ID,25269);DWORD_PTR style=0;if(GetWindowSubclass(title,skin_proc,1,&style))reinterpret_cast<Skin*>(style)->ellipsize=true;}else fit_text(title,scope);
+        const float names=w*.43f,barw=w*.29f;
+        for(int n=0;n<5;++n){const auto& row=timings[n];const auto yy=y+60+n*25;
+            auto name=label(row.label,x+10,yy,names-12,22,readable_font(row.label,names-12,12.f),false,true,palette.muted);fit_text(name,row.label);
+            line(x+names,yy+7,barw,7,palette.border);
+            if(row.samples&&peak>0&&row.elapsed_ms>0){const float extent=std::max(1.f,barw*static_cast<float>(row.elapsed_ms)/static_cast<float>(peak));auto bar=widget(L"STATIC","",current?25280+n:next_id++,x+names,yy+7,extent,7);auto* style=new Skin;style->palette=palette;style->palette.bg=row.failed?(palette.bg>=0x808080?0x8a5a00:0xf1be58):palette.accent;style->draw_text=false;style->zoom=static_cast<float>(zoom);SetWindowSubclass(bar,skin_proc,1,reinterpret_cast<DWORD_PTR>(style));}
+            const auto text=row.samples?std::to_string(row.elapsed_ms)+" мс"+(row.samples>1?" · "+std::to_string(row.samples)+" этапа":"")+(row.failed?" · ошибка":""):"—";
+            auto value=label(text,x+names+barw+7,yy,w-names-barw-17,22,readable_font(text,w-names-barw-17,12.f),true,true,row.samples?palette.text:palette.muted);if(current){SetWindowLongPtrW(value,GWLP_ID,25270+n);DWORD_PTR style=0;if(GetWindowSubclass(value,skin_proc,1,&style))reinterpret_cast<Skin*>(style)->ellipsize=true;}else fit_text(value,text);
+        }
+        const std::string scope_note=(common_peak>0?"Общая шкала двух измерений; ":"Шкала по самому долгому этапу; ")+std::string("HTTPS send включает запрос, не отдельный TLS handshake.");
+        auto note=label(scope_note,x+10,y+185,w-20,20,11,false,true,palette.muted);fit_text(note,scope_note);
+        return y+216;
+    }
     float blocking_dashboard(float w){
         const bool full=reference_body(w);const auto third=(w-12)/3;float y=6;
         tab_visual(dense_button("Проверка","Проверка",0,y,third,30,[&]{blocking_tab("tool:blocking");},true),"Проверка",5,third,full?15.f:13.f);
@@ -1616,10 +1648,7 @@ struct App {
         const float sw=dashboard::cell(w,5,6);for(int i=0;i<10;++i){auto svc=services[i];dense_button(svc,svc,(i%5)*(sw+6),y+(i/5)*32,sw,28,[this,svc]{blocking_service=svc;auto domains=blocking_domains(svc);if(!domains.empty())blocking_target(domains.front());},blocking_service==svc);}y+=69;
         if(!blocking_service.empty()){const auto domains=blocking_domains(blocking_service);const float dw=dashboard::cell(w,3,6);int j=0;for(const auto& host:domains){dense_button(host,host,(j%3)*(dw+6),y+(j/3)*31,dw,27,[this,host]{blocking_target(host);},false,0,12);++j;}y+=((j+2)/3)*31+3;}
         const auto half=(w-8)/2;
-        dense_button(blocking_trace_enabled?"Пинг и трассировка: включены":"Пинг и трассировка: отключены",blocking_trace_enabled?"✓ Ping / Traceroute":"○ Ping / Traceroute",0,y,half,31,[&]{blocking_trace_enabled=!blocking_trace_enabled;build();},blocking_trace_enabled);
-        dense_button(blocking_reference_enabled?"Сравнить DNS с Cloudflare: да":"Сравнить DNS с Cloudflare: нет",blocking_reference_enabled?"✓ Сравнить DNS":"○ Сравнить DNS",half+8,y,half,31,[&]{blocking_reference_enabled=!blocking_reference_enabled;build();},blocking_reference_enabled);y+=40;
-        std::optional<Report> latest;if(blocking_report_id&&running){auto r=snapshot();if(r.id==blocking_report_id&&r.title=="Диагностика блокировок")latest=r;}
-        if(blocking_report_id&&!latest)for(const auto& r:history)if(r.id==blocking_report_id&&r.title=="Диагностика блокировок"){latest=r;break;}
+        y=blocking_modes(y,w);const auto latest=blocking_latest_report();
         const std::array<std::string,4> stages={"DNS","TCP","TLS","HTTP"};const float cw=dashboard::cell(w,4,8);
         for(int i=0;i<4;++i){const auto x=i*(cw+8);panel(x,y,cw,full?170.f:112.f);
             if(full){auto glyph=label(" ",x+11,y+8,37,37,12,false,true,palette.accent);icon_visual(glyph,i==0?3:i==1?2:i==2?4:7,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=18.f;st->nav_scale=1.5f;st->accent_icon=true;}auto title=label(stages[i],x+55,y+11,cw-67,32,19,true,true);if(i==0)SetWindowLongPtrW(title,GWLP_ID,5389);}else section_heading(stages[i],x+10,y+7,cw-20,i==0?5389:0);
@@ -1634,7 +1663,7 @@ struct App {
             SetWindowLongPtrW(label(kind,x+10,y+(full?47.f:34.f),cw-20,full?32.f:25.f,full?14.f:12.f,true,true,tint),GWLP_ID,5420+i*2);auto facts=label(detail,x+10,y+(full?82.f:60.f),cw-20,full?83.f:49.f,12,false,true,palette.muted);SetWindowLongPtrW(facts,GWLP_ID,5421+i*2);full_tooltip(facts,detail);}y+=full?179.f:121.f;
         panel(0,y,half,full?190.f:132.f);section_heading("Маршрут (Traceroute)",12,y+8,half-24,5390);std::vector<std::string> hops;if(latest)for(const auto& f:latest->facts)if(f.stage=="Trace"||f.stage=="Traceroute")hops.push_back(f.detail+((f.state=="hop"||f.state=="reached")?" · "+std::to_string(f.elapsed_ms)+" мс":""));std::string route,all_hops;const std::size_t limit=full?4:2;for(std::size_t i=0;i<hops.size();++i){if(i<limit)route+=(route.empty()?"":"\r\n")+hops[i];all_hops+=(all_hops.empty()?"":"\r\n")+hops[i];}if(hops.size()>limit)route+="\r\n+"+std::to_string(hops.size()-limit)+" переходов в отчёте";if(route.empty())route="Нет измерений";auto trace_ctl=label(route,12,y+38,half-24,full?144.f:84.f,12,false,true,palette.muted);SetWindowLongPtrW(trace_ctl,GWLP_ID,5428);full_tooltip(trace_ctl,all_hops.empty()?route:all_hops);
         panel(half+8,y,half,full?190.f:132.f);section_heading("Задержка (Ping)",half+20,y+8,half-24);std::string ping="Нет измерений";std::optional<std::int64_t> latency;if(latest)for(const auto& f:latest->facts)if(f.stage=="Ping"){ping=f.detail;if(f.state=="ok")latency=f.elapsed_ms;break;}auto ping_ctl=label(ping,half+20,y+38,half-24,full?71.f:84.f,12,false,true,palette.muted);SetWindowLongPtrW(ping_ctl,GWLP_ID,5429);if(full){label(latency?std::to_string(*latency)+" мс":"—",half+20,y+104,half*.40f,46,27,true,true,latency?palette.accent:palette.muted);label(latency?"Минимум из двух реальных ICMP проб":"Суммарный результат проверки",half+half*.43f,y+108,half*.55f-12,62,13,false,true,palette.muted);}y+=full?199.f:141.f;
-        panel(0,y,w,57);SetWindowLongPtrW(label(latest?blocking_conclusion(*latest):"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.",12,y+8,w-24,48,13,true,true,palette.muted),GWLP_ID,5419);return y+65;
+        panel(0,y,w,57);SetWindowLongPtrW(label(latest?blocking_conclusion(*latest):"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.",12,y+8,w-24,48,13,true,true,palette.muted),GWLP_ID,5419);y+=65;return diagnostic_timing_panel(latest,0,y,w,true);
     }
     float blocking_view(float w){
         if(w>=730)return blocking_dashboard(w);
@@ -1652,30 +1681,31 @@ struct App {
             for(const auto& host:blocking_domains(blocking_service)){button(host,(n%2)*(half+8),y+(n/2)*36,half,32,[this,host]{blocking_target(host);});++n;}y+=((n+1)/2)*36+6;
         }
         label(route_phase==RouteHostPhase::ready?"Маршрутизация включена: проверяется текущий путь":"Проверяется текущий маршрут Windows",0,y,w,40,14,true,false,palette.accent);y+=45;
-        button(blocking_trace_enabled?"Пинг и трассировка: включены":"Пинг и трассировка: отключены",0,y,w,36,[&]{blocking_trace_enabled=!blocking_trace_enabled;build();},blocking_trace_enabled);y+=45;
-        button(blocking_reference_enabled?"Сравнить DNS с Cloudflare: да":"Сравнить DNS с Cloudflare: нет",0,y,w,36,[&]{blocking_reference_enabled=!blocking_reference_enabled;build();},blocking_reference_enabled);y+=42;
+        y=blocking_modes(y,w);
         label("При включении домен запрашивается у Cloudflare по HTTPS из текущей сети.",0,y,w,43,12,false,false,palette.muted);y+=49;
         auto consent=widget(L"BUTTON","Проверяю публичный или разрешённый ресурс",consent_id,0,y,w,36,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
         SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);y+=44;
-        button("Проверить ресурс",0,y,w,42,[&]{start(false,true);},true);y+=51;
-        label("DNS → TCP → TLS → HTTP; ICMP отдельно. Результат относится к выбранному домену и сети, а не ко всем функциям приложения. Никакие измерения не публикуются.",0,y,w,85,13,false,false,palette.muted);return y+94;
+        const auto half=(w-8)/2;auto go=button("Проверить ресурс",0,y,half,42,[&]{start(false,true);},true);EnableWindow(go,!running);auto stop=button("Остановить",half+8,y,half,42,[&]{cancel();});EnableWindow(stop,running);y+=51;
+        const auto latest=blocking_latest_report();SetWindowLongPtrW(label(latest?blocking_conclusion(*latest):"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.",0,y,w,85,13,false,false,palette.muted),GWLP_ID,5419);y+=94;return diagnostic_timing_panel(latest,0,y,w,true);
     }
     float blocking_results_view(float w){
         label("Диагностика блокировок",0,8,w,34,22,true);blocking_tabs(w);float y=96;
         std::vector<Report> items;for(const auto& r:history)if(r.title=="Диагностика блокировок"&&r.state!=TaskState::running){items.push_back(r);if(items.size()>=8)break;}
         if(items.empty()){label("Пока нет сохранённых измерений. Выберите ресурс и нажмите «Проверить».",0,y,w,76,15);return y+90;}
-        if(items.size()>1){
+        bool comparison_shown=false;if(items.size()>1){
             auto prior=std::find_if(items.begin()+1,items.end(),[&](const auto& r){return r.target==items[0].target;});
             if(prior!=items.end()){
-                label("Последние два измерения одного ресурса",0,y,w,34,15,true);y+=39;
+                comparison_shown=true;label("Два измерения совпадающего сохранённого адреса",0,y,w,34,15,true);y+=39;
+                std::int64_t common_peak=0;for(const auto& r:std::array<Report,2>{items.front(),*prior})for(const auto& t:diagnostic_timings(r))if(t.samples)common_peak=std::max(common_peak,t.elapsed_ms);
                 for(const auto& r:std::array<Report,2>{items.front(),*prior}){
                     panel(0,y,w,130);label(r.started+" · "+task_result_title(r),10,y+7,w-20,30,14,true,true);
-                    label(r.route,10,y+39,w-20,36,12,false,true,palette.muted);
-                    label(blocking_conclusion(r),10,y+77,w-20,48,12,false,true,palette.muted);y+=140;
+                    label(r.route+" · "+r.interface_name,10,y+39,w-20,36,12,false,true,palette.muted);
+                    label(blocking_conclusion(r),10,y+77,w-20,48,12,false,true,palette.muted);y+=140;y=diagnostic_timing_panel(r,0,y,w,false,common_peak);
                 }
-                label("Сравните этапы и выбранный маршрут. Отличие не доказывает намеренную фильтрацию.",0,y,w,58,13,false,false,palette.muted);y+=67;
+                label("Пути и параметры URL скрыты; совпадение сохранённого адреса не доказывает одинаковую страницу. Отличие времени или маршрута не доказывает намеренную фильтрацию.",0,y,w,58,13,false,false,palette.muted);y+=67;
             }
         }
+        if(!comparison_shown)y=diagnostic_timing_panel(items.front(),0,y,w,false);
         label("История измерений",0,y,w,29,17,true);y+=35;
         for(const auto& r:items){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,68,[this,id=r.id]{show_report(id);});y+=76;}
         return y+12;
@@ -6449,7 +6479,7 @@ struct App {
                 if(auto status=GetDlgItem(viewport,4932)){mask_note="Маска изменена. Подготовьте варианты заново.";SetWindowTextW(status,wide(mask_note).c_str());InvalidateRect(status,nullptr,FALSE);}
             }
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="tool:external"&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id)){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
-            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&state().page=="tool:blocking"){blocking_report_id=0;ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);for(int id=5420;id<=5429;++id)if(auto ctl=GetDlgItem(viewport,id)){SetWindowTextW(ctl,(id<5428&&id%2==0)?L"Не проверено":L"Нет измерений");DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->palette.text=palette.muted;InvalidateRect(ctl,nullptr,FALSE);}if(auto ctl=GetDlgItem(viewport,5419)){SetWindowTextW(ctl,L"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.");InvalidateRect(ctl,nullptr,FALSE);}}
+            if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&state().page=="tool:blocking"){blocking_report_id=0;ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);for(int id=5420;id<=5429;++id)if(auto ctl=GetDlgItem(viewport,id)){SetWindowTextW(ctl,(id<5428&&id%2==0)?L"Не проверено":L"Нет измерений");DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->palette.text=palette.muted;InvalidateRect(ctl,nullptr,FALSE);}if(auto ctl=GetDlgItem(viewport,25269)){SetWindowTextW(ctl,L"Нет измерений");InvalidateRect(ctl,nullptr,FALSE);}for(int n=0;n<5;++n){if(auto val=GetDlgItem(viewport,25270+n)){SetWindowTextW(val,L"—");InvalidateRect(val,nullptr,FALSE);}if(auto bar=GetDlgItem(viewport,25280+n))ShowWindow(bar,SW_HIDE);}if(auto ctl=GetDlgItem(viewport,5419)){SetWindowTextW(ctl,L"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.");InvalidateRect(ctl,nullptr,FALSE);}}
             if(HIWORD(wp)==EN_CHANGE&&LOWORD(wp)==target_id&&!rebuilding&&(state().page=="probe"||state().page=="batch"||state().page=="seo"||state().page=="watch-editor")){ownership_confirmed()=false;if(auto consent=GetDlgItem(viewport,consent_id))SendMessageW(consent,BM_SETCHECK,BST_UNCHECKED,0);}
             if(HIWORD(wp)==BN_CLICKED)if(auto it=actions.find(LOWORD(wp));it!=actions.end()){auto action=it->second;action();return 0;}break;
         case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{

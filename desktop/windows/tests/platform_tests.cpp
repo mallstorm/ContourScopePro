@@ -3,6 +3,7 @@
 #include "contour/lan_win.hpp"
 #include "contour/batch.hpp"
 #include <iostream>
+#include <algorithm>
 #include <stdexcept>
 using namespace contour;
 int main() {
@@ -34,7 +35,8 @@ int main() {
     ProbeOptions blocking;blocking.target=Url::parse(fixture.url("/451"));blocking.blocking=true;blocking.trace_network=true;blocking.route_context="owned fixture";blocking.total_timeout_ms=45000;
     auto denied=diagnose(blocking);require(denied.state==TaskState::completed&&denied.result=="access_denied"&&denied.route=="owned fixture","HTTP 451 separate from network failure");
     bool ping=false,trace=false,assessment=false;for(const auto& f:denied.facts){if(f.stage=="Ping"&&f.state=="ok")ping=true;if(f.stage=="Trace"&&f.state=="reached")trace=true;if(f.stage=="Assessment"&&f.detail.find("451")!=std::string::npos)assessment=true;}
-    require(ping&&trace&&assessment,"Real Windows IPv4 ICMP ping+TTL trace and diagnosis");
+    require(ping&&trace&&assessment,"Real Windows IPv4 ICMP ping+TTL trace and diagnosis");const auto denied_timing=diagnostic_timings(denied);require(denied_timing[0].samples==1&&denied_timing[1].samples==1&&denied_timing[2].samples==0&&denied_timing[3].samples==1,"Owned plain HTTP diagnostic stage timings are not actual");
+    blocking.target=Url::parse(fixture.url("/200"));blocking.trace_network=false;const auto quick=diagnose(blocking);const auto quick_timing=diagnostic_timings(quick);require(quick.result=="success"&&quick_timing[0].samples==1&&quick_timing[1].samples==1&&quick_timing[3].samples==1&&std::none_of(quick.facts.begin(),quick.facts.end(),[](const auto& f){return f.stage=="Ping"||f.stage=="Trace";}),"Quick diagnostic unexpectedly measured ICMP or lost actual HTTP");
     auto six=trace_ip("::1",2);bool ping6=false,trace6=false;for(const auto& f:six){if(f.stage=="Ping"&&f.state=="ok")ping6=true;if(f.stage=="Trace"&&f.state=="reached")trace6=true;}
     require(ping6&&trace6,"Real Windows IPv6 ICMP ping and trace");
     require(trace_ip("127.0.0.1",2,cancelled.get_token()).empty(),"Trace pre-cancel");

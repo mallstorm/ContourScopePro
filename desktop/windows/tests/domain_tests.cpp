@@ -91,6 +91,7 @@ int main() {
         require(page_status(451)==PageStatus::access_denied,"HTTP 451 is an HTTP access denial");
         Report diagnosis;diagnosis.state=TaskState::failed;diagnosis.facts={{"DNS","error","fixture",0}};
         require(blocking_conclusion(diagnosis).find("DNS")!=std::string::npos,"DNS stage assessment");
+        Report duration_fixture;duration_fixture.facts={{"DNS","ok","",4},{"TCP","ok","",0},{"TLS","not_applicable","",0},{"HTTP","response","",12},{"HTTP","response","",8},{"TLS/HTTP","error","",17},{"DNS","ok","",-1}};const auto times=diagnostic_timings(duration_fixture);require(times[0].samples==1&&times[0].elapsed_ms==4&&times[1].samples==1&&times[1].elapsed_ms==0&&times[2].samples==0&&times[3].samples==2&&times[3].elapsed_ms==20&&times[4].samples==1&&times[4].failed==1&&times[4].elapsed_ms==17,"Diagnostic timing facts/zero/redirect/mixed error scope");duration_fixture.result="imported_history";require(diagnostic_timings(duration_fixture)[0].samples==0,"Imported history timing was treated as native");
         diagnosis.facts.push_back({"DNS Reference","answered","fixture",1});require(blocking_conclusion(diagnosis).find("расхождение")!=std::string::npos,"reference DNS comparison without attribution");
         diagnosis.facts={{"DNS","ok","fixture",1},{"TLS/HTTP","error","certificate validation failed",2}};
         require(blocking_conclusion(diagnosis).find("сертификата")!=std::string::npos,"TLS cert assessment");
