@@ -26,7 +26,7 @@ object DpiArgs {
 
     /** Ключи, которые нельзя передавать: справка, демон, pid-файл, прозрачный режим, выгрузка кеша в файл. Адрес и порт задаёт приложение. */
     private val forbiddenShort = setOf('h', 'v', 'D', 'w', 'E', 'y', 'i', 'p')
-    private val forbiddenLong = setOf("--help", "--version", "--daemon", "--pidfile", "--transparent", "--cache-dump", "--ip", "--port")
+    private val forbiddenLong = setOf("--help", "--version", "--daemon", "--pidfile", "--transparent", "--cache-dump", "--ip", "--port", "--contour-block-udp443")
 
     class Checked(val args: List<String>, val removed: List<String>)
 

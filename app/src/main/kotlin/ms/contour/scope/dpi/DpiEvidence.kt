@@ -65,7 +65,7 @@ object DpiEvidence {
     fun configKey(config: DpiConfig): String {
         val parts = listOf(config.mode, config.apps.sorted().joinToString("\u001f"),
             config.sni, config.hostsOnly.toString(), DpiSites.parse(config.hosts).sorted().joinToString("\u001f"),
-            config.dns, config.dnsAuto.toString(), config.ipv6.toString(), config.chainXray.toString())
+            config.dns, config.dnsAuto.toString(), config.tcpFallback.toString(), config.ipv6.toString(), config.chainXray.toString())
         return java.security.MessageDigest.getInstance("SHA-256")
             .digest(parts.joinToString("\u0000").toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it.toInt() and 255) }

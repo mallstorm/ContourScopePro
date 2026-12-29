@@ -110,6 +110,18 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           bash native/build-xray.sh
 
+      - name: Verify native DPI UDP fallback on owned isolated loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          src=app/src/main/cpp/byedpi
+          cc -std=c99 -D_DEFAULT_SOURCE -O2 -Wno-unused -I "$src" "$src"/{conev,desync,extend,main,mpool,packets,proxy}.c -o "$RUNNER_TEMP/contour-dpi-host-fixture"
+          cc -std=c99 -D_DEFAULT_SOURCE -I "$src" native/tests/test_dpi_udp_port.c -o "$RUNNER_TEMP/contour-dpi-port-policy"
+          "$RUNNER_TEMP/contour-dpi-port-policy"
+          # The hosted runner namespace has only its own loopback; privileged ports
+          # 53 and 443 do not touch the runner's ordinary network or public hosts.
+          sudo unshare --net --fork bash -c 'ip link set lo up; python3 "$1" "$2"' _ "$GITHUB_WORKSPACE/native/tests/check_dpi_udp_policy.py" "$RUNNER_TEMP/contour-dpi-host-fixture"
+
       - name: Test and build
         env:
           CONTOUR_SIGNING_PASSWORD: ${{ secrets.CONTOUR_SIGNING_PASSWORD }}

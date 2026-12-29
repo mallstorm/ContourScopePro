@@ -159,6 +159,7 @@ struct params {
     bool ipv6;
     bool resolve;
     bool udp;
+    bool contour_block_udp443; /* Explicit Contour TCP-fallback policy. */
     bool delay_conn;
     bool auto_reconnect;
     int max_open;
@@ -176,6 +177,12 @@ struct params {
     const char *pid_file;
     int pid_fd;
 };
+
+/* Pure policy for an explicit Contour standalone VPN TCP fallback. */
+static inline bool contour_deny_udp_port(bool enabled, uint16_t host_port)
+{
+    return enabled && host_port == 443;
+}
 
 extern struct params params;
 

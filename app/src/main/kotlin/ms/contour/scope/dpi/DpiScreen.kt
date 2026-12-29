@@ -392,6 +392,7 @@ private fun StrategyTab(vm: DpiViewModel) {
             SwitchLine("DNS текущей сети", "Для мобильных сетей. Изменение DNS/IPv6 в VPN требует остановки и повторного запуска.", cfg.dnsAuto) { vm.update(cfg.copy(dnsAuto = it)) }
             if (!cfg.dnsAuto) OutlinedTextField(cfg.dns, { vm.update(cfg.copy(dns = it.trim())) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("DNS в VPN") }, singleLine = true)
             SwitchLine("IPv6 в VPN", "Выключено: IPv6-трафик выбранных приложений блокируется системой", cfg.ipv6) { vm.update(cfg.copy(ipv6 = it)) }
+            if (cfg.isVpn) SwitchLine("TCP fallback (UDP/443)", "Для YouTube: QUIC-пакеты UDP/443 не выходят из DPI VPN, DNS и другой UDP сохранены. Изменение требует перезапуска шлюза.", cfg.tcpFallback) { vm.update(cfg.copy(tcpFallback = it)) }
             SwitchLine("Применять только к доменам из списка", "Остальной трафик идёт без изменений", cfg.hostsOnly) { vm.update(cfg.copy(hostsOnly = it)) }
             if (cfg.hostsOnly) OutlinedTextField(cfg.hosts, { vm.update(cfg.copy(hosts = it)) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Домены через пробел") }, minLines = 2, maxLines = 6)
         }

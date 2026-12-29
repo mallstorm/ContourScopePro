@@ -11,7 +11,7 @@ class DpiStrategyImportTest {
     }
 
     @Test fun rejectsPortDaemonShellRatherThanSilentlyChangingLine() {
-        for (text in listOf("-p1080 -s1+s", "--ip 0.0.0.0 -s1", "-D -s1", "ciadpi -s1", "-H:{list:demo} -s1", "-s1\u0000")) {
+        for (text in listOf("-p1080 -s1+s", "--ip 0.0.0.0 -s1", "-D -s1", "--contour-block-udp443 -s1", "ciadpi -s1", "-H:{list:demo} -s1", "-s1\u0000")) {
             assertThrows(text, IllegalArgumentException::class.java) { DpiStrategyImport.parse(text) }
         }
     }

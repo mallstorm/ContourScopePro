@@ -30,6 +30,8 @@ data class DpiConfig(
     /** Prefer the actual underlying DNS in standalone DPI VPN. Legacy default
      * 1.1.1.1 migrates to automatic; other explicit addresses are preserved. */
     val dnsAuto: Boolean = true,
+    /** Explicit only for standalone VPN. Never drops DNS or applies to ordinary local proxy. */
+    val tcpFallback: Boolean = false,
 ) {
     val isVpn get() = mode.startsWith("vpn")
 
@@ -45,7 +47,8 @@ data class DpiConfig(
         return if (hostsOnly && domains.isNotEmpty()) "\"-H:${domains.joinToString(" ")}\" $base" else base
     }
 
-    fun args(portOverride: Int = port): List<String> = DpiArgs.build(effectiveLine(), portOverride, sni)
+    fun args(portOverride: Int = port): List<String> = DpiArgs.build(effectiveLine(), portOverride, sni) +
+        if (isVpn && tcpFallback) listOf("--contour-block-udp443") else emptyList()
 }
 
 object DpiStore {
@@ -103,6 +106,7 @@ object DpiStore {
             chainXray = p.getBoolean("chainXray", d.chainXray), browserViaDpi = p.getBoolean("browserViaDpi", d.browserViaDpi), history = history,
             watchdog = p.getBoolean("watchdog", d.watchdog), searchSites = p.getString("searchSites", "") ?: "",
             dnsAuto = p.getBoolean("dnsAuto", defaultDnsAuto(p.getString("dns", d.dns))),
+            tcpFallback = p.getBoolean("tcpFallback", false),
         )
     }
 
@@ -116,7 +120,7 @@ object DpiStore {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("mode", c.mode).putStringSet("apps", c.apps).putInt("port", c.port).putString("line", c.line)
             .putBoolean("useSimple", c.useSimple).putString("simple", simple.toString()).putString("sni", c.sni)
-            .putBoolean("hostsOnly", c.hostsOnly).putString("hosts", c.hosts).putString("dns", c.dns).putBoolean("dnsAuto", c.dnsAuto).putBoolean("ipv6", c.ipv6)
+            .putBoolean("hostsOnly", c.hostsOnly).putString("hosts", c.hosts).putString("dns", c.dns).putBoolean("dnsAuto", c.dnsAuto).putBoolean("tcpFallback", c.tcpFallback).putBoolean("ipv6", c.ipv6)
             .putBoolean("chainXray", c.chainXray).putBoolean("browserViaDpi", c.browserViaDpi)
             .putBoolean("watchdog", c.watchdog).putString("searchSites", c.searchSites)
             .putString("history", JSONArray(c.history.take(15)).toString()).apply()

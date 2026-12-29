@@ -846,13 +846,19 @@ int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
                 }
                 val->addr = addr;
             }
-            if (*(data + 2) != 0) { // frag
+            if (n < 3 || *(data + 2) != 0) { // malformed or fragmented UDP SOCKS frame
                 continue;
             }
             int offs = s5_get_addr(data, n, &addr, SOCK_DGRAM);
             if (offs < 0) {
                 LOG(LOG_E, "udp parse error\n");
                 return -1;
+            }
+            // User-selected DPI VPN TCP fallback: do not send QUIC/UDP-443
+            // outside the tunnel. All other UDP (including DNS/53), and
+            // the entire TCP path are unchanged.
+            if (contour_deny_udp_port(params.contour_block_udp443, ntohs(addr.in.sin_port))) {
+                continue;
             }
             if (!pair->addr.in.sin_port) {
                 if (params.baddr.sa.sa_family == AF_INET6) {

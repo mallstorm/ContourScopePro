@@ -90,8 +90,8 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         if (!installed) { note = "Официальное приложение YouTube не найдено. Выберите браузер/клиент на вкладке «Приложения»."; return }
         groups = setOf("youtube")
         strategyPrefs.edit().putString("groups", "youtube").apply()
-        update(cfg.copy(mode = "vpn_only", apps = setOf(pkg)))
-        note = "Выбран DPI VPN только для YouTube. Запустите подбор, затем примените подтверждённую стратегию и разрешите VPN в Android."
+        update(cfg.copy(mode = "vpn_only", apps = setOf(pkg), tcpFallback = true))
+        note = "Выбран DPI VPN только для YouTube с TCP fallback (UDP/443 отключён). Запустите подбор, затем примените подтверждённую стратегию и разрешите VPN в Android."
     }
 
     fun changeAutoApply(value: Boolean) { autoApply = value; app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putBoolean("auto_apply", value).apply() }
