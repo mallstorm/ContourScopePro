@@ -767,6 +767,7 @@ struct App {
         if(page=="routing-sources")return "Каталог источников · загрузка и проверка выбранных кандидатов";
         if(page=="route-servers")return "Сохранённые профили серверов и результаты проверок";
         if(page=="route-monitor"&&scanner_context)return "Мониторинг текущих маршрутов и подключений";
+        if(page=="route-app-sockets")return "Пассивные подключения выбранных EXE · без привязки к туннелю";
         if(routing_workspace_page(page))return "Приложения и домены · Smart DNS, DPI, серверы и прямой выход";
         if(page=="tool:smartdns")return "Подбор DNS и назначение провайдеров отдельным сервисам";
         if(page=="dns-custom")return "Свои защищённые DNS-профили · создание, проверка и назначение";
