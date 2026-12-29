@@ -3693,7 +3693,7 @@ struct App {
     bool dpi_expire_receipts(){
         std::lock_guard lock(dpi_mutex);if(dpi_active_observations.empty())return false;
         const auto network=dpi_network_identity();const auto route=route_epoch.load();bool changed=false;
-        for(auto& pair:dpi_active_observations){auto& x=pair.second;if(x.binding&&(dpi_phase!=GatewayPhase::listening||!service_receipt_current(x.binding->valid(),x.network,network,x.route,route))){x.binding.reset();changed=true;if(pair.first==dpi_service&&dpi_feedback.rfind("Активный шлюз",0)==0)dpi_feedback="Прошлая проверка: сеть или слушатель изменились. Повторите проверку."}}
+        for(auto& pair:dpi_active_observations){auto& x=pair.second;if(x.binding&&(dpi_phase!=GatewayPhase::listening||!service_receipt_current(x.binding->valid(),x.network,network,x.route,route))){x.binding.reset();changed=true;if(pair.first==dpi_service&&dpi_feedback.rfind("Активный шлюз",0)==0)dpi_feedback="Прошлая проверка: сеть или слушатель изменились. Повторите проверку.";}}
         return changed;
     }
     void dpi_service_rows(float x,float y,float w){
