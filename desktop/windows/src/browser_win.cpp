@@ -127,7 +127,7 @@ struct Session:std::enable_shared_from_this<Session>{
             UINT64 navigation=0;if(FAILED(args->get_NavigationId(&navigation))||!s->active_navigation_id||navigation!=s->active_navigation_id)return S_OK;
             TaskString source,title;s->web->get_Source(&source.value);s->web->get_DocumentTitle(&title.value);
             s->state.address=text(source.value);s->state.title=text(title.value);s->state.http_code=http;
-            if(success){s->state.phase=BrowserPhase::ready;s->state.detail=http?"HTTP "+std::to_string(http):"Страница загружена";}
+            if(success){++s->state.completed_navigation;s->state.phase=BrowserPhase::ready;s->state.detail=http?"HTTP "+std::to_string(http):"Страница загружена";}
             else{COREWEBVIEW2_WEB_ERROR_STATUS code{};args->get_WebErrorStatus(&code);s->state.phase=BrowserPhase::error;s->state.detail="Ошибка навигации ("+std::to_string(static_cast<int>(code))+", HTTP "+std::to_string(http)+(s->private_mode()?", "+s->bridge.probe_diagnostics():"")+")";}
             s->update_nav();s->post();return S_OK;
         }).Get(),&token))){error("Контроль результата навигации недоступен");return;}

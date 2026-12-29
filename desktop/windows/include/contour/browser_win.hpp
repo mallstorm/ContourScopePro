@@ -2,11 +2,12 @@
 #include <windows.h>
 #include <filesystem>
 #include <memory>
+#include <cstdint>
 #include <string>
 #include "contour/browser_proxy_win.hpp"
 namespace contour {
 enum class BrowserPhase { off, starting, verifying, ready, loading, error, unavailable };
-struct BrowserSnapshot{BrowserPhase phase=BrowserPhase::off;BrowserMode mode=BrowserMode::web;std::string address,title,detail;int http_code=0;bool can_back=false,can_forward=false;};
+struct BrowserSnapshot{BrowserPhase phase=BrowserPhase::off;BrowserMode mode=BrowserMode::web;std::string address,title,detail;int http_code=0;bool can_back=false,can_forward=false;std::uint64_t completed_navigation=0;};
 class NativeBrowser {
     struct Impl;std::unique_ptr<Impl> p_;
 public:

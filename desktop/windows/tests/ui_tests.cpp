@@ -9,6 +9,7 @@
 #include "loopback.hpp"
 #include "resource_memory.hpp"
 #include "contour/store.hpp"
+#include "contour/browser_history_win.hpp"
 #include "contour/platform.hpp"
 #include "contour/routing_cards_win.hpp"
 #include "media_fixture.hpp"
@@ -735,7 +736,7 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==184){below(5387,5388);for(int field:{25230,25231,25232}){auto status=child(hwnd,field);wchar_t value[128]{};DWORD_PTR got=0;if(!status||!SendMessageTimeoutW(status,WM_GETTEXT,128,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,1000,&got)||std::wstring(value)!=L"Не измерено")throw std::runtime_error("Unmeasured active DPI service invented a result");}}
                     if(id==185)below(5389,5390);
                     if(id==186){right(5391,5392);if(!child(hwnd,25040)||!child(hwnd,25041)||IsWindowEnabled(child(hwnd,25040))!=IsWindowEnabled(child(hwnd,25041)))throw std::runtime_error("LAN preferred adapter selection and scan consent affordance inconsistent");}
-                    if(id==187)right(5393,5394);
+                    if(id==187){right(5393,5394);for(int field:{25250,25251,25252})if(!child(hwnd,field)||!IsWindowEnabled(child(hwnd,field)))throw std::runtime_error("Ordinary browser history/favorites controls missing");wchar_t caption[128]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,25250),WM_GETTEXT,128,reinterpret_cast<LPARAM>(caption),SMTO_ABORTIFHUNG,1000,&got)||std::wstring(caption)!=L"История обычного веба: выкл.")throw std::runtime_error("History privacy preference did not default off");}
                     if(id==101)right(5395,5396);
                     if(id==102)right(5397,5398);
                     if(id==103)right(5399,5400);
@@ -775,6 +776,19 @@ int wmain(int argc,wchar_t** argv) {
                     invoke_name(L"Перейти");if(!until([&]{return child(hwnd,278)&&child(hwnd,279);}))throw std::runtime_error("Actual browser view did not open");
                     std::wstring status;auto browser_done=[&]{wchar_t b[1024]{};DWORD_PTR got=0;auto c=child(hwnd,278);if(c&&SendMessageTimeoutW(c,WM_GETTEXT,1024,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got))status=b;return status.find(L"HTTP ")!=std::wstring::npos||status.find(L"Страница загружена")!=std::wstring::npos||status.find(L"отсутствует")!=std::wstring::npos||status.find(L"не подключён")!=std::wstring::npos||status.find(L"Ошибка")!=std::wstring::npos||status.find(L"Не удалось")!=std::wstring::npos||status.find(L"не завершился")!=std::wstring::npos||status.find(L"слишком стар")!=std::wstring::npos||status.find(L"недоступен")!=std::wstring::npos;};
                     if(!until(browser_done,70))throw std::runtime_error("WebView2 did not reach an explicit terminal state");
+                    {contour::Store saved(data,true);if(!saved.get("browser-site-ledger-dpapi-v1").empty())throw std::runtime_error("Ordinary browser auto-wrote history with opt-in disabled");}
+                    if(status.find(L"HTTP 200")!=std::wstring::npos){
+                        if(!until([&]{auto ctl=child(hwnd,25253);return ctl&&IsWindowEnabled(ctl);}))throw std::runtime_error("Loaded ordinary site cannot be favorited");
+                        invoke_id(25253);if(!until([&]{try{contour::Store saved(data,true);const auto ledger=contour::read_browser_ledger(saved);return !ledger.history_enabled&&ledger.history.empty()&&ledger.favorites.size()==1&&ledger.favorites.front().origin==contour::Url::parse(contour::utf8(target)).origin();}catch(...){return false;}}))throw std::runtime_error("Explicit owned browser favorite was not persisted without history");
+                        const auto before_optin=child(hwnd,25250);invoke_id(25250);HWND consent=nullptr;
+                        if(!until([&]{struct C{DWORD pid;HWND found;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetDlgItem(w,IDYES)){c->found=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));consent=c.found;return consent!=nullptr;}))throw std::runtime_error("History explicit opt-in confirmation absent");
+                        PostMessageW(consent,WM_COMMAND,MAKEWPARAM(IDYES,BN_CLICKED),0);
+                        if(!until([&]{try{contour::Store saved(data,true);const auto ledger=contour::read_browser_ledger(saved);auto fresh=child(hwnd,25250);return fresh&&fresh!=before_optin&&ledger.history_enabled&&ledger.history.empty();}catch(...){return false;}}))throw std::runtime_error("History opt-in retroactively stored previous visit");
+                        LoopbackFixture later_browser;const auto later_origin=contour::Url::parse(later_browser.url("/200")).origin();const auto later_target=contour::wide(later_browser.url("/200"));auto address=child(hwnd,10);DWORD_PTR edited=0;if(!address||!SendMessageTimeoutW(address,WM_SETTEXT,0,reinterpret_cast<LPARAM>(later_target.c_str()),SMTO_ABORTIFHUNG,1000,&edited))throw std::runtime_error("Next owned browser URL input unavailable");
+                        invoke_name(L"Перейти");if(!until([&]{try{contour::Store saved(data,true);const auto ledger=contour::read_browser_ledger(saved);return later_browser.requests.load()>0&&ledger.history_enabled&&ledger.history.size()==1&&ledger.history.front().origin==later_origin&&ledger.favorites.size()==1;}catch(...){return false;}},25))throw std::runtime_error("New owned web visit did not persist after opt-in");
+                        const auto before_optout=child(hwnd,25250);invoke_id(25250);if(!until([&]{try{contour::Store saved(data,true);const auto ledger=contour::read_browser_ledger(saved);auto fresh=child(hwnd,25250);return fresh&&fresh!=before_optout&&!ledger.history_enabled&&ledger.history.size()==1&&ledger.history.front().origin==later_origin;}catch(...){return false;}}))throw std::runtime_error("History opt-out not persisted, or removed unrelated history");
+                        std::ofstream(evidence/L"browser-history-ordinary.txt")<<"Actual owned WebView2: explicit favorite with history off; opt-in did not backfill previous page; a distinct subsequent owned origin recorded; disabling retained existing record. No public request or private-mode ledger.\n";
+                    }
                     // WebView2 is optional. Capture real page or actual runtime/error receipt, never inject an image.
                     snapshot(hwnd,evidence/L"design-expanded-browser-owned-loopback.png");
                     invoke_name(L"Сети");if(!until([&]{return child(hwnd,5393)!=nullptr;}))throw std::runtime_error("Browser did not return to home screen");

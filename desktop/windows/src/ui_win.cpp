@@ -44,6 +44,7 @@
 #include "contour/workflow.hpp"
 #include "contour/gateway_win.hpp"
 #include "contour/browser_win.hpp"
+#include "contour/browser_history_win.hpp"
 #include "contour/route_host_win.hpp"
 #include "contour/tunnel_run_win.hpp"
 #include "contour/route_monitor_win.hpp"
@@ -305,7 +306,7 @@ struct App {
     std::mutex dlna_mutex;std::optional<DlnaDevice> dlna_device;DlnaPage dlna_page;std::vector<SsdpAnnouncement> dlna_found;std::vector<std::pair<std::string,std::string>> dlna_path;std::vector<unsigned> dlna_offsets{0};std::string dlna_note;bool dlna_busy=false;std::size_t dlna_visual_page=0,dlna_found_page=0;
     std::mutex smb_mutex;std::shared_ptr<SmbClient> smb_client;SmbListing smb_listing;std::string smb_note;bool smb_busy=false;std::atomic_bool smb_discard=false;std::size_t smb_page=0;
     std::mutex ftp_mutex;std::shared_ptr<FtpClient> ftp_client;FtpListing ftp_listing;std::string ftp_note;FtpSecurity ftp_security=FtpSecurity::explicit_tls;bool ftp_busy=false;std::size_t ftp_page=0;int wifi_filter=0;std::size_t wifi_page=0;
-    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0,browser_width=0;std::string browser_pending_address;
+    HWND browser_surface{};std::unique_ptr<NativeBrowser> browser;BrowserMode browser_mode=BrowserMode::web;bool browser_visible=false,browser_start_pending=false;float browser_y=0,browser_height=0,browser_width=0;std::string browser_pending_address,browser_ledger_feedback;std::uint64_t browser_last_sequence=0;
     Palette palette;
     NativeGateway gateway;GatewayPhase gateway_phase=GatewayPhase::off;std::jthread gateway_health_worker;std::mutex gateway_health_mutex;std::optional<std::pair<std::uint64_t,ProfileHealth>> gateway_health_result;bool gateway_health_busy=false,gateway_health_auto=false;std::uint64_t gateway_generation=0;ULONGLONG gateway_health_due=0;std::string gateway_health_note;std::string gateway_pool_primary;std::vector<std::string> gateway_pool_reserves;bool gateway_pool_loaded=false;std::size_t gateway_pool_count=0,gateway_pool_page=0;unsigned gateway_pool_rotation=0;bool gateway_pool_score=false;std::string gateway_pool_filter;
     struct DbipUiResult {std::string note;std::vector<std::pair<DbIpKind,DbIpRow>> rows;};
@@ -3452,11 +3453,51 @@ struct App {
     void open_browser(BrowserMode mode,const std::string& address={}){
         if(mode==BrowserMode::tor&&(tor_core.poll()!=TorPhase::ready||!tor_core.port())){MessageBoxW(hwnd,L"Сначала подключите Tor и дождитесь готовности сети.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
         if(mode==BrowserMode::i2p&&(i2p_core.poll()!=GatewayPhase::listening||!i2p_core.port())){MessageBoxW(hwnd,L"Сначала запустите локальный шлюз I2P.",L"Контур",MB_OK|MB_ICONINFORMATION);return;}
-        if(browser)browser->close();browser_mode=mode;browser_start_pending=true;browser_pending_address=address;state().inputs["browser"].clear();if(!address.empty())state().inputs["browser"][target_id]=address;if(state().page=="browser"){state().scroll=0;build();}else push("browser");
+        if(browser)browser->close();browser_last_sequence=0;browser_ledger_feedback.clear();browser_mode=mode;browser_start_pending=true;browser_pending_address=address;state().inputs["browser"].clear();if(!address.empty())state().inputs["browser"][target_id]=address;if(state().page=="browser"){state().scroll=0;build();}else push("browser");
+    }
+    bool browser_history_enabled(){
+        if(!store)return false;try{return read_browser_ledger(*store).history_enabled;}catch(...){return false;}
+    }
+    bool current_browser_site(const BrowserSnapshot& s){return s.mode==BrowserMode::web&&s.phase==BrowserPhase::ready&&s.completed_navigation&&s.http_code>=200&&s.http_code<400&&browser_ledger_origin(s.mode,s.address).has_value();}
+    void browser_toggle_history(){
+        if(!store||store->readonly())throw std::runtime_error("Хранилище истории недоступно");
+        const bool enable=!read_browser_ledger(*store).history_enabled;
+        if(enable&&MessageBoxW(hwnd,L"Сохранять историю обычного веб-режима в зашифрованном хранилище Контура? Только адрес сайта (без пути, параметров, фрагмента или заголовка). Tor/I2P никогда не записываются. Отдельный профиль WebView2 сохраняет прежнее поведение.",L"История сайтов",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(browser){const auto snapshot=browser->snapshot();if(snapshot.mode==BrowserMode::web)browser_last_sequence=snapshot.completed_navigation;}
+        set_browser_history_enabled(*store,enable);build();
+    }
+    void browser_save_current(){
+        if(!store||store->readonly()||!browser||browser_mode!=BrowserMode::web||!save_browser_favorite(*store,browser->snapshot()))throw std::runtime_error("Откройте успешно загруженный обычный сайт");
+        browser_ledger_feedback="Адрес сайта сохранён в избранном";if(auto ctl=GetDlgItem(viewport,25254)){SetWindowTextW(ctl,wide(browser_ledger_feedback).c_str());InvalidateRect(ctl,nullptr,FALSE);}
+    }
+    void show_browser_ledger(bool favorites){
+        if(!store)throw std::runtime_error("Хранилище сайтов недоступно");
+        if(state().page=="browser"&&browser_mode!=BrowserMode::web)return;
+        const auto ledger=read_browser_ledger(*store);const auto& rows=favorites?ledger.favorites:ledger.history;
+        HMENU menu=CreatePopupMenu();if(!menu)return;
+        if(rows.empty())AppendMenuW(menu,MF_STRING|MF_GRAYED,0,favorites?L"Нет избранных сайтов":L"История сайтов пуста");
+        for(std::size_t n=0;n<rows.size();++n){auto label=wide(rows[n].origin+" · "+rows[n].seen);AppendMenuW(menu,MF_STRING,static_cast<UINT_PTR>(n+1),label.c_str());}
+        if(!store->readonly()&&!rows.empty()){AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+            if(favorites){auto remove=CreatePopupMenu();if(remove){for(std::size_t n=0;n<rows.size();++n)AppendMenuW(remove,MF_STRING,1000+static_cast<UINT_PTR>(n),wide(rows[n].origin).c_str());AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(remove),L"Удалить из избранного");}}
+            else AppendMenuW(menu,MF_STRING,2000,L"Очистить историю Контура…");}
+        POINT point{};GetCursorPos(&point);auto cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,0,hwnd,nullptr);DestroyMenu(menu);
+        if(cmd>=1&&static_cast<std::size_t>(cmd)<=rows.size()){const auto origin=rows[cmd-1].origin;if(browser&&state().page=="browser"&&browser_mode==BrowserMode::web){browser->navigate(origin);refresh_browser();}else open_browser(BrowserMode::web,origin);return;}
+        if(favorites&&cmd>=1000&&static_cast<std::size_t>(cmd-1000)<rows.size()){remove_browser_favorite(*store,rows[cmd-1000].origin);return;}
+        if(!favorites&&cmd==2000&&MessageBoxW(hwnd,L"Удалить все сохранённые адреса из истории Контура? Избранное и данные профиля WebView2 не затрагиваются.",L"История сайтов",MB_YESNO|MB_ICONQUESTION)==IDYES)clear_browser_history(*store);
+    }
+    float browser_ledger_controls(float x,float y,float w,bool current){
+        const bool enabled=browser_history_enabled();const float column=dashboard::cell(w,2,6);auto toggle=dense_button(enabled?"История обычного веба: вкл.":"История обычного веба: выкл.",enabled?"История: вкл.":"История: выкл.",x,y,column,31,[&]{browser_toggle_history();},enabled,25250);
+        EnableWindow(toggle,store&&!store->readonly());auto history_btn=dense_button("Открыть историю сайтов","История",x+column+6,y,column,31,[&]{show_browser_ledger(false);},false,25251);EnableWindow(history_btn,bool(store));y+=37;
+        auto favorites=dense_button("Открыть избранное","Избранное",x,y,current?column:w,31,[&]{show_browser_ledger(true);},false,25252);EnableWindow(favorites,bool(store));
+        if(current){auto save=dense_button("Добавить текущий сайт в избранное","☆ Сохранить",x+column+6,y,column,31,[&]{browser_save_current();},false,25253);EnableWindow(save,store&&!store->readonly()&&browser&&current_browser_site(browser->snapshot()));}y+=37;
+        const std::string notice=browser_ledger_feedback.empty()?"Только сайты без пути и параметров. Tor/I2P не записываются. Профиль WebView2 отдельно.":browser_ledger_feedback;
+        auto status=label(notice,x,y,w,57,12,false,true,palette.muted);SetWindowLongPtrW(status,GWLP_ID,25254);return y+63;
     }
     void refresh_browser(){
         if(!browser)return;auto snapshot=browser->snapshot();
         if(!browser_visible)return;
+        if(snapshot.mode==BrowserMode::web&&snapshot.completed_navigation&&snapshot.completed_navigation!=browser_last_sequence){browser_last_sequence=snapshot.completed_navigation;try{if(store&&!store->readonly())record_browser_visit(*store,snapshot);}catch(...){browser_ledger_feedback="Не удалось записать историю Контура";if(auto ctl=GetDlgItem(viewport,25254))SetWindowTextW(ctl,wide(browser_ledger_feedback).c_str());}}
+        if(auto save=GetDlgItem(viewport,25253))EnableWindow(save,store&&!store->readonly()&&current_browser_site(snapshot));
         if(snapshot.phase==BrowserPhase::ready&&!browser_pending_address.empty()){auto next=std::move(browser_pending_address);browser_pending_address.clear();browser->navigate(next);}
         if(auto status=GetDlgItem(viewport,278)){auto detail=snapshot.detail;if(!snapshot.title.empty())detail=snapshot.title+" · "+detail;SetWindowTextW(status,wide(detail).c_str());InvalidateRect(status,nullptr,FALSE);}
         if(!snapshot.address.empty()&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::error)&&snapshot.address!="about:blank"){
@@ -3486,7 +3527,8 @@ struct App {
             label(browser_mode_label(),dx+10,y+40,dw-20,34,17,true,true,palette.accent);
             label(browser_mode==BrowserMode::web?"Системный WebView2":browser_mode==BrowserMode::tor?tor_status():i2p_status(),dx+10,y+78,dw-20,75,13,false,true,palette.muted);
             dense_button("Настроить подключение","Настроить подключение",dx+10,y+166,dw-20,33,[&]{browser->close();back();});
-            label("Не гарантирует анонимность. Приватные режимы используют только HTTP(S).",dx+10,y+211,dw-20,90,12,false,true,palette.muted);
+            if(browser_mode==BrowserMode::web)browser_ledger_controls(dx+10,y+211,dw-20,true);
+            else label("Не гарантирует анонимность. Приватные режимы используют только HTTP(S); история Контура не записывается.",dx+10,y+211,dw-20,90,12,false,true,palette.muted);
             if(browser_start_pending){browser_start_pending=false;unsigned short port=browser_mode==BrowserMode::tor?tor_core.port():browser_mode==BrowserMode::i2p?i2p_core.port():0;browser->start(directory,browser_mode,port);SetTimer(hwnd,browser_timer,500,nullptr);}
             return y+browser_height+12;
         }
@@ -3501,7 +3543,7 @@ struct App {
             browser->start(directory,browser_mode,port);SetTimer(hwnd,browser_timer,500,nullptr);}
         float y=browser_y+browser_height+10;
         label(browser_mode==BrowserMode::web?"Используется системный WebView2, без установки отдельного браузера.":"HTTP(S) через проверенный локальный SOCKS; JavaScript и внешние схемы отключены. Это не Tor Browser и не гарантия анонимности.",0,y,w,70,13,false,false,palette.muted);
-        return y+78;
+        return browser_mode==BrowserMode::web?browser_ledger_controls(0,y+78,w,true):y+78;
     }
     float browser_home_dashboard(float w){
         const float tab=dashboard::cell(w,3,6);float y=6;
@@ -3514,6 +3556,7 @@ struct App {
         panel(0,y,bw,ph);label("Новая вкладка",12,y+9,bw-24,24,13,true,true,palette.muted);line(1,y+38,bw-2,1,palette.border);
         SetWindowLongPtrW(label("Встроенный веб-браузер",22,y+112,bw-44,44,23,true,true),GWLP_ID,5393);label("Откройте адрес в строке выше или выберите режим подключения.",22,y+160,bw-44,70,15,false,true,palette.muted);
         dense_button("Обычный веб","Открыть браузер",22,y+240,bw-44,35,[&]{open_browser(BrowserMode::web);},true);
+        browser_ledger_controls(22,y+282,bw-44,false);
         panel(dx,y,dw,ph);section_heading("Режим подключения",dx+12,y+9,dw-24,5394);
         dense_button("Обычный веб","●  Системный WebView2",dx+10,y+40,dw-20,34,[&]{open_browser(BrowserMode::web);},true);
         label("Tor",dx+12,y+83,dw-24,23,15,true,true);auto status=label(tor_status(),dx+12,y+109,dw-24,60,12,false,true,tor_phase==TorPhase::ready?palette.accent:palette.muted);SetWindowLongPtrW(status,GWLP_ID,275);
@@ -3545,7 +3588,7 @@ struct App {
         button("Браузер Tor",third+6,410,third,42,[&]{open_browser(BrowserMode::tor);});
         button("Браузер I2P",2*(third+6),410,third,42,[&]{open_browser(BrowserMode::i2p);});
         label("Встроенный браузер использует установленный системный WebView2. Приватные режимы HTTP(S) проверяют локальный SOCKS и не используют JavaScript. Не является Tor Browser.",0,464,w,84,14,false,false,palette.muted);
-        return 560;
+        return browser_ledger_controls(0,560,w,false);
     }
     std::string dpi_status() const {
         switch(dpi_phase){

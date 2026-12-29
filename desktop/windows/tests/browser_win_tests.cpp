@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <objbase.h>
 #include "contour/browser_win.hpp"
+#include "contour/browser_history_win.hpp"
 #include <chrono>
 #include <array>
 #include <vector>
@@ -56,17 +57,30 @@ int wmain(int argc,wchar_t** argv){
         {
             NativeBrowser browser(window,WM_APP+51,window);browser.resize(650,450);
             browser.start(root,BrowserMode::web);
-            browser.navigate("http://127.0.0.1:"+std::to_string(direct)+"/");
+            const auto origin="http://127.0.0.1:"+std::to_string(direct);browser.navigate(origin+"/private-path?fixture_token=never_persist#private-fragment");
             if(!until([&]{auto s=browser.snapshot();return s.phase==BrowserPhase::unavailable||s.phase==BrowserPhase::error||(s.phase==BrowserPhase::ready&&s.title=="Contour fixture web"&&s.http_code==200);},65))throw std::runtime_error("Ordinary embedded page: "+browser.snapshot().detail);
             if(browser.snapshot().phase==BrowserPhase::error)throw std::runtime_error("Ordinary embedded page: "+browser.snapshot().detail);
             if(browser.snapshot().phase==BrowserPhase::unavailable){std::cout<<"SKIP: "<<browser.snapshot().detail<<"\n";result=77;}
             else{
                 std::cout<<"PASS actual ordinary embedded HTML title\n"<<std::flush;
+                const auto ledger_dir=root/L"History-fixture";Store ledger(ledger_dir);
+                const auto completed=browser.snapshot();need(completed.completed_navigation&&completed.address.find("never_persist")!=std::string::npos,"Actual completed navigation receipt absent");
+                need(!read_browser_ledger(ledger).history_enabled&&!record_browser_visit(ledger,completed)&&ledger.get("browser-site-ledger-dpapi-v1").empty(),"History wrote before explicit opt-in");
+                need(browser_ledger_origin(BrowserMode::web,completed.address)==origin&&!browser_ledger_origin(BrowserMode::web,"https://user:password@example.com/secret")&&!browser_ledger_origin(BrowserMode::web,"https://example.onion/x")&&!browser_ledger_origin(BrowserMode::i2p,completed.address),"Origin sanitization or private-mode rejection failed");
+                need(save_browser_favorite(ledger,completed)&&!read_browser_ledger(ledger).history_enabled,"Explicit favorite must not enable history");
+                set_browser_history_enabled(ledger,true);need(record_browser_visit(ledger,completed)&&record_browser_visit(ledger,completed),"Opted-in actual web receipt was not saved");
+                {Store reopened(ledger_dir,true);const auto saved=read_browser_ledger(reopened);need(saved.history_enabled&&saved.history.size()==1&&saved.history.front().origin==origin&&saved.favorites.size()==1&&saved.favorites.front().origin==origin,"DPAPI ledger reopen lost actual origin");const auto ciphertext=reopened.get("browser-site-ledger-dpapi-v1");need(ciphertext.find("never_persist")==std::string::npos&&ciphertext.find(origin)==std::string::npos,"Plaintext site or token persisted");}
+                const auto before_private=ledger.get("browser-site-ledger-dpapi-v1");
+                std::cout<<"PASS opt-in ordinary origin-only protected history and explicit favorite\n"<<std::flush;
                 browser.start(root,BrowserMode::tor,static_cast<unsigned short>(proxy));browser.navigate("http://xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion/");
                 if(!reached(browser,"Contour fixture tor"))throw std::runtime_error("Tor browser proxy fixture: "+browser.snapshot().detail);
-                std::cout<<"PASS actual Tor-mode remote hostname through verified local proxy\n"<<std::flush;
+                need(!record_browser_visit(ledger,browser.snapshot())&&!save_browser_favorite(ledger,browser.snapshot())&&ledger.get("browser-site-ledger-dpapi-v1")==before_private,"Actual Tor page entered ordinary protected ledger");std::cout<<"PASS actual Tor-mode remote hostname through verified local proxy\n"<<std::flush;
                 browser.start(root,BrowserMode::i2p,static_cast<unsigned short>(proxy));browser.navigate("http://contour-fixture.i2p/");
                 if(!reached(browser,"Contour fixture i2p"))throw std::runtime_error("I2P browser proxy fixture: "+browser.snapshot().detail);
+                need(!record_browser_visit(ledger,browser.snapshot())&&!save_browser_favorite(ledger,browser.snapshot())&&ledger.get("browser-site-ledger-dpapi-v1")==before_private,"Actual I2P page entered ordinary protected ledger");
+                set_browser_history_enabled(ledger,false);const auto disabled=ledger.get("browser-site-ledger-dpapi-v1");need(!record_browser_visit(ledger,completed)&&ledger.get("browser-site-ledger-dpapi-v1")==disabled,"Disabled history saved another ordinary visit");clear_browser_history(ledger);{Store reopened(ledger_dir,true);const auto saved=read_browser_ledger(reopened);need(!saved.history_enabled&&saved.history.empty()&&saved.favorites.size()==1&&saved.favorites.front().origin==origin,"History clear affected unrelated favorites or preference");}
+                need(remove_browser_favorite(ledger,origin)&&read_browser_ledger(ledger).favorites.empty(),"Explicit favorite removal failed");
+                std::cout<<"PASS private Tor/I2P exclusion, disable, clear and independent favorite removal\n"<<std::flush;
                 browser.navigate("http://xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion/");
                 need(browser.snapshot().phase==BrowserPhase::error,"I2P allowed non-I2P hostname");
                 std::cout<<"PASS actual I2P-mode remote hostname and foreign host rejected\n"<<std::flush;
