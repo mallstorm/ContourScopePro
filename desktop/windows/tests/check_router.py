@@ -86,33 +86,58 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
  # Distinct CA and two verified leaf certificates prove that the receipt is the
  # actual leaf DER, not configured CA. Rotate only the owned second fixture.
  ca=root/"chain-ca.pem";ca_key=root/"chain-ca.key";ca_der=root/"chain-ca.der"
- ext=root/"leaf.ext";ext.write_text("subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",encoding="ascii")
+ crl_der=root/"owned.crl";crl_pem=root/"owned-crl.pem"
+ class CrlHandler(http.server.BaseHTTPRequestHandler):
+  def log_message(self,*_):pass
+  def do_GET(self):
+   if self.path!="/owned.crl":self.send_error(404);return
+   assert not self.headers.get("Authorization");self.server.hits+=1
+   data=crl_der.read_bytes();self.send_response(200);self.send_header("Content-Type","application/pkix-crl");self.send_header("Content-Length",str(len(data)));self.end_headers();self.wfile.write(data)
+ crl_server=http.server.ThreadingHTTPServer(("127.0.0.1",0),CrlHandler);crl_server.hits=0
+ ext=root/"leaf.ext";ext.write_text("subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"+f"crlDistributionPoints=URI:http://127.0.0.1:{crl_server.server_port}/owned.crl\n",encoding="ascii")
  subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(ca_key),"-out",str(ca),"-days","1","-subj","/CN=Contour distinct owned CA","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
  subprocess.run([openssl,"x509","-in",str(ca),"-outform","DER","-out",str(ca_der)],check=True)
- def leaf(number):
+ # Real signed CRL for the distinct issuer. Schannel's strict revocation checks
+ # remain enabled; the only CDP is this owned localhost fixture.
+ index=root/"crl-index.txt";index.write_text("",encoding="ascii")
+ config=root/"crl.cnf";config.write_text("[ca]\ndefault_ca=owned\n[owned]\n"+f'database="{index.as_posix()}"\ncertificate="{ca.as_posix()}"\nprivate_key="{ca_key.as_posix()}"\n'+"default_md=sha256\ndefault_crl_days=1\n",encoding="ascii")
+ subprocess.run([openssl,"ca","-gencrl","-config",str(config),"-out",str(crl_pem)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ subprocess.run([openssl,"crl","-in",str(crl_pem),"-outform","DER","-out",str(crl_der)],check=True)
+ subprocess.run([openssl,"crl","-in",str(crl_pem),"-CAfile",str(ca),"-verify","-noout"],check=True)
+ def leaf(number,with_crl=True):
   cert=root/f"leaf-{number}.pem";key=root/f"leaf-{number}.key";csr=root/f"leaf-{number}.csr";der=root/f"leaf-{number}.der";chain=root/f"leaf-{number}-chain.pem"
   subprocess.run([openssl,"req","-new","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(csr),"-subj",f"/CN=Contour owned leaf {number}"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-  subprocess.run([openssl,"x509","-req","-in",str(csr),"-CA",str(ca),"-CAkey",str(ca_key),"-set_serial",str(number),"-days","1","-extfile",str(ext),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  extensions=ext
+  if not with_crl:
+   extensions=root/"missing-crl.ext";extensions.write_text("\n".join(line for line in ext.read_text(encoding="ascii").splitlines() if not line.startswith("crlDistributionPoints="))+"\n",encoding="ascii")
+  subprocess.run([openssl,"x509","-req","-in",str(csr),"-CA",str(ca),"-CAkey",str(ca_key),"-set_serial",str(number),"-days","1","-extfile",str(extensions),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
   chain.write_bytes(cert.read_bytes()+ca.read_bytes());context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(chain,key)
   return context,hashlib.sha256(der.read_bytes()).hexdigest()
- first_tls,first_leaf=leaf(1);second_tls,second_leaf=leaf(2)
+ first_tls,first_leaf=leaf(1);second_tls,second_leaf=leaf(2);no_crl_tls,_=leaf(3,False)
  assert first_leaf!=second_leaf and first_leaf!=hashlib.sha256(ca_der.read_bytes()).hexdigest()
  class RotatingServer(http.server.ThreadingHTTPServer):
   def get_request(self):
    sock,address=super().get_request();self.connections+=1
-   context=second_tls if self.mode=="leaf-change" and self.connections>=2 else first_tls
+   context=no_crl_tls if self.mode=="missing-crl" else second_tls if self.mode=="leaf-change" and self.connections>=2 else first_tls
    try:return context.wrap_socket(sock,server_side=True),address
    except: sock.close();raise
- with RotatingServer(("127.0.0.1",0),Handler) as server:
-  server.mode="custom-chain";server.requests=[];server.connections=0
-  thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
-  def chain_run(mode,expected):
-   server.mode=mode;server.requests.clear();server.connections=0
-   result=subprocess.run([sys.argv[1],str(server.server_port),mode,str(ca)],timeout=45,capture_output=True,text=True,encoding="utf-8",errors="replace");print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
-   assert server.requests==expected,(mode,server.requests,expected)
-   if mode=="custom-chain":assert "VERIFIED-LEAF "+first_leaf in result.stdout,result.stdout
-  chain_run("custom-chain",routes)
-  chain_run("leaf-change",routes[:2])
-  server.shutdown();thread.join(2)
+ crl_thread=threading.Thread(target=crl_server.serve_forever,daemon=True);crl_thread.start()
+ try:
+  with RotatingServer(("127.0.0.1",0),Handler) as server:
+   server.mode="custom-chain";server.requests=[];server.connections=0
+   thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+   def chain_run(mode,expected):
+    server.mode=mode;server.requests.clear();server.connections=0
+    result=subprocess.run([sys.argv[1],str(server.server_port),mode,str(ca)],timeout=45,capture_output=True,text=True,encoding="utf-8",errors="replace");print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
+    assert server.requests==expected,(mode,server.requests,expected)
+    if mode=="custom-chain":assert "VERIFIED-LEAF "+first_leaf in result.stdout,result.stdout
+   chain_run("missing-crl",[])
+   chain_run("custom-chain",routes)
+   chain_run("leaf-change",routes[:2])
+   server.shutdown();thread.join(2)
+  assert crl_server.hits>0, 'Strict Schannel fixture did not request its owned signed CRL'
+  print('PASS owned signed CA CRL actual localhost requests',crl_server.hits)
+ finally:
+  crl_server.shutdown();crl_thread.join(2);crl_server.server_close()
 print("PASS actual owned RouterOS and OpenWrt HTTPS, ACL, fallback, session cleanup, strict TLS/redirect/size/cancel, distinct leaf DER and changed leaf stops further requests")

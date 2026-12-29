@@ -73,7 +73,7 @@ RouterHttpReply transfer(const RouterEndpoint& endpoint,const std::string& sourc
  if(stop.stop_requested())throw std::runtime_error("Опрос отменён");if(!path_allowed(endpoint.kind,path,auth,body))throw std::runtime_error("Недопустимая операция API");
  if(router_local_source(endpoint.origin.host)!=source)throw std::runtime_error("Локальная сеть изменилась; опрос остановлен");
  auto remaining=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();if(remaining<=0)throw std::runtime_error("Истекло время опроса роутера");
- Curl curl;Headers headers;Sink sink;auto* p=curl.p;auto url=endpoint.origin.origin()+path;
+ Curl curl;Headers headers;Sink sink;auto* p=curl.p;auto url=endpoint.origin.origin()+path;std::array<char,CURL_ERROR_SIZE> error{};opt(p,CURLOPT_ERRORBUFFER,error.data());
  headers.add("Accept: application/json");headers.add("Accept-Encoding: identity");
  opt(p,CURLOPT_URL,url.c_str());opt(p,CURLOPT_PROTOCOLS_STR,"https");opt(p,CURLOPT_REDIR_PROTOCOLS_STR,"https");
  opt(p,CURLOPT_PROXY,"");opt(p,CURLOPT_NOPROXY,"*");opt(p,CURLOPT_FOLLOWLOCATION,0L);opt(p,CURLOPT_MAXREDIRS,0L);opt(p,CURLOPT_UNRESTRICTED_AUTH,0L);
@@ -89,7 +89,7 @@ RouterHttpReply transfer(const RouterEndpoint& endpoint,const std::string& sourc
  opt(p,CURLOPT_HTTPHEADER,headers.p);
  auto code=curl_easy_perform(p);if(stop.stop_requested())throw std::runtime_error("Опрос отменён");
  if(sink.overflow||code==CURLE_FILESIZE_EXCEEDED)throw std::runtime_error("Ответ API превышает 1 МиБ");
- if(code!=CURLE_OK){if(code==CURLE_PEER_FAILED_VERIFICATION||code==CURLE_SSL_CERTPROBLEM||code==CURLE_SSL_CONNECT_ERROR)throw std::runtime_error("HTTPS: сертификат или TLS не подтверждены. Нужен доверенный сертификат с IP роутера.");if(code==CURLE_OPERATION_TIMEDOUT)throw std::runtime_error("Роутер не ответил вовремя");throw std::runtime_error("Соединение с API не подтверждено");}
+ if(code!=CURLE_OK){if(code==CURLE_PEER_FAILED_VERIFICATION||code==CURLE_SSL_CERTPROBLEM||code==CURLE_SSL_CONNECT_ERROR){std::string_view detail(error.data());std::string reason="TLS "+std::to_string(static_cast<int>(code));if(detail.find("revocation status is unknown")!=std::string_view::npos||detail.find("CRYPT_E_NO_REVOCATION_CHECK")!=std::string_view::npos||detail.find("CRYPT_E_REVOCATION_OFFLINE")!=std::string_view::npos)reason+=" · статус отзыва не подтверждён";else if(detail.find("revoked")!=std::string_view::npos)reason+=" · сертификат отозван";else if(detail.find("untrusted root")!=std::string_view::npos)reason+=" · недоверенный корень";else if(detail.find("partial chain")!=std::string_view::npos||detail.find("chain is incomplete")!=std::string_view::npos)reason+=" · неполная цепочка";throw std::runtime_error("HTTPS: сертификат или TLS не подтверждены. Нужен доверенный сертификат с IP роутера. "+reason);}if(code==CURLE_OPERATION_TIMEDOUT)throw std::runtime_error("Роутер не ответил вовремя");throw std::runtime_error("Соединение с API не подтверждено");}
  char* remote=nullptr;char* local=nullptr;long status=0;
  if(curl_easy_getinfo(p,CURLINFO_PRIMARY_IP,&remote)!=CURLE_OK||!remote||endpoint.origin.host!=remote||curl_easy_getinfo(p,CURLINFO_LOCAL_IP,&local)!=CURLE_OK||!local||source!=local||curl_easy_getinfo(p,CURLINFO_RESPONSE_CODE,&status)!=CURLE_OK||status<100||status>599||router_local_source(endpoint.origin.host)!=source)throw std::runtime_error("Маршрут или статус API изменился; результат не подтверждён");
  observed_leaf=certinfo?verified_leaf_digest(p):std::string{};return {static_cast<int>(status),std::move(sink.body)};

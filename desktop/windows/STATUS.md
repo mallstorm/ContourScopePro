@@ -1174,3 +1174,7 @@ CI161 both verified 119+2 skips: actual native same-name distinct EXE TCP Establ
 - Owned TLS fixture prints captured native stdout/stderr before checking exit status, preserving exact failure diagnostics without changing assertions.
 
 - Rebased Router A on CI168 exact e86237f5 after both Windows matrices passed all 119 executed groups and two expected audio skips; retained same-HWND restore repaint and original reference raster threshold.
+
+### CI169 exact correction — real owned router fixture
+- CI169 Windows2022 compiled, #107 and #115 failed; old #12/#31/#117–121 passed. Router scope decline test used GetWindowTextLengthW on a foreign password edit. Retains identical typed draft requirement via WM_GETTEXTLENGTH with bounded timeout and independently checks exact fixture login, report count, TCP accepts and HTTP count. No actual secret printed.
+- Distinct CA leaf fixture previously lacked revocation distribution point while Schannel verification remains strict. New owned loopback signed CA CRL generated with OpenSSL and verified independently, only CDP localhost; require actual CRL request, first no-CDP negative with no HTTP and safe reason, then verified full chain/actual leaf and changed leaf stopping further operations. Production TLS policy unchanged; reports only safe numeric/classified TLS failure, never raw library buffer. Native test failures print safe purged facts and Python output. Windows CI required to confirm exact revocation cause and corrected fixture.
