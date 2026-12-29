@@ -70,7 +70,8 @@ ProfileServiceReceipt summarize_service_receipt(const std::vector<ProfileHealth>
         append(stage.target_http.state==ProfileStageState::confirmed&&stage.observed_http>=100&&stage.observed_http<=599?std::to_string(stage.observed_http):"—");
         if(sample.state==ProfileHealthState::reachable)++result.reachable;}
     for(const auto& sample:controls)if(sample.state==ProfileHealthState::reachable)++result.control_ok;
-    result.complete=!cancelled&&targets.size()==target_count&&controls.size()==control_count&&target_count&&control_count;
+    result.complete=!cancelled&&targets.size()==target_count&&controls.size()==control_count&&target_count&&control_count&&std::none_of(targets.begin(),targets.end(),[](const auto& h){return h.state==ProfileHealthState::cancelled;})&&std::none_of(controls.begin(),controls.end(),[](const auto& h){return h.state==ProfileHealthState::cancelled;});
+    result.passed=result.complete&&result.reachable==target_count&&result.control_ok==control_count;
     return result;
 }
 bool service_receipt_current(bool owned_binding_valid,const std::string& measured_network,const std::string& current_network,std::uint64_t measured_route,std::uint64_t current_route) noexcept{return owned_binding_valid&&!measured_network.empty()&&measured_network==current_network&&measured_route==current_route;}

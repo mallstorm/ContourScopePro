@@ -316,7 +316,8 @@ struct App {
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::optional<DpiOptions> dpi_custom;DpiOptions dpi_running;std::string dpi_apply_feedback;bool dpi_constructor=false;std::string dpi_service="YouTube";int dpi_section=0;std::vector<std::pair<std::string,std::string>> dpi_events;std::string dpi_last_event;
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
     struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;bool full=false,control_ok=false;unsigned target_ok=0,target_total=0;ProfileServiceReceipt receipt;};
-    struct DpiActiveObservation {DpiResult result;std::shared_ptr<GatewayProbeBinding> binding;std::string network,when;std::uint64_t route=0;};
+    struct DpiActiveObservation {DpiResult result;std::shared_ptr<GatewayProbeBinding> binding; // observation handle only; supervisor retains sole process/job ownership
+        std::string network,when;std::uint64_t route=0;};
     std::map<std::string,DpiActiveObservation> dpi_active_observations;std::chrono::steady_clock::time_point dpi_active_checked{};
     bool dpi_auto_select=false;std::uint64_t dpi_scan_epoch=0;std::string dpi_scan_network,dpi_baseline_note;std::optional<DpiStrategy> dpi_auto_candidate;
     std::vector<DpiResult> dpi_results;std::string dpi_feedback;
@@ -3703,7 +3704,7 @@ struct App {
             const auto yy=y+25+n*43;std::string status="Не измерено",facts="DNS цели — · SOCKS TCP — · TLS — · HTTP —";
             auto it=copies.find(service);bool good=false;
             if(it!=copies.end()){const auto& o=it->second;const auto& r=o.result.receipt;const bool current=dpi_phase==GatewayPhase::listening&&service_receipt_current(o.binding&&o.binding->valid(),o.network,network,o.route,route);
-                if(current){good=o.result.passed&&r.complete;status=good?"Подтв. · "+std::to_string(o.result.latency)+" мс":r.complete?"Не подтверждено":"Неполная проверка";
+                if(current){good=o.result.passed&&r.passed;status=good?"Подтв. · "+std::to_string(o.result.latency)+" мс":r.complete?"Не подтверждено":"Неполная проверка";
                     const auto count=std::to_string(r.targets);
                     facts="DNS — · SOCKS "+std::to_string(r.local_tcp)+"/"+count+" · TLS "+std::to_string(r.tls)+"/"+count+" · HTTP "+(r.http_codes.empty()?"—":r.http_codes)+" · контр. "+std::to_string(r.control_ok)+"/"+std::to_string(r.control_targets);
                 }else{status="Прошлая проверка";facts="Сеть или слушатель изменились · повторите проверку";}

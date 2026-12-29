@@ -24,7 +24,7 @@ std::string profile_stage_label(const ProfileStage& stage);
 std::string profile_http_stage_label(const ProfileStageReceipt& receipt);
 // Exact criteria comparison uses the complete URL in memory; no paths/queries are displayed or persisted.
 bool profile_scan_same_criteria(const std::string& old_target,int old_code,const std::string& new_target,int new_code) noexcept;
-struct ProfileServiceReceipt {unsigned targets=0,observed=0,local_tcp=0,tls=0,reachable=0,control_targets=0,control_ok=0;std::string http_codes;bool complete=false;};
+struct ProfileServiceReceipt {unsigned targets=0,observed=0,local_tcp=0,tls=0,reachable=0,control_targets=0,control_ok=0;std::string http_codes;bool complete=false,passed=false;};
 ProfileServiceReceipt summarize_service_receipt(const std::vector<ProfileHealth>& targets,unsigned target_count,const std::vector<ProfileHealth>& controls,unsigned control_count,bool cancelled);
 bool service_receipt_current(bool owned_binding_valid,const std::string& measured_network,const std::string& current_network,std::uint64_t measured_route,std::uint64_t current_route) noexcept;
 // Shared dispatch for all / one selected saved row; out-of-range selection rejects rather than scanning all.
