@@ -6,9 +6,24 @@
 #include <mutex>
 #include <chrono>
 #include <array>
+#include <optional>
+#include <vector>
 namespace contour {
 enum class ProfileHealthState { reachable, unexpected_http, unavailable, cancelled, inconclusive };
-struct ProfileHealth {ProfileHealthState state=ProfileHealthState::unavailable;int http_code=0;long long latency_ms=0;std::string detail;};
+// A receipt describes only the observed hop, never a proxy's hidden remote DNS/TCP.
+enum class ProfileStageState { unmeasured, confirmed, failed, not_applicable };
+struct ProfileStage {ProfileStageState state=ProfileStageState::unmeasured;std::optional<long long> ms;};
+struct ProfileStageReceipt {
+    ProfileStage proxy_dns,peer_tcp,target_tls,target_http;
+    bool local_gateway=false;
+    int expected_http=0,observed_http=0;
+    std::string target_host;
+};
+struct ProfileHealth {ProfileHealthState state=ProfileHealthState::unavailable;int http_code=0;long long latency_ms=0;std::string detail;ProfileStageReceipt stages;};
+std::string profile_stage_label(const ProfileStage& stage);
+std::string profile_http_stage_label(const ProfileStageReceipt& receipt);
+// Shared dispatch for all / one selected saved row; out-of-range selection rejects rather than scanning all.
+std::vector<std::size_t> profile_scan_indices(std::size_t count,std::optional<std::size_t> selected={});
 // Independent control endpoints are contacted directly on the current Windows route,
 // without system HTTP proxy, redirects, or TLS bypass; not proof of a physical route.
 struct ScanControl {int first=0,second=0;bool dns_error=false;bool cancelled=false;};

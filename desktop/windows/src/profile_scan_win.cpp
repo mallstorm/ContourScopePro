@@ -32,7 +32,7 @@ struct RequestContext {
     std::stop_token stop;
     unsigned short port=0;
     std::string body;
-    bool overflow=false,blocked_socket=false;const GatewayProbeBinding* binding=nullptr;
+    bool overflow=false,blocked_socket=false,attempted_socket=false;const GatewayProbeBinding* binding=nullptr;
 };
 constexpr std::size_t body_limit=65536;
 size_t write_body(char* ptr,size_t size,size_t count,void* context){
@@ -52,12 +52,24 @@ curl_socket_t open_socket(void* context,curlsocktype purpose,struct curl_sockadd
     }
     const auto* a=reinterpret_cast<const sockaddr_in*>(&address->addr);
     if(a->sin_addr.s_addr!=htonl(INADDR_LOOPBACK)||ntohs(a->sin_port)!=c.port){c.blocked_socket=true;return CURL_SOCKET_BAD;}
-    return socket(address->family,address->socktype,address->protocol);
+    c.attempted_socket=true;return socket(address->family,address->socktype,address->protocol);
 }
 template<class T>void set(CURL* h,CURLoption key,T value){if(curl_easy_setopt(h,key,value)!=CURLE_OK)throw std::runtime_error("Не удалось задать параметры проверки");}
 struct Cancelled{};
 }
+std::vector<std::size_t> profile_scan_indices(std::size_t count,std::optional<std::size_t> selected){if(selected){if(*selected>=count)throw std::out_of_range("Selected profile is no longer available");return {*selected};}std::vector<std::size_t> indices;indices.reserve(count);for(std::size_t i=0;i<count;++i)indices.push_back(i);return indices;}
+std::string profile_stage_label(const ProfileStage& stage){switch(stage.state){case ProfileStageState::confirmed:return stage.ms?"Подтверждено · "+std::to_string(*stage.ms)+" мс":"Подтверждено";case ProfileStageState::failed:return stage.ms?"Не пройдено · "+std::to_string(*stage.ms)+" мс":"Не пройдено";case ProfileStageState::not_applicable:return "Не требуется";case ProfileStageState::unmeasured:return "Не измерено";}return "Не измерено";}
+std::string profile_http_stage_label(const ProfileStageReceipt& stage){if(stage.target_http.state!=ProfileStageState::confirmed||stage.observed_http<100||stage.observed_http>599)return profile_stage_label(stage.target_http);std::string result="HTTP "+std::to_string(stage.observed_http);if(stage.expected_http>=100&&stage.expected_http<=599&&stage.expected_http!=stage.observed_http)result+=" (ожидался "+std::to_string(stage.expected_http)+")";if(stage.target_http.ms)result+=" · "+std::to_string(*stage.target_http.ms)+" мс";return result;}
 namespace {
+// curl connect time measures only the exact peer (local SOCKS or classic proxy), never remote target TCP.
+void observe_profile_stages(ProfileHealth& result,CURL* request,CURLcode code,bool peer_verified,bool exact_attempt,bool target_secure,bool tls_attributable,bool trustworthy){
+    if(!trustworthy)return;auto& stages=result.stages;curl_off_t connect=0,first=0;long status=0;curl_easy_getinfo(request,CURLINFO_CONNECT_TIME_T,&connect);curl_easy_getinfo(request,CURLINFO_STARTTRANSFER_TIME_T,&first);curl_easy_getinfo(request,CURLINFO_RESPONSE_CODE,&status);
+    if(peer_verified&&(connect>0||code==CURLE_OK)){stages.peer_tcp={ProfileStageState::confirmed,connect>=0?std::optional<long long>(connect/1000):std::nullopt};}
+    else if(exact_attempt&&code==CURLE_COULDNT_CONNECT){stages.peer_tcp.state=ProfileStageState::failed;}
+    if(!peer_verified)return;
+    if(code==CURLE_OK&&status>=100&&status<=599){stages.peer_tcp.state=ProfileStageState::confirmed;if(target_secure)stages.target_tls.state=ProfileStageState::confirmed;stages.target_http={ProfileStageState::confirmed,first>0?std::optional<long long>(first/1000):std::nullopt};stages.observed_http=static_cast<int>(status);}
+    else if(target_secure&&tls_attributable&&stages.peer_tcp.state==ProfileStageState::confirmed&&(code==CURLE_PEER_FAILED_VERIFICATION||code==CURLE_SSL_CONNECT_ERROR)){stages.target_tls.state=ProfileStageState::failed;}
+}
 struct ControlStatus {int code=0;bool dns_error=false;bool cancelled=false;};
 ControlStatus direct_control(const Url& target,std::stop_token stop){
     ControlStatus result;
@@ -154,7 +166,7 @@ ProfileHealth ScanFailureGuard::filter(ProfileHealth result){
 }
 std::string ScanFailureGuard::summary(){std::lock_guard lock(mutex_);return scan_control_label(control_);}
 static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,bool head){
-    ProfileHealth result;
+    ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if((!head&&(expected_status<100||expected_status>599))||(head&&!target.secure())||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
         auto check=[&]{if(stop.stop_requested())throw Cancelled{};};check();
@@ -183,11 +195,12 @@ static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const
         long status=0;curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status);result.http_code=static_cast<int>(status);
         curl_off_t first_byte=0;if(curl_easy_getinfo(request.h,CURLINFO_STARTTRANSFER_TIME_T,&first_byte)==CURLE_OK&&first_byte>0)result.latency_ms=first_byte/1000;
         else result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count();
+        char* peer=nullptr;long port=0;const bool peer_verified=curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&peer)==CURLE_OK&&curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&port)==CURLE_OK&&peer&&std::string(peer)=="127.0.0.1"&&port==binding.port();
+        observe_profile_stages(result,request.h,code,peer_verified,context.attempted_socket,target.secure(),true,!context.blocked_socket&&!context.overflow&&binding.valid());
         if(context.blocked_socket)throw std::runtime_error("Попытка соединения не через собственный шлюз заблокирована");
         if(context.overflow)throw std::runtime_error("Ответ превышает лимит проверки");
         if(code!=CURLE_OK)throw std::runtime_error(std::string("Проверка через сервер: ")+curl_easy_strerror(code));
-        char* peer=nullptr;long port=0;
-        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&peer)!=CURLE_OK||curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&port)!=CURLE_OK||!peer||std::string(peer)!="127.0.0.1"||port!=binding.port())throw std::runtime_error("Ответ получен не через проверочный шлюз");
+        if(!peer_verified)throw std::runtime_error("Ответ получен не через проверочный шлюз");
         if(!binding.valid())throw std::runtime_error("Проверочный шлюз остановился");
         if(head&&(status<100||status>599))throw std::runtime_error("HTTPS ответ не подтверждён");
         if(!head&&status!=expected_status){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP "+std::to_string(status)+" вместо "+std::to_string(expected_status);return result;}
@@ -216,7 +229,7 @@ template<class Probe>ProfileHealth try_https_targets(const Url& a,const Url& b,P
 }
 }
 static ProfileHealth probe_profile_targets(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,const Url* second=nullptr){
-    ProfileHealth result;
+    ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if(expected_status<100||expected_status>599||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
         if(stop.stop_requested())throw Cancelled{};
@@ -242,7 +255,7 @@ struct ExactPeerContext {
     int family=AF_UNSPEC;
     std::array<unsigned char,16> bytes{};
     unsigned short port=0;
-    bool denied=false;
+    bool denied=false,attempted=false;
     bool matches(const sockaddr* sa,int len)const{
         if(!sa||sa->sa_family!=family)return false;
         if(family==AF_INET&&len>=sizeof(sockaddr_in)){
@@ -261,7 +274,7 @@ curl_socket_t exact_peer_socket(void* data,curlsocktype purpose,struct curl_sock
     if(ctx.stop.stop_requested()||purpose!=CURLSOCKTYPE_IPCXN||!address||address->socktype!=SOCK_STREAM||!ctx.matches(&address->addr,static_cast<int>(address->addrlen))){
         ctx.denied=true;return CURL_SOCKET_BAD;
     }
-    return WSASocketW(address->family,address->socktype,address->protocol,nullptr,0,WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);
+    ctx.attempted=true;return WSASocketW(address->family,address->socktype,address->protocol,nullptr,0,WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);
 }
 int exact_peer_progress(void* data,curl_off_t,curl_off_t,curl_off_t,curl_off_t){return static_cast<ExactPeerContext*>(data)->stop.stop_requested()?1:0;}
 ProfileHealth dns_https_impl(const Url& target,const std::string& address,bool fixture,std::stop_token stop){
@@ -319,7 +332,7 @@ bool classic_proxy_protocol(const GatewayProfile& p)noexcept{
 namespace {
 struct ClassicDocument{std::string body,mime;~ClassicDocument(){if(!body.empty())SecureZeroMemory(body.data(),body.size());}};
 ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,ClassicDocument* document,const std::string& echo_nonce={}){
-    ProfileHealth result;
+    ProfileHealth result;result.stages.target_host=target.host;result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if(stop.stop_requested())throw Cancelled{};
         if(!classic_proxy_protocol(profile)||!profile.port||expected_status<100||expected_status>599||marker.size()>256)throw std::invalid_argument("Недопустимый классический прокси или критерий проверки");
@@ -335,11 +348,11 @@ ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target
         if(!parse_address(literal)){
             // Saved profiles can explicitly point to private/LAN proxies, whereas collected
             // public candidates have already been validated and pinned by the source scanner.
-            const auto answers=resolve_source_host(profile.host,stop);literal.clear();
+            const auto dns_started=std::chrono::steady_clock::now();const auto answers=resolve_source_host(profile.host,stop);const auto dns_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-dns_started).count();literal.clear();
             for(const auto& value:answers)if(parse_address(value)&&peer.family==AF_INET){literal=value;break;}
             if(literal.empty())for(const auto& value:answers)if(parse_address(value)){literal=value;break;}
-            if(literal.empty())throw std::runtime_error("DNS прокси не вернул адрес");
-        }
+            if(stop.stop_requested())throw Cancelled{};result.stages.proxy_dns={literal.empty()?ProfileStageState::failed:ProfileStageState::confirmed,dns_ms};if(literal.empty())throw std::runtime_error("DNS прокси не вернул адрес");
+        }else result.stages.proxy_dns.state=ProfileStageState::not_applicable;
         if(stop.stop_requested())throw Cancelled{};
         std::string authority=literal;
         if(profile.protocol=="https")authority=profile.sni;
@@ -390,14 +403,14 @@ ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target
         result.http_code=static_cast<int>(status);
         curl_off_t first=0;if(curl_easy_getinfo(request.h,CURLINFO_STARTTRANSFER_TIME_T,&first)==CURLE_OK&&first>0)result.latency_ms=first/1000;
         else result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+        char* actual_ip=nullptr;long actual_port=0,connect_status=0;std::array<unsigned char,16> actual{};
+        const bool peer_verified=curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&actual_ip)==CURLE_OK&&actual_ip&&curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&actual_port)==CURLE_OK&&actual_port==profile.port&&InetPtonW(peer.family,wide(actual_ip).c_str(),actual.data())==1&&actual==peer.bytes;
+        curl_easy_getinfo(request.h,CURLINFO_HTTP_CONNECTCODE,&connect_status);const bool tls_attributable=profile.protocol!="http"&&profile.protocol!="https"||connect_status==200;
+        observe_profile_stages(result,request.h,code,peer_verified,peer.attempted,target.secure(),tls_attributable,!peer.denied&&!context.overflow&&echo_nonce.empty());
         if(peer.denied)throw std::runtime_error("Попытка соединения не с закреплённым прокси заблокирована");
         if(context.overflow)throw std::runtime_error("Ответ превышает лимит проверки");
         if(code!=CURLE_OK)throw std::runtime_error(std::string("Нативный прокси: ")+curl_easy_strerror(code));
-        char* actual_ip=nullptr;long actual_port=0;std::array<unsigned char,16> actual{};
-        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&actual_ip)!=CURLE_OK||!actual_ip||
-            curl_easy_getinfo(request.h,CURLINFO_PRIMARY_PORT,&actual_port)!=CURLE_OK||actual_port!=profile.port||
-            InetPtonW(peer.family,wide(actual_ip).c_str(),actual.data())!=1||actual!=peer.bytes)
-            throw std::runtime_error("Ответ получен не через выбранный прокси");
+        if(!peer_verified)throw std::runtime_error("Ответ получен не через выбранный прокси");
         if(status!=expected_status){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP "+std::to_string(status)+" вместо "+std::to_string(expected_status);return result;}
         if(!marker.empty()&&context.body.find(marker)==std::string::npos){result.state=ProfileHealthState::unexpected_http;result.detail="Маркер ответа не получен";return result;}
         if(document){

@@ -44,7 +44,7 @@ int wmain(int argc,wchar_t** argv){try{
         auto exe=std::filesystem::absolute(argv[2]);auto profile=GatewayProfile::parse(utf8(argv[3]));auto base=utf8(argv[4]);auto mode=std::wstring(argv[5]);
         auto url=[&](const std::string& path){return Url::parse(base+path);};
         auto good=scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-503"));
-        if(mode==L"reject"){need(good.state!=ProfileHealthState::reachable,"Untrusted source pair accepted");return 0;}
+        if(mode==L"reject"){need(good.state!=ProfileHealthState::reachable&&good.stages.target_http.state!=ProfileStageState::confirmed,"Untrusted source pair accepted or invented target HTTP");return 0;}
         need(good.state==ProfileHealthState::reachable&&good.http_code==204,"First source target not confirmed");
         auto fallback=scan_source_profile_fixture(exe,profile,url("/pair-503"),url("/pair-204"));
         need(fallback.state==ProfileHealthState::reachable&&fallback.http_code==204,"Second source target not confirmed");
@@ -110,20 +110,24 @@ int wmain(int argc,wchar_t** argv){try{
         const bool good=std::wstring(argv[1])==L"--classic";
         // Deliberately nonexistent executable: native classic scan must not launch any Go core.
         auto measured=scan_profile(std::filesystem::absolute(L"must-not-start-xray.exe"),proxy,endpoint,200,"owned classic proxy");
-        if(good){if(measured.state!=ProfileHealthState::reachable)throw std::runtime_error(proxy.protocol+" native classic probe: "+measured.detail);}
+        if(good){if(measured.state!=ProfileHealthState::reachable)throw std::runtime_error(proxy.protocol+" native classic probe: "+measured.detail);need(!measured.stages.local_gateway&&measured.stages.peer_tcp.state==ProfileStageState::confirmed&&measured.stages.target_http.state==ProfileStageState::confirmed&&measured.stages.observed_http==200,"Actual classic peer/HTTP stage receipt missing");need(measured.stages.target_tls.state==(endpoint.secure()?ProfileStageState::confirmed:ProfileStageState::not_applicable),"Classic target TLS scope incorrect");if(proxy.host=="127.0.0.1")need(measured.stages.proxy_dns.state==ProfileStageState::not_applicable,"Literal proxy invented DNS measurement");}
         else need(measured.state!=ProfileHealthState::reachable,"native classic negative accepted");
         std::stop_source stop;stop.request_stop();need(scan_profile({},proxy,endpoint,200,{},stop.get_token()).state==ProfileHealthState::cancelled,"classic cancellation");
         std::cout<<"PASS native classic "<<proxy.protocol<<(good?" success":" refusal")<<"\n";return 0;
     }
     need(argc==2||argc==4,"Xray path");auto exe=std::filesystem::absolute(argv[1]);
     if(argc==4){need(std::wstring(argv[2])==L"--https","HTTPS argument");auto endpoint=Url::parse(utf8(argv[3]));need(endpoint.secure(),"HTTPS target required");auto result=probe_profile(exe,GatewayProfile::parse("direct"),endpoint,200);
-        if(result.state!=ProfileHealthState::reachable)throw std::runtime_error("HTTPS via verified peer failed: "+result.detail);std::cout<<"PASS trusted HTTPS via actual owned proxy TCP peer\n";return 0;}
+        if(result.state!=ProfileHealthState::reachable)throw std::runtime_error("HTTPS via verified peer failed: "+result.detail);need(result.stages.local_gateway&&result.stages.proxy_dns.state==ProfileStageState::unmeasured&&result.stages.peer_tcp.state==ProfileStageState::confirmed&&result.stages.target_tls.state==ProfileStageState::confirmed&&result.stages.target_http.state==ProfileStageState::confirmed,"Strict HTTPS target stage receipt invalid");std::cout<<"PASS trusted HTTPS via actual owned proxy TCP peer\n";return 0;}
     LoopbackFixture target;
     auto direct=GatewayProfile::parse("direct");auto url=Url::parse(target.url("/200"));
+    need(profile_scan_indices(3)==std::vector<std::size_t>({0,1,2})&&profile_scan_indices(3,1)==std::vector<std::size_t>({1}),"Saved profile selection dispatch differs");bool out_of_range=false;try{(void)profile_scan_indices(3,3);}catch(const std::out_of_range&){out_of_range=true;}need(out_of_range,"Stale selection would scan all");
+    const auto before_selected=target.requests.load();std::vector<GatewayProfile> owned_rows={GatewayProfile::parse("socks5://127.0.0.1:1"),direct,GatewayProfile::parse("socks5://127.0.0.1:2")};std::size_t selected_calls=0;for(const auto index:profile_scan_indices(owned_rows.size(),1)){++selected_calls;auto only=scan_profile(exe,owned_rows[index],url,200,"status: ready.*");need(only.state==ProfileHealthState::reachable&&only.stages.target_http.state==ProfileStageState::confirmed,"Selected owned profile did not produce real HTTP receipt");}need(selected_calls==1&&target.requests.load()==before_selected+1,"Selected dispatch probed more than one profile");
+    std::cout<<"PASS exact selected profile dispatch, owned HTTP receipt, no other candidate probe\n";
     auto first=probe_profile(exe,direct,url,200,"status: ready.*");
     if(first.state!=ProfileHealthState::reachable)throw std::runtime_error("Direct fixture failed: "+first.detail);
+    need(first.stages.local_gateway&&first.stages.proxy_dns.state==ProfileStageState::unmeasured&&first.stages.peer_tcp.state==ProfileStageState::confirmed&&first.stages.target_tls.state==ProfileStageState::not_applicable&&first.stages.target_http.state==ProfileStageState::confirmed&&first.stages.observed_http==200,"Local gateway receipt misattributes DNS/TCP/TLS/HTTP");
     auto bad_status=probe_profile(exe,direct,Url::parse(target.url("/403")),200);
-    need(bad_status.state==ProfileHealthState::unexpected_http&&bad_status.http_code==403,"HTTP 403 accepted as reachable");
+    need(bad_status.state==ProfileHealthState::unexpected_http&&bad_status.http_code==403,"HTTP 403 accepted as reachable");need(bad_status.stages.target_http.state==ProfileStageState::confirmed&&bad_status.stages.observed_http==403&&bad_status.stages.expected_http==200&&profile_http_stage_label(bad_status.stages).find("403")!=std::string::npos,"Actual HTTP refusal not separately preserved");
     NativeGateway upstream;upstream.start(exe,direct);
     for(int n=0;n<100&&upstream.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
     need(upstream.poll()==GatewayPhase::listening,"Owned upstream not running");
@@ -133,7 +137,7 @@ int wmain(int argc,wchar_t** argv){try{
     auto proxied=probe_profile(exe,profile,url,200,"status: ready.*");
     if(proxied.state!=ProfileHealthState::reachable)throw std::runtime_error("Two-hop fixture failed: "+proxied.detail);
     upstream.stop();auto before=target.requests.load();need(!bound->valid(),"Stopped owner still accepted");need(probe_gateway_binding(*bound,url,200).state!=ProfileHealthState::reachable&&target.requests.load()==before,"Stale binding bypassed stopped proxy");auto down=probe_profile(exe,profile,url,200,"status: ready.*");
-    need(down.state!=ProfileHealthState::reachable,"Offline upstream bypassed");
+    need(down.state!=ProfileHealthState::reachable,"Offline upstream bypassed");need(down.stages.target_http.state!=ProfileStageState::confirmed,"Failed upstream invented target HTTP response");
     need(target.requests.load()==before,"HTTP request reached fixture without the selected upstream");
     std::stop_source cancelled;cancelled.request_stop();need(probe_profile(exe,direct,url,200,{},cancelled.get_token()).state==ProfileHealthState::cancelled,"Cancel failed");
     std::cout<<"PASS native profile health check, exact HTTP status, owned upstream and no direct fallback, cancellation\n";return 0;
