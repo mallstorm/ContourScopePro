@@ -1,6 +1,6 @@
 package ms.contour.scope.dpi
 
-/** Список стратегий из официального ByeByeDPI (romanvht/ByeDPIAndroid, proxytest_strategies.list): самые частые рабочие связки против современных DPI. */
+/** Ранее адаптированные варианты ByeByeDPI и byedpi. Это не точная копия списка какой-либо актуальной версии; работоспособность проверяется на текущей сети. */
 object DpiOfficialList {
     val lines: List<String> = listOf(
         "-f-200 -Qr -s3:5+sm -a1 -At,r,s,c -d1 -s4+sm -s8+s -f-300 -d6+s -a1 -At,r,s,c -o2 -f-30 -At,r,s,c -r5 -Mh -r6+s -f-250 -s2:7+s -s3:6+sm -a1 -At,r,s,c -s3:5+sm -s6+s -s7:9+s -q30+sm -a1",

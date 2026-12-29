@@ -255,6 +255,9 @@ private fun SearchTab(vm: DpiViewModel) {
     val context = LocalContext.current
     val progress by vm.search.progress.collectAsState()
     val results by vm.search.results.collectAsState()
+    val strategyImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importStrategies(uri)
+    }
     val shown = if (progress.running || results.isNotEmpty()) results else vm.saved
     val historical = !progress.running && results.isEmpty() && vm.saved.isNotEmpty()
     val currentEvidence = progress.verified && progress.network.isNotEmpty() &&
@@ -267,14 +270,26 @@ private fun SearchTab(vm: DpiViewModel) {
                 Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. На мобильной сети стратегии идут по одной. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). VPN на время подбора выключен.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 if (vm.cfg.mode == "proxy") Text("Сейчас выбран SOCKS5: YouTube-приложение само его не использует. Для него настройте DPI VPN или маршрутизацию.", style = MaterialTheme.typography.bodySmall, color = tones.warn, modifier = Modifier.padding(bottom = 6.dp))
+                if (vm.cfg.mode != "vpn_only" || vm.cfg.apps != setOf("com.google.android.youtube")) {
+                    OutlinedButton(vm::prepareYoutubeVpn, enabled = !vm.searching && !DpiRuntime.running &&
+                        DpiRuntime.state.value.phase != DpiPhase.STARTING, modifier = Modifier.fillMaxWidth()) { Text("Настроить DPI VPN только для YouTube") }
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DpiSites.groups.forEach { g -> FilterChip(g.id in vm.groups, { vm.toggleGroup(g.id) }, label = { Text(g.title) }, enabled = !vm.searching) }
                 }
                 OutlinedTextField(vm.custom, { vm.custom = it }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Свои сайты (через пробел)") }, enabled = !vm.searching, minLines = 1, maxLines = 3)
-                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(!vm.fullList, { vm.fullList = false }, label = { Text("Быстро (${DpiStrategies.quick().size})") }, enabled = !vm.searching)
-                    Spacer(Modifier.width(8.dp))
-                    FilterChip(vm.fullList, { vm.fullList = true }, label = { Text("Полный (${DpiStrategies.all.size})") }, enabled = !vm.searching)
+                FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(!vm.ownStrategies && !vm.fullList, { vm.chooseBuiltIn(false) }, label = { Text("Быстро (${DpiStrategies.quick().size})") }, enabled = !vm.searching)
+                    FilterChip(!vm.ownStrategies && vm.fullList, { vm.chooseBuiltIn(true) }, label = { Text("Полный (${DpiStrategies.all.size})") }, enabled = !vm.searching)
+                    FilterChip(vm.ownStrategies, vm::chooseOwnStrategies, label = { Text("Свой список") }, enabled = !vm.searching)
+                }
+                if (vm.ownStrategies) {
+                    OutlinedButton(onClick = { strategyImport.launch(arrayOf("text/plain", "application/octet-stream")) },
+                        enabled = !vm.searching, modifier = Modifier.fillMaxWidth()) { Text("Загрузить TXT со стратегиями") }
+                    OutlinedTextField(vm.strategyDraft, vm::changeStrategyDraft, Modifier.fillMaxWidth(),
+                        minLines = 4, maxLines = 7, enabled = !vm.searching, label = { Text("Одна стратегия на строку") },
+                        supportingText = { Text("До 256 строк. Подбор проверяет их, но не включает без подтверждения.") },
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                 }
                 Text("Параллельно по Wi-Fi: ${vm.parallel.toInt()} (мобильная сеть: 1)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
                 AppSlider(vm.parallel, { vm.parallel = it }, valueRange = 1f..3f, steps = 1, enabled = !vm.searching)

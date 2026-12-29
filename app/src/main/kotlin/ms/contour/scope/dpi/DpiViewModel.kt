@@ -35,7 +35,65 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     var parallel by mutableStateOf(1f)
     var timeout by mutableStateOf(7f)
     var fullList by mutableStateOf(false)
+    private val strategyPrefs = app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE)
+    var ownStrategies by mutableStateOf(strategyPrefs.getBoolean("own_strategies", false)); private set
+    var strategyDraft by mutableStateOf(strategyPrefs.getString("strategy_draft", "").orEmpty()); private set
+    fun chooseOwnStrategies() {
+        if (searching) return
+        ownStrategies = true; strategyPrefs.edit().putBoolean("own_strategies", true).apply()
+    }
+    fun chooseBuiltIn(full: Boolean) {
+        if (searching) return
+        ownStrategies = false; fullList = full; strategyPrefs.edit().putBoolean("own_strategies", false).apply()
+    }
+    fun changeStrategyDraft(text: String) {
+        if (!searching && text.length <= DpiStrategyImport.MAX_BYTES) {
+            strategyDraft = text
+            strategyPrefs.edit().putString("strategy_draft", text).apply()
+        }
+    }
+    fun importStrategies(uri: android.net.Uri) {
+        if (searching) return
+        viewModelScope.launch {
+            try {
+                val text = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { src ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        while (true) {
+                            val count = src.read(buffer)
+                            if (count < 0) break
+                            require(out.size() + count <= DpiStrategyImport.MAX_BYTES) { "Файл больше 128 КиБ" }
+                            out.write(buffer, 0, count)
+                        }
+                        val decoder = Charsets.UTF_8.newDecoder()
+                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                        decoder.decode(java.nio.ByteBuffer.wrap(out.toByteArray())).toString()
+                    } ?: error("Не удалось открыть список")
+                }
+                val parsed = DpiStrategyImport.parse(text)
+                if (searching) return@launch
+                changeStrategyDraft(parsed.lines.joinToString("\n")); chooseOwnStrategies()
+                note = "Загружено ${parsed.lines.size} стратегий; повторов: ${parsed.duplicates}. Никакая строка не применяется автоматически."
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { note = "Список не загружен: " + (e.message ?: "ошибка чтения UTF-8") }
+        }
+    }
+
     var autoApply by mutableStateOf(app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).getBoolean("auto_apply", false)); private set
+    /** Explicit setup only: the user still starts VPN and grants Android consent. */
+    fun prepareYoutubeVpn() {
+        if (searching || DpiRuntime.running || DpiRuntime.state.value.phase == DpiPhase.STARTING) return
+        val pkg = "com.google.android.youtube"
+        val installed = runCatching { app.packageManager.getApplicationInfo(pkg, 0) }.isSuccess
+        if (!installed) { note = "Официальное приложение YouTube не найдено. Выберите браузер/клиент на вкладке «Приложения»."; return }
+        groups = setOf("youtube")
+        strategyPrefs.edit().putString("groups", "youtube").apply()
+        update(cfg.copy(mode = "vpn_only", apps = setOf(pkg)))
+        note = "Выбран DPI VPN только для YouTube. Запустите подбор, затем примените подтверждённую стратегию и разрешите VPN в Android."
+    }
+
     fun changeAutoApply(value: Boolean) { autoApply = value; app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putBoolean("auto_apply", value).apply() }
     var saved by mutableStateOf(DpiSearch.loadSaved(app))
     var searching by mutableStateOf(false); private set
@@ -129,13 +187,15 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     fun startSearch(autoApply: Boolean) {
         if (searching) return
         val sites = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
-        val strategies = if (fullList) DpiStrategies.all else DpiStrategies.quick()
+        val strategies = if (ownStrategies) try { DpiStrategyImport.parse(strategyDraft).lines }
+            catch (e: IllegalArgumentException) { note = "Свой список: " + e.message; return }
+            else if (fullList) DpiStrategies.all else DpiStrategies.quick()
         note = ""
         searching = true
         search.prepare()
         job = viewModelScope.launch {
             try {
-                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList, settings = cfg))
+                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList || ownStrategies, settings = cfg))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
                 cfg = DpiStore.load(app)
                 if (autoApply) {
