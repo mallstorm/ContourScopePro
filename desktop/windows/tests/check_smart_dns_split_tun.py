@@ -12,12 +12,14 @@ if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.g
     sys.exit(77)
 
 core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
+system_loss = len(sys.argv)==5 and sys.argv[4]=="--system-dns-loss"
+system_dns = len(sys.argv)==5 and sys.argv[4] in ("--system-dns","--system-dns-loss")
 combined = len(sys.argv)==6 and sys.argv[4]=="--combined"
 custom = len(sys.argv)==5 and sys.argv[4]=="--custom-dns"
 traffic = len(sys.argv)==5 and sys.argv[4]=="--traffic"
 secure_loss = len(sys.argv)==5 and sys.argv[4]=="--secure-loss"
 secure = len(sys.argv)==5 and sys.argv[4] in ("--secure","--secure-loss")
-if len(sys.argv)!=4 and not combined and not secure and not custom and not traffic: raise RuntimeError("Unexpected fixture command")
+if len(sys.argv)!=4 and not combined and not secure and not custom and not traffic and not system_dns: raise RuntimeError("Unexpected fixture command")
 dpi_module = pathlib.Path(sys.argv[5]).resolve() if combined else None
 if combined: assert hashlib.sha256(dpi_module.read_bytes()).hexdigest()=="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4", "Pinned ByeDPI mismatch"
 openssl = shutil.which("openssl")
@@ -128,6 +130,9 @@ class OwnedHttps(http.server.BaseHTTPRequestHandler):
             except (ValueError, KeyError, IndexError):
                 return self.reply(400, "text/plain", b"invalid DNS encoding")
             return self.doh(raw, parsed.path)
+        if parsed.path == "/ordinary-control" and system_dns:
+            with self.server.lock:self.server.ordinary_control_calls+=1;count=self.server.ordinary_control_calls
+            return self.reply(503 if system_loss and count>1 else 200,"text/plain",b"owned independent ordinary control")
         if parsed.path == "/owned-target":
             name = self.headers.get("Host", "").split(":", 1)[0].lower()
             with self.server.lock:
@@ -180,7 +185,7 @@ class OwnedH2Dns(socketserver.BaseRequestHandler):
                             name, typ, end = question(body)
                             reply = dns_reply(body, name, typ, end, idx)
                             with self.server.lock:
-                                self.server.dns_calls.append((idx, name, typ))
+                                self.server.dns_calls.append((idx, name, typ));self.server.h2_calls.append((idx,name,typ))
                             if custom and idx==0 and name.startswith("withheld-"):
                                 conn.send_headers(event.stream_id, [(":status","503"),("content-length","0")],end_stream=True);continue
                             conn.send_headers(event.stream_id, [(":status","200"),("content-type","application/dns-message"),("content-length",str(len(reply)))])
@@ -225,6 +230,15 @@ class MediaSocks(socketserver.BaseRequestHandler):
 
 class OwnedSocks(socketserver.ThreadingTCPServer):
     daemon_threads = True
+
+class OwnedOrdinaryUdp(socketserver.BaseRequestHandler):
+    def handle(self):
+        raw,sock=self.request
+        try:
+            name,typ,end=question(raw)
+            with self.server.lock:self.server.dns_calls.append((2,name,typ));self.server.udp_calls.append((name,typ))
+            sock.sendto(dns_reply(raw,name,typ,end,2),self.client_address)
+        except (ValueError,UnicodeError,struct.error,OSError):pass
 
 def query_dns(name, typ, negative=False):
     ident = random.randint(1, 65535)
@@ -323,12 +337,12 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     subprocess.run([openssl, "x509", "-in", str(cert), "-outform", "DER", "-out", str(der)], check=True)
     thumb = hashlib.sha1(der.read_bytes()).hexdigest()
     https = http.server.ThreadingHTTPServer(("127.0.0.1", 0), OwnedHttps)
-    https.lock, https.dns_calls, https.tls_calls = threading.Lock(), [], []
+    https.lock, https.dns_calls, https.tls_calls = threading.Lock(), [], [];https.ordinary_control_calls=0
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.load_cert_chain(str(cert), str(key))
     https.socket = ctx.wrap_socket(https.socket, server_side=True)
     dns_h2 = OwnedSocks(("127.0.0.1", 0), OwnedH2Dns)
-    dns_h2.lock, dns_h2.dns_calls = https.lock, https.dns_calls
+    dns_h2.lock, dns_h2.dns_calls = https.lock, https.dns_calls;dns_h2.h2_calls=[]
     h2ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     h2ctx.load_cert_chain(str(cert), str(key))
     h2ctx.set_alpn_protocols(["h2"])
@@ -336,6 +350,8 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     media = OwnedSocks(("127.0.0.1", 0), MediaSocks)
     media.calls = 0
     servers=[https,dns_h2,media]
+    if system_dns:
+        ordinary_udp=socketserver.ThreadingUDPServer(("127.0.0.1",0),OwnedOrdinaryUdp);ordinary_udp.lock=https.lock;ordinary_udp.dns_calls=https.dns_calls;ordinary_udp.udp_calls=[];servers.append(ordinary_udp)
     if traffic:
         sentinel=http.server.ThreadingHTTPServer(('127.0.0.1',0),MetricsSentinel);sentinel.lock=threading.Lock();sentinel.calls=0;servers.append(sentinel)
     dot=None;quic=None;secure_calls=[]
@@ -365,6 +381,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         log = root/"xray.log"
         base = f"https://127.0.0.1:{dns_h2.server_address[1]}"
         args=[str(supervisor),str(core),"ContourLabFull-"+guid[:8],guid,str(allowed),str(denied),str(media.server_address[1]),base+"/alpha",str(log),"--split",base+"/beta",base+"/common"]
+        if system_dns:args[9]="--system-dns-loss" if system_loss else "--system-dns";args.extend([str(ordinary_udp.server_address[1]),f"https://127.0.0.1:{https.server_port}/ordinary-control"])
         if traffic:args[9]="--traffic";args.append(str(sentinel.server_port))
         if secure:args[9]="--secure-split";args.extend([str(dot.server_address[1]),str(quic.port)])
         if custom:args[9]="--custom-split";args[7]=f"https://127.0.0.1:{dns_h2.server_address[1]}/alpha";args.append(str(dot.server_address[1]))
@@ -415,7 +432,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             stop_owned(preflight_proc)
             print("PASS independent actual local VLESS TLS client/server and exact owned loopback firewall before TUN",flush=True)
             args[9]="--combined";args.extend([str(dpi_port),str(vless_port),user])
-        proc = subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,bufsize=1)
+        proc = subprocess.Popen(args,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace",bufsize=1)
         q = queue.Queue()
         def read():
             try:
@@ -427,126 +444,139 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 q.put(None)
         reader = threading.Thread(target=read, name="smart-dns-split-supervisor-output")
         reader.start()
-        while True:
-            line = q.get(timeout=55)
-            if line is None:
-                raise RuntimeError("Supervisor exited: " + str(output))
-            if line == "READY":
-                break
-        tag = guid[:8]
-        names = [f"probe-{tag}.{zone}" for zone in DNS_SUFFIXES]
-        for i, name in enumerate(names):
-            assert query_dns(name, 1) == A_MARKERS[i], name
-            assert query_dns(name, 28) == AAAA_MARKERS[i], name
-        negative = f"negative-{tag}.{DNS_SUFFIXES[0]}"
-        query_dns(negative, 1, negative=True)
-        if secure or custom:
-            negative2=f"negative-{tag}.{DNS_SUFFIXES[1]}";query_dns(negative2,1,negative=True)
-        # Actual media route, separate from Smart DNS, through the selected
-        # process+Host rule to owned SOCKS; DNS comes from common resolver.
-        assert query_dns("media.contour.test", 1) == MEDIA_IP
-        result = subprocess.run([str(allowed), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
-        assert result.returncode == 0 and media.calls == 1, (result.stdout, result.stderr, media.calls)
-        result = subprocess.run([str(denied), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
-        assert result.returncode != 0 and media.calls == 1, "Unselected process reached media gateway"
-        if traffic:
-            assert "TRAFFIC_PRIVATE authenticated-exact-destination-no-fallback" in output,"Native metrics authentication/destination proof absent"
-            with sentinel.lock:assert sentinel.calls==0,"Private metrics request escaped to an owned independent destination"
-            def next_traffic(predicate):
-                deadline=time.monotonic()+12
-                while time.monotonic()<deadline:
-                    line=q.get(timeout=max(0.1,deadline-time.monotonic()))
-                    if line is None:raise RuntimeError("Metrics supervisor exited: "+str(output))
-                    if line.startswith("TRAFFIC "):
-                        rows=json.loads(line.removeprefix("TRAFFIC "))
-                        assert [r["cards"] for r in rows]==[["fixture-dns"],["fixture-media"]],rows
-                        media_row=rows[1]
-                        if predicate(media_row):return media_row
-                raise RuntimeError("No measured owned traffic: "+str(output[-12:]))
-            baseline_traffic=next_traffic(lambda row: isinstance(row["up"],int) and row["up"]>0 and isinstance(row["down"],int) and row["down"]>0)
-            result=subprocess.run([str(allowed),MEDIA_IP,str(MEDIA_PORT),"--host","media.contour.test"],capture_output=True,text=True,timeout=10)
-            assert result.returncode==0 and media.calls==2,(result.stdout,result.stderr,media.calls)
-            observed_traffic=next_traffic(lambda row: isinstance(row["up"],int) and row["up"]>baseline_traffic["up"] and isinstance(row["down"],int) and row["down"]>baseline_traffic["down"] and isinstance(row["up_rate"],int) and row["up_rate"]>0 and isinstance(row["down_rate"],int) and row["down_rate"]>0)
-            print("PASS actual private Xray selected-card counters increased after second owned request",baseline_traffic,observed_traffic,flush=True)
-            with sentinel.lock:assert sentinel.calls==0,"Private metrics destination unexpectedly reached"
-
-        if combined:
-            for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
-                assert query_dns(host,1)==ip
-                result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
-                assert result.returncode==0,(host,result.stdout,result.stderr)
-                result=subprocess.run([str(denied),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
-                assert result.returncode!=0,("Unselected process reached "+host,result.stdout)
-            with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],combined_http.calls
-            # Same owned VLESS endpoint/UUID/port and SAN, but an untrusted replacement certificate.
-            # Prove actual core refuses the wrong signer rather than silently disabling verification.
-            stop_owned(vless_proc)
-            bad_cert,bad_key=root/"untrusted.pem",root/"untrusted-key.pem"
-            subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(bad_key),"-out",str(bad_cert),"-days","1","-subj","/CN=Contour untrusted CI fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
-            vless_cfg["inbounds"][0]["streamSettings"]["tlsSettings"]["certificates"]=[{"certificateFile":str(bad_cert),"keyFile":str(bad_key)}]
-            vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
-            with vless_server_log.open("ab") as server_output:
-                vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=server_output,stderr=subprocess.STDOUT)
-            wait_owned_listener(vless_proc,vless_port)
-            with socket.create_connection(("127.0.0.1",vless_port),3) as raw:
-                with ssl.create_default_context(cafile=str(bad_cert)).wrap_socket(raw,server_hostname="127.0.0.1") as tls_probe:
-                    assert tls_probe.getpeercert(), "Replacement TLS endpoint did not present certificate"
-            result=subprocess.run([str(allowed),"198.18.100.3",str(combined_http.server_port),"--host","server.contour.test"],capture_output=True,text=True,timeout=10)
-            assert result.returncode!=0,"Untrusted VLESS server unexpectedly reached the owned target"
-            assert "certificate signed by unknown authority" in log.read_text(errors="replace"),"Actual Xray certificate rejection not observed"
-            with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],"Wrong signer forwarded data"
-            print("PASS real VLESS trusted fixture CA and actual untrusted signer rejection",flush=True)
-            stop_owned(dpi_proc);stop_owned(vless_proc)
-            for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
-                result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
-                assert result.returncode!=0,("Unexpected direct fallback",host,result.stdout)
-            with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],"Stopped gateway forwarded or fell back"
-            print("PASS one full TUN, actual pinned ByeDPI loopback-mapped owned HTTP and actual local VLESS server, process/domain isolation, no fallback after exit stop",flush=True)
-        live = [f"live-{tag}.{zone}" for zone in DNS_SUFFIXES]
-        for host in live:
-            target_tls(host, https.server_port, cert)
-        if secure:
-            # New, uncached names: owned protected servers deliberately withhold responses; common must not answer either.
-            for i,answer in enumerate((dot.answers,quic.answers)):
-                failed=f"withheld-{tag}.{DNS_SUFFIXES[i]}"
-                with https.lock:answer.drop=True
-                try:query_dns(failed,1,negative=True)
-                except socket.timeout:pass # fail closed without an answer is allowed only on the deliberate failure
-                finally:
-                    with https.lock:answer.drop=False
-                with https.lock:
-                    assert {idx for idx,host,_ in secure_calls if host==failed}=={i} and not any(host==failed for _,host,_ in https.dns_calls),"Withheld protected query not observed or leaked"
-            assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after protected endpoint failures"
-        if custom:
-            blocked=f"withheld-{tag}.{DNS_SUFFIXES[0]}"
-            try:query_dns(blocked,1,negative=True)
-            except socket.timeout:pass
-            with https.lock:
-                assert {idx for idx,host,_ in https.dns_calls if host==blocked}=={0} and not any(host==blocked for _,host,_ in secure_calls),"Custom DoH HTTP refusal leaked to another resolver"
-            assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after custom DoH refusal"
-        with https.lock:
-            calls, tls = list(https.dns_calls), list(https.tls_calls)
+        if system_loss:
+            proc.wait(timeout=55);reader.join(timeout=5);assert proc.returncode==0 and not any(line=="READY" for line in output) and any(line.startswith("SYSTEM_DNS_CONTROL_ROLLBACK ") for line in output),(proc.returncode,output)
+            with https.lock:assert https.ordinary_control_calls==2,https.ordinary_control_calls
+            owned_checks_done=True
+        else:
+            while True:
+                line = q.get(timeout=55)
+                if line is None:
+                    raise RuntimeError("Supervisor exited: " + str(output))
+                if line == "READY":
+                    break
+            tag = guid[:8]
+            names = [f"probe-{tag}.{zone}" for zone in DNS_SUFFIXES]
+            for i, name in enumerate(names):
+                assert query_dns(name, 1) == A_MARKERS[i], name
+                assert query_dns(name, 28) == AAAA_MARKERS[i], name
+            negative = f"negative-{tag}.{DNS_SUFFIXES[0]}"
+            query_dns(negative, 1, negative=True)
+            if secure or custom:
+                negative2=f"negative-{tag}.{DNS_SUFFIXES[1]}";query_dns(negative2,1,negative=True)
+            # Actual media route, separate from Smart DNS, through the selected
+            # process+Host rule to owned SOCKS; DNS comes from common resolver.
+            assert query_dns("media.contour.test", 1) == MEDIA_IP
+            result = subprocess.run([str(allowed), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
+            assert result.returncode == 0 and media.calls == 1, (result.stdout, result.stderr, media.calls)
+            result = subprocess.run([str(denied), MEDIA_IP, str(MEDIA_PORT), "--host", "media.contour.test"], capture_output=True, text=True, timeout=10)
+            assert result.returncode != 0 and media.calls == 1, "Unselected process reached media gateway"
+            if traffic:
+                assert "TRAFFIC_PRIVATE authenticated-exact-destination-no-fallback" in output,"Native metrics authentication/destination proof absent"
+                with sentinel.lock:assert sentinel.calls==0,"Private metrics request escaped to an owned independent destination"
+                def next_traffic(predicate):
+                    deadline=time.monotonic()+12
+                    while time.monotonic()<deadline:
+                        line=q.get(timeout=max(0.1,deadline-time.monotonic()))
+                        if line is None:raise RuntimeError("Metrics supervisor exited: "+str(output))
+                        if line.startswith("TRAFFIC "):
+                            rows=json.loads(line.removeprefix("TRAFFIC "))
+                            assert [r["cards"] for r in rows]==[["fixture-dns"],["fixture-media"]],rows
+                            media_row=rows[1]
+                            if predicate(media_row):return media_row
+                    raise RuntimeError("No measured owned traffic: "+str(output[-12:]))
+                baseline_traffic=next_traffic(lambda row: isinstance(row["up"],int) and row["up"]>0 and isinstance(row["down"],int) and row["down"]>0)
+                result=subprocess.run([str(allowed),MEDIA_IP,str(MEDIA_PORT),"--host","media.contour.test"],capture_output=True,text=True,timeout=10)
+                assert result.returncode==0 and media.calls==2,(result.stdout,result.stderr,media.calls)
+                observed_traffic=next_traffic(lambda row: isinstance(row["up"],int) and row["up"]>baseline_traffic["up"] and isinstance(row["down"],int) and row["down"]>baseline_traffic["down"] and isinstance(row["up_rate"],int) and row["up_rate"]>0 and isinstance(row["down_rate"],int) and row["down_rate"]>0)
+                print("PASS actual private Xray selected-card counters increased after second owned request",baseline_traffic,observed_traffic,flush=True)
+                with sentinel.lock:assert sentinel.calls==0,"Private metrics destination unexpectedly reached"
+    
+            if combined:
+                for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
+                    assert query_dns(host,1)==ip
+                    result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
+                    assert result.returncode==0,(host,result.stdout,result.stderr)
+                    result=subprocess.run([str(denied),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
+                    assert result.returncode!=0,("Unselected process reached "+host,result.stdout)
+                with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],combined_http.calls
+                # Same owned VLESS endpoint/UUID/port and SAN, but an untrusted replacement certificate.
+                # Prove actual core refuses the wrong signer rather than silently disabling verification.
+                stop_owned(vless_proc)
+                bad_cert,bad_key=root/"untrusted.pem",root/"untrusted-key.pem"
+                subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(bad_key),"-out",str(bad_cert),"-days","1","-subj","/CN=Contour untrusted CI fixture","-addext","subjectAltName=IP:127.0.0.1","-addext","basicConstraints=critical,CA:TRUE","-addext","extendedKeyUsage=serverAuth"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+                vless_cfg["inbounds"][0]["streamSettings"]["tlsSettings"]["certificates"]=[{"certificateFile":str(bad_cert),"keyFile":str(bad_key)}]
+                vless_path.write_text(json.dumps(vless_cfg),encoding="utf-8")
+                with vless_server_log.open("ab") as server_output:
+                    vless_proc=subprocess.Popen([str(core),"run","-config",str(vless_path)],stdout=server_output,stderr=subprocess.STDOUT)
+                wait_owned_listener(vless_proc,vless_port)
+                with socket.create_connection(("127.0.0.1",vless_port),3) as raw:
+                    with ssl.create_default_context(cafile=str(bad_cert)).wrap_socket(raw,server_hostname="127.0.0.1") as tls_probe:
+                        assert tls_probe.getpeercert(), "Replacement TLS endpoint did not present certificate"
+                result=subprocess.run([str(allowed),"198.18.100.3",str(combined_http.server_port),"--host","server.contour.test"],capture_output=True,text=True,timeout=10)
+                assert result.returncode!=0,"Untrusted VLESS server unexpectedly reached the owned target"
+                assert "certificate signed by unknown authority" in log.read_text(errors="replace"),"Actual Xray certificate rejection not observed"
+                with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],"Wrong signer forwarded data"
+                print("PASS real VLESS trusted fixture CA and actual untrusted signer rejection",flush=True)
+                stop_owned(dpi_proc);stop_owned(vless_proc)
+                for host,ip in (("dpi.contour.test","198.18.100.2"),("server.contour.test","198.18.100.3")):
+                    result=subprocess.run([str(allowed),ip,str(combined_http.server_port),"--host",host],capture_output=True,text=True,timeout=10)
+                    assert result.returncode!=0,("Unexpected direct fallback",host,result.stdout)
+                with combined_http.lock:assert combined_http.calls==["dpi.contour.test","server.contour.test"],"Stopped gateway forwarded or fell back"
+                print("PASS one full TUN, actual pinned ByeDPI loopback-mapped owned HTTP and actual local VLESS server, process/domain isolation, no fallback after exit stop",flush=True)
+            live = [f"live-{tag}.{zone}" for zone in DNS_SUFFIXES]
+            for host in live:
+                target_tls(host, https.server_port, cert)
             if secure:
-                assert all(idx==2 for idx,_,_ in calls),("Protected DNS leaked to DoH",calls)
-                assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"DoQ negative did not reach selected server"
-                calls+=list(secure_calls)
+                # New, uncached names: owned protected servers deliberately withhold responses; common must not answer either.
+                for i,answer in enumerate((dot.answers,quic.answers)):
+                    failed=f"withheld-{tag}.{DNS_SUFFIXES[i]}"
+                    with https.lock:answer.drop=True
+                    try:query_dns(failed,1,negative=True)
+                    except socket.timeout:pass # fail closed without an answer is allowed only on the deliberate failure
+                    finally:
+                        with https.lock:answer.drop=False
+                    with https.lock:
+                        assert {idx for idx,host,_ in secure_calls if host==failed}=={i} and not any(host==failed for _,host,_ in https.dns_calls),"Withheld protected query not observed or leaked"
+                assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after protected endpoint failures"
             if custom:
-                assert all(idx in (0,2) for idx,_,_ in calls) and all(idx==1 for idx,_,_ in secure_calls),"Custom DNS transport or common resolver overlap"
-                assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"Custom DoT negative not handled by selected resolver"
-                calls+=list(secure_calls)
-        for i, name in enumerate(names):
-            for typ in (1, 28):
-                observed = [idx for idx, hostname, kind in calls if hostname == name and kind == typ]
-                assert observed and set(observed) == {i}, (name, typ, observed)
-        assert {idx for idx, host, _ in calls if host == negative} == {0}, "Negative specific DNS leaked to common"
-        assert {idx for idx, host, _ in calls if host == "media.contour.test"} == {2}, "Media DNS did not use common resolver"
-        if combined:
-            for host in ("dpi.contour.test","server.contour.test"):
-                assert {idx for idx,name,_ in calls if name==host}=={2},("Combined selected DNS leakage",host)
-        for i, host in enumerate(live):
-            assert {idx for idx, name, _ in calls if name == host} == {i}, (host, calls)
-        assert set(tls) == set(live), tls
-        owned_checks_done = True
+                blocked=f"withheld-{tag}.{DNS_SUFFIXES[0]}"
+                try:query_dns(blocked,1,negative=True)
+                except socket.timeout:pass
+                with https.lock:
+                    assert {idx for idx,host,_ in https.dns_calls if host==blocked}=={0} and not any(host==blocked for _,host,_ in secure_calls),"Custom DoH HTTP refusal leaked to another resolver"
+                assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after custom DoH refusal"
+            with https.lock:
+                calls, tls = list(https.dns_calls), list(https.tls_calls)
+                if secure:
+                    assert all(idx==2 for idx,_,_ in calls),("Protected DNS leaked to DoH",calls)
+                    assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"DoQ negative did not reach selected server"
+                    calls+=list(secure_calls)
+                if custom:
+                    assert all(idx in (0,2) for idx,_,_ in calls) and all(idx==1 for idx,_,_ in secure_calls),"Custom DNS transport or common resolver overlap"
+                    assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"Custom DoT negative not handled by selected resolver"
+                    calls+=list(secure_calls)
+            for i, name in enumerate(names):
+                for typ in (1, 28):
+                    observed = [idx for idx, hostname, kind in calls if hostname == name and kind == typ]
+                    assert observed and set(observed) == {i}, (name, typ, observed)
+            assert {idx for idx, host, _ in calls if host == negative} == {0}, "Negative specific DNS leaked to common"
+            assert {idx for idx, host, _ in calls if host == "media.contour.test"} == {2}, "Media DNS did not use common resolver"
+            if combined:
+                for host in ("dpi.contour.test","server.contour.test"):
+                    assert {idx for idx,name,_ in calls if name==host}=={2},("Combined selected DNS leakage",host)
+            for i, host in enumerate(live):
+                assert {idx for idx, name, _ in calls if name == host} == {i}, (host, calls)
+            assert set(tls) == set(live), tls
+            if system_dns:
+                with https.lock:
+                    udp_observed=set(ordinary_udp.udp_calls);h2_observed=list(dns_h2.h2_calls)
+                assert (names[2],1) in udp_observed and (names[2],28) in udp_observed and (live[2],1) in udp_observed and ("media.contour.test",1) in udp_observed,udp_observed
+                assert not any(name==negative or name.endswith("."+DNS_SUFFIXES[0]) or name.endswith("."+DNS_SUFFIXES[1]) for name,_ in udp_observed),"Selective zone leaked to ordinary UDP DNS"
+                assert not any(idx==2 and (name==names[2] or name==live[2] or name=="media.contour.test") for idx,name,_ in h2_observed),"Ordinary DNS silently used DoH fallback"
+                assert https.ordinary_control_calls==2,https.ordinary_control_calls
+                print("PASS Auto System DNS runtime ordered numeric UDP peer, actual Wintun A/AAAA and Windows name lookup, ordinary TLS, selective no fallback and direct-default route",flush=True)
+            owned_checks_done = True
     except Exception:
         if combined:
             # Preserve bounded, relevant owned-protocol traces even when ambient Windows DNS
@@ -584,7 +614,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                     print("Supervisor stdin already closed:", close_error, flush=True)
                 proc.stdout.close()
                 print("\n".join(output), flush=True)
-                if owned_checks_done and proc.returncode == 0 and "STOPPED" in output:
+                if owned_checks_done and proc.returncode == 0 and ("STOPPED" in output or system_loss):
                     baseline_rows = [line.removeprefix("RECOVERY_BASELINE ") for line in output if line.startswith("RECOVERY_BASELINE ")]
                     stop_rows = [line.removeprefix("RECOVERY_STOP ") for line in output if line.startswith("RECOVERY_STOP ")]
                     assert len(baseline_rows) == len(stop_rows) == 1, "Actual durable baseline/stop receipts missing"
@@ -610,6 +640,11 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                         server.shutdown()
                         worker.join(timeout=5)
                         server.server_close()
+    if system_dns:assert len([line for line in output if line.startswith("SYSTEM_DNS_BINDING ") and line.endswith(" exact-selected-interface-before-mutation")])==1,"Actual OS egress binding evidence missing"
+    if system_loss:
+        assert owned_checks_done and proc is not None and proc.returncode==0 and any(line.startswith("SYSTEM_DNS_CONTROL_ROLLBACK ") for line in output),"Owned post-control loss rollback unconfirmed"
+        print("PASS actual owned baseline HTTPS success then post-control HTTP503 triggers full native rollback; no READY",flush=True)
+        sys.exit(0)
     assert proc is not None and proc.returncode == 0 and "STOPPED" in output, "Full tunnel rollback unconfirmed"
     assert output.count("PHYSICAL_EGRESS stable-exact-owned-guid-exclusion")==1,"Actual physical egress exclusion receipt missing"
     observed = [line.split() for line in output if line.startswith("MONITOR ")]

@@ -1,5 +1,6 @@
 # Isolated hosted Windows HTTPS fixture. No real router, public traffic, or OS changes outside test cert.
 import base64,hashlib,http.server,json,os,pathlib,shutil,ssl,subprocess,sys,tempfile,threading
+sys.stdout.reconfigure(encoding="utf-8",errors="backslashreplace");sys.stderr.reconfigure(encoding="utf-8",errors="backslashreplace")
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 openssl=shutil.which("openssl")
 if not openssl:
@@ -132,10 +133,12 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
     result=subprocess.run([sys.argv[1],str(server.server_port),mode,str(ca)],timeout=45,capture_output=True,text=True,encoding="utf-8",errors="replace");print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
     assert server.requests==expected,(mode,server.requests,expected)
     if mode=="custom-chain":assert "VERIFIED-LEAF "+first_leaf in result.stdout,result.stdout
-   chain_run("missing-crl",[])
-   chain_run("custom-chain",routes)
-   chain_run("leaf-change",routes[:2])
-   server.shutdown();thread.join(2)
+   try:
+    chain_run("missing-crl",[])
+    chain_run("custom-chain",routes)
+    chain_run("leaf-change",routes[:2])
+   finally:
+    server.shutdown();thread.join(2)
   assert crl_server.hits>0, 'Strict Schannel fixture did not request its owned signed CRL'
   print('PASS owned signed CA CRL actual localhost requests',crl_server.hits)
  finally:

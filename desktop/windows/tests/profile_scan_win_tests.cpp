@@ -77,6 +77,7 @@ int wmain(int argc,wchar_t** argv){try{
         need(probe_scan_controls_fixture(url("/control-204"),url("/control-204"),cancelled.get_token()).cancelled,"Control cancellation not observed");
         auto before=probe_route_connectivity_fixture({url("/control-204"),url("/control-429"),url("/control-redirect")},3);
         need(before.code==std::array<int,3>{204,429,0}&&route_connectivity_healthy(before),"Baseline masked control");
+        need(before.detail[0].attempted&&before.detail[0].curl_code==0&&before.detail[0].tcp&&before.detail[0].tls&&before.detail[1].attempted&&!before.detail[2].attempted&&route_connectivity_detail(before).find("curl 0")!=std::string::npos,"Actual masked control stage receipt");
         auto after_loss=probe_route_connectivity_fixture({url("/control-429"),url("/control-204"),url("/control-redirect")},7);
         need(after_loss.code==std::array<int,3>{429,204,302}&&!route_connectivity_retained(before,after_loss),"Changed control cannot hide loss of previously working site");
         auto after_good=probe_route_connectivity_fixture({url("/control-204"),url("/control-429"),url("/control-redirect")},1);

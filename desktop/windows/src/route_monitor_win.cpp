@@ -4,6 +4,8 @@
 #include <iphlpapi.h>
 #include <objbase.h>
 #include "contour/route_monitor_win.hpp"
+#include "contour/platform.hpp"
+#include <stdexcept>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -80,6 +82,52 @@ PhysicalRouteObservation read_physical_route_network(const std::string& owned_gu
         for(const auto& identity:identities)result.identity+=identity+"\n";
         result.ready=!identities.empty()&&!result.other_route;return result;
     }catch(...){return {};}
+}
+SystemDnsBinding read_system_dns_binding(){
+    WsaScope wsa;if(!wsa.ready)throw std::runtime_error("System DNS: Winsock unavailable");
+    const auto observed=read_physical_route_network();if(!observed.ready||observed.other_route||observed.identity.empty())throw std::runtime_error("System DNS: ordinary physical egress is ambiguous or absent");
+    PMIB_IPFORWARD_TABLE2 routes=nullptr;if(GetIpForwardTable2(AF_UNSPEC,&routes)!=NO_ERROR||!routes)throw std::runtime_error("System DNS: route inventory unavailable");
+    struct Free{PMIB_IPFORWARD_TABLE2 p;~Free(){FreeMibTable(p);}} free{routes};if(routes->NumEntries>65536)throw std::runtime_error("System DNS: route inventory exceeds bound");
+    NET_LUID selected{};std::set<ADDRESS_FAMILY> families;std::map<ADDRESS_FAMILY,std::string> physical_sources;
+    for(auto family:{AF_INET,AF_INET6}){
+        std::uint64_t lowest=std::numeric_limits<std::uint64_t>::max();std::set<std::uint64_t> best_luids;
+        for(ULONG i=0;i<routes->NumEntries;++i){const auto& r=routes->Table[i];if(r.DestinationPrefix.PrefixLength||r.DestinationPrefix.Prefix.si_family!=family)continue;
+            MIB_IF_ROW2 iface{};iface.InterfaceLuid=r.InterfaceLuid;if(GetIfEntry2(&iface)!=NO_ERROR||iface.OperStatus!=IfOperStatusUp)continue;
+            MIB_IPINTERFACE_ROW row{};InitializeIpInterfaceEntry(&row);row.Family=static_cast<ADDRESS_FAMILY>(family);row.InterfaceLuid=r.InterfaceLuid;if(GetIpInterfaceEntry(&row)!=NO_ERROR)throw std::runtime_error("System DNS: default interface metric unavailable");
+            auto metric=static_cast<std::uint64_t>(r.Metric)+row.Metric;if(metric<lowest){lowest=metric;best_luids.clear();}if(metric==lowest)best_luids.insert(r.InterfaceLuid.Value);
+        }
+        if(best_luids.empty())continue;if(best_luids.size()!=1)throw std::runtime_error("System DNS: equal-cost default adapters are ambiguous");
+        NET_LUID candidate{};candidate.Value=*best_luids.begin();if(selected.Value&&selected.Value!=candidate.Value)throw std::runtime_error("System DNS: IPv4/IPv6 use different default adapters");
+        SOCKADDR_INET target{},source{};target.si_family=static_cast<ADDRESS_FAMILY>(family);if(family==AF_INET)InetPtonA(AF_INET,"203.0.113.9",&target.Ipv4.sin_addr);else InetPtonA(AF_INET6,"2001:db8::1234",&target.Ipv6.sin6_addr);
+        MIB_IPFORWARD_ROW2 route{};if(GetBestRoute2(nullptr,0,nullptr,&target,0,&route,&source)!=NO_ERROR||route.InterfaceLuid.Value!=candidate.Value||route_numeric(reinterpret_cast<const SOCKADDR*>(&source)).empty())throw std::runtime_error("System DNS: effective route or source differs from default");
+        MIB_IPINTERFACE_ROW row{};InitializeIpInterfaceEntry(&row);row.Family=static_cast<ADDRESS_FAMILY>(family);row.InterfaceLuid=candidate;
+        if(GetIpInterfaceEntry(&row)!=NO_ERROR||row.ForwardingEnabled)throw std::runtime_error("System DNS: forwarding on the selected physical adapter prevents safe TUN egress; routes unchanged");
+        selected=candidate;families.insert(static_cast<ADDRESS_FAMILY>(family));physical_sources.emplace(static_cast<ADDRESS_FAMILY>(family),route_numeric(reinterpret_cast<const SOCKADDR*>(&source)));
+    }
+    if(!selected.Value||families.empty())throw std::runtime_error("System DNS: selected direct interface unavailable");
+    MIB_IF_ROW2 iface{};iface.InterfaceLuid=selected;if(GetIfEntry2(&iface)!=NO_ERROR||iface.OperStatus!=IfOperStatusUp||!ordinary_link(iface.Type)||iface.TunnelType!=TUNNEL_TYPE_NONE)throw std::runtime_error("System DNS: selected interface is not an ordinary Ethernet/Wi-Fi adapter");
+    wchar_t alias[IF_MAX_STRING_SIZE+1]{};if(ConvertInterfaceLuidToAlias(&selected,alias,IF_MAX_STRING_SIZE+1)!=NO_ERROR||!alias[0])throw std::runtime_error("System DNS: exact interface alias unavailable");
+    ULONG bytes=16384,rc=ERROR_BUFFER_OVERFLOW;std::vector<unsigned char> raw(bytes);for(unsigned i=0;i<4&&rc==ERROR_BUFFER_OVERFLOW;++i){rc=GetAdaptersAddresses(AF_UNSPEC,GAA_FLAG_INCLUDE_GATEWAYS,nullptr,reinterpret_cast<PIP_ADAPTER_ADDRESSES>(raw.data()),&bytes);if(rc==ERROR_BUFFER_OVERFLOW){if(!bytes||bytes>4*1024*1024)throw std::runtime_error("System DNS: adapter inventory too large");raw.resize(bytes);}}
+    if(rc!=NO_ERROR)throw std::runtime_error("System DNS: adapter inventory unavailable");
+    PIP_ADAPTER_ADDRESSES selected_adapter=nullptr;for(auto* a=reinterpret_cast<PIP_ADAPTER_ADDRESSES>(raw.data());a;a=a->Next)if(a->Luid.Value==selected.Value){if(selected_adapter)throw std::runtime_error("System DNS: duplicate adapter identity");selected_adapter=a;}
+    if(!selected_adapter||selected_adapter->OperStatus!=IfOperStatusUp)throw std::runtime_error("System DNS: configured interface disappeared");
+    std::set<std::string> assigned;for(auto* u=selected_adapter->FirstUnicastAddress;u;u=u->Next)if(u->DadState==IpDadStatePreferred||u->DadState==IpDadStateDeprecated){auto address=route_numeric(u->Address.lpSockaddr);if(!address.empty())assigned.insert(std::move(address));}
+    for(const auto& [family,source]:physical_sources)if(!assigned.contains(source))throw std::runtime_error("System DNS: effective source is not assigned to selected adapter");
+    SystemDnsBinding binding{utf8(alias),observed.identity,{}};std::set<std::string> unique;
+    for(auto* p=selected_adapter->FirstDnsServerAddress;p;p=p->Next){
+        auto* sa=p->Address.lpSockaddr;if(!sa)throw std::runtime_error("System DNS: invalid configured resolver");
+        auto peer=route_numeric(sa);if(peer.empty())throw std::runtime_error("System DNS: invalid configured resolver address");
+        SOCKADDR_INET destination{};destination.si_family=sa->sa_family;
+        if(sa->sa_family==AF_INET){auto v=reinterpret_cast<sockaddr_in*>(sa);const auto ip=ntohl(v->sin_addr.S_un.S_addr);if((ip>>24)==127||(ip>>24)>=224||(ip>>24)==0)throw std::runtime_error("System DNS: local-loopback or invalid configured resolver cannot be used safely");destination.Ipv4=*v;}
+        else if(sa->sa_family==AF_INET6){auto v=reinterpret_cast<sockaddr_in6*>(sa);if(IN6_IS_ADDR_LOOPBACK(&v->sin6_addr)||IN6_IS_ADDR_LINKLOCAL(&v->sin6_addr)||IN6_IS_ADDR_MULTICAST(&v->sin6_addr)||v->sin6_scope_id||IN6_IS_ADDR_V4MAPPED(&v->sin6_addr))throw std::runtime_error("System DNS: scoped/link-local IPv6 resolver is not supported by this explicit TUN DNS path");destination.Ipv6=*v;}
+        else throw std::runtime_error("System DNS: configured resolver family not supported");
+        if(!families.contains(sa->sa_family))throw std::runtime_error("System DNS: configured resolver has no matching ordinary default path");
+        SOCKADDR_INET source{};MIB_IPFORWARD_ROW2 route{};if(GetBestRoute2(nullptr,0,nullptr,&destination,0,&route,&source)!=NO_ERROR||route.InterfaceLuid.Value!=selected.Value||!assigned.contains(route_numeric(reinterpret_cast<const SOCKADDR*>(&source))))throw std::runtime_error("System DNS: resolver route/source is not the selected physical adapter");
+        if(unique.insert(peer).second){if(binding.peers.size()>=8)throw std::runtime_error("System DNS: configured resolver count exceeds limit");binding.peers.push_back(std::move(peer));}
+    }
+    if(binding.peers.empty())throw std::runtime_error("System DNS: no configured numeric resolver on selected interface");
+    const auto after=read_physical_route_network();if(!after.ready||after.other_route||after.identity!=binding.physical_identity)throw std::runtime_error("System DNS: physical egress changed during preflight");
+    return binding;
 }
 struct NativeRouteMonitor::Impl{
     mutable std::mutex mutex;std::condition_variable_any wake;std::string guid;RouteMonitorHistory history;std::jthread worker;

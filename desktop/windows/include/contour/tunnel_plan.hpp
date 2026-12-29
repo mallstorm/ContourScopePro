@@ -22,6 +22,10 @@ struct TunnelOptions {
     GatewayProfile dns_exit;
     bool allow_direct_default=false,allow_direct_dns=false;
     bool system_common_dns=false; // Only explicitly direct default; no generic encrypted DNS bypass.
+    // Runtime-only, derived in elevated host from exact physical adapter, never parsed from request.
+    std::vector<std::string> runtime_system_dns;
+    std::string runtime_egress_interface;
+    unsigned short runtime_system_dns_port=53;
     std::optional<GatewayProfile> default_exit; // unknown process: block by default
     std::vector<ProcessRouteCard> cards;
     std::vector<SmartDnsDomainPolicy> smart_dns;

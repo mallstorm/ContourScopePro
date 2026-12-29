@@ -207,6 +207,7 @@ void validate_tunnel_options(const TunnelOptions& o){
         test=tunnel_bind_bridge(test,"C:/ContourValidation/Modules/sing-box/sing-box.exe",local);
     }
     unsigned short validation_port=61100;std::map<std::pair<std::string,std::string>,std::pair<unsigned short,std::size_t>> secure_groups;for(auto& policy:test.smart_dns)if(smart_dns_uses_bridge(policy)){if(policy.local_dns_port)invalid("Untrusted prebound DNS policy");auto key=std::make_pair(policy.transport,policy.doh_url);if(!secure_groups.contains(key)){if(secure_groups.size()>=8)invalid("At most 8 distinct protected DNS endpoints");secure_groups[key]={validation_port++,0};}auto& group=secure_groups.at(key);group.second+=policy.domains.size();if(group.second>128)invalid("At most 128 domains per protected DNS endpoint");policy.local_dns_port=group.first;}
+    if(test.system_common_dns){if(test.runtime_system_dns.empty())test.runtime_system_dns={"192.0.2.53"};if(test.runtime_egress_interface.empty())test.runtime_egress_interface="ContourValidation";}
     (void)tunnel_config(test);
 }
 Json tunnel_config(const TunnelOptions& o,std::vector<RouteTrafficGroup>* traffic){
@@ -217,8 +218,10 @@ Json tunnel_config(const TunnelOptions& o,std::vector<RouteTrafficGroup>* traffi
     auto dns4=addr4(o.gateway4),dns6=addr6(o.gateway6);
     // Do not allow plain DNS unless it is a separate explicitly configured feature.
     if(o.system_common_dns){
+        if(o.runtime_system_dns.empty()||o.runtime_system_dns.size()>8||o.runtime_egress_interface.empty()||o.runtime_egress_interface.size()>256||!o.runtime_system_dns_port||std::any_of(o.runtime_egress_interface.begin(),o.runtime_egress_interface.end(),[](unsigned char c){return c<32||c==127;}))invalid("System DNS requires a verified runtime interface and configured numeric peers");
         if(!o.doh_url.empty()||!o.default_exit||o.default_exit->protocol!="direct"||!o.allow_direct_default||o.dns_exit.protocol!="direct"||!o.allow_direct_dns)invalid("System DNS only for explicit direct defaults");
     }else{
+        if(!o.runtime_system_dns.empty()||!o.runtime_egress_interface.empty()||o.runtime_system_dns_port!=53)invalid("System DNS runtime binding is not applicable");
         const auto dns=Url::parse(o.doh_url);
         if(!dns.secure()||o.doh_url.find('#')!=std::string::npos||dns.path=="/")invalid("An explicit HTTPS DoH endpoint is required");
     }
@@ -252,9 +255,19 @@ Json tunnel_config(const TunnelOptions& o,std::vector<RouteTrafficGroup>* traffi
         dns_servers.push_back(Json{{"address",protected_transport?"tcp+local://127.0.0.1:"+std::to_string(policy.local_dns_port):policy.doh_url},{"domains",match},{"skipFallback",true},{"tag",tag}});
         if(!protected_transport){out.push_back(tagged(GatewayProfile::parse("direct"),exit));rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({tag})},{"outboundTag",exit}});}
     }
-    // Pinned Xray autoOutboundsInterface resolves local DNS via the other interfaces, not the TUN peer.
-    // Match-specific Smart DNS takes priority; disableFallbackIfMatch prevents fallback to ordinary DNS.
-    dns_servers.push_back(o.system_common_dns?"localhost":o.doh_url);
+    // Only the exact OS-configured numeric peers captured before TUN mutation.
+    // Explicit tags use the existing direct DNS exit; selected domains retain skipFallback.
+    if(o.system_common_dns){
+        std::set<std::string> seen;unsigned index=0;
+        for(const auto& peer:o.runtime_system_dns){
+            std::string text;
+            if(peer.find(':')!=std::string::npos){if(peer.find('%')!=std::string::npos)invalid("Scoped IPv6 system DNS unsupported");const auto ip=Subnet6::parse(peer+"/128");text="["+Subnet6::text(ip.address)+"]";}
+            else{text=Subnet4::text(Subnet4::ip(peer));}
+            if(!seen.insert(text).second)invalid("Duplicate system DNS peer");
+            const auto tag="dns-ordinary-"+std::to_string(++index);dns_servers.push_back(Json{{"address","udp://"+text+":"+std::to_string(o.runtime_system_dns_port)},{"tag",tag}});
+            rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({tag})},{"outboundTag","dns-exit"}});
+        }
+    }else dns_servers.push_back(o.doh_url);
     std::map<std::string,std::vector<std::string>> claims;
     Json balancers=Json::array();std::map<std::string,std::string> reserve_groups;std::map<std::string,std::vector<std::string>> reserve_traffic;std::size_t observed_count=0;
     struct Ranked {int priority;Json rule;};std::vector<Ranked> ordered,private_ordered;std::size_t index=0;
@@ -328,7 +341,7 @@ Json tunnel_config(const TunnelOptions& o,std::vector<RouteTrafficGroup>* traffi
     for(auto& item:ordered)rules.push_back(std::move(item.rule));
     std::string fallback="deny";if(o.default_exit){if(o.default_exit->protocol=="direct"&&!o.allow_direct_default)invalid("Explicit confirmation required for direct default route");fallback="default-exit";out.push_back(tagged(*o.default_exit,fallback));}
     rules.push_back(Json{{"type","field"},{"inboundTag",Json::array({"tun"})},{"outboundTag",fallback}});
-    Json settings={{"name",o.interface_name},{"desc","Contour Scope Pro"},{"guid",o.guid},{"mtu",1500},{"gateway",Json::array({o.gateway4,o.gateway6})},{"dns",Json::array({dns4,dns6})},{"autoSystemRoutingTable",Json::array({"0.0.0.0/0","::/0"})},{"autoOutboundsInterface","auto"},{"autoSystemWfpBlockLeak",Json::array({"all","dns","misconfigtun"})}};
+    Json settings={{"name",o.interface_name},{"desc","Contour Scope Pro"},{"guid",o.guid},{"mtu",1500},{"gateway",Json::array({o.gateway4,o.gateway6})},{"dns",Json::array({dns4,dns6})},{"autoSystemRoutingTable",Json::array({"0.0.0.0/0","::/0"})},{"autoOutboundsInterface",o.system_common_dns?o.runtime_egress_interface:"auto"},{"autoSystemWfpBlockLeak",Json::array({"all","dns","misconfigtun"})}};
     Json config={{"log",{{"loglevel","none"}}},{"dns",{{"tag","dns-internal"},{"hosts",dns_hosts},{"servers",dns_servers},{"disableFallbackIfMatch",true},{"enableParallelQuery",false}}},{"inbounds",Json::array({Json{{"tag","tun"},{"protocol","tun"},{"settings",settings},{"sniffing",{{"enabled",true},{"destOverride",Json::array({"http","tls","quic"})},{"routeOnly",true}}}}})},{"outbounds",out},{"routing",{{"domainStrategy","AsIs"},{"rules",rules}}}};
     if(!private_dns.empty()){
         config["fakedns"]=Json::array({Json{{"ipPool","198.19.0.0/16"},{"poolSize",4096}},Json{{"ipPool","fd89:434f:4e54:dead::/112"},{"poolSize",4096}}});

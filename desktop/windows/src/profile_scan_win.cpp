@@ -85,25 +85,30 @@ void observe_profile_stages(ProfileHealth& result,CURL* request,CURLcode code,bo
     if(code==CURLE_OK&&status>=100&&status<=599){stages.peer_tcp.state=ProfileStageState::confirmed;if(target_secure)stages.target_tls.state=ProfileStageState::confirmed;stages.target_http={ProfileStageState::confirmed,first>0?std::optional<long long>(first/1000):std::nullopt};stages.observed_http=static_cast<int>(status);}
     else if(target_secure&&tls_attributable&&stages.peer_tcp.state==ProfileStageState::confirmed&&(code==CURLE_PEER_FAILED_VERIFICATION||code==CURLE_SSL_CONNECT_ERROR)){stages.target_tls.state=ProfileStageState::failed;}
 }
-struct ControlStatus {int code=0;bool dns_error=false;bool cancelled=false;};
-ControlStatus direct_control(const Url& target,std::stop_token stop){
+struct ControlStatus {int code=0;bool dns_error=false;bool cancelled=false;RouteControlDetail detail;};
+ControlStatus direct_control(const Url& target,std::stop_token stop,const std::string& pinned_peer={}){
     ControlStatus result;
     try{
         if(stop.stop_requested())throw Cancelled{};
         if(!target.secure()||curl_runtime().result!=CURLE_OK)throw std::runtime_error("Control transport unavailable");
         Easy request;if(!request.h)throw std::runtime_error("Control request unavailable");
-        RequestContext context{stop};const auto url=target.string();
+        RequestContext context{stop};const auto url=target.string();struct Resolve{curl_slist* p=nullptr;~Resolve(){if(p)curl_slist_free_all(p);}} resolve;
+        if(!pinned_peer.empty()){if(!public_source_ipv4(pinned_peer)&&!public_source_ipv6(pinned_peer))throw std::runtime_error("Invalid observed public control peer");auto address=pinned_peer.find(':')==std::string::npos?pinned_peer:"["+pinned_peer+"]";auto record=target.host+":"+std::to_string(target.port)+":"+address;resolve.p=curl_slist_append(nullptr,record.c_str());if(!resolve.p)throw std::runtime_error("Pinned control peer unavailable");set(request.h,CURLOPT_RESOLVE,resolve.p);}
         set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,"");set(request.h,CURLOPT_NOPROXY,"*");
         set(request.h,CURLOPT_PROTOCOLS_STR,"https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);
         set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
         set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
-        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,3500L);set(request.h,CURLOPT_TIMEOUT_MS,5000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,pinned_peer.empty()?3500L:2000L);set(request.h,CURLOPT_TIMEOUT_MS,pinned_peer.empty()?5000L:2500L);set(request.h,CURLOPT_NOSIGNAL,1L);
         set(request.h,CURLOPT_WRITEFUNCTION,write_body);set(request.h,CURLOPT_WRITEDATA,&context);
         set(request.h,CURLOPT_XFERINFOFUNCTION,progress);set(request.h,CURLOPT_XFERINFODATA,&context);set(request.h,CURLOPT_NOPROGRESS,0L);
-        auto code=curl_easy_perform(request.h);
+        result.detail.attempted=true;auto started=std::chrono::steady_clock::now();auto code=curl_easy_perform(request.h);
         if(stop.stop_requested())throw Cancelled{};
-        result.dns_error=code==CURLE_COULDNT_RESOLVE_HOST;
-        if(code==CURLE_OK&&!context.overflow){long status=0;if(curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status)==CURLE_OK&&status>=100&&status<=599)result.code=static_cast<int>(status);}
+        result.detail.elapsed_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();result.detail.curl_code=static_cast<int>(code);
+        curl_off_t dns=0,tcp=0,tls=0;curl_easy_getinfo(request.h,CURLINFO_NAMELOOKUP_TIME_T,&dns);curl_easy_getinfo(request.h,CURLINFO_CONNECT_TIME_T,&tcp);curl_easy_getinfo(request.h,CURLINFO_APPCONNECT_TIME_T,&tls);char* peer=nullptr;
+        if(curl_easy_getinfo(request.h,CURLINFO_PRIMARY_IP,&peer)==CURLE_OK&&peer&&(public_source_ipv4(peer)||public_source_ipv6(peer)))result.detail.peer=peer;
+        result.detail.dns=pinned_peer.empty()&&(dns>0||tcp>0||tls>0);result.detail.tcp=tcp>0||tls>0;result.detail.tls=tls>0;
+        result.dns_error=code==CURLE_COULDNT_RESOLVE_HOST;if(result.dns_error)result.detail.dns=false;
+        if(code==CURLE_OK&&!context.overflow&&(pinned_peer.empty()||result.detail.peer==pinned_peer)){long status=0;if(curl_easy_getinfo(request.h,CURLINFO_RESPONSE_CODE,&status)==CURLE_OK&&status>=100&&status<=599){result.code=static_cast<int>(status);result.detail.tcp=true;result.detail.tls=true;result.detail.dns=pinned_peer.empty();}}
     }catch(const Cancelled&){result.cancelled=true;}
     catch(...){result.cancelled=stop.stop_requested();}
     return result;
@@ -123,11 +128,11 @@ ScanControl probe_scan_controls_fixture(const Url& first,const Url& second,std::
 }
 namespace {
 bool route_http_ok(int code){return code>=200&&code<400;}
-RouteConnectivity route_connectivity(const std::array<Url,3>& targets,unsigned mask,std::stop_token stop){
+RouteConnectivity route_connectivity(const std::array<Url,3>& targets,unsigned mask,std::stop_token stop,const RouteConnectivity* pinned=nullptr){
     RouteConnectivity result;
     std::array<std::future<ControlStatus>,3> work;
-    for(unsigned i=0;i<3;++i)if(mask&(1u<<i))work[i]=std::async(std::launch::async,[&,i]{return direct_control(targets[i],stop);});
-    for(unsigned i=0;i<3;++i)if(work[i].valid()){auto row=work[i].get();if(!row.cancelled)result.code[i]=row.code;}
+    for(unsigned i=0;i<3;++i)if(mask&(1u<<i)){if(pinned&&(!route_http_ok(pinned->code[i])||pinned->detail[i].peer.empty()))continue;work[i]=std::async(std::launch::async,[&,i]{return direct_control(targets[i],stop,pinned?pinned->detail[i].peer:std::string{});});}
+    for(unsigned i=0;i<3;++i)if(work[i].valid()){auto row=work[i].get();if(!row.cancelled){result.code[i]=row.code;result.detail[i]=std::move(row.detail);}}
     if(stop.stop_requested())return {};
     return result;
 }
@@ -138,6 +143,15 @@ const std::array<std::string,3>& route_control_hosts(){
 }
 RouteConnectivity probe_route_connectivity(unsigned mask,std::stop_token stop){
     return route_connectivity({Url::parse("https://www.gstatic.com/generate_204"),Url::parse("https://cp.cloudflare.com/generate_204"),Url::parse("https://www.microsoft.com/robots.txt")},mask,stop);
+}
+RouteConnectivity probe_route_connectivity_pinned(const RouteConnectivity& before,unsigned mask,std::stop_token stop){
+    return route_connectivity({Url::parse("https://www.gstatic.com/generate_204"),Url::parse("https://cp.cloudflare.com/generate_204"),Url::parse("https://www.microsoft.com/robots.txt")},mask,stop,&before);
+}
+std::string route_connectivity_detail(const RouteConnectivity& value){
+    std::string out;
+    for(std::size_t i=0;i<value.code.size();++i){if(i)out+=" / ";const auto& detail=value.detail[i];if(!detail.attempted){out+="—";continue;}
+        out+=std::to_string(value.code[i])+" [curl "+std::to_string(detail.curl_code)+", D"+(detail.dns?"1":"0")+" T"+(detail.tcp?"1":"0")+" S"+(detail.tls?"1":"0")+", "+std::to_string(detail.elapsed_ms)+"ms]";
+    }return out;
 }
 RouteConnectivity probe_route_connectivity_fixture(const std::array<Url,3>& targets,unsigned mask,std::stop_token stop){
     for(const auto& url:targets)if(!url.secure()||url.host!="127.0.0.1")return {};

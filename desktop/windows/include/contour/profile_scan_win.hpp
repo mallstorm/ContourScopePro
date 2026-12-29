@@ -38,7 +38,11 @@ ScanControl probe_scan_controls_fixture(const Url& first,const Url& second,std::
 std::string scan_control_label(const ScanControl& control);
 // Three independent, bounded HTTPS control endpoints. Only hosts outside the
 // selected domain policies are eligible. A control must succeed before AND after.
-struct RouteConnectivity {std::array<int,3> code{};};
+struct RouteControlDetail {bool attempted=false;int curl_code=-1;bool dns=false,tcp=false,tls=false;long long elapsed_ms=0;std::string peer;};
+struct RouteConnectivity {std::array<int,3> code{};std::array<RouteControlDetail,3> detail{};};
+std::string route_connectivity_detail(const RouteConnectivity& value);
+// Diagnostics only: reuse exact successful previously observed public peer and preserve TLS hostname.
+RouteConnectivity probe_route_connectivity_pinned(const RouteConnectivity& before,unsigned mask,std::stop_token stop={});
 const std::array<std::string,3>& route_control_hosts();
 RouteConnectivity probe_route_connectivity(unsigned mask,std::stop_token stop={});
 RouteConnectivity probe_route_connectivity_fixture(const std::array<Url,3>& targets,unsigned mask,std::stop_token stop={});
