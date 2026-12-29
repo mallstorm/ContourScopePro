@@ -49,7 +49,7 @@ int wmain(int argc,wchar_t** argv){try{
         auto result=probe_gateway_binding(*binding,target,200,"c29ja3M1");
         const auto expected=std::wstring(argv[4]);
         if(expected==L"reject")require(result.state!=ProfileHealthState::reachable&&result.http_code==0,"Untrusted DPI TLS accepted");
-        else {require(expected==L"success","Invalid TLS fixture mode");require(result.state==ProfileHealthState::reachable&&result.http_code==200,result.detail.c_str());}
+        else {require(expected==L"success","Invalid TLS fixture mode");require(result.state==ProfileHealthState::reachable&&result.http_code==200,result.detail.c_str());const auto row=summarize_service_receipt({result},1,{result},1,false);require(row.complete&&row.local_tcp==1&&row.tls==1&&row.reachable==1&&row.http_codes=="200"&&row.control_ok==1,"DPI actual strict HTTPS service stage receipt differs");}
         dpi.stop();require(!binding->valid(),"Stopped DPI TLS binding still valid");
         std::cout<<"PASS direct native DPI TLS "<<(expected==L"success"?"trusted":"untrusted rejected")<<"\n";return 0;
     }
@@ -63,12 +63,12 @@ int wmain(int argc,wchar_t** argv){try{
         const auto target=Url::parse(fixture.url());auto before=fixture.requests.load();
         auto measured=probe_gateway_binding(*binding,target,200,"status: ready.*");
         require(measured.state==ProfileHealthState::reachable&&fixture.requests.load()==before+1,"Native curl through independent DPI failed");
-        require(probe_gateway_binding(*binding,Url::parse(fixture.url("/403")),200).state==ProfileHealthState::unexpected_http,"Direct DPI HTTP error falsely passed");
+        auto refused=probe_gateway_binding(*binding,Url::parse(fixture.url("/403")),200);require(refused.state==ProfileHealthState::unexpected_http,"Direct DPI HTTP error falsely passed");auto summary=summarize_service_receipt({measured,refused},2,{measured},1,false);require(summary.complete&&summary.local_tcp==2&&summary.tls==0&&summary.reachable==1&&summary.control_ok==1&&summary.http_codes=="200/403","Native DPI real per-service stage receipt differs");require(service_receipt_current(binding->valid(),"owned-test-network","owned-test-network",1,1),"Valid owned DPI proof rejected");
         require(probe_gateway_binding(*binding,target,200,"missing-marker").state==ProfileHealthState::unexpected_http,"Direct DPI marker mismatch falsely passed");
         std::stop_source cancelled;cancelled.request_stop();before=fixture.requests.load();
         require(probe_gateway_binding(*binding,target,200,{},cancelled.get_token()).state==ProfileHealthState::cancelled&&fixture.requests==before,"Direct DPI cancellation contacted target");
         dpi.stop();require(dpi.poll()==GatewayPhase::off,"Standalone DPI stop failed");
-        before=fixture.requests.load();require(!binding->valid()&&probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::reachable&&fixture.requests==before,"Stopped DPI binding allowed direct fallback");
+        before=fixture.requests.load();require(!binding->valid()&&probe_gateway_binding(*binding,target,200).state!=ProfileHealthState::reachable&&fixture.requests==before,"Stopped DPI binding allowed direct fallback");require(!service_receipt_current(binding->valid(),"owned-test-network","owned-test-network",1,1),"Stopped native DPI receipt falsely current");
         bool closed=false;try{Sock socket;connect_local(socket,port);}catch(...){closed=true;}require(closed,"Standalone DPI listener remained");
         dpi.start(module.parent_path()/L"missing.exe");require(dpi.poll()==GatewayPhase::error,"Missing standalone DPI accepted");
         std::cout<<"PASS standalone supervised ByeDPI owned HTTP/stop without launching Xray or sing-box\n";return 0;

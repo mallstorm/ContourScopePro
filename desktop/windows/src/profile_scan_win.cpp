@@ -61,6 +61,19 @@ std::vector<std::size_t> profile_scan_indices(std::size_t count,std::optional<st
 std::string profile_stage_label(const ProfileStage& stage){switch(stage.state){case ProfileStageState::confirmed:return stage.ms?"Подтверждено · "+std::to_string(*stage.ms)+" мс":"Подтверждено";case ProfileStageState::failed:return stage.ms?"Не пройдено · "+std::to_string(*stage.ms)+" мс":"Не пройдено";case ProfileStageState::not_applicable:return "Не требуется";case ProfileStageState::unmeasured:return "Не измерено";}return "Не измерено";}
 std::string profile_http_stage_label(const ProfileStageReceipt& stage){if(stage.target_http.state!=ProfileStageState::confirmed||stage.observed_http<100||stage.observed_http>599)return profile_stage_label(stage.target_http);std::string result="HTTP "+std::to_string(stage.observed_http);if(stage.expected_http>=100&&stage.expected_http<=599&&stage.expected_http!=stage.observed_http)result+=" (ожидался "+std::to_string(stage.expected_http)+")";if(stage.target_http.ms)result+=" · "+std::to_string(*stage.target_http.ms)+" мс";return result;}
 bool profile_scan_same_criteria(const std::string& old_target,int old_code,const std::string& new_target,int new_code) noexcept{return !old_target.empty()&&old_target==new_target&&old_code==new_code;}
+ProfileServiceReceipt summarize_service_receipt(const std::vector<ProfileHealth>& targets,unsigned target_count,const std::vector<ProfileHealth>& controls,unsigned control_count,bool cancelled){
+    ProfileServiceReceipt result;result.targets=target_count;result.control_targets=control_count;
+    result.observed=static_cast<unsigned>(targets.size());
+    auto append=[&](const std::string& code){if(!result.http_codes.empty())result.http_codes+="/";result.http_codes+=code;};
+    for(const auto& sample:targets){const auto& stage=sample.stages;if(stage.local_gateway&&stage.peer_tcp.state==ProfileStageState::confirmed)++result.local_tcp;
+        if(stage.target_secure&&stage.target_tls.state==ProfileStageState::confirmed)++result.tls;
+        append(stage.target_http.state==ProfileStageState::confirmed&&stage.observed_http>=100&&stage.observed_http<=599?std::to_string(stage.observed_http):"—");
+        if(sample.state==ProfileHealthState::reachable)++result.reachable;}
+    for(const auto& sample:controls)if(sample.state==ProfileHealthState::reachable)++result.control_ok;
+    result.complete=!cancelled&&targets.size()==target_count&&controls.size()==control_count&&target_count&&control_count;
+    return result;
+}
+bool service_receipt_current(bool owned_binding_valid,const std::string& measured_network,const std::string& current_network,std::uint64_t measured_route,std::uint64_t current_route) noexcept{return owned_binding_valid&&!measured_network.empty()&&measured_network==current_network&&measured_route==current_route;}
 namespace {
 // curl connect time measures only the exact peer (local SOCKS or classic proxy), never remote target TCP.
 void observe_profile_stages(ProfileHealth& result,CURL* request,CURLcode code,bool peer_verified,bool exact_attempt,bool target_secure,bool tls_attributable,bool trustworthy){

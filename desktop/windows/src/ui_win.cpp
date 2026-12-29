@@ -315,7 +315,9 @@ struct App {
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;NativeSmartDnsGateway smart_dns_core;SmartDnsGatewayPhase smart_dns_phase=SmartDnsGatewayPhase::off;std::string smart_dns_provider,smart_dns_provider_id,smart_dns_gateway_feedback;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::optional<DpiOptions> dpi_custom;DpiOptions dpi_running;std::string dpi_apply_feedback;bool dpi_constructor=false;std::string dpi_service="YouTube";int dpi_section=0;std::vector<std::pair<std::string,std::string>> dpi_events;std::string dpi_last_event;
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
-    struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;bool full=false,control_ok=false;unsigned target_ok=0,target_total=0;};
+    struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;bool full=false,control_ok=false;unsigned target_ok=0,target_total=0;ProfileServiceReceipt receipt;};
+    struct DpiActiveObservation {DpiResult result;std::shared_ptr<GatewayProbeBinding> binding;std::string network,when;std::uint64_t route=0;};
+    std::map<std::string,DpiActiveObservation> dpi_active_observations;std::chrono::steady_clock::time_point dpi_active_checked{};
     bool dpi_auto_select=false;std::uint64_t dpi_scan_epoch=0;std::string dpi_scan_network,dpi_baseline_note;std::optional<DpiStrategy> dpi_auto_candidate;
     std::vector<DpiResult> dpi_results;std::string dpi_feedback;
     NativeTor tor_core;TorPhase tor_phase=TorPhase::off;int tor_progress=0;
@@ -3555,7 +3557,10 @@ struct App {
     void record_dpi_event(const std::string& event){if(event.empty()||event==dpi_last_event)return;dpi_last_event=event;dpi_events.emplace_back(utc_now(),event);if(dpi_events.size()>64)dpi_events.erase(dpi_events.begin());}
     void refresh_dpi(){
         auto phase=dpi_core.poll();
-        if(phase!=dpi_phase){dpi_phase=phase;record_dpi_event(dpi_status());tray();if(root==1&&state().page=="tool:dpi"&&IsWindowVisible(hwnd))build();}
+        if(phase!=dpi_phase){dpi_phase=phase;if(phase!=GatewayPhase::listening)dpi_expire_receipts();record_dpi_event(dpi_status());tray();if(root==1&&state().page=="tool:dpi"&&IsWindowVisible(hwnd))build();}
+        if(phase==GatewayPhase::listening&&std::chrono::steady_clock::now()-dpi_active_checked>=std::chrono::seconds(3)){
+            dpi_active_checked=std::chrono::steady_clock::now();if(dpi_expire_receipts()&&root==1&&state().page=="tool:dpi"&&dpi_section==0&&IsWindowVisible(hwnd))build();
+        }
         if(phase==GatewayPhase::off||phase==GatewayPhase::error)KillTimer(hwnd,dpi_timer);
     }
     DpiOptions dpi_selected_options() const{return dpi_custom?*dpi_custom:dpi_options(dpi_strategy);}
@@ -3625,9 +3630,9 @@ struct App {
         std::vector<Site> targets=service=="YouTube"?std::vector<Site>{{"https://www.youtube.com/generate_204",204,""},{"https://www.youtube.com/",200,"YouTube"}}:service=="Telegram"?std::vector<Site>{{"https://telegram.org/",200,"Telegram"},{"https://web.telegram.org/",200,"Telegram"}}:std::vector<Site>{{"https://discord.com/api/v10/gateway",200,"url"},{"https://discord.com/",200,"Discord"}};
         if(!full)targets.resize(1);std::vector<Site> controls={{"https://www.gstatic.com/generate_204",204,""},{"https://cp.cloudflare.com/generate_204",204,""}};if(!full)controls.resize(1);
         DpiResult row{strategy,false,0,{}};row.full=full;row.target_total=static_cast<unsigned>(targets.size());row.control_ok=true;
-        std::int64_t elapsed=0;for(const auto& site:targets){if(stop.stop_requested())break;auto measured=probe_gateway_binding(binding,Url::parse(site.url),site.status,site.marker,stop);if(measured.state==ProfileHealthState::reachable){++row.target_ok;elapsed+=measured.latency_ms;}if(!row.description.empty())row.description+=" · ";row.description+=Url::parse(site.url).host+": "+measured.detail;}
-        for(const auto& site:controls){if(stop.stop_requested()){row.control_ok=false;break;}auto measured=probe_gateway_binding(binding,Url::parse(site.url),site.status,site.marker,stop);row.control_ok=row.control_ok&&measured.state==ProfileHealthState::reachable;row.description+=" · Контроль "+Url::parse(site.url).host+": "+measured.detail;}
-        row.passed=!stop.stop_requested()&&row.control_ok&&row.target_ok==row.target_total;row.latency=row.target_ok?elapsed/row.target_ok:0;
+        std::vector<ProfileHealth> target_samples,control_samples;std::int64_t elapsed=0;for(const auto& site:targets){if(stop.stop_requested())break;auto measured=probe_gateway_binding(binding,Url::parse(site.url),site.status,site.marker,stop);if(measured.state==ProfileHealthState::reachable){++row.target_ok;elapsed+=measured.latency_ms;}if(!row.description.empty())row.description+=" · ";row.description+=Url::parse(site.url).host+": "+measured.detail;target_samples.push_back(std::move(measured));}
+        for(const auto& site:controls){if(stop.stop_requested()){row.control_ok=false;break;}auto measured=probe_gateway_binding(binding,Url::parse(site.url),site.status,site.marker,stop);row.control_ok=row.control_ok&&measured.state==ProfileHealthState::reachable;row.description+=" · Контроль "+Url::parse(site.url).host+": "+measured.detail;control_samples.push_back(std::move(measured));}
+        row.passed=!stop.stop_requested()&&row.control_ok&&row.target_ok==row.target_total;row.latency=row.target_ok?elapsed/row.target_ok:0;row.receipt=summarize_service_receipt(target_samples,static_cast<unsigned>(targets.size()),control_samples,static_cast<unsigned>(controls.size()),stop.stop_requested());
         row.description=(full?"Полная · ":"Быстрая · ")+std::to_string(row.target_ok)+"/"+std::to_string(row.target_total)+" · "+row.description+(row.passed?"":" · Доступ не подтверждён");
         return row;
     }
@@ -3636,14 +3641,16 @@ struct App {
         auto binding=dpi_core.probe_binding();
         if(!binding){std::lock_guard lock(dpi_mutex);dpi_feedback="Собственный активный слушатель не подтверждён";PostMessageW(hwnd,dpi_scan_message,0,0);return;}
         if(dpi_worker.joinable())dpi_worker.join();
-        auto service=dpi_service;auto strategy=dpi_strategy;auto window=hwnd;dpi_auto_candidate.reset();
-        {std::lock_guard lock(dpi_mutex);dpi_feedback="Проверка действующего локального шлюза…";}
+        auto service=dpi_service;auto strategy=dpi_strategy;auto window=hwnd;dpi_auto_candidate.reset();const auto network=dpi_network_identity();const auto route=route_epoch.load();auto owned=std::make_shared<GatewayProbeBinding>(std::move(*binding));
+        {std::lock_guard lock(dpi_mutex);dpi_active_observations.erase(service);dpi_feedback="Проверка действующего локального шлюза…";}
         dpi_scanning=true;dpi_done=false;
-        try{dpi_worker=std::jthread([this,service,strategy,window,binding=std::move(*binding)](std::stop_token stop){
+        try{dpi_worker=std::jthread([this,service,strategy,window,owned,network,route](std::stop_token stop){
             try{
-                auto result=measure_dpi(binding,service,strategy,stop);
+                auto result=measure_dpi(*owned,service,strategy,stop);
+                const auto fresh=service_receipt_current(owned->valid(),network,dpi_network_identity(),route,route_epoch.load());const auto measured_at=utc_now();
                 std::lock_guard lock(dpi_mutex);
-                dpi_feedback=stop.stop_requested()?"Проверка остановлена":"Активный шлюз · "+service+": "+result.description;
+                dpi_feedback=stop.stop_requested()?"Проверка остановлена":!fresh?"Сеть или слушатель изменились; результат не относится к текущему шлюзу":"Активный шлюз · "+service+": "+result.description;
+                if(fresh&&!stop.stop_requested())dpi_active_observations.insert_or_assign(service,DpiActiveObservation{std::move(result),owned,network,measured_at,route});
             }catch(const std::exception& e){std::lock_guard lock(dpi_mutex);dpi_feedback=e.what();}
             dpi_done=true;PostMessageW(window,dpi_scan_message,0,0);
         });}catch(...){dpi_scanning=false;std::lock_guard lock(dpi_mutex);dpi_feedback="Не удалось запустить проверку";}
@@ -3682,6 +3689,30 @@ struct App {
             dpi_done=true;PostMessageW(window,dpi_scan_message,0,0);
         });build();
     }
+    bool dpi_expire_receipts(){
+        std::lock_guard lock(dpi_mutex);if(dpi_active_observations.empty())return false;
+        const auto network=dpi_network_identity();const auto route=route_epoch.load();bool changed=false;
+        for(auto& pair:dpi_active_observations){auto& x=pair.second;if(x.binding&&(dpi_phase!=GatewayPhase::listening||!service_receipt_current(x.binding->valid(),x.network,network,x.route,route))){x.binding.reset();changed=true;if(pair.first==dpi_service&&dpi_feedback.rfind("Активный шлюз",0)==0)dpi_feedback="Прошлая проверка: сеть или слушатель изменились. Повторите проверку."}}
+        return changed;
+    }
+    void dpi_service_rows(float x,float y,float w){
+        dpi_expire_receipts();std::map<std::string,DpiActiveObservation> copies;{std::lock_guard lock(dpi_mutex);copies=dpi_active_observations;}
+        const auto network=copies.empty()?std::string{}:dpi_network_identity();const auto route=route_epoch.load();
+        label("Сервис / подтверждённые стадии HTTPS",x,y,w,22,12,true,true,palette.muted);
+        int n=0;for(const std::string service:{"YouTube","Telegram","Discord"}){
+            const auto yy=y+25+n*43;std::string status="Не измерено",facts="DNS цели — · SOCKS TCP — · TLS — · HTTP —";
+            auto it=copies.find(service);bool good=false;
+            if(it!=copies.end()){const auto& o=it->second;const auto& r=o.result.receipt;const bool current=dpi_phase==GatewayPhase::listening&&service_receipt_current(o.binding&&o.binding->valid(),o.network,network,o.route,route);
+                if(current){good=o.result.passed&&r.complete;status=good?"Подтв. · "+std::to_string(o.result.latency)+" мс":r.complete?"Не подтверждено":"Неполная проверка";
+                    const auto count=std::to_string(r.targets);
+                    facts="DNS — · SOCKS "+std::to_string(r.local_tcp)+"/"+count+" · TLS "+std::to_string(r.tls)+"/"+count+" · HTTP "+(r.http_codes.empty()?"—":r.http_codes)+" · контр. "+std::to_string(r.control_ok)+"/"+std::to_string(r.control_targets);
+                }else{status="Прошлая проверка";facts="Сеть или слушатель изменились · повторите проверку";}
+            }
+            auto name=label(service,x,yy,w*.40f,19,13,true,true);fit_text(name,service);
+            auto state=label(status,x+w*.40f,yy,w*.60f,19,readable_font(status,w*.60f,12.f),true,true,good?palette.accent:palette.muted);SetWindowLongPtrW(state,GWLP_ID,25230+n);fit_text(state,status);
+            auto detail=label(facts,x,yy+19,w,21,readable_font(facts,w,11.f),false,true,palette.muted);fit_text(detail,facts);line(x,yy+41,w,1,palette.border);++n;
+        }
+    }
     float dpi_start_dashboard(float w){
         const bool active=dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening;
         const float lw=w*.49f-4,rx=lw+8,rw=w-rx;float y=6;const bool full=reference_body(w);
@@ -3695,11 +3726,9 @@ struct App {
         dense_button("Все стратегии","Все стратегии ▾",12,sy+(full?242.f:190.f),lw-24,full?34.f:29.f,[&]{dpi_section=2;state().scroll=0;build();});
         panel(rx,y,rw,full?456.f:360.f);section_heading("Проверка сервисов",rx+12,y+8,rw-24);
         const float cw=(rw-36)/3;int i=0;for(std::string service:{"YouTube","Telegram","Discord"}){auto c=dense_button(service,service,rx+12+i*(cw+6),y+39,cw,32,[this,service]{if(dpi_scanning)return;dpi_service=service;{std::lock_guard lock(dpi_mutex);dpi_results.clear();dpi_feedback.clear();dpi_baseline_note.clear();}build();},dpi_service==service);EnableWindow(c,!dpi_scanning);++i;}
-        // Results are only for the actually measured service and strategy, not inferred DNS/TLS statuses.
-        std::vector<DpiResult> rows;std::string feedback;{std::lock_guard lock(dpi_mutex);rows=dpi_results;feedback=dpi_feedback;}
-        label("Стратегия",rx+12,y+83,rw*.47f,20,12,true,true,palette.muted);label("Результат",rx+rw*.51f,y+83,rw*.28f,20,12,true,true,palette.muted);label("Время",rx+rw*.81f,y+83,rw*.18f-5,20,12,true,true,palette.muted);
-        if(rows.empty())label("Нет измерений для "+dpi_service,rx+12,y+110,rw-24,54,13,false,true,palette.muted);
-        else for(std::size_t n=0;n<std::min<std::size_t>(rows.size(),4);++n){const auto& r=rows[n];const float ry=y+108+n*35;label(dpi_strategy_label(r.strategy),rx+12,ry,rw*.47f-8,32,12,true,true);label(r.passed?(r.full?"✓ Полная":"Быстрая"):"Не пройдена",rx+rw*.51f,ry,rw*.29f,32,12,false,true,r.passed?palette.accent:palette.muted);label(r.passed?std::to_string(r.latency)+" мс":"—",rx+rw*.81f,ry,rw*.18f-5,32,12,false,true);line(rx+12,ry+31,rw-24,1,palette.border);}
+        std::string feedback;{std::lock_guard lock(dpi_mutex);feedback=dpi_feedback;}
+        dpi_service_rows(rx+12,y+81,rw-24);
+        if(!dpi_scanning){std::lock_guard lock(dpi_mutex);feedback=dpi_feedback;auto it=dpi_active_observations.find(dpi_service);if(it!=dpi_active_observations.end()&&it->second.binding)feedback="Последняя проверка "+it->second.when+" · "+it->second.result.description;}
         if(dpi_scanning)dense_button("Остановить проверку","■ Остановить проверку",rx+12,y+(full?343.f:253.f),rw-24,full?39.f:32.f,[&]{dpi_worker.request_stop();},true);
         else if(active&&dpi_phase==GatewayPhase::listening)dense_button("Проверить шлюз","Проверить шлюз",rx+12,y+(full?343.f:253.f),rw-24,full?39.f:32.f,[&]{check_active_dpi();},true,5112);
         else dense_button("Подобрать стратегию","Подобрать стратегию",rx+12,y+(full?343.f:253.f),rw-24,full?39.f:32.f,[&]{dpi_section=1;state().scroll=0;build();},true);
@@ -3777,6 +3806,9 @@ struct App {
             label(feedback.empty()?"Доступ к сервису не проверен. Слушатель не является подтверждением доступа.":feedback,rx+12,ry+69,rw-24,57,13,false,true,palette.muted);
             button("Подобрать стратегию",rx+12,ry+127,rw-24,32,[&]{dpi_section=1;state().scroll=0;build();},true);
             y=layout.two?186.f:ry+178;
+            panel(0,y,w,211);section_heading("Действующий шлюз · сервисы",10,y+7,w-20);
+            dpi_service_rows(10,y+37,w-20);y+=219;
+            const float sw=dashboard::cell(w,3,6);int sn=0;for(std::string service:{"YouTube","Telegram","Discord"}){auto ctl=dense_button(service,service,sn*(sw+6),y,sw,31,[this,service]{if(dpi_scanning)return;dpi_service=service;build();},dpi_service==service);EnableWindow(ctl,!dpi_scanning);++sn;}y+=39;
             if(active&&dpi_phase==GatewayPhase::listening&&!dpi_scanning){button("Проверить шлюз",0,y,w,36,[&]{check_active_dpi();},true,nullptr,5112);y+=44;}
             if(dpi_scanning){button("Остановить проверку",0,y,w,36,[&]{dpi_worker.request_stop();},true);y+=44;}
             if(!active&&intent.dpi){button("Не восстанавливать шлюз",0,y,w,32,[&]{stop_local_dpi();});y+=40;}
