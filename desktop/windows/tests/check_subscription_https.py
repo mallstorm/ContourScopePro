@@ -13,6 +13,7 @@ import socketserver
 import socket
 import select
 import struct
+import zlib
 import json
 import urllib.parse
 
@@ -97,6 +98,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path in ("/dpi-home","/dpi-asset","/dpi-asset-wrong","/dpi-empty"):
+            self.server.dpi_content_calls.append(self.path)
+            if self.path=="/dpi-home":body=b"<html><title>Owned DPI</title>"+b"owned bounded prefix "*6000+b"</html>";mime="text/html; charset=utf-8"
+            elif self.path=="/dpi-empty":self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
+            else:
+                def chunk(kind,data):return struct.pack("!I",len(data))+kind+data+struct.pack("!I",zlib.crc32(kind+data)&0xffffffff)
+                pixels=b"".join(b"\0"+bytes(((x*37+y*47+c*91)&255 for x in range(64) for c in range(3))) for y in range(64))
+                body=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack("!2I5B",64,64,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(pixels))+chunk(b"IEND",b"");assert len(body)>128
+                mime="image/png" if self.path=="/dpi-asset" else "text/html"
+            self.send_response(200);self.send_header("Content-Type",mime);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/dns-custom-target" and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
             self.server.custom_gateway_hits+=1;body=b"owned custom DNS";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/source-conditional":
@@ -337,7 +348,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0;server.custom_doh_requests=[];server.custom_redirect_calls=0;server.custom_redirect_hits=0;server.custom_gateway_requests=[];server.custom_gateway_hits=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.dpi_content_calls=[];server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0;server.custom_doh_requests=[];server.custom_redirect_calls=0;server.custom_redirect_hits=0;server.custom_gateway_requests=[];server.custom_gateway_hits=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -458,6 +469,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         metrics("success")
         watch("success")
         dpi_tls("success")
+        if len(sys.argv)>=11:assert server.dpi_content_calls==["/dpi-home","/dpi-asset","/dpi-home","/dpi-asset","/dpi-asset-wrong","/dpi-empty"],server.dpi_content_calls
         if len(sys.argv)>=7:assert server.metric_calls==9 and server.metric_leaks==0,"Unexpected API request count or redirect leak"
         run(base+"/iptv","iptv")
         epg("/epg","success");epg("/epg-invalid","reject");epg("/epg-oversize","reject");epg("/cross","reject")

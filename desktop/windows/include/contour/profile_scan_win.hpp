@@ -73,7 +73,10 @@ ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::strin
 // HEAD only, reports the actual strict TLS/HTTP result through the owned listener.
 ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop={});
 // DPI named SOCKS runtime path. Transport-only HEAD is never an assertion of content access.
-struct DpiTargetRule {std::string url;int expected_http=0;std::string marker;bool transport_only=false;};
+enum class DpiPayloadKind { none, html, jpeg, png };
+struct DpiTargetRule {std::string url;int expected_http=0;std::string marker;bool transport_only=false;DpiPayloadKind payload=DpiPayloadKind::none;std::size_t minimum_bytes=0;};
+unsigned dpi_optional_transport_required(unsigned optional_count) noexcept;
+bool dpi_two_rounds_confirmed(bool first,bool second,bool first_control,bool second_control,bool complete) noexcept;
 std::vector<DpiTargetRule> dpi_service_targets(const std::string& service,bool full);
 std::vector<DpiTargetRule> dpi_control_targets(bool full);
 ProfileHealth probe_gateway_dpi_target(const GatewayProbeBinding& binding,const DpiTargetRule&,std::stop_token stop={});
