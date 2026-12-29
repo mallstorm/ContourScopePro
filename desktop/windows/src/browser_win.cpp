@@ -226,6 +226,7 @@ void NativeBrowser::reload(){if(auto s=p_->session;s&&s->web)s->web->Reload();}
 void NativeBrowser::stop_loading(){if(auto s=p_->session;s&&s->web)s->web->Stop();}
 void NativeBrowser::resize(int width,int height){if(auto s=p_->session){s->width=width;s->height=height;s->geometry();}}
 void NativeBrowser::close()noexcept{if(p_->session){p_->session->close();p_->session.reset();}p_->fallback={};}
+std::optional<std::string> browser_runtime_version(){TaskString version;const auto hr=GetAvailableCoreWebView2BrowserVersionString(nullptr,&version.value);if(FAILED(hr)||!version.value)return {};auto value=text(version.value);if(value.empty()||value.size()>100)return {};return value;}
 BrowserSnapshot NativeBrowser::snapshot(){
     auto s=p_->session;if(!s)return p_->fallback;
     if(s->state.phase==BrowserPhase::starting&&std::chrono::steady_clock::now()>s->startup_deadline){auto detail=s->state.detail;s->error("Запуск WebView2 не завершился за 60 секунд · "+detail);s->close();return s->state;}
@@ -235,6 +236,7 @@ BrowserSnapshot NativeBrowser::snapshot(){
     return s->state;
 }
 #else
+std::optional<std::string> browser_runtime_version(){return {};}
 struct NativeBrowser::Impl{BrowserSnapshot snapshot;};
 NativeBrowser::NativeBrowser(HWND,UINT,HWND):p_(std::make_unique<Impl>()){}
 NativeBrowser::~NativeBrowser()=default;

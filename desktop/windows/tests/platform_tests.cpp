@@ -1,5 +1,7 @@
 #include "loopback.hpp"
 #include "contour/platform.hpp"
+#include "contour/component_audit_win.hpp"
+#include <fstream>
 #include "contour/lan_win.hpp"
 #include "contour/batch.hpp"
 #include <iostream>
@@ -9,7 +11,26 @@ using namespace contour;
 int main() {
  try {
     LoopbackFixture fixture;int checks=0;
+    const auto audit_dir=std::filesystem::temp_directory_path()/(L"ContourComponentAudit-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));if(!std::filesystem::create_directory(audit_dir))throw std::runtime_error("Owned component audit fixture directory already exists");
+    struct CleanupAudit {std::filesystem::path p;~CleanupAudit(){std::error_code e;std::filesystem::remove_all(p,e);}} cleanup_audit{audit_dir};
+    const auto module_file=audit_dir/L"owned-fixture.bin";{std::ofstream f(module_file,std::ios::binary);f<<"abc";}
+
     auto require=[&](bool ok,const std::string& label){++checks;if(!ok)throw std::runtime_error(label);};
+    const std::string expected="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";const auto checked=audit_component_file(module_file,expected);
+    require(checked.state==ComponentAuditState::matched&&checked.observed_sha==expected&&checked.identity&&checked.identity->size==3&&component_file_identity(module_file)==checked.identity&&!checked.observed_at.empty(),"Actual local component SHA and file identity");
+    {std::ofstream f(module_file,std::ios::binary|std::ios::trunc);f<<"abcd";}const auto altered=audit_component_file(module_file,expected);require(altered.state==ComponentAuditState::mismatch&&altered.identity&&altered.identity!=checked.identity&&altered.observed_sha!=expected,"Modified local file mismatch/previous identity stale");
+    require(audit_component_file(module_file,"").state==ComponentAuditState::unverified&&audit_component_file(audit_dir/L"absent.bin",expected).state==ComponentAuditState::missing,"Missing pin or file not falsely verified");
+    std::stop_source skip_audit;skip_audit.request_stop();require(audit_component_file(module_file,expected,skip_audit.get_token()).state==ComponentAuditState::cancelled,"Audit pre-cancel");
+    require(audit_component_file(L"\\\\invalid-host\\share\\fixture.bin",expected).state==ComponentAuditState::unreadable,"Remote path rejected before file access");
+    require(audit_component_file(audit_dir/L"OWNED-FIXTURE.BIN",altered.observed_sha).state==ComponentAuditState::matched,"Case-insensitive normalized local path proof");
+    require(audit_component_file(audit_dir/L"owned-fixture.bin:alternate",expected).state==ComponentAuditState::unreadable&&audit_component_file(audit_dir/L"owned-fixture.bin.",expected).state==ComponentAuditState::unreadable,"ADS/trailing alias rejected");
+    const auto data_dir=audit_dir/L"Data",app_dir=audit_dir/L"App";std::filesystem::create_directory(data_dir);std::filesystem::create_directory(app_dir);std::filesystem::create_directory(app_dir/L"Modules");{std::ofstream f(data_dir/L"contour.sqlite3",std::ios::binary);f<<"owned db fixture";}{std::ofstream f(app_dir/L"Modules"/L"modules.json",std::ios::binary);f<<"owned module fixture";}
+    require(safe_project_export_destination(audit_dir/L"safe.json",data_dir,app_dir),"Separate owned local JSON export path denied");
+    require(!safe_project_export_destination(data_dir/L"contour.sqlite3",data_dir,app_dir)&&!safe_project_export_destination(data_dir/L"contour.sqlite3-wal",data_dir,app_dir)&&!safe_project_export_destination(data_dir/L"contour.sqlite3-shm",data_dir,app_dir)&&!safe_project_export_destination(app_dir/L"Contour.exe",data_dir,app_dir)&&!safe_project_export_destination(app_dir/L"Modules"/L"modules.json",data_dir,app_dir),"Source-critical DB/app/module overwrite accepted");
+    const auto alias=audit_dir/L"db-alias.json";require(CreateHardLinkW(alias.c_str(),(data_dir/L"contour.sqlite3").c_str(),nullptr)!=FALSE,"Owned NTFS hardlink fixture unavailable");require(!safe_project_export_destination(alias,data_dir,app_dir),"Active DB hardlink alias accepted");const auto redirect=audit_dir/L"redirected";BOOL symlink=CreateSymbolicLinkW(redirect.c_str(),app_dir.c_str(),SYMBOLIC_LINK_FLAG_DIRECTORY);if(symlink){require(audit_component_file(redirect/L"Modules"/L"modules.json",expected).state==ComponentAuditState::unreadable&&!safe_project_export_destination(redirect/L"other.json",data_dir,app_dir),"Intermediate reparse redirect accepted");require(RemoveDirectoryW(redirect.c_str())!=FALSE,"Owned directory link cleanup");}else std::cout<<"Owned reparse fixture not available: "<<GetLastError()<<"\n";
+    require(!safe_project_export_destination(audit_dir/L"file.json:stream",data_dir,app_dir)&&!safe_project_export_destination(audit_dir/L"file.json.",data_dir,app_dir)&&!safe_project_export_destination(L"\\\\invalid-host\\share\\file.json",data_dir,app_dir),"ADS/trailing/remote export path accepted");
+
+
     for(auto [path,result]:std::vector<std::pair<std::string,std::string>>{{"/200","success"},{"/403","access_denied"},{"/451","access_denied"},{"/404","not_found"},{"/429","rate_limited"},{"/503","server_error"},{"/redirect","success"},{"/cross","redirect"},{"/loop","redirect"}}) {
         ProbeOptions options;options.target=Url::parse(fixture.url(path));
         auto report=diagnose(options);

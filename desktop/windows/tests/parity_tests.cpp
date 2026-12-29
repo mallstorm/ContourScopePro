@@ -49,7 +49,7 @@ int main(){
     Directory batchdir;
     {
         Store store(batchdir.path);auto p=result.aggregate;p.state=TaskState::running;store.save_batch(p,result.children);
-        require(store.children(p.id).size()==3,"child reports persisted");
+        require(store.children(p.id).size()==3,"child reports persisted");const auto batch_summary=store.summary();require(batch_summary.report_rows==4&&batch_summary.root_reports==1&&batch_summary.final_reports==0&&batch_summary.batch_children==3&&batch_summary.report_payload_bytes>0,"Actual root/batch/payload counts");
         auto childid=result.children.front().id;
         auto copy=result.children;for(auto& c:copy)c.id=0;
         store.save_batch(p,copy);require(copy.front().id==childid&&store.children(p.id).size()==3,"checkpoint upsert is idempotent by parent and index");
@@ -85,7 +85,7 @@ int main(){
         require(receipt.projects_added==2&&receipt.reports_added==1,"transaction imports both supported sections");
         auto repeat=store.import_android(import);
         require(repeat.projects_added==0&&repeat.reports_added==0&&repeat.duplicates==3,"repeat import is idempotent");
-        require(store.projects().size()==3,"existing project preserved");
+        require(store.projects().size()==3,"existing project preserved");const auto summary=store.summary();require(summary.projects==3&&summary.local_projects==1&&summary.imported_projects==2&&summary.report_rows==1&&summary.root_reports==1&&summary.final_reports==1&&summary.batch_children==0&&summary.imported_reports==1&&summary.report_payload_bytes>0&&summary.project_payload_bytes>0,"Actual local/imported metadata/report summary");require(store.project_count("Existing")==1&&store.project_count("missing fixture")==0&&store.project_count()==3,"Exact project count/search pagination");const auto entries=store.projects();auto local=store.project_metadata(entries.front().first);require(local&&local->origin=="Windows"&&local->payload_bytes==0,"Local project metadata is not imported size");auto exported=store.project_export(entries[1].first);require(exported["origin"]=="Android"&&exported["metadata"]["target"]=="https://example.test/"&&exported.dump().find("TEST_SECRET")==std::string::npos&&!exported.contains("source_key"),"Redacted project-only export");auto hostile=sanitize_project_metadata_export("ghp_TEST_SECRET",Json{{"type","SEO"},{"target","https://u:TEST_SECRET@example.test/private?token=TEST_SECRET"},{"credential","TEST_SECRET"},{"notes","TEST_SECRET"}});require(hostile.dump().find("TEST_SECRET")==std::string::npos&&!hostile.contains("notes")&&!hostile.contains("credential"),"Export allow-list and URL scrub");auto visible=sanitize_project_metadata_export("Internal customer label",Json{{"type","SEO"},{"target","https://tenant-sensitive.example.test/private?token=TEST_SECRET"}});require(visible["name"]=="Internal customer label"&&visible["target"]=="https://tenant-sensitive.example.test/"&&visible.dump().find("TEST_SECRET")==std::string::npos,"Sensitive user-chosen label/origin retained for explicit preview, never raw path/token");
         auto changed=import;changed.projects[0].source_key+=":new";changed.reports[0].source_key+=":new";
         sqlite3* db=nullptr;auto name=(importdir.path/"contour.sqlite3").string();sqlite3_open(name.c_str(),&db);
         sql(db,"CREATE TRIGGER reject_import BEFORE INSERT ON reports BEGIN SELECT RAISE(ABORT,'forced rollback'); END;");

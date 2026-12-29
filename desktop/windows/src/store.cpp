@@ -112,6 +112,25 @@ std::vector<std::pair<std::int64_t,std::string>> Store::projects(std::size_t lim
     while((code=sqlite3_step(s.p))==SQLITE_ROW)out.emplace_back(sqlite3_column_int64(s.p,0),s.column(1));
     if(code!=SQLITE_DONE)throw std::runtime_error(sqlite3_errmsg(db_));return out;
 }
+std::int64_t Store::project_count(const std::string& search)const{
+    if(search.size()>512)throw std::invalid_argument("Invalid project search");Statement s(db_,"SELECT COUNT(*) FROM projects WHERE ?1='' OR instr(name,?1)>0 OR instr(lower(name),lower(?1))>0");s.text(1,search);if(sqlite3_step(s.p)!=SQLITE_ROW)throw std::runtime_error(sqlite3_errmsg(db_));return sqlite3_column_int64(s.p,0);
+}
+StoreSummary Store::summary()const{
+    StoreSummary result;const auto schema=schema_version(db_);
+    if(schema>=2){Statement p(db_,"SELECT COUNT(*),COALESCE(SUM(CASE WHEN source_key IS NULL THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN source_key IS NOT NULL THEN 1 ELSE 0 END),0),COALESCE(SUM(length(CAST(import_payload AS BLOB))),0) FROM projects");if(sqlite3_step(p.p)!=SQLITE_ROW)throw std::runtime_error(sqlite3_errmsg(db_));result.projects=sqlite3_column_int64(p.p,0);result.local_projects=sqlite3_column_int64(p.p,1);result.imported_projects=sqlite3_column_int64(p.p,2);result.project_payload_bytes=sqlite3_column_int64(p.p,3);
+        Statement r(db_,"SELECT COUNT(*),COALESCE(SUM(CASE WHEN parent_id=0 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN parent_id>0 THEN 1 ELSE 0 END),0),COALESCE(SUM(CASE WHEN source_key IS NOT NULL THEN 1 ELSE 0 END),0),COALESCE(SUM(length(CAST(payload AS BLOB))),0),COALESCE(SUM(CASE WHEN parent_id=0 AND state NOT IN ('queued','running') THEN 1 ELSE 0 END),0) FROM reports");if(sqlite3_step(r.p)!=SQLITE_ROW)throw std::runtime_error(sqlite3_errmsg(db_));result.report_rows=sqlite3_column_int64(r.p,0);result.root_reports=sqlite3_column_int64(r.p,1);result.batch_children=sqlite3_column_int64(r.p,2);result.imported_reports=sqlite3_column_int64(r.p,3);result.report_payload_bytes=sqlite3_column_int64(r.p,4);result.final_reports=sqlite3_column_int64(r.p,5);
+    }else{result.projects=result.local_projects=project_count();Statement r(db_,"SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0),COALESCE(SUM(CASE WHEN state NOT IN ('queued','running') THEN 1 ELSE 0 END),0) FROM reports");if(sqlite3_step(r.p)!=SQLITE_ROW)throw std::runtime_error(sqlite3_errmsg(db_));result.report_rows=result.root_reports=sqlite3_column_int64(r.p,0);result.report_payload_bytes=sqlite3_column_int64(r.p,1);result.final_reports=sqlite3_column_int64(r.p,2);}
+    return result;
+}
+std::optional<ProjectMetadata> Store::project_metadata(std::int64_t id)const{
+    if(schema_version(db_)<2){auto name=project_name(id);if(!name)return {};return ProjectMetadata{id,*name,"Windows",0};}
+    Statement p(db_,"SELECT name,source_key IS NOT NULL,COALESCE(length(CAST(import_payload AS BLOB)),0) FROM projects WHERE id=?1");p.number(1,id);auto code=sqlite3_step(p.p);if(code==SQLITE_DONE)return {};if(code!=SQLITE_ROW)throw std::runtime_error(sqlite3_errmsg(db_));return ProjectMetadata{id,p.column(0),sqlite3_column_int(p.p,1)?"Android":"Windows",sqlite3_column_int64(p.p,2)};
+}
+Json Store::project_export(std::int64_t id)const{
+    auto info=project_metadata(id);if(!info)throw std::runtime_error("Project not found");Json imported;
+    if(info->origin=="Android"){Statement p(db_,"SELECT import_payload FROM projects WHERE id=?1");p.number(1,id);if(sqlite3_step(p.p)!=SQLITE_ROW)throw std::runtime_error("Project not found");const auto payload=p.column(0);if(!payload.empty())imported=Json::parse(payload);}
+    return Json{{"format","contour-project-metadata-v1"},{"local_id",id},{"origin",info->origin},{"import_metadata_bytes",info->payload_bytes},{"metadata",sanitize_project_metadata_export(info->name,imported)}};
+}
 std::optional<std::string> Store::project_name(std::int64_t id)const {
     Statement query(db_,"SELECT name FROM projects WHERE id=?1");query.number(1,id);
     if(sqlite3_step(query.p)!=SQLITE_ROW)return {};

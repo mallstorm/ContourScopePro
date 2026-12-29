@@ -1,0 +1,8 @@
+#pragma once
+#include <array>
+namespace contour {
+struct BuiltComponentPin {const char* id;const char* version;const char* sha256;};
+inline constexpr std::array<BuiltComponentPin,6> built_component_pins={{
+    {"xray","@component_xray_version@","@Xray_digest@"},{"sing-box","@component_sing_box_version@","@Sing_digest@"},{"byedpi","@component_byedpi_version@","@Dpi_digest@"},{"wintun","@component_wintun_version@","@Wintun_digest@"},{"tor","@component_tor_version@","@Tor_digest@"},{"i2pd","@component_i2pd_version@","@I2P_BINARY_SHA@"}
+}};
+}

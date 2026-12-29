@@ -52,6 +52,20 @@ std::string timestamp(std::int64_t ms) {
     std::ostringstream out;out<<std::put_time(&tm,"%Y-%m-%dT%H:%M:%SZ");return out.str();
 }
 }
+Json sanitize_project_metadata_export(const std::string& name,const Json& imported){
+    auto safe=safe_name(name);if(safe=="Проект Android"&&name!=safe)safe="Проект";auto lower=name;std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char ch){return static_cast<char>(std::tolower(ch));});
+    for(const auto token:{"sk-","ghp_","gho_","github_pat_","-----begin","api-key","пароль","токен"})if(lower.find(token)!=std::string::npos)safe="Проект";
+    if(name.size()>=32&&std::all_of(name.begin(),name.end(),[](unsigned char ch){return std::isalnum(ch)||ch=='_'||ch=='-';}))safe="Проект";
+    Json result={{"name",safe}};
+    if(imported.is_object()){
+        auto type=imported.value("type",std::string("IMPORTED"));const std::set<std::string> types={"SEO","IP","TV","RADIO","NET","DISH","SATELLITE","IMPORTED"};if(!types.contains(type))type="IMPORTED";result["type"]=type;
+        auto target=safe_target(text(imported,"target"));
+        try{auto host=Url::parse(target).host;if(host.ends_with("."))host.pop_back();if(host=="onion"||host=="i2p"||host.ends_with(".onion")||host.ends_with(".i2p"))target="[target omitted]";}catch(...){auto host=target;std::transform(host.begin(),host.end(),host.begin(),[](unsigned char ch){return static_cast<char>(std::tolower(ch));});if(host.ends_with("."))host.pop_back();if(host=="onion"||host=="i2p"||host.ends_with(".onion")||host.ends_with(".i2p"))target="[target omitted]";}
+        result["target"]=target;const auto updated=number(imported,"updatedAt",0,4102444800000LL);if(updated)result["android_updated_at_ms"]=updated;
+        result["pinned"]=flag(imported,"pinned");result["archived"]=flag(imported,"archived");
+    }
+    return result;
+}
 AndroidImportPlan prepare_android_import(const std::string& bytes) {
     return prepare_android_import(preview_android_backup(bytes));
 }

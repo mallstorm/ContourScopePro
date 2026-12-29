@@ -62,7 +62,7 @@ int wmain(int argc,wchar_t** argv){
             if(browser.snapshot().phase==BrowserPhase::error)throw std::runtime_error("Ordinary embedded page: "+browser.snapshot().detail);
             if(browser.snapshot().phase==BrowserPhase::unavailable){std::cout<<"SKIP: "<<browser.snapshot().detail<<"\n";result=77;}
             else{
-                std::cout<<"PASS actual ordinary embedded HTML title\n"<<std::flush;
+                need(browser_runtime_version().has_value(),"Actual WebView2 runtime version query missing");std::cout<<"PASS actual ordinary embedded HTML title\n"<<std::flush;
                 const auto ledger_dir=root/L"History-fixture";Store ledger(ledger_dir);
                 const auto completed=browser.snapshot();need(completed.completed_navigation&&completed.address.find("never_persist")!=std::string::npos,"Actual completed navigation receipt absent");
                 need(!read_browser_ledger(ledger).history_enabled&&!record_browser_visit(ledger,completed)&&ledger.get("browser-site-ledger-dpapi-v1").empty(),"History wrote before explicit opt-in");

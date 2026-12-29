@@ -5,6 +5,8 @@
 struct sqlite3;
 namespace contour {
 enum class ReportList { history, final_top };
+struct StoreSummary {std::int64_t projects{},local_projects{},imported_projects{},report_rows{},root_reports{},final_reports{},batch_children{},imported_reports{},report_payload_bytes{},project_payload_bytes{};};
+struct ProjectMetadata {std::int64_t id{};std::string name,origin;std::int64_t payload_bytes{};};
 class Store {
     sqlite3* db_{};
     bool readonly_{};
@@ -24,6 +26,11 @@ public:
     std::int64_t add_project(const std::string& name);
     std::vector<std::pair<std::int64_t,std::string>> projects(std::size_t limit=1000,std::size_t offset=0,const std::string& search={})const;
     std::string project_origin(std::int64_t id)const;
+    std::int64_t project_count(const std::string& search={})const;
+    StoreSummary summary()const;
+    std::optional<ProjectMetadata> project_metadata(std::int64_t id)const;
+    // Metadata-only export; never returns settings, source keys, protected ledgers or raw stored payload.
+    Json project_export(std::int64_t id)const;
     std::optional<std::string> project_name(std::int64_t id)const;
     std::string project_details(std::int64_t id)const;
     ImportReceipt import_android(const AndroidImportPlan& plan);
