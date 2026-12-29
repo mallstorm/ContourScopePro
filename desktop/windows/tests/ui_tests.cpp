@@ -16,6 +16,7 @@
 #include "contour/site_watch.hpp"
 #include "contour/platform.hpp"
 #include "contour/routing_cards_win.hpp"
+#include "contour/process_routes_win.hpp"
 #include "contour/scanner_rating_win.hpp"
 #include "contour/subscription_win.hpp"
 #include "media_fixture.hpp"
@@ -530,7 +531,11 @@ int wmain(int argc,wchar_t** argv) {
             {wchar_t text[256]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,4672),WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text)!=L"Нет измеренных данных"||IsWindowEnabled(child(hwnd,4676)))throw std::runtime_error("Inactive routing monitor fabricated measurements or enabled report");}
             snapshot(hwnd,evidence/L"15-routing-monitor.png");invoke_id(25500);
             if(!until([&]{auto control=child(hwnd,25501);if(!control)return false;wchar_t value[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(control,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value)==L"Туннель выключен · нет измерений выходов";}))throw std::runtime_error("Inactive route traffic fabricated data");
-            snapshot(hwnd,evidence/L"15-card-traffic-inactive.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,25501);}))throw std::runtime_error("Traffic monitor did not return to routing");invoke_id(4677);if(!until([&]{return child(hwnd,5101)&&child(hwnd,25500);}))throw std::runtime_error("Routing monitor return unavailable");invoke_id(5101);
+            snapshot(hwnd,evidence/L"15-card-traffic-inactive.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,25501);}))throw std::runtime_error("Traffic monitor did not return to routing");invoke_id(4677);if(!until([&]{return child(hwnd,5101)&&child(hwnd,25500)&&child(hwnd,25550);}))throw std::runtime_error("Routing monitor return unavailable");
+            std::set<std::string> selected_apps;std::size_t domain_only=0;{contour::Store saved(data,true);for(const auto& card:contour::routing_cards(saved))if(card.enabled){if(card.executables.empty())++domain_only;else for(const auto& path:card.executables)selected_apps.insert(contour::app_socket_path_key(path));}}
+            invoke_id(25550);const auto expected_socket_scope=L"Точных EXE: "+std::to_wstring(selected_apps.size())+L" · только домены: "+std::to_wstring(domain_only)+L" (без привязки к процессу)";
+            if(!until([&]{auto description=child(hwnd,25551),scope=child(hwnd,25552);if(!description||!scope||!heading(L"Маршрутизация"))return false;wchar_t text[1024]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(scope,WM_GETTEXT,1024,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text)!=expected_socket_scope)return false;std::fill(text,text+1024,wchar_t{});if(!SendMessageTimeoutW(description,WM_GETTEXT,1024,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||std::wstring(text).find(L"Это не трафик туннеля")==std::wstring::npos)return false;return selected_apps.empty()?child(hwnd,25553)!=nullptr:child(hwnd,25560)!=nullptr;}))throw std::runtime_error("Actual passive selected EXE scope missing or domain-only incorrectly attributed");
+            snapshot(hwnd,evidence/L"15-selected-app-sockets.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,25552);}))throw std::runtime_error("Socket monitor did not return to routing");invoke_id(4677);if(!until([&]{return child(hwnd,5101)&&child(hwnd,25550);}))throw std::runtime_error("Monitor return after passive app sockets unavailable");invoke_id(5101);
             if(!until([&]{auto control=child(hwnd,5100);if(!control)return false;wchar_t value[256]{};DWORD_PTR got=0;return SendMessageTimeoutW(control,WM_GETTEXT,256,reinterpret_cast<LPARAM>(value),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(value)==L"Нет свежих данных карточек";}))throw std::runtime_error("Inactive card monitor fabricated observations");
             snapshot(hwnd,evidence/L"15-card-pool-monitor-inactive.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,4675);}))throw std::runtime_error("Routing monitor did not return to cards");
             invoke_name(L"Добавить карточку");
@@ -557,6 +562,13 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{auto c=child(hwnd,272);wchar_t b[256]{};DWORD_PTR got=0;return c&&SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got)&&std::wstring(b)==L"Карточка выключена";}))throw std::runtime_error("Inline card switch off not applied");
             invoke_name(L"Включить");
             if(!until([&]{auto c=child(hwnd,272);wchar_t b[256]{};DWORD_PTR got=0;return c&&SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,1000,&got)&&std::wstring(b)==L"Карточка включена";}))throw std::runtime_error("Inline card switch on not applied");
+            // A saved enabled domain-only ChatGPT card must never invent a per-process/socket association.
+            std::size_t domain_cards=0;std::set<std::string> exact_exes;{contour::Store saved(data,true);for(const auto& c:contour::routing_cards(saved))if(c.enabled){if(c.executables.empty())++domain_cards;else for(const auto& path:c.executables)exact_exes.insert(contour::app_socket_path_key(path));}}
+            if(!domain_cards)throw std::runtime_error("Expected actual enabled domain-only fixture card");
+            invoke_id(4677);if(!until([&]{return child(hwnd,25550)!=nullptr;}))throw std::runtime_error("Passive socket monitor entry absent after card save");invoke_id(25550);
+            const auto domain_scope=L"Точных EXE: "+std::to_wstring(exact_exes.size())+L" · только домены: "+std::to_wstring(domain_cards)+L" (без привязки к процессу)";
+            if(!until([&]{auto c=child(hwnd,25552);wchar_t b[512]{};DWORD_PTR got=0;return c&&SendMessageTimeoutW(c,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(b)==domain_scope&&(exact_exes.empty()?child(hwnd,25553)&&!child(hwnd,25560):child(hwnd,25560)!=nullptr);}))throw std::runtime_error("Domain-only card incorrectly attributed to an EXE");
+            snapshot(hwnd,evidence/L"15-domain-only-app-sockets.png");invoke_id(182);if(!until([&]{return child(hwnd,4677)&&!child(hwnd,25552);}))throw std::runtime_error("Passive monitor close not applied");
             invoke_id(5303);
             if(!until([&]{return child(hwnd,5310)&&!child(hwnd,268)&&child(hwnd,5306)&&child(hwnd,5307)&&child(hwnd,5302)&&child(hwnd,5303)&&child(hwnd,5304)&&child(hwnd,4677)&&!child(hwnd,5301);}))throw std::runtime_error("Distinct server library not established with four scanner tabs and real secondary actions");
             snapshot(hwnd,evidence/L"15-uce-server-library.png");

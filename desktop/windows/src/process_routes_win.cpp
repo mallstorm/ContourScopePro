@@ -1,8 +1,16 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "contour/process_routes_win.hpp"
 #include "contour/tunnel_plan.hpp"
 #include "contour/platform.hpp"
 #include <windows.h>
 #include <tlhelp32.h>
+#include <iphlpapi.h>
+#include <condition_variable>
+#include <thread>
+#include <mutex>
+#include <chrono>
+#include <cstddef>
 #include <shlobj.h>
 #include <knownfolders.h>
 #include <set>
@@ -218,6 +226,119 @@ std::vector<InstalledBrowser> installed_browsers(){
 std::vector<InstalledBrowser> installed_browsers_fixture(const std::filesystem::path& root,const std::wstring& registry_root){
     if(!registry_root.starts_with(L"Software\\ContourScopePro\\BrowserDiscoveryTest-")||registry_root.find(L'\\',std::wstring(L"Software\\ContourScopePro\\BrowserDiscoveryTest-").size())!=std::wstring::npos)throw std::invalid_argument("Invalid browser discovery fixture");
     Discovery d;d.registry(HKEY_CURRENT_USER,registry_root+L"\\",KEY_WOW64_64KEY);d.known_root(root);return d.result();
+}
+
+
+std::string app_socket_path_key(const std::string& path){return utf8(lower(wide(normalize_process_route_path(path))));}
+namespace {
+struct SocketObservedProcess {
+    DWORD pid=0;std::uint64_t birth=0;std::shared_ptr<void> handle;
+};
+struct SocketProcessGroup {bool unknown=false;std::vector<SocketObservedProcess> processes;};
+struct SocketSelection {std::string path,key;std::wstring basename;};
+std::vector<SocketSelection> socket_selections(const std::vector<std::string>& paths){
+    std::vector<SocketSelection> result;std::set<std::string> keys;
+    if(paths.size()>128)throw std::invalid_argument("Application socket selection limit");
+    for(const auto& path:paths){auto key=app_socket_path_key(path);if(keys.insert(key).second){auto basename=lower(std::filesystem::path(wide(path)).filename().wstring());if(basename.empty())throw std::invalid_argument("Invalid socket image path");result.push_back({path,std::move(key),std::move(basename)});}}
+    return result;
+}
+std::optional<std::uint64_t> socket_process_birth(HANDLE handle,DWORD pid){
+    if(!handle||GetProcessId(handle)!=pid||WaitForSingleObject(handle,0)!=WAIT_TIMEOUT)return {};
+    FILETIME create{},exit{},kernel{},user{};if(!GetProcessTimes(handle,&create,&exit,&kernel,&user))return {};
+    ULARGE_INTEGER value{};value.LowPart=create.dwLowDateTime;value.HighPart=create.dwHighDateTime;return value.QuadPart?std::optional<std::uint64_t>(value.QuadPart):std::nullopt;
+}
+std::vector<SocketProcessGroup> socket_processes(const std::vector<SocketSelection>& selected,std::stop_token stop){
+    std::vector<SocketProcessGroup> result(selected.size());auto unknown_all=[&]{for(auto& row:result)row.unknown=true;};
+    std::map<std::wstring,std::vector<std::size_t>> by_name;std::map<std::string,std::size_t> by_key;
+    for(std::size_t i=0;i<selected.size();++i){by_name[selected[i].basename].push_back(i);by_key.emplace(selected[i].key,i);}
+    Handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));if(!snapshot.valid()){unknown_all();return result;}
+    PROCESSENTRY32W entry{sizeof(entry)};if(!Process32FirstW(snapshot.h,&entry)){unknown_all();return result;}
+    std::size_t entries=0,candidates=0;
+    do{
+        if(stop.stop_requested()||++entries>32768){unknown_all();return result;}
+        auto found=by_name.find(lower(entry.szExeFile));if(found==by_name.end())continue;
+        auto unknown_name=[&]{for(auto i:found->second)result[i].unknown=true;};
+        if(++candidates>2048){unknown_all();return result;}
+        const DWORD pid=entry.th32ProcessID;
+        HANDLE raw=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,pid);if(!raw){unknown_name();continue;}
+        std::shared_ptr<void> process(raw,[](void* h){if(h)CloseHandle(h);});const auto birth=socket_process_birth(raw,pid);if(!birth){unknown_name();continue;}
+        std::wstring image(32768,L'\0');DWORD size=static_cast<DWORD>(image.size());if(!QueryFullProcessImageNameW(raw,0,image.data(),&size)||!size){unknown_name();continue;}image.resize(size);
+        try{
+            // QueryFullProcessImageName is the OS-reported image path. Do not open image files/reparse points or network shares while measuring. Match the exact selected DOS path only.
+            auto key=app_socket_path_key(utf8(image));auto match=by_key.find(key);
+            if(match!=by_key.end()){
+                if(socket_process_birth(raw,pid)!=birth){result[match->second].unknown=true;continue;}
+                result[match->second].processes.push_back({pid,*birth,std::move(process)});
+            }
+        }catch(...){unknown_name();}
+    }while(Process32NextW(snapshot.h,&entry));
+    if(GetLastError()!=ERROR_NO_MORE_FILES)unknown_all();
+    for(auto& row:result)std::sort(row.processes.begin(),row.processes.end(),[](const auto& a,const auto& b){return a.pid<b.pid;});
+    return result;
+}
+struct SocketCounts{std::uint64_t tcp=0,udp=0;};
+struct SocketTableBuffer {std::vector<unsigned char> bytes;~SocketTableBuffer(){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());}void resize(std::size_t n){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());bytes.resize(n);}};
+template<class Table,class Row,class Read,class Count>
+bool count_owned_socket_table(Read read,Count count,std::stop_token stop){
+    DWORD size=0;auto rc=read(nullptr,&size);if(rc!=ERROR_INSUFFICIENT_BUFFER||!size||size>8*1024*1024)return false;
+    SocketTableBuffer buffer;
+    for(int attempt=0;attempt<4;++attempt){
+        if(stop.stop_requested()||!size||size>8*1024*1024)return false;buffer.resize(size);DWORD filled=size;rc=read(buffer.bytes.data(),&filled);
+        if(rc==ERROR_INSUFFICIENT_BUFFER){size=filled;continue;}
+        if(rc!=NO_ERROR||filled>buffer.bytes.size()||filled<offsetof(Table,table))return false;
+        const auto* table=reinterpret_cast<const Table*>(buffer.bytes.data());if(table->dwNumEntries>(filled-offsetof(Table,table))/sizeof(Row))return false;
+        for(DWORD i=0;i<table->dwNumEntries;++i){if(stop.stop_requested())return false;count(table->table[i]);}return true;
+    }
+    return false;
+}
+bool same_socket_processes(const SocketProcessGroup& before,const SocketProcessGroup& after){
+    if(before.unknown||after.unknown||before.processes.size()!=after.processes.size())return false;
+    for(std::size_t i=0;i<before.processes.size();++i){const auto& a=before.processes[i];const auto& b=after.processes[i];if(a.pid!=b.pid||a.birth!=b.birth||socket_process_birth(a.handle.get(),a.pid)!=a.birth||socket_process_birth(b.handle.get(),b.pid)!=b.birth)return false;}return true;
+}
+}
+AppSocketSnapshot read_app_socket_counts(const std::vector<std::string>& paths,std::stop_token stop){
+    AppSocketSnapshot result;
+    try{
+        const auto selected=socket_selections(paths);for(const auto& p:selected)result.rows.push_back({p.path,{},{},{}});
+        if(selected.empty()||stop.stop_requested())return result;
+        const auto before=socket_processes(selected,stop);std::map<DWORD,SocketCounts> counts;
+        for(const auto& group:before)for(const auto& process:group.processes)counts.emplace(process.pid,SocketCounts{});
+        auto tcp=[&](const auto& row){if(row.dwState==MIB_TCP_STATE_ESTAB){auto i=counts.find(row.dwOwningPid);if(i!=counts.end())++i->second.tcp;}};
+        auto udp=[&](const auto& row){auto i=counts.find(row.dwOwningPid);if(i!=counts.end())++i->second.udp;};
+        // Kernel table buffers are read-only and wiped; only owning PID/state/count are accessed.
+        const bool valid=count_owned_socket_table<MIB_TCPTABLE_OWNER_PID,MIB_TCPROW_OWNER_PID>([](void* data,DWORD* n){return GetExtendedTcpTable(data,n,FALSE,AF_INET,TCP_TABLE_OWNER_PID_ALL,0);},tcp,stop)
+            &&count_owned_socket_table<MIB_TCP6TABLE_OWNER_PID,MIB_TCP6ROW_OWNER_PID>([](void* data,DWORD* n){return GetExtendedTcpTable(data,n,FALSE,AF_INET6,TCP_TABLE_OWNER_PID_ALL,0);},tcp,stop)
+            &&count_owned_socket_table<MIB_UDPTABLE_OWNER_PID,MIB_UDPROW_OWNER_PID>([](void* data,DWORD* n){return GetExtendedUdpTable(data,n,FALSE,AF_INET,UDP_TABLE_OWNER_PID,0);},udp,stop)
+            &&count_owned_socket_table<MIB_UDP6TABLE_OWNER_PID,MIB_UDP6ROW_OWNER_PID>([](void* data,DWORD* n){return GetExtendedUdpTable(data,n,FALSE,AF_INET6,UDP_TABLE_OWNER_PID,0);},udp,stop);
+        if(!valid||stop.stop_requested()){result.tick=GetTickCount64();return result;}
+        const auto after=socket_processes(selected,stop);if(stop.stop_requested())return {};
+        for(std::size_t i=0;i<selected.size();++i)if(same_socket_processes(before[i],after[i])){
+            std::uint64_t tcp_total=0,udp_total=0;for(const auto& p:before[i].processes){const auto& count=counts.at(p.pid);tcp_total+=count.tcp;udp_total+=count.udp;}
+            result.rows[i].instances=before[i].processes.size();result.rows[i].tcp_established=tcp_total;result.rows[i].udp_bound=udp_total;
+        }
+        result.tick=GetTickCount64();
+    }catch(...){}
+    return result;
+}
+struct NativeAppSocketMonitor::Impl{
+    mutable std::mutex mutex;std::condition_variable wake;std::vector<std::string> paths;std::uint64_t generation=0;AppSocketSnapshot value;std::stop_source scan_cancel;std::jthread worker;
+    void start_worker(){if(worker.joinable())return;worker=std::jthread([this](std::stop_token stop){try{std::unique_lock lock(mutex);while(!stop.stop_requested()){
+        wake.wait(lock,[&]{return stop.stop_requested()||!paths.empty();});if(stop.stop_requested())break;
+        auto current=paths;auto version=generation;auto token=scan_cancel.get_token();lock.unlock();auto sample=read_app_socket_counts(current,token);lock.lock();
+        if(!stop.stop_requested()&&version==generation)value=std::move(sample);
+        wake.wait_for(lock,std::chrono::seconds(2),[&]{return stop.stop_requested()||generation!=version;});
+    }}catch(...){std::lock_guard lock(mutex);value={};}});}
+    ~Impl(){worker.request_stop();{std::lock_guard lock(mutex);scan_cancel.request_stop();}wake.notify_all();if(worker.joinable())worker.join();}
+};
+NativeAppSocketMonitor::NativeAppSocketMonitor():p_(std::make_unique<Impl>()){}
+NativeAppSocketMonitor::~NativeAppSocketMonitor()=default;
+void NativeAppSocketMonitor::select(std::vector<std::string> paths){
+    // Changing scope immediately clears the old result. No network activity or process launch.
+    std::vector<std::string> unique;try{for(const auto& p:socket_selections(paths))unique.push_back(p.path);}catch(...){}
+    std::lock_guard lock(p_->mutex);if(p_->paths==unique)return;p_->scan_cancel.request_stop();p_->scan_cancel=std::stop_source{};p_->paths=std::move(unique);++p_->generation;p_->value={};if(!p_->paths.empty())try{p_->start_worker();}catch(...){p_->paths.clear();}p_->wake.notify_all();
+}
+AppSocketSnapshot NativeAppSocketMonitor::snapshot()const{
+    std::lock_guard lock(p_->mutex);const auto now=GetTickCount64();if(!p_->value.tick||now<p_->value.tick||now-p_->value.tick>4500)return {};return p_->value;
 }
 
 }

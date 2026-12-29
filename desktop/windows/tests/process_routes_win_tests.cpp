@@ -1,3 +1,5 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include "contour/process_routes_win.hpp"
 #include "contour/platform.hpp"
 #include <windows.h>
@@ -5,9 +7,34 @@
 #include <stdexcept>
 #include <fstream>
 #include <set>
+#include <array>
+#include <chrono>
+#include <thread>
+#include <algorithm>
 using namespace contour;
 
 namespace {
+
+struct TestHandle{HANDLE h=nullptr;~TestHandle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}};
+struct SocketOwner {
+    std::array<SOCKET,8> sockets;bool active=false;
+    SocketOwner(){sockets.fill(INVALID_SOCKET);WSADATA d{};active=WSAStartup(MAKEWORD(2,2),&d)==0;if(!active)throw std::runtime_error("Owned sockets Winsock");}
+    ~SocketOwner(){for(auto s:sockets)if(s!=INVALID_SOCKET)closesocket(s);if(active)WSACleanup();}
+    void pair(int family,std::size_t offset){
+        sockaddr_storage storage{};int size=0;
+        if(family==AF_INET){auto* a=reinterpret_cast<sockaddr_in*>(&storage);a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);size=sizeof(*a);}
+        else{auto* a=reinterpret_cast<sockaddr_in6*>(&storage);a->sin6_family=AF_INET6;a->sin6_addr=in6addr_loopback;size=sizeof(*a);}
+        auto* addr=reinterpret_cast<sockaddr*>(&storage);const auto original=storage;const int original_size=size;
+        sockets[offset]=socket(family,SOCK_STREAM,IPPROTO_TCP);sockets[offset+1]=socket(family,SOCK_STREAM,IPPROTO_TCP);sockets[offset+3]=socket(family,SOCK_DGRAM,IPPROTO_UDP);
+        if(sockets[offset]==INVALID_SOCKET||sockets[offset+1]==INVALID_SOCKET||sockets[offset+3]==INVALID_SOCKET||bind(sockets[offset],addr,size)||listen(sockets[offset],1)||getsockname(sockets[offset],addr,&size)||connect(sockets[offset+1],addr,size))throw std::runtime_error("Owned TCP loopback setup");
+        sockets[offset+2]=accept(sockets[offset],nullptr,nullptr);if(sockets[offset+2]==INVALID_SOCKET||bind(sockets[offset+3],reinterpret_cast<const sockaddr*>(&original),original_size))throw std::runtime_error("Owned TCP accept / UDP bind");
+    }
+};
+int socket_child(const char* ready_name,const char* stop_name){
+    try{TestHandle ready{OpenEventW(EVENT_MODIFY_STATE,FALSE,wide(ready_name).c_str())},stop{OpenEventW(SYNCHRONIZE,FALSE,wide(stop_name).c_str())};if(!ready.h||!stop.h)return 2;
+        SocketOwner owner;owner.pair(AF_INET,0);owner.pair(AF_INET6,4);if(!SetEvent(ready.h))return 3;return WaitForSingleObject(stop.h,30000)==WAIT_OBJECT_0?0:4;
+    }catch(...){return 5;}
+}
 struct Fixture{
     std::filesystem::path root;std::wstring reg;
     Fixture(){
@@ -60,8 +87,33 @@ void browser_inventory_test(const std::wstring& own){
     for(const auto& row:actual)if(row.name.empty()||row.path!=canonical_executable(std::filesystem::path(wide(row.path)))||!unique.insert(row.path).second)throw std::runtime_error("Real installed browser returned an invalid/duplicate path");
     std::cout<<"PASS native installed browser inventory: isolated registered and filesystem fixture, actual candidates "<<actual.size()<<"\n";
 }
+
+void owned_socket_inventory_test(const std::wstring& own){
+    Fixture f;const auto basename=std::filesystem::path(own).filename().wstring();auto copy=f.executable(own,L"socket child/"+basename),absent=f.executable(own,L"same name absent/"+basename);
+    const auto parent=canonical_executable(own),child=canonical_executable(copy),other=canonical_executable(absent);
+    NativeAppSocketMonitor monitor;monitor.select({parent,child,child,other});
+    auto read_row=[](const AppSocketSnapshot& sample,const std::string& path)->std::optional<AppSocketRow>{for(const auto& row:sample.rows)if(row.path==path&&row.instances&&row.tcp_established&&row.udp_bound)return row;return {};};
+    auto wait=[&](auto predicate){const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(12);do{auto sample=monitor.snapshot();if(predicate(sample))return sample;std::this_thread::sleep_for(std::chrono::milliseconds(100));}while(std::chrono::steady_clock::now()<deadline);throw std::runtime_error("Owned socket observations not confirmed");};
+    auto baseline=wait([&](const auto& sample){auto p=read_row(sample,parent),c=read_row(sample,child),o=read_row(sample,other);return sample.rows.size()==3&&p&&p->instances==1&&c&&c->instances==0&&c->tcp_established==0&&c->udp_bound==0&&o&&o->instances==0;});
+    const auto parent_before=*read_row(baseline,parent);
+    const auto suffix=std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());const auto ready_name=L"Local\\ContourSocketsReady-"+suffix,stop_name=L"Local\\ContourSocketsStop-"+suffix;
+    TestHandle ready{CreateEventW(nullptr,TRUE,FALSE,ready_name.c_str())},stop{CreateEventW(nullptr,TRUE,FALSE,stop_name.c_str())};
+    if(!ready.h||!stop.h)throw std::runtime_error("Owned socket events");
+    struct Child{HANDLE process=nullptr;HANDLE stop=nullptr;~Child(){if(process){SetEvent(stop);if(WaitForSingleObject(process,5000)!=WAIT_OBJECT_0){TerminateProcess(process,1);WaitForSingleObject(process,5000);}CloseHandle(process);}}} owned;
+    auto image=std::filesystem::path(wide(child));image.make_preferred();std::wstring command=L"\""+image.wstring()+L"\" --socket-child \""+ready_name+L"\" \""+stop_name+L"\"";
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};if(!CreateProcessW(image.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi))throw std::runtime_error("Owned socket child start");owned.process=pi.hProcess;owned.stop=stop.h;CloseHandle(pi.hThread);
+    HANDLE waits[]={ready.h,owned.process};if(WaitForMultipleObjects(2,waits,FALSE,10000)!=WAIT_OBJECT_0)throw std::runtime_error("Owned IPv4/IPv6 socket child not ready");
+    auto observed=wait([&](const auto& sample){auto p=read_row(sample,parent),c=read_row(sample,child),o=read_row(sample,other);return sample.rows.size()==3&&p&&p->instances==parent_before.instances&&p->tcp_established==parent_before.tcp_established&&p->udp_bound==parent_before.udp_bound&&c&&c->instances==1&&c->tcp_established==4&&c->udp_bound==2&&o&&o->instances==0&&o->tcp_established==0&&o->udp_bound==0;});
+    (void)observed;
+    SetEvent(stop.h);if(WaitForSingleObject(owned.process,5000)!=WAIT_OBJECT_0)throw std::runtime_error("Owned socket child stop");DWORD code=0;if(!GetExitCodeProcess(owned.process,&code)||code!=0)throw std::runtime_error("Owned socket child failed");
+    wait([&](const auto& sample){auto row=read_row(sample,child);return row&&row->instances==0&&row->tcp_established==0&&row->udp_bound==0;});
+    monitor.select({other});{auto immediate=monitor.snapshot();if(immediate.tick&&(immediate.rows.size()!=1||immediate.rows[0].path!=other))throw std::runtime_error("Old socket generation survived selection");}
+    auto final=wait([&](const auto& sample){auto row=read_row(sample,other);return sample.rows.size()==1&&row&&row->instances==0;});(void)final;monitor.select({});if(monitor.snapshot().tick)throw std::runtime_error("Socket snapshot survived cancellation");
+    std::cout<<"PASS actual owned same-name distinct EXE, IPv4+IPv6 TCP Established=4, UDP bound=2, no other attribution, process exit and generation cancel\n";
 }
-int main(){try{
+
+}
+int main(int argc,char** argv){if(argc==4&&std::string(argv[1])=="--socket-child")return socket_child(argv[2],argv[3]);try{
     std::wstring own(32768,L'\0');DWORD n=GetModuleFileNameW(nullptr,own.data(),static_cast<DWORD>(own.size()));if(!n||n>=own.size())throw std::runtime_error("Test path");own.resize(n);
     auto canonical=canonical_executable(own);if(canonical.find('\\')!=std::string::npos||!canonical.ends_with(".exe"))throw std::runtime_error("Noncanonical process path");
     bool listed=false;for(const auto& p:running_executables())if(p.path==canonical&&p.instances>0)listed=true;
@@ -69,6 +121,6 @@ int main(){try{
     for(auto path:{std::filesystem::path(L"relative.exe"),std::filesystem::path(own+L".missing"),std::filesystem::path(own).parent_path()}){
         bool rejected=false;try{(void)canonical_executable(path);}catch(...){rejected=true;}if(!rejected)throw std::runtime_error("Invalid path accepted");
     }
-    browser_inventory_test(own);
+    browser_inventory_test(own);owned_socket_inventory_test(own);
     std::cout<<"PASS real Windows process inventory, canonical local EXE and rejected invalid paths\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
