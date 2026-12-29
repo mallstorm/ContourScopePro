@@ -1,4 +1,5 @@
 #include "contour/lan_win.hpp"
+#include "contour/network_scope_win.hpp"
 #include "contour/batch.hpp"
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -49,10 +50,10 @@ void append(Report& r,const Progress& progress,Fact fact){r.facts.push_back(fact
 void failure(Report& r,const Progress& progress,const std::exception& e){append(r,progress,{"LAN","error",e.what(),0});r.state=TaskState::failed;r.result="network_error";}
 bool physical_type(unsigned type){return type==IF_TYPE_ETHERNET_CSMACD||type==IF_TYPE_IEEE80211;}
 bool exact_scope(const LanScope& scope){
-    for(const auto& s:local_lan_scopes())if(s.interface_index==scope.interface_index&&s.source==scope.source&&s.prefix==scope.prefix)return true;return false;
+    for(const auto& s:local_lan_scopes())if(s.interface_index==scope.interface_index&&s.source==scope.source&&s.prefix==scope.prefix&&!scope.guid.empty()&&scope.guid==s.guid)return true;return false;
 }
 bool onlink(const LanScope& scope,const std::string& ip){
-    if(!lan_scope_contains(scope,ip))return false;
+    if(!lan_scope_contains(scope,ip)||scope.guid.empty()||network_interface_guid(scope.interface_index)!=scope.guid)return false;
     SOCKADDR_INET source{},destination{},selected{};source.Ipv4.sin_family=destination.Ipv4.sin_family=AF_INET;
     source.Ipv4.sin_addr.S_un.S_addr=htonl(Subnet4::ip(scope.source));destination.Ipv4.sin_addr.S_un.S_addr=htonl(Subnet4::ip(ip));
     MIB_IPFORWARD_ROW2 route{};
@@ -105,7 +106,7 @@ std::vector<LanScope> local_lan_scopes(){
         MIB_IF_ROW2 info{};info.InterfaceIndex=adapter.index;const bool hardware=GetIfEntry2(&info)==NO_ERROR&&info.InterfaceAndOperStatusFlags.HardwareInterface!=0;
         std::istringstream addresses(adapter.addresses);std::string token;
         while(addresses>>token){if(token.find(':')!=std::string::npos||token.find('/')==std::string::npos)continue;
-            try{auto net=Subnet4::parse(token);LanScope scope{adapter.name,Subnet4::text(net.address),net.prefix,adapter.index};(void)lan_scan_subnet(scope);scope.hardware=hardware;scope.gateway=!adapter.gateway.empty();scope.egress=adapter.index==egress;if(auto route=defaults.find(adapter.index);route!=defaults.end())scope.default_metric=route->second;
+            try{auto net=Subnet4::parse(token);LanScope scope{adapter.name,Subnet4::text(net.address),net.prefix,adapter.index};scope.guid=network_interface_guid(adapter.index);if(scope.guid.empty())continue;(void)lan_scan_subnet(scope);scope.hardware=hardware;scope.gateway=!adapter.gateway.empty();scope.egress=adapter.index==egress;if(auto route=defaults.find(adapter.index);route!=defaults.end())scope.default_metric=route->second;
                 if(known.emplace(adapter.index,scope.source).second)result.push_back(std::move(scope));}
             catch(const std::exception&){}
         }

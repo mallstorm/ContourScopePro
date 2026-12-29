@@ -453,6 +453,23 @@ int wmain(int argc,wchar_t** argv) {
         if(!until([&]{return child(hwnd,10)&&child(hwnd,11)&&child(hwnd,12)&&child(hwnd,14);}))throw std::runtime_error("Monitor editor controls missing");
         snapshot(hwnd,evidence/L"20-site-watch.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,14);}))throw std::runtime_error("Overview did not settle after monitor");
+        std::size_t external_before=0;{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Внешний IP")++external_before;}
+        invoke_id(186);if(!until([&]{return child(hwnd,25600)!=nullptr;}))throw std::runtime_error("Passive My Network entry missing");invoke_id(25600);
+        std::wstring observed_network,observed_ip;
+        if(!until([&]{auto c=child(hwnd,25601),ip=child(hwnd,25602);wchar_t text[512]{},address[2048]{};DWORD_PTR got=0;
+            if(!c||!ip||!SendMessageTimeoutW(c,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||!SendMessageTimeoutW(ip,WM_GETTEXT,2048,reinterpret_cast<LPARAM>(address),SMTO_ABORTIFHUNG,500,&got))return false;
+            observed_network=text;observed_ip=address;return observed_network.starts_with(L"Сеть наблюдается")||observed_network==L"Наблюдение текущей сети подтверждено";},12)||!observed_ip.starts_with(L"IP: ")||observed_ip.size()<5)throw std::runtime_error("Actual passive network readout unavailable");
+        {contour::Store saved(data,true);std::size_t count=0;for(const auto& r:saved.reports())if(r.title=="Внешний IP")++count;if(count!=external_before)throw std::runtime_error("Opening passive network view triggered external IP measurement");}
+        snapshot(hwnd,evidence/L"network-passive-scope.png");std::ofstream(evidence/L"network-passive-scope.txt")<<"Actual local adapter/IP/DNS/gateway and effective route readout; NLM status "<<contour::utf8(observed_network)<<"; no external IP report created.\n";
+        invoke_id(186);if(!until([&]{return child(hwnd,25040)!=nullptr;}))throw std::runtime_error("Actual network adapter selector missing");
+        std::set<std::int64_t> prior_lan;{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Соседи LAN")prior_lan.insert(r.id);const auto raw=saved.get("runtime-intent-v1");if(!raw.empty()&&contour::Json::parse(raw).value("routing",false))throw std::runtime_error("Passive LAN freshness fixture requires existing routing OFF");}
+        invoke_name(L"Список известных соседей");
+        std::int64_t actual_lan=0;if(!until([&]{try{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Соседи LAN"&&r.state==contour::TaskState::completed&&!prior_lan.contains(r.id)){actual_lan=r.id;return true;}}catch(...){}return false;},20))throw std::runtime_error("Actual passive ARP/ND report missing");
+        invoke_id(186);if(!until([&]{return child(hwnd,25603)&&child(hwnd,25604);}))throw std::runtime_error("Actual passive LAN report entry missing");
+        SendMessageW(hwnd,WM_POWERBROADCAST,PBT_APMSUSPEND,0);SendMessageW(hwnd,WM_POWERBROADCAST,PBT_APMRESUMEAUTOMATIC,0);
+        std::wstring stale_button,stale_count;
+        if(!until([&]{auto b=child(hwnd,25603),c=child(hwnd,25604);wchar_t text[512]{},count[128]{};DWORD_PTR got=0;if(!b||!c||!SendMessageTimeoutW(b,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)||!SendMessageTimeoutW(c,WM_GETTEXT,128,reinterpret_cast<LPARAM>(count),SMTO_ABORTIFHUNG,500,&got))return false;stale_button=text;stale_count=count;return stale_button==L"Открыть предыдущий снимок LAN"&&stale_count==L"Не проверено";},14))throw std::runtime_error("Prior real LAN report presented as current after observed route epoch change: "+contour::utf8(stale_button)+" / "+contour::utf8(stale_count));
+        snapshot(hwnd,evidence/L"network-lan-previous.png");std::ofstream(evidence/L"network-lan-previous.txt")<<"Actual owned CI passive ARP/ND report #"<<actual_lan<<"; simulated OS suspend/resume notification while routing OFF invalidated current receipt, previous-only UI. No network mutation/packet probe.\n";
         invoke_id(186);invoke_name(L"Скорость сети");invoke_name(L"Автоподбор · 16 серверов");
         snapshot(hwnd,evidence/L"21-speed-servers.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226);}))throw std::runtime_error("Overview did not settle after speed servers");

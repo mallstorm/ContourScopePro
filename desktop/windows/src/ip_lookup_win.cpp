@@ -1,5 +1,6 @@
 #include "contour/ip_lookup_win.hpp"
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <winhttp.h>
 #include <algorithm>
@@ -17,6 +18,14 @@ std::string header(HINTERNET req,DWORD query){
     std::array<wchar_t,2049> buffer{};DWORD n=static_cast<DWORD>(buffer.size()*sizeof(wchar_t));
     if(!WinHttpQueryHeaders(req,query,WINHTTP_HEADER_NAME_BY_INDEX,buffer.data(),&n,WINHTTP_NO_HEADER_INDEX))throw std::runtime_error("Отсутствует допустимый HTTP-заголовок");
     return utf8(std::wstring(buffer.data()));
+}
+std::string lookup_local_socket(HINTERNET request){
+    WINHTTP_CONNECTION_INFO info{};info.cbSize=sizeof(info);DWORD bytes=sizeof(info);
+    if(!WinHttpQueryOption(request,WINHTTP_OPTION_CONNECTION_INFO,&info,&bytes)||bytes<sizeof(info))return {};
+    char value[INET6_ADDRSTRLEN]{};auto* a=reinterpret_cast<const SOCKADDR*>(&info.LocalAddress);
+    if(a->sa_family==AF_INET&&InetNtopA(AF_INET,const_cast<IN_ADDR*>(&reinterpret_cast<const sockaddr_in*>(a)->sin_addr),value,sizeof(value)))return value;
+    if(a->sa_family==AF_INET6&&InetNtopA(AF_INET6,const_cast<IN6_ADDR*>(&reinterpret_cast<const sockaddr_in6*>(a)->sin6_addr),value,sizeof(value)))return value;
+    return {};
 }
 Json document_json(const std::string& body){
     std::size_t nodes=0;return Json::parse(body,[&](int depth,Json::parse_event_t event,const Json& value){
@@ -46,16 +55,16 @@ LookupDocument lookup_document(const Url& endpoint,std::size_t max_bytes,std::st
     if(!WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&flags,sizeof(flags)))net_fail("HTTPS: параметры");
     check(stop,deadline);if(!WinHttpSendRequest(request.h,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0)){check(stop,deadline);net_fail("HTTPS: отправка");}
     check(stop,deadline);if(!WinHttpReceiveResponse(request.h,nullptr)){check(stop,deadline);net_fail("HTTPS: ответ");}
-    check(stop,deadline);DWORD status=0,n=sizeof(status);
+    check(stop,deadline);const auto local_source=lookup_local_socket(request.h);DWORD status=0,n=sizeof(status);
     if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&n,WINHTTP_NO_HEADER_INDEX))net_fail("HTTPS: код HTTP");
-    if(status>=300&&status<400)return {static_cast<int>(status),{},header(request.h,WINHTTP_QUERY_LOCATION)};
-    if(status!=200)return {static_cast<int>(status),{},{}};
+    if(status>=300&&status<400)return {static_cast<int>(status),{},header(request.h,WINHTTP_QUERY_LOCATION),local_source};
+    if(status!=200)return {static_cast<int>(status),{},{},local_source};
     auto mime=trim(header(request.h,WINHTTP_QUERY_CONTENT_TYPE));std::transform(mime.begin(),mime.end(),mime.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});auto sep=mime.find(';');if(sep!=std::string::npos)mime=trim(mime.substr(0,sep));
     if(mime!="application/json"&&mime!="application/rdap+json")throw std::runtime_error("Ответ не является JSON/RDAP");
     std::array<char,4096> buffer{};std::string body;
     while(true){check(stop,deadline);DWORD got=0;if(!WinHttpReadData(request.h,buffer.data(),static_cast<DWORD>(buffer.size()),&got)){check(stop,deadline);net_fail("HTTPS: чтение");}
         if(!got)break;if(body.size()+got>max_bytes)throw std::runtime_error("Превышен лимит ответа реестра");body.append(buffer.data(),got);}
-    check(stop,deadline);return {200,document_json(body),{}};
+    check(stop,deadline);return {200,document_json(body),{},local_source};
 }
 Report diagnose_ip_lookup(const LookupTarget& target,bool bgp,const std::string& route,std::stop_token stop,Progress progress){
     auto r=initial("Поиск IP / ASN",target.canonical,route);
@@ -99,6 +108,8 @@ Report diagnose_external_ip(LookupKind family,const std::string& route,std::stop
         auto ip=parse_public_ip_response(data.body,family);
         append(r,progress,{"External IP","observed",ip,std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count()});
         append(r,progress,{"Lookup source","observed","ipify · видимый адрес текущего маршрута запроса, не обход системного туннеля",0});
+        append(r,progress,{"Источник сокета Windows",data.local_source.empty()?"unavailable":"observed",data.local_source.empty()?"Не определён API WinHTTP":data.local_source,0});
+        append(r,progress,{"Маршрут сокета","observed","Локальный адрес сокета не доказывает отдельный физический выход или обход VPN",0});
         r.state=TaskState::completed;r.result="lookup_success";
     }catch(const Cancelled&){r.state=TaskState::cancelled;r.result="Отменено";}
      catch(const std::exception& e){failed(r,progress,e,stop);}

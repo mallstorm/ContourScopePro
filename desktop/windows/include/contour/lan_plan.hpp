@@ -1,8 +1,17 @@
 #pragma once
 #include "domain.hpp"
+#include <string_view>
 namespace contour {
-struct LanScope {std::string name,source;int prefix=0;unsigned interface_index=0;bool hardware=false,gateway=false,egress=false;std::uint64_t default_metric=UINT64_MAX;};
+struct LanScope {std::string name,source;int prefix=0;unsigned interface_index=0;bool hardware=false,gateway=false,egress=false;std::uint64_t default_metric=UINT64_MAX;std::string guid;};
 // Prefer the physical interface used by the effective/default route, while retaining all explicitly selectable private scopes.
+// Opaque network receipt. The key binds exact interface GUID/source/prefix; the
+// digest additionally binds observed NLM network, adapter addresses/DNS/gateway.
+struct LanScopeReceipt {std::string key,digest;bool operator==(const LanScopeReceipt&)const=default;};
+std::string lan_scope_receipt_key(const LanScope&);
+std::string network_receipt_material(std::string_view digest,std::string_view session,std::uint64_t epoch,std::uint64_t generation);
+bool current_network_receipt(std::string_view completed,std::string_view current,bool complete,bool observed_change);
+bool lan_observed_drift_requires_stop(bool initial_profile_known,bool same_profile,bool exact_scope_present,bool route_epoch_changed) noexcept;
+bool current_lan_receipt(const LanScopeReceipt& completed,const LanScopeReceipt& current,bool complete,bool observed_change);
 void prioritize_lan_scopes(std::vector<LanScope>& scopes);
 bool private_lan_ipv4(std::uint32_t address);
 Subnet4 lan_scan_subnet(const LanScope& scope);

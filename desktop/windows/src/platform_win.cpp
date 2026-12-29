@@ -113,7 +113,7 @@ std::vector<Adapter> local_adapters() {
     if(result!=NO_ERROR)throw std::runtime_error("GetAdaptersAddresses: "+error_text(result));
     std::vector<Adapter> out;
     for(auto* a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());a;a=a->Next) {
-        Adapter v;v.name=a->FriendlyName?utf8(a->FriendlyName):"Adapter";v.up=a->OperStatus==IfOperStatusUp;v.index=a->IfIndex;v.type=a->IfType;
+        Adapter v;v.name=a->FriendlyName?utf8(a->FriendlyName):"Adapter";v.up=a->OperStatus==IfOperStatusUp;v.index=a->IfIndex;v.type=a->IfType;v.ipv6_index=a->Ipv6IfIndex;
         for(auto* p=a->FirstUnicastAddress;p;p=p->Next) v.addresses+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+"/"+std::to_string(p->OnLinkPrefixLength)+" ";
         for(auto* p=a->FirstDnsServerAddress;p;p=p->Next) v.dns+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+" ";
         for(auto* p=a->FirstGatewayAddress;p;p=p->Next) v.gateway+=numeric(p->Address.lpSockaddr,p->Address.iSockaddrLength)+" ";

@@ -1,4 +1,5 @@
 #include "contour/ip_lookup_win.hpp"
+#include "contour/network_scope_win.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace contour;
@@ -11,7 +12,7 @@ int main(int argc,char** argv){try{
     }else{
         auto result=lookup_document(url,1024);
         if(expected=="redirect"){if(result.status!=302||result.location!="/lookup")throw std::runtime_error("Redirect silently followed or invalid");}
-        else if(expected=="ip"){if(result.status!=200||parse_public_ip_response(result.body,LookupKind::ipv4)!="1.1.1.1")throw std::runtime_error("IP response mismatch");}
+        else if(expected=="ip"){if(result.status!=200||parse_public_ip_response(result.body,LookupKind::ipv4)!="1.1.1.1")throw std::runtime_error("IP response mismatch");if(result.local_source!="127.0.0.1"&&result.local_source!="::1"&&result.local_source!="::ffff:127.0.0.1")throw std::runtime_error("Actual owned HTTPS local socket not observed");std::cout<<"PASS real owned HTTPS local socket "<<result.local_source<<" (fixture payload, not public reachability)\n";const auto scope=observe_network_scope();bool guid=false;for(const auto& adapter:scope.adapters)if(adapter.up&&(adapter.index||adapter.ipv6_index)&&!network_interface_guid(adapter.index?adapter.index:adapter.ipv6_index).empty())guid=true;if(!scope.observed_ms||scope.adapters.empty()||!guid||!scope.has_local_socket_source(result.local_source))throw std::runtime_error("Actual passive adapter/GUID observation absent");if(!scope.route_digest.empty()&&!current_network_receipt(scope.route_digest,scope.route_digest,true,false))throw std::runtime_error("Invalid passive route receipt");for(const auto& row:scope.lan)if(row.key.empty()||!current_network_receipt(row.digest,row.digest,true,false))throw std::runtime_error("Invalid passive LAN receipt");std::cout<<"PASS actual passive adapter GUID and "<<scope.lan.size()<<" verified LAN scope receipts; NLM route "<<(scope.route_digest.empty()?"unknown":"observed")<<"; no external request\n";}
         else if(expected=="rdap"){if(result.status!=200||rdap_registration(result.body,parse_lookup_target("1.1.1.1")).empty())throw std::runtime_error("RDAP response mismatch");}
         else throw std::runtime_error("Unhandled fixture state");
     }

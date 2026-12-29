@@ -5,6 +5,15 @@
 #include <set>
 #include <stdexcept>
 namespace contour {
+std::string lan_scope_receipt_key(const LanScope& s){if(s.guid.empty()||!s.interface_index||s.source.empty()||s.prefix<1||s.prefix>32)return {};return s.guid+"|"+std::to_string(s.interface_index)+"|"+s.source+"/"+std::to_string(s.prefix);}
+std::string network_receipt_material(std::string_view digest,std::string_view session,std::uint64_t epoch,std::uint64_t generation){
+    if(digest.size()!=64||session.empty()||!std::all_of(digest.begin(),digest.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}))return {};
+    return std::string(session)+"|"+std::to_string(epoch)+"|"+std::to_string(generation)+"|"+std::string(digest);
+}
+bool current_network_receipt(std::string_view completed,std::string_view current,bool complete,bool observed_change){return complete&&!observed_change&&completed.size()==64&&current.size()==64&&completed==current&&std::all_of(completed.begin(),completed.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});}
+bool lan_observed_drift_requires_stop(bool known,bool same,bool exact,bool epoch) noexcept{return epoch||!exact||(known&&!same);}
+bool current_lan_receipt(const LanScopeReceipt& a,const LanScopeReceipt& b,bool complete,bool changed){return !a.key.empty()&&a.key==b.key&&current_network_receipt(a.digest,b.digest,complete,changed);}
+
 namespace {
 std::uint32_t canonical_ip(const std::string& ip){auto n=Subnet4::ip(ip);if(Subnet4::text(n)!=ip)throw std::invalid_argument("Некорректный IPv4");return n;}
 unsigned port(const std::string& raw){auto s=trim(raw);unsigned n=0;auto r=std::from_chars(s.data(),s.data()+s.size(),n);if(s.empty()||s.size()>5||r.ec!=std::errc{}||r.ptr!=s.data()+s.size()||n==0||n>65535)throw std::invalid_argument("Порт должен быть 1–65535");return n;}
