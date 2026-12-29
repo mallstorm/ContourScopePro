@@ -98,10 +98,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
-        if self.path in ("/dpi-home","/dpi-asset","/dpi-asset-wrong","/dpi-empty"):
+        if self.path in ("/dpi-home","/dpi-asset","/dpi-asset-wrong","/dpi-empty","/dpi-jpeg","/dpi-jpeg-wrong-mime","/dpi-jpeg-invalid"):
             self.server.dpi_content_calls.append(self.path)
-            if self.path=="/dpi-home":body=b"<html><title>Owned DPI</title>"+b"owned bounded prefix "*6000+b"</html>";mime="text/html; charset=utf-8"
+            if self.path=="/dpi-home":body=b"<html>"+b"owned bounded prefix "*6000+b"<title>Owned DPI</title></html>";mime="text/html; charset=utf-8"
             elif self.path=="/dpi-empty":self.send_response(204);self.send_header("Content-Length","0");self.end_headers();return
+            elif self.path.startswith("/dpi-jpeg"):
+                body=base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSj/2wBDAQcHBwoIChMKChMoGhYaKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCj/wAARCAAgADADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDkfh54YSJYmkUKPU11XgvRpr+be6cO+9uMFiTnJrpdC0HfpFzJOu1PJZFGM4LDAH5kUT+LdE8JaXeR2sv23WIYpNsFvhhE4VvvsflGGXBHJGfumssTj5YmE4UE40r2/vT8vR9u2svKKWYVa9XD0KKcpRTk0vlv0Wz1Zb8IaMhu2naEh5naQRjnGTnrWH/wmWkW99dyaURqV/K7NEEGYY8kEbmBwRhuik8ggkda4xdX1vxBb3lxcymGzVHlS0U4jAABAfGN/Kg5PQ5xjpTvCGkiO0Z1ibyY0LsQOWAGeK1q5fTUXVzB+79ikt2/7z6+fRdG+t4DKop4aWPnd6yklt03f33St62Ks+qav4o124e8vWuIjcM0aRn9ygDNt2jocA4DHJxxk1oeHfDrPrV3NcckTMCxHYHA/QCuo8B+HobSFJLjCIBkk+g610Hg7SIooRc38sVtapjLSuERcnAyTx1OPxp43MlRk48qc0ko01tHza89POXps45nHkw9CirKUpSsu+nTru/6Z5x4x8aarr3h1tPs4jp1hMyxlbdyWkyBkO/GVwG4AA+bkHANUrTw9Da+GnMw2+YyIgx95twOPyB/Kupm0MWtnp0JjU73L7f4sgAD8PmNdNJoUktrp0Mked8hcHoF2jGMf8C/SrqY2OGcIRinUbbUV8MfX7vV21ezLxuZUMFTrUqCUYxgo+vN+Lfvbs5yw0SZtBuDEpRCqpjHUFgDn8DXWWmlR6R4Xu7hxEu2L5jIcKqkgMxPYAEmsPxx460PQdHg0/RWTU9XZ8oYhugjIXqzjhvvjhSeRg47cB4hl1nxDpUEmrXkhga5U+Qp2RLw5Hy9DjPU5PTk1hRw2Kxc20/fk/em/s26Jdba9orz1Rg8Li8Vzzm/ZwhTsr73d3dLput91qdrq3jq003SruPQ4I9RuDE0bTtnyY2LbQAOC45PIIHIILciuGkuNQ1jS7mXVLya4cRMis3CIWUL8ijhcnbkgD1960zpMn9hpDAgEM0ixsSOSOW/DlR+tdfDocVl4cxJGS0zpGgA6nO7n2wpropTw2DhJYR7v36r1b78r6eq1fTu+rnwmVfwkuaFJ6ve7v8AhtorH//Z") if self.path!="/dpi-jpeg-invalid" else b"\xff\xd8\xff"+b"invalid"*100+b"\xff\xd9"
+                assert len(body)>512;mime="image/png" if self.path=="/dpi-jpeg-wrong-mime" else "image/jpeg"
             else:
                 def chunk(kind,data):return struct.pack("!I",len(data))+kind+data+struct.pack("!I",zlib.crc32(kind+data)&0xffffffff)
                 pixels=b"".join(b"\0"+bytes(((x*37+y*47+c*91)&255 for x in range(64) for c in range(3))) for y in range(64))
@@ -469,7 +472,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         metrics("success")
         watch("success")
         dpi_tls("success")
-        if len(sys.argv)>=11:assert server.dpi_content_calls==["/dpi-home","/dpi-asset","/dpi-home","/dpi-asset","/dpi-asset-wrong","/dpi-empty"],server.dpi_content_calls
+        if len(sys.argv)>=11:assert server.dpi_content_calls==["/dpi-home","/dpi-asset","/dpi-jpeg","/dpi-home","/dpi-asset","/dpi-jpeg","/dpi-asset-wrong","/dpi-jpeg-wrong-mime","/dpi-jpeg-invalid","/dpi-empty"],server.dpi_content_calls
         if len(sys.argv)>=7:assert server.metric_calls==9 and server.metric_leaks==0,"Unexpected API request count or redirect leak"
         run(base+"/iptv","iptv")
         epg("/epg","success");epg("/epg-invalid","reject");epg("/epg-oversize","reject");epg("/cross","reject")

@@ -34,13 +34,22 @@ struct RequestContext {
     std::string body;
     bool overflow=false,blocked_socket=false,attempted_socket=false;const GatewayProbeBinding* binding=nullptr;
     bool bounded_prefix=false;std::size_t observed_bytes=0;
+    std::string expected_marker,marker_tail;bool marker_seen=false;std::array<unsigned char,12> payload_tail{};std::size_t payload_tail_size=0;
 };
 constexpr std::size_t body_limit=65536;
 size_t write_body(char* ptr,size_t size,size_t count,void* context){
     auto& c=*static_cast<RequestContext*>(context);
     if(size&&count>body_limit/size){c.overflow=true;return 0;}
     const auto bytes=size*count;
-    if(c.bounded_prefix){constexpr std::size_t max_transfer=2*1024*1024;if(bytes>max_transfer-c.observed_bytes){c.overflow=true;return 0;}c.observed_bytes+=bytes;try{c.body.append(ptr,std::min(bytes,body_limit-c.body.size()));}catch(...){c.overflow=true;return 0;}return bytes;}
+    if(c.bounded_prefix){constexpr std::size_t max_transfer=2*1024*1024;if(bytes>max_transfer-c.observed_bytes){c.overflow=true;return 0;}c.observed_bytes+=bytes;try{
+        const std::string_view chunk(ptr,bytes);c.body.append(ptr,std::min(bytes,body_limit-c.body.size()));
+        if(!c.expected_marker.empty()&&!c.marker_seen){
+            const auto keep=c.expected_marker.size()-1;auto boundary=c.marker_tail;boundary.append(chunk.substr(0,std::min(chunk.size(),keep)));
+            c.marker_seen=chunk.find(c.expected_marker)!=std::string_view::npos||boundary.find(c.expected_marker)!=std::string::npos;
+            if(c.marker_seen)c.marker_tail.clear();else if(chunk.size()>=keep)c.marker_tail.assign(chunk.substr(chunk.size()-keep));else{c.marker_tail.append(chunk);if(c.marker_tail.size()>keep)c.marker_tail.erase(0,c.marker_tail.size()-keep);}
+        }
+        const auto tail=c.payload_tail.size();if(bytes>=tail){std::memcpy(c.payload_tail.data(),ptr+bytes-tail,tail);c.payload_tail_size=tail;}else if(bytes){const auto retained=std::min(c.payload_tail_size,tail-bytes);std::memmove(c.payload_tail.data(),c.payload_tail.data()+c.payload_tail_size-retained,retained);std::memcpy(c.payload_tail.data()+retained,ptr,bytes);c.payload_tail_size=retained+bytes;}
+    }catch(...){c.overflow=true;return 0;}return bytes;}
     if(bytes>body_limit-c.body.size()){c.overflow=true;return 0;}
     c.body.append(ptr,bytes);return bytes;
 }
@@ -196,6 +205,25 @@ ProfileHealth ScanFailureGuard::filter(ProfileHealth result){
     return result;
 }
 std::string ScanFailureGuard::summary(){std::lock_guard lock(mutex_);return scan_control_label(control_);}
+// Complete bounded media framing, MIME, and nonempty response, not merely HTTP.
+bool dpi_jpeg_payload(const RequestContext& c)noexcept{
+    const auto& b=c.body;auto u=[&](std::size_t n){return static_cast<unsigned char>(b[n]);};
+    if(b.size()<16||u(0)!=0xff||u(1)!=0xd8||c.payload_tail_size<2||c.payload_tail[c.payload_tail_size-2]!=0xff||c.payload_tail[c.payload_tail_size-1]!=0xd9)return false;
+    bool frame=false;std::size_t pos=2;
+    while(pos+1<b.size()){
+        if(u(pos++)!=0xff)return false;while(pos<b.size()&&u(pos)==0xff)++pos;if(pos>=b.size())return false;const auto marker=u(pos++);
+        if(marker==0||marker==0xd8||marker==0xd9||(marker>=0xd0&&marker<=0xd7))return false;if(marker==1)continue;
+        if(pos+2>b.size())return false;const auto length=std::size_t(u(pos))*256+u(pos+1);if(length<2||length>b.size()-pos)return false;
+        const bool sof=marker>=0xc0&&marker<=0xcf&&marker!=0xc4&&marker!=0xc8&&marker!=0xcc;
+        if(sof){if(length<8||(!u(pos+3)&&!u(pos+4))||(!u(pos+5)&&!u(pos+6)))return false;frame=true;}
+        if(marker==0xda)return frame&&length>=6&&c.observed_bytes>pos+length+2;pos+=length;
+    }return false;
+}
+bool dpi_png_payload(const RequestContext& c)noexcept{
+    const auto& b=c.body;if(b.size()<24||b.compare(0,8,"\x89PNG\r\n\x1a\n",8)!=0||b.compare(8,8,"\0\0\0\x0dIHDR",8)!=0)return false;
+    auto nonzero=[&](std::size_t offset){return b[offset]||b[offset+1]||b[offset+2]||b[offset+3];};constexpr unsigned char ending[]={0,0,0,0,'I','E','N','D',0xae,0x42,0x60,0x82};
+    return nonzero(16)&&nonzero(20)&&c.payload_tail_size==12&&std::equal(ending,ending+12,c.payload_tail.begin());
+}
 static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,bool head,long dpi_budget=0,const DpiTargetRule* dpi_rule=nullptr){
     ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.target_secure=target.secure();result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
@@ -203,7 +231,7 @@ static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const
         auto check=[&]{if(stop.stop_requested())throw Cancelled{};};check();
         if(curl_runtime().result!=CURLE_OK)throw std::runtime_error("Не удалось инициализировать проверочный HTTP клиент");
         if(!binding.valid())throw std::runtime_error("Собственный локальный SOCKS5 не подтверждён");
-        RequestContext context{stop,binding.port()};context.binding=&binding;context.bounded_prefix=dpi_rule&&dpi_rule->payload!=DpiPayloadKind::none;Easy request;if(!request.h)throw std::runtime_error("Создание проверочного запроса");
+        RequestContext context{stop,binding.port()};context.binding=&binding;context.bounded_prefix=dpi_rule&&dpi_rule->payload!=DpiPayloadKind::none;if(context.bounded_prefix)context.expected_marker=marker;Easy request;if(!request.h)throw std::runtime_error("Создание проверочного запроса");
         const auto proxy="socks5h://127.0.0.1:"+std::to_string(binding.port()),url=target.string();
         Secret user{binding.user()},pass{binding.password()};
         set(request.h,CURLOPT_URL,url.c_str());set(request.h,CURLOPT_PROXY,proxy.c_str());set(request.h,CURLOPT_PROXYTYPE,static_cast<long>(CURLPROXY_SOCKS5_HOSTNAME));
@@ -235,8 +263,8 @@ static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const
         if(!binding.valid())throw std::runtime_error("Проверочный шлюз остановился");
         if(head&&(status<100||status>599))throw std::runtime_error("HTTPS ответ не подтверждён");
         if(!head&&(context.bounded_prefix?(status<200||status>=300):status!=expected_status)){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP "+std::to_string(status)+(context.bounded_prefix?" вместо подтверждённого 2xx":" вместо "+std::to_string(expected_status));return result;}
-        if(context.bounded_prefix){char* raw_type=nullptr;std::string mime;if(curl_easy_getinfo(request.h,CURLINFO_CONTENT_TYPE,&raw_type)==CURLE_OK&&raw_type){mime=raw_type;for(auto& c:mime)if(c>='A'&&c<='Z')c=static_cast<char>(c+32);}auto valid_type=[&](std::string_view type){return mime==type||mime.starts_with(std::string(type)+";");};bool valid=false;switch(dpi_rule->payload){case DpiPayloadKind::html:valid=valid_type("text/html");break;case DpiPayloadKind::jpeg:valid=valid_type("image/jpeg")&&context.body.size()>=3&&static_cast<unsigned char>(context.body[0])==0xff&&static_cast<unsigned char>(context.body[1])==0xd8&&static_cast<unsigned char>(context.body[2])==0xff;break;case DpiPayloadKind::png:valid=valid_type("image/png")&&context.body.size()>=8&&context.body.compare(0,8,"\x89PNG\r\n\x1a\n",8)==0;break;default:break;}if(!valid||context.observed_bytes<dpi_rule->minimum_bytes){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP 2xx, но ожидаемый тип/объём содержимого не подтверждён";return result;}}
-        if(!marker.empty()&&context.body.find(marker)==std::string::npos){result.state=ProfileHealthState::unexpected_http;result.detail="Маркер ответа не получен";return result;}
+        if(context.bounded_prefix){char* raw_type=nullptr;std::string mime;if(curl_easy_getinfo(request.h,CURLINFO_CONTENT_TYPE,&raw_type)==CURLE_OK&&raw_type){mime=raw_type;for(auto& c:mime)if(c>='A'&&c<='Z')c=static_cast<char>(c+32);}auto valid_type=[&](std::string_view type){return mime==type||mime.starts_with(std::string(type)+";");};bool valid=false;switch(dpi_rule->payload){case DpiPayloadKind::html:valid=valid_type("text/html");break;case DpiPayloadKind::jpeg:valid=valid_type("image/jpeg")&&dpi_jpeg_payload(context);break;case DpiPayloadKind::png:valid=valid_type("image/png")&&dpi_png_payload(context);break;default:break;}if(!valid||context.observed_bytes<dpi_rule->minimum_bytes){result.state=ProfileHealthState::unexpected_http;result.detail="HTTP 2xx, но ожидаемый тип/объём содержимого не подтверждён";return result;}}
+        if(!marker.empty()&&!(context.bounded_prefix?context.marker_seen:context.body.find(marker)!=std::string::npos)){result.state=ProfileHealthState::unexpected_http;result.detail="Маркер ответа не получен";return result;}
         check();if(!binding.valid())throw std::runtime_error("Проверочный шлюз остановился");
         result.state=ProfileHealthState::reachable;result.detail=context.bounded_prefix?"HTTPS GET · HTTP "+std::to_string(status)+" · подтверждённое содержимое "+std::to_string(context.observed_bytes)+" Б":head?"HTTPS HEAD · HTTP "+std::to_string(status)+" · "+std::to_string(result.latency_ms)+" мс":target.secure()?"HTTPS подтверждён":"HTTP подтверждён";
     }catch(const Cancelled&){result.state=ProfileHealthState::cancelled;result.detail="Отменено";}
