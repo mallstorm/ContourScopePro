@@ -15,13 +15,15 @@ enum class ProfileStageState { unmeasured, confirmed, failed, not_applicable };
 struct ProfileStage {ProfileStageState state=ProfileStageState::unmeasured;std::optional<long long> ms;};
 struct ProfileStageReceipt {
     ProfileStage proxy_dns,peer_tcp,target_tls,target_http;
-    bool local_gateway=false;
+    bool local_gateway=false,target_secure=false;
     int expected_http=0,observed_http=0;
     std::string target_host;
 };
 struct ProfileHealth {ProfileHealthState state=ProfileHealthState::unavailable;int http_code=0;long long latency_ms=0;std::string detail;ProfileStageReceipt stages;};
 std::string profile_stage_label(const ProfileStage& stage);
 std::string profile_http_stage_label(const ProfileStageReceipt& receipt);
+// Exact criteria comparison uses the complete URL in memory; no paths/queries are displayed or persisted.
+bool profile_scan_same_criteria(const std::string& old_target,int old_code,const std::string& new_target,int new_code) noexcept;
 // Shared dispatch for all / one selected saved row; out-of-range selection rejects rather than scanning all.
 std::vector<std::size_t> profile_scan_indices(std::size_t count,std::optional<std::size_t> selected={});
 // Independent control endpoints are contacted directly on the current Windows route,

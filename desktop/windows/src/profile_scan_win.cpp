@@ -60,6 +60,7 @@ struct Cancelled{};
 std::vector<std::size_t> profile_scan_indices(std::size_t count,std::optional<std::size_t> selected){if(selected){if(*selected>=count)throw std::out_of_range("Selected profile is no longer available");return {*selected};}std::vector<std::size_t> indices;indices.reserve(count);for(std::size_t i=0;i<count;++i)indices.push_back(i);return indices;}
 std::string profile_stage_label(const ProfileStage& stage){switch(stage.state){case ProfileStageState::confirmed:return stage.ms?"Подтверждено · "+std::to_string(*stage.ms)+" мс":"Подтверждено";case ProfileStageState::failed:return stage.ms?"Не пройдено · "+std::to_string(*stage.ms)+" мс":"Не пройдено";case ProfileStageState::not_applicable:return "Не требуется";case ProfileStageState::unmeasured:return "Не измерено";}return "Не измерено";}
 std::string profile_http_stage_label(const ProfileStageReceipt& stage){if(stage.target_http.state!=ProfileStageState::confirmed||stage.observed_http<100||stage.observed_http>599)return profile_stage_label(stage.target_http);std::string result="HTTP "+std::to_string(stage.observed_http);if(stage.expected_http>=100&&stage.expected_http<=599&&stage.expected_http!=stage.observed_http)result+=" (ожидался "+std::to_string(stage.expected_http)+")";if(stage.target_http.ms)result+=" · "+std::to_string(*stage.target_http.ms)+" мс";return result;}
+bool profile_scan_same_criteria(const std::string& old_target,int old_code,const std::string& new_target,int new_code) noexcept{return !old_target.empty()&&old_target==new_target&&old_code==new_code;}
 namespace {
 // curl connect time measures only the exact peer (local SOCKS or classic proxy), never remote target TCP.
 void observe_profile_stages(ProfileHealth& result,CURL* request,CURLcode code,bool peer_verified,bool exact_attempt,bool target_secure,bool tls_attributable,bool trustworthy){
@@ -166,7 +167,7 @@ ProfileHealth ScanFailureGuard::filter(ProfileHealth result){
 }
 std::string ScanFailureGuard::summary(){std::lock_guard lock(mutex_);return scan_control_label(control_);}
 static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,bool head){
-    ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
+    ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.target_secure=target.secure();result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if((!head&&(expected_status<100||expected_status>599))||(head&&!target.secure())||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
         auto check=[&]{if(stop.stop_requested())throw Cancelled{};};check();
@@ -229,7 +230,7 @@ template<class Probe>ProfileHealth try_https_targets(const Url& a,const Url& b,P
 }
 }
 static ProfileHealth probe_profile_targets(const std::filesystem::path& exe,const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,const Url* second=nullptr){
-    ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
+    ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.target_secure=target.secure();result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if(expected_status<100||expected_status>599||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
         if(stop.stop_requested())throw Cancelled{};
@@ -332,7 +333,7 @@ bool classic_proxy_protocol(const GatewayProfile& p)noexcept{
 namespace {
 struct ClassicDocument{std::string body,mime;~ClassicDocument(){if(!body.empty())SecureZeroMemory(body.data(),body.size());}};
 ProfileHealth probe_classic_impl(const GatewayProfile& profile,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,ClassicDocument* document,const std::string& echo_nonce={}){
-    ProfileHealth result;result.stages.target_host=target.host;result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
+    ProfileHealth result;result.stages.target_host=target.host;result.stages.target_secure=target.secure();result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if(stop.stop_requested())throw Cancelled{};
         if(!classic_proxy_protocol(profile)||!profile.port||expected_status<100||expected_status>599||marker.size()>256)throw std::invalid_argument("Недопустимый классический прокси или критерий проверки");

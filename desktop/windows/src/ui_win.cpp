@@ -4157,9 +4157,10 @@ struct App {
         if(selected&&saved[*selected].id!=expected_profile)throw std::runtime_error("Выбранный профиль изменился. Откройте список заново.");
         std::vector<ScanRow> rows;rows.reserve(saved.size());
         for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});
+        if(selected&&profile_id(rows[*selected].profile)!=expected_profile)throw std::runtime_error("Выбранный профиль изменился. Откройте список заново.");
         {std::lock_guard lock(scan_mutex);
             // Preserve other observations ONLY for the exact same target/status and exact profile identity.
-            if(selected&&scan_target_key==exact_target&&scan_target_code==code){for(auto& row:rows)if(row.index!=*selected&&row.index<scan_rows.size()){
+            if(selected&&profile_scan_same_criteria(scan_target_key,scan_target_code,exact_target,code)){for(auto& row:rows)if(row.index!=*selected&&row.index<scan_rows.size()){
                 const auto& old=scan_rows[row.index];if(profile_id(row.profile)==profile_id(old.profile)){row.health=old.health;row.exit=old.exit;}
             }}
             scan_rows=std::move(rows);scan_target_key=exact_target;scan_target_code=code;scan_control_note="Контроль Google/Cloudflare…";}
@@ -4190,15 +4191,15 @@ struct App {
     float selected_scan_stages(const ScanRow& row,float x,float y,float w){
         ProfileStageReceipt receipt;if(row.health)receipt=row.health->stages;
         const bool local=row.health?receipt.local_gateway:!classic_proxy_protocol(row.profile);
-        const std::array<std::string,4> titles={local?"DNS прокси (ядро)":"DNS прокси",local?"TCP лок. SOCKS":"TCP прокси","TLS цели","HTTP цели"};
+        const std::array<std::string,4> titles={local?"DNS прокси (ядро)":"DNS прокси",local?"TCP лок. SOCKS":"TCP прокси","TLS цели",receipt.target_secure?"HTTP цели (TLS)":"HTTP-ответ"};
         const std::array<ProfileStage,4> stages={receipt.proxy_dns,receipt.peer_tcp,receipt.target_tls,receipt.target_http};
-        if(!receipt.target_host.empty()){const auto target="Цель: "+receipt.target_host;fit_text(label(target,x,y,w,23,12,false,true,palette.muted),target);y+=26;}
-        else{label("Стадии текущей проверки",x,y,w,23,12,true,true,palette.muted);y+=26;}
+        if(!receipt.target_host.empty()){const auto target=std::string(scan_running?"Проверка: ":"Прошлая: ")+(receipt.target_secure?"HTTPS ":"HTTP ")+receipt.target_host+" · "+std::to_string(receipt.expected_http);fit_text(label(target,x,y,w,23,12,false,true,palette.muted),target);y+=26;}
+        else{label("Стадии проверки",x,y,w,23,12,true,true,palette.muted);y+=26;}
         for(int n=0;n<4;++n){
             const float namew=w*.45f;const auto value=n==3?profile_http_stage_label(receipt):profile_stage_label(stages[n]);auto name=label(titles[n],x,y,namew-6,27,readable_font(titles[n],namew-6,13.f),true,true,palette.muted);fit_text(name,titles[n]);
             auto status=label(value,x+namew,y,w-namew,27,readable_font(value,w-namew,13.f),false,true,stages[n].state==ProfileStageState::confirmed&&(n!=3||!receipt.expected_http||receipt.expected_http==receipt.observed_http)?palette.accent:palette.muted);SetWindowLongPtrW(status,GWLP_ID,25210+n);fit_text(status,value);y+=29;
         }
-        const std::string scope=local?"Удалённые DNS/TCP внутри ядра не измерялись.":"DNS/TCP относятся к прокси, а не к целевому сайту.";
+        const std::string scope=!receipt.target_host.empty()&&!receipt.target_secure?"HTTP без TLS: ответ прокси-пути, origin не подтверждён.":local?"Удалённые DNS/TCP внутри ядра не измерялись.":"DNS/TCP относятся к прокси, а не к целевому сайту.";
         fit_text(label(scope,x,y,w,29,12,false,true,palette.muted),scope);return y+32;
     }
     HWND selected_scan_action(const ScanRow& row,float x,float y,float w,float h){
@@ -4229,7 +4230,7 @@ struct App {
             if((!scan_filter_protocol.empty()&&r.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(r.profile.host+":"+std::to_string(r.profile.port)+" "+r.profile.protocol).find(query)==std::string::npos))continue;visible.push_back(r);
         }
         const float th=std::max(458.f,head+static_cast<float>(visible.size())*rowh+12);
-        panel(0,y,table,th);section_heading("Найденные серверы",12,y+8,table-24,5383);
+        panel(0,y,table,th);section_heading(scan_running?"Проверка серверов":completed?"Серверы · прошлая проверка":"Найденные серверы",12,y+8,table-24,5383);
         const bool full_table=table>=680;
         label("Протокол",10,y+39,table*.21f,21,12,true,true,palette.muted);
         label("Адрес",table*.23f,y+39,table*(full_table?.26f:.34f),21,12,true,true,palette.muted);
@@ -4266,7 +4267,7 @@ struct App {
         dense_button("Сохранённые серверы","Сохранённые серверы",dx+10,y+th-38,dw-20,30,[&]{switch_routing_workspace("route-servers");});y+=th+9;
         const std::array<std::pair<std::string,std::string>,4> totals={{{"Проверено",std::to_string(completed)+"/"+std::to_string(rows.size())},{"Доступно",std::to_string(good)},{"Неопределённо",std::to_string(unknown)},{"Недоступно",std::to_string(completed-good-unknown)}}};
         const float cw=dashboard::cell(w,4,8);for(int i=0;i<4;++i){const float x=i*(cw+8);panel(x,y,cw,55);label(totals[i].first,x+9,y+5,cw-18,19,12,true,true,palette.muted);label(totals[i].second,x+9,y+26,cw-18,26,18,true,true,palette.accent);}y+=64;
-        auto status=label(scan_feedback+" · "+control,0,y,w,42,13,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);y+=48;
+        auto status=label(std::string(scan_running||!completed?"":"Прошлая проверка: ")+scan_feedback+" · "+control,0,y,w,42,13,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);y+=48;
         y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);
         label("Задержка измеряется по HTTP(S), не ICMP. Рейтинг не подменяет фактическую проверку.",0,y,w,38,12,false,false,palette.muted);y+=44;
         const float utility=dashboard::cell(w,3,6);dense_button("Подключение","Маршрутизация",0,y,utility,30,[this]{switch_routing_workspace("tool:keys");},false,5301);dense_button("Настройки","Настройки",utility+6,y,utility,30,[this]{switch_routing_workspace("route-settings");},false,5306);dense_button("Локальный прокси","Локальный прокси",2*(utility+6),y,utility,30,[this]{switch_routing_workspace("gateway");},false,5307);return y+38;
@@ -4283,7 +4284,7 @@ struct App {
         std::vector<ScanRow> rows;std::string control;{std::lock_guard lock(scan_mutex);rows=scan_rows;control=scan_control_note;}
         if(rows.empty()&&!scan_running&&store)try{const auto saved=saved_profiles(*store);for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});}catch(const std::exception& e){control=e.what();}
         std::size_t completed=0,good=0,unknown=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;else if(row.health->state==ProfileHealthState::inconclusive)++unknown;}
-        auto status=label(scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown)+"\n"+control,0,276,w,62,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
+        auto status=label(std::string(scan_running||!completed?"":"Прошлая проверка: ")+scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown)+"\n"+control,0,276,w,62,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
         // Stable sorting puts successful profiles first, fastest first. Each explicit connect validates that the saved entry still matches.
         std::stable_sort(rows.begin(),rows.end(),[](const ScanRow& a,const ScanRow& b){
             const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;
