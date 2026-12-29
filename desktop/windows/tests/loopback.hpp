@@ -9,7 +9,7 @@
 struct LoopbackFixture {
     SOCKET listener=INVALID_SOCKET;
     unsigned short port{};
-    std::atomic<unsigned> requests{0},seo_forbidden{0};
+    std::atomic<unsigned> requests{0},seo_forbidden{0},gated_requests{0};std::atomic_bool release_gated{false};
     std::jthread thread;
     LoopbackFixture() {
         WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("fixture WSAStartup");
@@ -50,6 +50,7 @@ struct LoopbackFixture {
                     else if(path=="/loop"){code=302;extra="Location: /loop\r\n";}
                     else if(path=="/large")body=std::string(8192,'x');
                     else if(path=="/slow")for(int i=0;i<150&&!stop.stop_requested();++i)std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    else if(path=="/gated"){++gated_requests;const auto gate_deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);while(!release_gated.load()&&!stop.stop_requested()&&std::chrono::steady_clock::now()<gate_deadline)std::this_thread::sleep_for(std::chrono::milliseconds(10));if(!release_gated.load()){closesocket(client);continue;}}
                     std::string response="HTTP/1.1 "+std::to_string(code)+" Fixture\r\nConnection: close\r\nContent-Type: "+type+"\r\n"+extra+"Content-Length: "+std::to_string(body.size())+"\r\n\r\n"+body;
                     std::size_t offset=0;
                     while(offset<response.size()&&!stop.stop_requested()){int sent=send(client,response.data()+offset,static_cast<int>(response.size()-offset),0);if(sent<=0)break;offset+=sent;}
