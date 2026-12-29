@@ -275,7 +275,7 @@ void from_json(const Json& j,Report& r) {
 }
 
 std::array<DiagnosticTiming,5> diagnostic_timings(const Report& report){
-    std::array<DiagnosticTiming,5> out={{{"DNS","DNS (резолвер)"},{"TCP","TCP (отдельный probe)"},{"TLS","HTTPS send (TLS + запрос)"},{"HTTP","HTTP (ожидание ответа)"},{"TLS/HTTP","TLS/HTTP (смешанная ошибка)"}}};
+    std::array<DiagnosticTiming,5> out={{{"DNS","DNS (резолвер)"},{"TCP","TCP (отдельный probe)"},{"TLS","HTTPS send (TLS + запрос)"},{"HTTP","HTTP (ответ / ошибка запроса)"},{"TLS/HTTP","TLS/HTTP (смешанная ошибка)"}}};
     if(report.result=="imported_history")return out;
     for(const auto& fact:report.facts){auto it=std::find_if(out.begin(),out.end(),[&](const auto& timing){return timing.stage==fact.stage;});if(it==out.end()||fact.elapsed_ms<0||fact.elapsed_ms>120000)continue;
         const bool failed=fact.state=="error"||fact.state=="timeout";
