@@ -46,7 +46,22 @@ struct HiddenStartWatch{
 };
 struct StartupRegistryFixture{
     bool allowed=false;static constexpr const wchar_t* key=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";static constexpr const wchar_t* value=L"ContourScopePro";
-    static std::optional<std::wstring> read(){DWORD bytes=0;auto rc=RegGetValueW(HKEY_CURRENT_USER,key,value,RRF_RT_REG_SZ,nullptr,nullptr,&bytes);if(rc==ERROR_FILE_NOT_FOUND||rc==ERROR_PATH_NOT_FOUND)return {};if(rc!=ERROR_SUCCESS||bytes<sizeof(wchar_t)||bytes>32768)throw std::runtime_error("Could not read owned startup registration");std::wstring s(bytes/sizeof(wchar_t),L'\0');if(RegGetValueW(HKEY_CURRENT_USER,key,value,RRF_RT_REG_SZ,nullptr,s.data(),&bytes)!=ERROR_SUCCESS)throw std::runtime_error("Startup registration read failed");while(!s.empty()&&s.back()==L'\0')s.pop_back();return s;}
+    static std::optional<std::wstring> read(){
+        // UI is deliberately mutating this value while the test polls. A legal
+        // deletion between size/read is absence, not an I/O failure.
+        for(int attempt=0;attempt<4;++attempt){
+            DWORD bytes=0;auto rc=RegGetValueW(HKEY_CURRENT_USER,key,value,RRF_RT_REG_SZ,nullptr,nullptr,&bytes);
+            if(rc==ERROR_FILE_NOT_FOUND||rc==ERROR_PATH_NOT_FOUND)return {};
+            if(rc!=ERROR_SUCCESS||bytes<sizeof(wchar_t)||bytes>32768)throw std::runtime_error("Could not read owned startup registration: "+std::to_string(rc));
+            std::wstring s((bytes+sizeof(wchar_t)-1)/sizeof(wchar_t),L'\0');
+            rc=RegGetValueW(HKEY_CURRENT_USER,key,value,RRF_RT_REG_SZ,nullptr,s.data(),&bytes);
+            if(rc==ERROR_FILE_NOT_FOUND)return {};
+            if(rc==ERROR_MORE_DATA)continue;
+            if(rc!=ERROR_SUCCESS)throw std::runtime_error("Startup registration read failed: "+std::to_string(rc));
+            while(!s.empty()&&s.back()==L'\0')s.pop_back();return s;
+        }
+        throw std::runtime_error("Startup registration changed size during four consecutive reads");
+    }
     StartupRegistryFixture(){wchar_t flag[12]{};allowed=GetEnvironmentVariableW(L"GITHUB_ACTIONS",flag,12)&&std::wstring(flag)==L"true";if(allowed&&read())throw std::runtime_error("Disposable CI startup value unexpectedly already registered");}
     ~StartupRegistryFixture(){if(!allowed)return;HKEY h{};if(RegOpenKeyExW(HKEY_CURRENT_USER,key,0,KEY_SET_VALUE,&h)==ERROR_SUCCESS){RegDeleteValueW(h,value);RegCloseKey(h);}}
 };
