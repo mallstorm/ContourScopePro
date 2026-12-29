@@ -96,7 +96,7 @@ ProxyExitObservation observe_classic_exit(const GatewayProfile& profile,std::sto
 ProxyExitObservation observe_classic_exit_fixture(const GatewayProfile& profile,const Url& owned,std::stop_token stop={});
 // Default collected-source scan: two fixed independent strict HTTPS 204 endpoints;
  // no cleartext fallback. A selected custom saved-profile target is unchanged.
-struct SourceTcpCheck {bool applicable=false,connected=false,cancelled=false;long long ms=0;};
+struct SourceTcpCheck {bool applicable=false,connected=false,cancelled=false;long long ms=0;bool connect_attempted=false,remote_failure=false;};
 SourceTcpCheck source_tcp_preflight(const GatewayProfile& pinned,std::stop_token stop={});
 SourceTcpCheck source_tcp_preflight_fixture(const GatewayProfile& owned,std::stop_token stop={});
 ProfileHealth scan_source_profile(const std::filesystem::path& exe,const GatewayProfile& profile,std::stop_token stop={});

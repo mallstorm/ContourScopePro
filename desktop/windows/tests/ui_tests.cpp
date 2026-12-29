@@ -16,6 +16,8 @@
 #include "contour/site_watch.hpp"
 #include "contour/platform.hpp"
 #include "contour/routing_cards_win.hpp"
+#include "contour/scanner_rating_win.hpp"
+#include "contour/subscription_win.hpp"
 #include "media_fixture.hpp"
 #include <commdlg.h>
 #include <dlgs.h>
@@ -133,7 +135,7 @@ int wmain(int argc,wchar_t** argv) {
     try {
         check(CoInitializeEx(nullptr,COINIT_MULTITHREADED),"COM");LoopbackFixture fixture;
         auto evidence=std::filesystem::absolute(argv[2]);std::filesystem::create_directories(evidence);
-        auto data=evidence/L"Data";{contour::Store explicit_config(data);explicit_config.set("zoom","1.000000");}std::wstring command=L"\""+std::wstring(argv[1])+L"\" --data-dir \""+data.wstring()+L"\"";
+        auto data=evidence/L"Data";{contour::Store explicit_config(data);explicit_config.set("zoom","1.000000");if(argc==3){contour::SourceCache source{"2026-12-29T00:00:00Z",{{"http://127.0.0.1:19001","Owned offline rating UI fixture","owned-ui"},{"http://127.0.0.1:19002","Owned offline unrated UI fixture","owned-ui"}}};contour::save_source_cache(explicit_config,source);contour::ScannerRatingScope scope{contour::scanner_observed_network(),contour::scanner_source_criteria()};if(!scope.valid())throw std::runtime_error("Owned scanner fixture current network absent");auto id=contour::profile_id(contour::GatewayProfile::parse(source.rows[0].uri));auto saved=contour::save_scanner_ratings(explicit_config,scope,{{id,42,"2026-12-29T00:00:00Z"},{id,-1,"2026-12-29T00:00:01Z"}});if(saved.saved!=2||saved.failed)throw std::runtime_error("Owned scanner history UI fixture persistence failed");}}std::wstring command=L"\""+std::wstring(argv[1])+L"\" --data-dir \""+data.wstring()+L"\"";
         STARTUPINFOW startup{sizeof(startup)};
         if(!CreateProcessW(argv[1],command.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&startup,&process))throw std::runtime_error("CreateProcess Contour");
         CloseHandle(process.hThread);WaitForInputIdle(process.hProcess,10000);
@@ -775,6 +777,7 @@ int wmain(int argc,wchar_t** argv) {
                     if(!search_field||!child(hwnd,5430)||!child(hwnd,5431)||!SendMessageTimeoutW(search_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(query.c_str()),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Reference scanner search controls unavailable");
                     invoke_id(5430);if(!until([&]{return child(hwnd,5432)!=nullptr&&child(hwnd,5431)!=nullptr;}))throw std::runtime_error("Scanner search did not filter actual saved profiles");
                     invoke_id(5431);if(!until([&]{return child(hwnd,13)&&!child(hwnd,5432);}))throw std::runtime_error("Scanner search reset did not restore saved profiles");
+                    if(!until([&]{return child(hwnd,25450)&&IsWindowEnabled(child(hwnd,25450));},20))throw std::runtime_error("Async saved scanner rating load unavailable");for(int mode=1;mode<=3;++mode){invoke_id(25450);if(!until([&]{auto ctl=child(hwnd,25450);return ctl&&reinterpret_cast<UINT_PTR>(GetPropW(ctl,L"Contour.ScannerRatingMode"))==static_cast<UINT_PTR>(mode+1)&&(mode==2?child(hwnd,5432)!=nullptr:child(hwnd,5432)==nullptr);}))throw std::runtime_error("Actual saved scanner rating filter mode missing");}invoke_id(25450);if(!until([&]{return reinterpret_cast<UINT_PTR>(GetPropW(child(hwnd,25450),L"Contour.ScannerRatingMode"))==1;}))throw std::runtime_error("Scanner default sort not restored");
                     if(!read_edit(13).empty())throw std::runtime_error("Scanner search reset did not clear actual query");
                 }
                 if(id==102&&!compact){
@@ -1006,7 +1009,10 @@ int wmain(int argc,wchar_t** argv) {
         const auto first_source=source_text(25100);invoke_id(25091);if(!until([&]{return source_text(25093).starts_with(L"11–20")&&source_text(25100).starts_with(L"✓ ")&&source_text(25100)!=first_source;}))throw std::runtime_error("Source catalog page navigation failed");
         invoke_id(25089);if(!until([&]{return source_count_matches(0)&&source_text(25093).starts_with(L"11–20")&&source_text(25100).starts_with(L"○ ");}))throw std::runtime_error("Clear selected sources not persisted and rendered");
         invoke_id(25100);if(!until([&]{return source_count_matches(1)&&source_text(25100).starts_with(L"✓ ");}))throw std::runtime_error("Single Source switch not persisted");
-        const auto selected_source=source_selection();invoke_id(25081);if(!until([&]{return child(hwnd,25081)&&!child(hwnd,25088);}))throw std::runtime_error("Source results tab unavailable");invoke_id(25080);
+        const auto selected_source=source_selection();invoke_id(25081);if(!until([&]{return child(hwnd,25081)&&!child(hwnd,25088)&&child(hwnd,25451)&&child(hwnd,25452);}))throw std::runtime_error("Source results and rating sort unavailable");
+        auto rating_text=[&](int id){wchar_t text[512]{};DWORD_PTR count=0;auto ctl=child(hwnd,id);if(!ctl||!SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,1000,&count))return std::wstring{};return std::wstring(text);};
+        if(!until([&]{return child(hwnd,25451)&&IsWindowEnabled(child(hwnd,25451))&&rating_text(25452)==L"1–2 из 2"&&rating_text(25453).find(L"50% · 1/2")!=std::wstring::npos;}))throw std::runtime_error("Actual protected offline rating fixture not displayed");
+        for(int mode=1;mode<=3;++mode){invoke_id(25451);if(!until([&]{return reinterpret_cast<UINT_PTR>(GetPropW(child(hwnd,25451),L"Contour.ScannerRatingMode"))==static_cast<UINT_PTR>(mode+1)&&rating_text(25452)==(mode==1?L"1–2 из 2":L"1–1 из 1")&&(mode==3?!child(hwnd,25453):child(hwnd,25453)!=nullptr);}))throw std::runtime_error("Actual source historical rating sort/filter mismatch");}invoke_id(25451);if(!until([&]{return rating_text(25452)==L"1–2 из 2";}))throw std::runtime_error("Source sort restore missing");snapshot(hwnd,evidence/L"scanner-owned-offline-rating.png");geometry_receipt<<"Owned offline synthetic rating fixture only: real source history UI, positive and absent rating filter, no candidate contact.\n";invoke_id(25080);
         if(!until([&]{return child(hwnd,25088)&&source_count_matches(1)&&source_text(25100).starts_with(L"✓ ");}))throw std::runtime_error("Source selection view not restored");snapshot(hwnd,evidence/L"source-catalog-controlled-selection.png");
         // Persist a single source across the real normal restart, without performing any fetch/probe.
         if(!reference_display.restore(&geometry_receipt))throw std::runtime_error("Disposable CI display mode was not restored");geometry_receipt.flush();

@@ -1,5 +1,6 @@
 #include "contour/site_watch.hpp"
 #include "contour/profiles_win.hpp"
+#include "contour/scanner_rating_win.hpp"
 #include "contour/subscription_win.hpp"
 #include "contour/protected_settings.hpp"
 #include <windows.h>
@@ -7,6 +8,8 @@
 #include <iostream>
 #include <fstream>
 #include <stdexcept>
+#include <thread>
+#include <atomic>
 using namespace contour;
 namespace {
 void require(bool yes,const char* error){if(!yes)throw std::runtime_error(error);}
@@ -72,7 +75,20 @@ for(unsigned i=0;i<30000;++i)capacity.rows.push_back({"http://127.0.0.1:"+std::t
 capacity.rows[0].measured_at="2026-12-28T18:00:00Z";capacity.rows[0].previous_state="reachable";capacity.rows[0].previous_https_ms=42;capacity.rows[0].source_ids={"owned","shared-owned"};capacity.source_states["owned"]={{"url","https://127.0.0.1/source"},{"protocol","http"},{"etag","owned-etag"},{"complete",true},{"count",30000}};
 {Store writer(capacity_dir.path);save_source_cache(writer,capacity);}
 {Store reader(capacity_dir.path,true);auto loaded=load_source_cache(reader);require(loaded.rows.size()==30000&&loaded.rows.front().uri==capacity.rows.front().uri&&loaded.rows.back().uri==capacity.rows.back().uri&&loaded.rows[0].measured_at==capacity.rows[0].measured_at&&loaded.rows[0].previous_state=="reachable"&&loaded.rows[0].previous_https_ms==42&&loaded.rows[0].source_ids==capacity.rows[0].source_ids&&loaded.source_states==capacity.source_states,"30k encrypted source cache capacity and historical validators");}
-std::cout<<"PASS 30000 offline source identifiers encrypted and reopened; no candidate was probed\n";}
+{Store rating_store(capacity_dir.path,false,false);ScannerRatingScope scope{scanner_scope_digest("owned-offline-network"),scanner_source_criteria()};std::vector<ScannerRatingUpdate> updates;updates.reserve(capacity.rows.size());
+ for(std::size_t i=0;i<capacity.rows.size();++i)updates.push_back({profile_id(GatewayProfile::parse(capacity.rows[i].uri)),i%2? -1:42,"2026-12-29T00:00:00Z"});
+ auto written=save_scanner_ratings(rating_store,scope,updates);require(written.saved==30000&&!written.failed,"30k offline rating bucket writes");
+ auto read=load_scanner_ratings(rating_store,scope);require(read.size()==30000&&read.at(updates[0].profile).successes==1&&read.at(updates[1].profile).successes==0,"30k actual DPAPI rating round-trip");
+ auto other=scope;other.network=scanner_scope_digest("other-network");require(load_scanner_ratings(rating_store,other).empty(),"Network rating scope isolation");
+ other=scope;other.criteria=scanner_saved_criteria(Url::parse("https://owned.example/path?token=private"),200);require(load_scanner_ratings(rating_store,other).empty(),"Exact criteria isolation");
+ for(int n=0;n<25;++n)require(save_scanner_ratings(rating_store,scope,{{updates[0].profile,50,"2026-12-29T00:00:01Z"}}).saved==1,"Bounded rating update");
+ auto recent=load_scanner_ratings(rating_store,scope,{updates[0].profile});require(recent.at(updates[0].profile).checks==20&&recent.at(updates[0].profile).median_ms==50&&recent.at(updates[0].profile).last_success,"Last20 actual fixture values and median");
+ require(rating_store.get("scanner-rating-v1-"+updates[0].profile.substr(0,2)).find(updates[0].profile)==std::string::npos,"Scanner rating identity plaintext leak");
+ std::atomic_bool ok{true};auto alternate_scope=scope;alternate_scope.criteria=scanner_saved_criteria(Url::parse("https://owned.example/other"),204);
+ std::thread first([&]{try{Store writer(capacity_dir.path,false,false);if(save_scanner_ratings(writer,scope,{{updates[0].profile,61,"2026-12-29T00:00:02Z"}}).saved!=1)ok=false;}catch(...){ok=false;}}),second([&]{try{Store writer(capacity_dir.path,false,false);if(save_scanner_ratings(writer,alternate_scope,{{updates[0].profile,73,"2026-12-29T00:00:02Z"}}).saved!=1)ok=false;}catch(...){ok=false;}});first.join();second.join();
+ require(ok&&load_scanner_ratings(rating_store,scope,{updates[0].profile}).at(updates[0].profile).at=="2026-12-29T00:00:02Z"&&load_scanner_ratings(rating_store,alternate_scope,{updates[0].profile}).at(updates[0].profile).median_ms==73,"Concurrent same-bucket differing criteria preserved");
+}
+std::cout<<"PASS 30000 offline source identifiers and synthetic capacity rating observations encrypted/reopened; no candidate was probed\n";}
 {Temp registry_dir;std::filesystem::create_directories(registry_dir.path);auto target=registry_dir.path/L"dns-registry.json";
 Json valid={{"version",1},{"updated","2026-12-25T22:30:50Z"},{"providers",Json::array({Json{{"id","fixture"},{"name","Fixture"},{"enabled",false},{"protocols",{{"doh","https://resolver.example.com/dns-query"}}}}})}};
 {std::ofstream f(target,std::ios::binary);f<<valid.dump();}

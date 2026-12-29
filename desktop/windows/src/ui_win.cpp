@@ -63,6 +63,7 @@
 #include "native_os_win.hpp"
 #include "contour/dns_health.hpp"
 #include "contour/dns_availability.hpp"
+#include "contour/scanner_rating_win.hpp"
 #include "sha256_bytes_win.hpp"
 #include "contour/routing_cards_win.hpp"
 #include "contour/process_routes_win.hpp"
@@ -100,7 +101,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38,recovery_message=WM_APP+39,component_audit_message=WM_APP+40;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38,recovery_message=WM_APP+39,component_audit_message=WM_APP+40,scanner_rating_message=WM_APP+41;
 constexpr UINT_PTR rdp_timer=49,component_timer=50;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29,smart_dns_timer=39;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
@@ -420,10 +421,11 @@ struct App {
     std::optional<BatchOutcome> live_batch;
     std::optional<AndroidImportPlan> import_plan;
     std::jthread worker,connection_worker,subscription_worker,scan_worker,source_worker;
-    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; std::optional<ProxyExitObservation> exit;std::string source_id,measured_at,previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<Fact> icmp; };
+    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; std::optional<ProxyExitObservation> exit;std::string source_id,measured_at,previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<Fact> icmp;std::string rating_id; };
     std::mutex source_mutex; std::vector<SourceRow> source_rows; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;Json source_states=Json::object();std::string source_fetched_at;std::atomic_bool source_paused=false;
     std::atomic<bool> source_done=false,source_fetch_cancelled=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false,source_scan_after_fetch=false;int source_performance=1;bool source_catalog_first=true;std::size_t sources_catalog_page=0; std::string source_feedback,source_filter="Все",source_country;int source_anonymity=-1; std::size_t source_page=0;
-    struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;};
+    struct ScannerHistoryCache {ScannerRatingScope scope;std::filesystem::path dir;ScannerRatingMap ratings;bool loaded=false,busy=false,error=false;std::uint64_t generation=0;std::jthread worker;std::mutex mutex;struct Pending{std::uint64_t generation;ScannerRatingMap ratings;bool cancelled=false,failed=false;};std::optional<Pending> pending;};ScannerHistoryCache scan_history_cache,source_history_cache;int scan_rating_mode=0,source_rating_mode=0;ULONGLONG scanner_network_checked=0;std::uint64_t scanner_network_epoch=0;std::string scanner_ui_network;
+    struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;std::string rating_id;};
     std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false,scan_exit_running=false;std::string scan_feedback,scan_country,scan_control_note,scan_filter_protocol,scan_target_key;int scan_target_code=0,scan_anonymity=-1,scan_filter_health=0;
     bool subscription_running=false;
     std::optional<SubscriptionPlan> subscription_ready;
@@ -492,6 +494,7 @@ struct App {
         if(rc!=ERROR_SUCCESS||registered_startup()!=(remove?L"":command))throw std::runtime_error("Автозапуск Windows не подтверждён");
     }
     void open_store() {
+        invalidate_scanner_history(false);invalidate_scanner_history(true);
         store.reset();storage_error.clear();
         try{store=std::make_unique<Store>(directory);}
         catch(const std::exception& e) {
@@ -499,7 +502,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
+    ~App(){for(auto* cache:{&scan_history_cache,&source_history_cache})if(cache->worker.joinable()){cache->worker.request_stop();cache->worker.join();}if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -867,7 +870,7 @@ struct App {
         MessageBoxW(hwnd,L"HTML сохранён без активного кода. Путь и параметры URL, контекст адаптера/DNS скрыты. Origin цели сохраняется.",L"Экспорт",MB_OK);
     }
     void choose_directory() {
-        if(running||tv_loading||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||smart_dns_busy()||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
+        if(running||tv_loading||source_running||scan_running||dns_running||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||smart_dns_busy()||dpi_phase==GatewayPhase::starting||dpi_phase==GatewayPhase::listening||tor_phase==TorPhase::starting||tor_phase==TorPhase::bootstrapping||tor_phase==TorPhase::ready||i2p_phase==GatewayPhase::starting||i2p_phase==GatewayPhase::listening)throw std::runtime_error("Перед сменой рабочего каталога остановите запущенные сетевые модули и задачи.");
         IFileOpenDialog* dialog=nullptr;
         if(FAILED(CoCreateInstance(CLSID_FileOpenDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog))))throw std::runtime_error("Folder dialog unavailable");
         dialog->SetOptions(FOS_PICKFOLDERS|FOS_FORCEFILESYSTEM);
@@ -875,7 +878,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -4398,6 +4401,33 @@ struct App {
             scan_done=true;PostMessageW(window,scan_message,0,0);
         });build();
     }
+    std::string scanner_current_network(bool fresh=false){if(route_busy()||route_recovery_required)return {};const auto now=GetTickCount64(),epoch=route_epoch.load();if(fresh||!scanner_network_checked||now-scanner_network_checked>=2000||scanner_network_epoch!=epoch){scanner_ui_network=scanner_observed_network();scanner_network_epoch=epoch;scanner_network_checked=now;}return scanner_ui_network;}
+    ScannerRatingScope scanner_current_saved_scope(){try{auto target=Url::parse(values()[target_id]);auto rule=SiteRule::parse(values()[code_id],"");return {scanner_current_network(),rule.expected_code?scanner_saved_criteria(target,*rule.expected_code):std::string{}};}catch(...){return {};}}
+    ScannerRatingScope scanner_current_source_scope(bool fresh=false){return {scanner_current_network(fresh),scanner_source_criteria()};}
+    void invalidate_scanner_history(bool source){auto& c=source?source_history_cache:scan_history_cache;++c.generation;c.loaded=false;c.error=false;c.ratings.clear();if(c.busy)c.worker.request_stop();}
+    const ScannerRatingMap& scanner_history(bool source){
+        auto scope=source?scanner_current_source_scope():scanner_current_saved_scope();auto& c=source?source_history_cache:scan_history_cache;
+        if(c.scope!=scope||c.dir!=directory){invalidate_scanner_history(source);c.scope=scope;c.dir=directory;}
+        if(!c.loaded&&!c.busy&&scope.valid()&&store){
+            // Full bounded scope snapshot runs off the UI thread; re-imported profiles can recover their own historical IDs without rescanning.
+            c.busy=true;const auto generation=c.generation;const auto dir=directory;auto* cache=&c;
+            c.worker=std::jthread([cache,scope,generation,dir,window=hwnd](std::stop_token stop){
+                ScannerRatingMap result;bool failed=false;try{Store reader(dir,true,false);result=load_scanner_ratings(reader,scope,{},stop);}catch(...){failed=true;}
+                {std::lock_guard lock(cache->mutex);cache->pending=ScannerHistoryCache::Pending{generation,std::move(result),stop.stop_requested(),failed};}PostMessageW(window,scanner_rating_message,0,0);
+            });
+        }
+        return c.ratings;
+    }
+    void finish_scanner_history(){for(auto* c:{&scan_history_cache,&source_history_cache}){std::optional<ScannerHistoryCache::Pending> result;{std::lock_guard lock(c->mutex);result=std::move(c->pending);c->pending.reset();}if(!result)continue;if(c->worker.joinable())c->worker.join();c->busy=false;if(result->generation==c->generation&&!result->cancelled){c->ratings=std::move(result->ratings);c->loaded=true;c->error=result->failed;}}
+        if(root==1&&(state().page=="profile-scan"||state().page=="routing-sources"))build();
+    }
+    static const ScannerRatingSummary& scanner_rating_for(const ScannerRatingMap& ratings,const std::string& id){static const ScannerRatingSummary empty;auto it=ratings.find(id);return it==ratings.end()?empty:it->second;}
+    static bool scanner_rating_filter(const ScannerRatingSummary& rating,int mode){return mode!=2&&mode!=3||(mode==2?rating.checks>0:rating.checks==0);}
+    static std::string scanner_rating_text(const ScannerRatingSummary& r){return r.checks?std::to_string(100*r.successes/r.checks)+"% · "+std::to_string(r.successes)+"/"+std::to_string(r.checks)+" · медиана HTTPS "+(r.median_ms>=0?std::to_string(r.median_ms)+" мс":"—")+" · последнее выполнение критерия: "+(r.last_success?"успех":"не пройдено")+" "+r.at+" · не общая доступность сервера":"История рейтинга: не измерено";}
+    static bool scanner_rating_ready(const ScannerHistoryCache& cache){return cache.loaded&&!cache.busy&&!cache.error&&cache.scope.valid();}
+    static std::string scanner_rating_status(const ScannerHistoryCache& cache){if(cache.error)return "История недоступна";if(cache.busy)return "История загружается…";if(!cache.scope.valid())return "Нет сопоставимой HTTPS-сети";return "История HTTPS: текущая сеть и точные критерии";}
+    static std::string scanner_rating_label(const ScannerHistoryCache& cache,const ScannerRatingSummary& r){return scanner_rating_ready(cache)?scanner_rating_text(r):scanner_rating_status(cache);}
+    static std::string scanner_rating_mode_text(int mode){switch(mode){case 1:return "Рейтинг ↓";case 2:return "С историей";case 3:return "Без истории";default:return "Текущая проверка";}}
     void start_profile_scan(std::optional<std::size_t> selected={},const std::string& expected_profile={}){
         if(scan_running)return;
         if(!store)throw std::runtime_error("Хранилище недоступно");
@@ -4408,7 +4438,7 @@ struct App {
         const auto indexes=profile_scan_indices(saved.size(),selected);const auto exact_target=target.string();const int code=*rule.expected_code;
         if(selected&&saved[*selected].id!=expected_profile)throw std::runtime_error("Выбранный профиль изменился. Откройте список заново.");
         std::vector<ScanRow> rows;rows.reserve(saved.size());
-        for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});
+        for(std::size_t i=0;i<saved.size();++i){rows.push_back({i,load_profile(*store,i),std::nullopt});rows.back().rating_id=saved[i].id;}
         if(selected&&profile_id(rows[*selected].profile)!=expected_profile)throw std::runtime_error("Выбранный профиль изменился. Откройте список заново.");
         {std::lock_guard lock(scan_mutex);
             // Preserve other observations ONLY for the exact same target/status and exact profile identity.
@@ -4418,25 +4448,29 @@ struct App {
             scan_rows=std::move(rows);scan_target_key=exact_target;scan_target_code=code;scan_control_note="Контроль Google/Cloudflare…";}
         if(selected)design_scan_selected=*selected;
         scan_country.clear();scan_anonymity=-1;state().inputs[state().page][marker_id].clear();scan_done=false;scan_running=true;scan_feedback=std::string(selected?"Выбранный профиль · ":"Все сохранённые · ")+(target.secure()?"HTTPS · ":"HTTP без TLS · ")+target.host+" · "+std::to_string(code);
-        const auto window=hwnd;auto exe=bundled_xray();
-        scan_worker=std::jthread([this,window,target,code,exe,indexes](std::stop_token stop){
-            ScanFailureGuard guard([&]{return probe_scan_controls(stop);},8);
-            guard.prepare();
+        const auto window=hwnd;auto exe=bundled_xray();const ScannerRatingScope rating_scope{route_busy()||route_recovery_required?std::string{}:scanner_observed_network(),scanner_saved_criteria(target,code)};const auto rating_epoch=route_epoch.load();
+        scan_worker=std::jthread([this,window,target,code,exe,indexes,rating_scope,rating_epoch,dir=directory,write_rating=store&&!store->readonly()](std::stop_token stop){
+            std::optional<ScanControl> rating_before;std::vector<ScannerRatingUpdate> updates;bool rating_same=rating_scope.valid();std::size_t completed=0;ULONGLONG next_rating_observe=0;
+            ScanFailureGuard guard([&]{auto result=probe_scan_controls(stop);if(!rating_before)rating_before=result;return result;},8);
+            guard.prepare();if(!rating_before||!scanner_control_ok(*rating_before))rating_same=false;
             {std::lock_guard lock(scan_mutex);scan_control_note=guard.summary();}
             PostMessageW(window,scan_message,0,0);
             for(const auto i:indexes){
                 GatewayProfile p;
                 {std::lock_guard lock(scan_mutex);if(i>=scan_rows.size()||stop.stop_requested())break;p=scan_rows[i].profile;}
-                auto health=guard.filter(scan_profile(exe,p,target,code,{},stop));
+                auto health=guard.filter(scan_profile(exe,p,target,code,{},stop));++completed;
+                if(rating_same&&rating_epoch!=route_epoch.load())rating_same=false;const auto now=GetTickCount64();if(rating_same&&now>=next_rating_observe){next_rating_observe=now+2000;if(rating_scope.network!=scanner_observed_network())rating_same=false;}
+                if(rating_same)try{if(auto sample=scanner_rating_observation(health,target.secure()))updates.push_back({profile_id(p),*sample,utc_now()});}catch(...){rating_same=false;}
                 {std::lock_guard lock(scan_mutex);scan_rows[i].health=std::move(health);scan_control_note=guard.summary();}
                 PostMessageW(window,scan_message,0,0);
                 if(stop.stop_requested())break;
             }
+            if(write_rating&&rating_same&&rating_before&&scanner_control_ok(*rating_before)&&completed==indexes.size()&&!stop.stop_requested()&&!updates.empty())try{auto after=probe_scan_controls(stop);if(scanner_rating_commit_allowed(rating_scope,scanner_observed_network(),*rating_before,after,rating_epoch==route_epoch.load()&&rating_same,true,stop.stop_requested())){Store rating_store(dir,false,false);auto receipt=save_scanner_ratings(rating_store,rating_scope,updates);std::lock_guard lock(scan_mutex);scan_control_note+=" · История: "+std::to_string(receipt.saved)+" сохранено / "+std::to_string(receipt.failed)+" не сохранено";}}catch(...){std::lock_guard lock(scan_mutex);scan_control_note+=" · История рейтинга не сохранена";}
             scan_done=true;PostMessageW(window,scan_message,0,0);
         });build();
     }
     void finish_scan_update(){
-        if(scan_done&&scan_running){if(scan_worker.joinable())scan_worker.join();scan_running=false;scan_exit_running=false;scan_feedback+=(scan_worker.get_stop_token().stop_requested()?" · Остановлено":" · Завершено");}
+        if(scan_done&&scan_running){if(scan_worker.joinable())scan_worker.join();scan_running=false;scan_exit_running=false;invalidate_scanner_history(false);scan_feedback+=(scan_worker.get_stop_token().stop_requested()?" · Остановлено":" · Завершено");}
         if(root==1&&state().page=="profile-scan")build();
     }
     std::optional<std::size_t> design_scan_selected;
@@ -4469,19 +4503,21 @@ struct App {
         std::vector<ScanRow> rows;std::string control;{std::lock_guard lock(scan_mutex);rows=scan_rows;control=scan_control_note;}
         if(rows.empty()&&!scan_running&&store)try{const auto saved=saved_profiles(*store);for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});}catch(const std::exception& e){control=e.what();}
         std::size_t completed=0,good=0,unknown=0;for(auto& r:rows)if(r.health){++completed;if(r.health->state==ProfileHealthState::reachable)++good;else if(r.health->state==ProfileHealthState::inconclusive)++unknown;}
-        std::stable_sort(rows.begin(),rows.end(),[](const ScanRow& a,const ScanRow& b){const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;});
+        const auto& historical=scanner_history(false);const auto effective_rating_mode=scanner_rating_ready(scan_history_cache)?scan_rating_mode:0;for(auto& r:rows)if(r.rating_id.empty())try{r.rating_id=profile_id(r.profile);}catch(...){}
+        std::stable_sort(rows.begin(),rows.end(),[&](const ScanRow& a,const ScanRow& b){if(effective_rating_mode==1||effective_rating_mode==2){const auto& ar=scanner_rating_for(historical,a.rating_id);const auto& br=scanner_rating_for(historical,b.rating_id);if(scanner_rating_precedes(ar,br))return true;if(scanner_rating_precedes(br,ar))return false;}const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;});
         y+=74;const float table=w*.69f-5,dx=table+9,dw=w-dx;
         const std::array<std::string,5> health_filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};
         {panel(0,y,w,50);edit(extra_id,"Поиск адреса или протокола",10,y+9,w*.30f,32);auto search=dense_button("Поиск сервера","Найти",w*.31f+10,y+9,w*.12f,32,[&]{capture();state().scroll=0;build();},false,5430);icon_visual(search,7);std::vector<std::string> protocols{""};for(const auto& r:rows)if(std::find(protocols.begin(),protocols.end(),r.profile.protocol)==protocols.end())protocols.push_back(r.profile.protocol);
             auto proto=dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",w*.45f,y+9,w*.21f-5,32,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});icon_visual(proto,2);
-            auto status=dense_button("Фильтр статуса",health_filters[scan_filter_health]+" ▾",w*.67f,y+9,w*.21f-7,32,[this,health_filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<health_filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(health_filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=health_filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});icon_visual(status,13);dense_button("Сбросить фильтры сканера","Сброс",w*.89f,y+9,w*.11f-10,32,[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;build();},false,5431);y+=58;}
+            auto status=dense_button("Фильтр статуса",health_filters[scan_filter_health]+" ▾",w*.67f,y+9,w*.21f-7,32,[this,health_filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<health_filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(health_filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=health_filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});icon_visual(status,13);dense_button("Сбросить фильтры сканера","Сброс",w*.89f,y+9,w*.11f-10,32,[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;scan_rating_mode=0;build();},false,5431);y+=58;}
+        auto sort_history=dense_button("Сортировка и фильтр рейтинга",scanner_rating_ready(scan_history_cache)?scanner_rating_mode_text(scan_rating_mode):scanner_rating_status(scan_history_cache),0,y,w*.40f,30,[&]{capture();scan_rating_mode=(scan_rating_mode+1)%4;build();},scan_rating_mode!=0,25450);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(scan_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(scan_rating_mode));EnableWindow(sort_history,scanner_rating_ready(scan_history_cache));label(scanner_rating_status(scan_history_cache),w*.42f,y,w*.58f,30,12,false,true,palette.muted);y+=36;
         const float head=64,rowh=34;
         auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);
         std::vector<ScanRow> visible;for(const auto& r:rows)if(observed_country_matches(r.exit,scan_country)&&anonymity_matches(r.exit,scan_anonymity)){
             const int health=!r.health?4:r.health->state==ProfileHealthState::reachable?1:r.health->state==ProfileHealthState::inconclusive?2:3;
-            if((!scan_filter_protocol.empty()&&r.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(r.profile.host+":"+std::to_string(r.profile.port)+" "+r.profile.protocol).find(query)==std::string::npos))continue;visible.push_back(r);
+            if(!scanner_rating_filter(scanner_rating_for(historical,r.rating_id),effective_rating_mode)||(!scan_filter_protocol.empty()&&r.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(r.profile.host+":"+std::to_string(r.profile.port)+" "+r.profile.protocol).find(query)==std::string::npos))continue;visible.push_back(r);
         }
-        const float th=std::max(458.f,head+static_cast<float>(visible.size())*rowh+12);
+        const float th=std::max(485.f,head+static_cast<float>(visible.size())*rowh+12);
         panel(0,y,table,th);section_heading(scan_running?"Проверка серверов":completed?"Серверы · прошлая проверка":"Найденные серверы",12,y+8,table-24,5383);
         const bool full_table=table>=680;
         label("Протокол",10,y+39,table*.21f,21,12,true,true,palette.muted);
@@ -4499,7 +4535,7 @@ struct App {
             if(full_table)centered(label(row.exit&&!row.exit->country.empty()?row.exit->country:"—",table*.49f,row_center(ry,rowh,28),table*.11f-4,28,12,false,true,palette.muted));
             centered(label(ok?std::to_string(row.health->latency_ms)+" мс":"—",table*(full_table?.60f:.58f),row_center(ry,rowh,28),table*(full_table?.14f:.20f)-4,28,12,false,true));
             centered(label(ok?"✓ Успешно":row.health?"Не пройдено":"Ожидает",table*(full_table?.74f:.78f),row_center(ry,rowh,28),table*(full_table?.18f:.20f)-5,28,12,true,true,ok?palette.accent:palette.muted));
-            if(full_table)centered(label("—",table*.92f,row_center(ry,rowh,28),table*.08f-4,28,12,false,true,palette.muted));
+            if(full_table){const auto rating=scanner_rating_for(historical,row.rating_id);const auto text=rating.checks?std::to_string(100*rating.successes/rating.checks)+"%":"—";fit_text(centered(label(text,table*.92f,row_center(ry,rowh,28),table*.08f-4,28,12,false,true,palette.muted)),scanner_rating_label(scan_history_cache,rating));}
             line(9,ry+rowh-1,table-18,1,palette.border);ry+=rowh;
         }
         panel(dx,y,dw,th);section_heading("Выбранный профиль",dx+10,y+8,dw-20,5384);
@@ -4507,7 +4543,8 @@ struct App {
             label(selected->profile.protocol,dx+10,y+40,dw-20,26,15,true,true);
             const auto address=selected->profile.host+":"+std::to_string(selected->profile.port);fit_text(label(address,dx+10,y+70,dw-20,29,12,false,true),address);
             auto detail=selected->health?selected->health->detail:"Ожидает проверки";fit_text(label(detail,dx+10,y+102,dw-20,28,12,false,true,palette.muted),detail);
-            const auto stages_end=selected_scan_stages(*selected,dx+10,y+133,dw-20);
+            const auto rating=scanner_rating_for(historical,selected->rating_id);fit_text(label(scanner_rating_label(scan_history_cache,rating),dx+10,y+130,dw-20,27,12,false,true,palette.muted),scanner_rating_label(scan_history_cache,rating));
+            const auto stages_end=selected_scan_stages(*selected,dx+10,y+160,dw-20);
             selected_scan_action(*selected,dx+10,stages_end+4,dw-20,34);
             if(selected->health&&selected->health->state==ProfileHealthState::reachable&&!scan_running){
                 const auto index=selected->index;const auto expected=selected->profile.outbound();
@@ -4538,7 +4575,9 @@ struct App {
         std::size_t completed=0,good=0,unknown=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;else if(row.health->state==ProfileHealthState::inconclusive)++unknown;}
         auto status=label(std::string(scan_running||!completed?"":"Прошлая проверка: ")+scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown)+"\n"+control,0,276,w,62,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
         // Stable sorting puts successful profiles first, fastest first. Each explicit connect validates that the saved entry still matches.
-        std::stable_sort(rows.begin(),rows.end(),[](const ScanRow& a,const ScanRow& b){
+        const auto& historical=scanner_history(false);const auto effective_rating_mode=scanner_rating_ready(scan_history_cache)?scan_rating_mode:0;for(auto& r:rows)if(r.rating_id.empty())try{r.rating_id=profile_id(r.profile);}catch(...){}
+        std::stable_sort(rows.begin(),rows.end(),[&](const ScanRow& a,const ScanRow& b){
+            if(effective_rating_mode==1||effective_rating_mode==2){auto ar=scanner_rating_for(historical,a.rating_id),br=scanner_rating_for(historical,b.rating_id);if(scanner_rating_precedes(ar,br))return true;if(scanner_rating_precedes(br,ar))return false;}
             const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;
             if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;
         });
@@ -4547,23 +4586,25 @@ struct App {
         std::vector<std::string> protocols{""};for(const auto& row:rows)if(std::find(protocols.begin(),protocols.end(),row.profile.protocol)==protocols.end())protocols.push_back(row.profile.protocol);const std::array<std::string,5> filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};const float half=(w-8)/2;
         dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",0,y,half,34,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});
         dense_button("Фильтр статуса",filters[scan_filter_health]+" ▾",half+8,y,half,34,[this,filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});y+=42;
+        auto sort_history=dense_button("Сортировка и фильтр рейтинга",scanner_rating_ready(scan_history_cache)?scanner_rating_mode_text(scan_rating_mode):scanner_rating_status(scan_history_cache),0,y,w,31,[&]{scan_rating_mode=(scan_rating_mode+1)%4;build();},scan_rating_mode!=0,25450);fit_text(sort_history,scanner_rating_mode_text(scan_rating_mode));EnableWindow(sort_history,scanner_rating_ready(scan_history_cache));y+=37;
         if(rows.empty()){SetWindowLongPtrW(label("Нет сохранённых серверов. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted),GWLP_ID,5432);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
         y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);bool any=false;
         std::vector<std::size_t> shown;for(std::size_t i=0;i<rows.size();++i){const auto& row=rows[i];
             const int health=!row.health?4:row.health->state==ProfileHealthState::reachable?1:row.health->state==ProfileHealthState::inconclusive?2:3;
-            if(!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity)||(!scan_filter_protocol.empty()&&row.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(row.profile.host+":"+std::to_string(row.profile.port)+" "+row.profile.protocol).find(query)==std::string::npos))continue;shown.push_back(i);
+            if(!scanner_rating_filter(scanner_rating_for(historical,row.rating_id),effective_rating_mode)||!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity)||(!scan_filter_protocol.empty()&&row.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(row.profile.host+":"+std::to_string(row.profile.port)+" "+row.profile.protocol).find(query)==std::string::npos))continue;shown.push_back(i);
         }
         if(!shown.empty()&&std::none_of(shown.begin(),shown.end(),[&](auto i){return design_scan_selected==rows[i].index;}))design_scan_selected=rows[shown.front()].index;
         for(const auto pos:shown){const auto& row=rows[pos];any=true;const bool selected=design_scan_selected==row.index;
             const bool classic=classic_proxy_protocol(row.profile)&&row.health&&row.health->state==ProfileHealthState::reachable;
             const float extra=selected?(classic?(row.exit?106.f:35.f):0.f):0.f;
-            const float height=selected?328.f+extra:83.f;reference_selection_panel(0,y,w,height,selected);
+            const float height=selected?356.f+extra:111.f;reference_selection_panel(0,y,w,height,selected);
             const auto name=row.profile.protocol+" · "+row.profile.host+":"+std::to_string(row.profile.port);
             auto choose=dense_button("Выбрать профиль "+name,name,10,y+6,w-20,32,[this,index=row.index]{design_scan_selected=index;build();},selected);fit_text(choose,name);
             const auto h=row.health;auto detail=h?h->detail:"Ожидает проверки";if(h&&h->state==ProfileHealthState::reachable)detail+=" · "+std::to_string(h->latency_ms)+" мс";
             fit_text(label(detail,10,y+43,w-20,32,13,false,true,h&&h->state==ProfileHealthState::reachable?palette.accent:palette.muted),detail);
+            const auto rating=scanner_rating_for(historical,row.rating_id);fit_text(label(scanner_rating_label(scan_history_cache,rating),10,y+78,w-20,25,12,false,true,palette.muted),scanner_rating_label(scan_history_cache,rating));
             if(selected){
-                const auto end=selected_scan_stages(row,10,y+80,w-20);
+                const auto end=selected_scan_stages(row,10,y+108,w-20);
                 selected_scan_action(row,10,end+3,w-20,31);
                 if(h&&h->state==ProfileHealthState::reachable&&!scan_running){auto index=row.index;auto expected=row.profile.outbound();button("Подключить локальный прокси",10,end+38,w-20,31,[this,index,expected]{
                     if(!store)throw std::runtime_error("Хранилище недоступно");auto p=load_profile(*store,index);
@@ -5714,7 +5755,7 @@ struct App {
         }}catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+12;
     }
     void finish_source_update(){
-        if(source_done&&source_running){if(source_worker.joinable())source_worker.join();source_running=false;source_exit_running=false;source_paused=false;
+        if(source_done&&source_running){if(source_worker.joinable())source_worker.join();source_running=false;source_exit_running=false;source_paused=false;invalidate_scanner_history(true);
             const bool interrupted_fetch=source_fetch_cancelled.exchange(false);if(interrupted_fetch){source_scan_after_fetch=false;source_cache_loaded=false;restore_source_cache();build();return;}
             if(source_scan_after_fetch){source_scan_after_fetch=false;std::vector<std::size_t> checks;{std::lock_guard lock(source_mutex);checks.resize(source_rows.size());for(std::size_t i=0;i<checks.size();++i)checks[i]=i;}if(!checks.empty()){check_source(std::move(checks));return;}}}
         if(root==1&&state().page=="routing-sources")build();
@@ -5727,7 +5768,7 @@ struct App {
         source_worker=std::jthread([this,dir=directory,window=hwnd](std::stop_token stop){
             try{
                 Store saved(dir,true);auto cache=load_source_cache(saved);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());
-                for(auto& row:cache.rows){if(stop.stop_requested())break;auto profile=GatewayProfile::parse(row.uri);if(row.source_ids.empty()&&!row.source_id.empty())row.source_ids.push_back(row.source_id);rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{},std::nullopt,std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids)});}
+                for(auto& row:cache.rows){if(stop.stop_requested())break;auto profile=GatewayProfile::parse(row.uri);std::string rating_id;try{rating_id=profile_id(profile);}catch(...){}if(row.source_ids.empty()&&!row.source_id.empty())row.source_ids.push_back(row.source_id);rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{},std::nullopt,std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids)});rows.back().rating_id=std::move(rating_id);}
                 std::lock_guard lock(source_mutex);source_rows=std::move(rows);source_states=std::move(cache.source_states);source_fetched_at=cache.fetched_at;
                 source_feedback=source_rows.empty()?"Сохранённых кандидатов нет":"Сохранено "+cache.fetched_at+" · "+std::to_string(source_rows.size())+" кандидатов · требуется свежая проверка";
             }catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback=e.what();}
@@ -5760,8 +5801,7 @@ struct App {
                     std::size_t added=0,retained=0,shared=0,dupes=0,invalid=0,truncated=0;bool complete=false;SourceFetchValidators validators;
                     auto add=[&](SourceCacheRow data){auto p=GatewayProfile::parse(data.uri);auto key=p.outbound().dump();const auto cost=data.uri.size()+key.size()+name.size()+256;std::lock_guard lock(source_mutex);
                         auto found=known.find(key);if(found!=known.end()){auto& existing=source_rows[found->second];if(std::find(existing.source_ids.begin(),existing.source_ids.end(),id)!=existing.source_ids.end()){++dupes;return;}if(existing.source_ids.size()>=16||provenance_links>=source_total_entries*4){++skipped;return;}existing.source_ids.push_back(id);++provenance_links;++shared;++retained;return;}
-                        if(source_rows.size()>=source_total_entries||cost>source_total_bytes-bytes||provenance_links>=source_total_entries*4){++skipped;return;}known.emplace(std::move(key),source_rows.size());bytes+=cost;
-                        source_rows.push_back({std::move(data.uri),name,std::move(p),std::nullopt,{},std::nullopt,id,std::move(data.measured_at),std::move(data.previous_state),data.previous_https_ms,{id}});++added;++retained;++provenance_links;};
+                        if(source_rows.size()>=source_total_entries||cost>source_total_bytes-bytes||provenance_links>=source_total_entries*4){++skipped;return;}std::string rating_id;try{rating_id=profile_id(p);}catch(...){}known.emplace(std::move(key),source_rows.size());bytes+=cost;source_rows.push_back({std::move(data.uri),name,std::move(p),std::nullopt,{},std::nullopt,id,std::move(data.measured_at),std::move(data.previous_state),data.previous_https_ms,{id}});source_rows.back().rating_id=std::move(rating_id);++added;++retained;++provenance_links;};
                     try{
                         if(same&&state.value("retry_after",0LL)>now)throw std::runtime_error("Отложен повтор запроса");
                         if(known_complete)validators={state.value("etag",std::string{}),state.value("last_modified",std::string{})};
@@ -5804,13 +5844,14 @@ struct App {
         if(source_worker.joinable())source_worker.join();
         source_running=true;source_done=false;source_paused=false;{std::lock_guard lock(source_mutex);source_feedback="Нативные прокси / изолированные ядра · 0 / "+std::to_string(indexes.size());}
         const int native_budget=source_performance==0?4:source_performance==2?16:8,modern_budget=source_performance==2?4:source_performance==0?1:2;
-        auto exe=bundled_xray();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd,native_budget,modern_budget,dir=directory,write_cache=store&&!store->readonly()](std::stop_token stop){
+        auto exe=bundled_xray();const auto rating_scope=scanner_current_source_scope(true);const auto rating_epoch=route_epoch.load();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd,native_budget,modern_budget,dir=directory,write_cache=store&&!store->readonly(),rating_scope,rating_epoch](std::stop_token stop){
             std::vector<std::size_t> native,modern;{std::lock_guard lock(source_mutex);for(auto i:indexes)if(i<source_rows.size())(classic_proxy_protocol(source_rows[i].profile)?native:modern).push_back(i);
                 auto rank=[&](std::size_t i){const auto& row=source_rows[i];if(row.measured_at.empty())return 0;if(row.previous_state=="reachable")return 1;if(row.previous_state=="inconclusive")return 2;return 3;};
                 auto order=[&](std::size_t a,std::size_t b){auto ra=rank(a),rb=rank(b);if(ra!=rb)return ra<rb;return source_rows[a].measured_at<source_rows[b].measured_at;};std::stable_sort(native.begin(),native.end(),order);std::stable_sort(modern.begin(),modern.end(),order);}
             std::atomic_size_t done{0},unknown{0};std::atomic<ULONGLONG> notified{0};
-            ScanFailureGuard guard([&]{return probe_scan_controls(stop);},40);
-            guard.prepare();
+            std::optional<ScanControl> rating_before;std::vector<ScannerRatingUpdate> rating_updates;std::atomic_bool rating_same{rating_scope.valid()};
+            ScanFailureGuard guard([&]{auto result=probe_scan_controls(stop);if(!rating_before)rating_before=result;return result;},40);
+            guard.prepare();if(!rating_before||!scanner_control_ok(*rating_before))rating_same=false;
             {std::lock_guard lock(source_mutex);source_feedback=guard.summary()+" · Проверка кандидатов";}
             PostMessageW(window,source_message,0,0);
             std::atomic_int native_allowed{native_budget},modern_allowed{modern_budget};std::atomic_bool governor_done=false;
@@ -5819,14 +5860,14 @@ struct App {
                 auto prev_idle=ticks(idle),prev_total=ticks(kernel)+ticks(user);
                 while(!token.stop_requested()&&!stop.stop_requested()&&!governor_done){
                     for(int i=0;i<30&&!token.stop_requested()&&!stop.stop_requested()&&!governor_done;++i)std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    if(token.stop_requested()||stop.stop_requested()||governor_done)break;MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);bool pressure=GlobalMemoryStatusEx(&memory)&&(memory.dwMemoryLoad>=85||memory.ullAvailPhys<256ULL*1024*1024);
+                    if(token.stop_requested()||stop.stop_requested()||governor_done)break;if(rating_same&&(rating_epoch!=route_epoch.load()||rating_scope.network!=scanner_observed_network()))rating_same=false;MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);bool pressure=GlobalMemoryStatusEx(&memory)&&(memory.dwMemoryLoad>=85||memory.ullAvailPhys<256ULL*1024*1024);
                     if(GetSystemTimes(&idle,&kernel,&user)){auto total=ticks(kernel)+ticks(user),idle_now=ticks(idle);if(have&&total>prev_total&&idle_now>=prev_idle){auto elapsed=total-prev_total;auto inactive=std::min(elapsed,idle_now-prev_idle);pressure=pressure||((elapsed-inactive)*100/elapsed>=90);}prev_total=total;prev_idle=idle_now;have=true;}
                     if(pressure){native_allowed=std::max(1,native_allowed.load()/2);modern_allowed=std::max(1,modern_allowed.load()/2);}else{native_allowed=std::min(native_budget,native_allowed.load()+1);modern_allowed=std::min(modern_budget,modern_allowed.load()+1);}
                 }
             });
             auto work=[&](std::size_t i,bool){
                     GatewayProfile p;{std::lock_guard lock(source_mutex);if(i>=source_rows.size())return;p=source_rows[i].profile;}
-                    ProfileHealth h;std::string pinned;
+                    ProfileHealth h;std::string pinned;bool remote_tcp_failure=false;
                     try{
                         std::string literal;
                         if(public_source_ipv4(p.host)||public_source_ipv6(p.host))literal=choose_public_source_address({p.host});
@@ -5835,14 +5876,14 @@ struct App {
                         pinned=pinned_source_uri(p,literal);auto checked=GatewayProfile::parse(pinned);
                         auto preflight=source_tcp_preflight(checked,stop);
                         if(preflight.cancelled)h={ProfileHealthState::cancelled,0,0,"Отменено на TCP preflight"};
-                        else if(preflight.applicable&&!preflight.connected)h=guard.filter({ProfileHealthState::unavailable,0,0,"TCP соединение не подтверждено (1,5 с); HTTPS не запускался"});
+                        else if(preflight.applicable&&!preflight.connected){remote_tcp_failure=preflight.remote_failure;h=guard.filter({ProfileHealthState::unavailable,0,0,"TCP соединение не подтверждено (1,5 с); HTTPS не запускался"});}
                         else {h=guard.filter(scan_source_profile(exe,checked,stop));if(preflight.applicable&&preflight.connected)h.detail+=" · TCP connect: "+std::to_string(preflight.ms)+" мс";}
                         if(h.state==ProfileHealthState::reachable)h.detail+=" · IP закреплён: "+literal;
                         else pinned.clear();
                     }catch(const std::exception& e){h.detail=e.what();pinned.clear();if(stop.stop_requested())h.state=ProfileHealthState::cancelled;else h=guard.filter(std::move(h));}
                     std::size_t count=0;if(h.state==ProfileHealthState::inconclusive)unknown.fetch_add(1);
                     const auto control=guard.summary();
-                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;if(h.state!=ProfileHealthState::cancelled){auto& r=source_rows[i];r.measured_at=utc_now();r.previous_state=h.state==ProfileHealthState::reachable?"reachable":h.state==ProfileHealthState::inconclusive?"inconclusive":h.state==ProfileHealthState::unexpected_http?"unexpected_http":"unavailable";r.previous_https_ms=h.state==ProfileHealthState::reachable?std::max<long long>(0,h.latency_ms):0;}source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_rows[i].exit.reset();source_rows[i].icmp.reset();source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+control;}
+                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;if(h.state!=ProfileHealthState::cancelled){auto& r=source_rows[i];if(rating_same&&!r.rating_id.empty())try{if(auto sample=scanner_rating_observation(h,true,remote_tcp_failure))rating_updates.push_back({r.rating_id,*sample,utc_now()});}catch(...){rating_same=false;}r.measured_at=utc_now();r.previous_state=h.state==ProfileHealthState::reachable?"reachable":h.state==ProfileHealthState::inconclusive?"inconclusive":h.state==ProfileHealthState::unexpected_http?"unexpected_http":"unavailable";r.previous_https_ms=h.state==ProfileHealthState::reachable?std::max<long long>(0,h.latency_ms):0;}source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_rows[i].exit.reset();source_rows[i].icmp.reset();source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+control;}
                     auto now=GetTickCount64(),old=notified.load();if(count==indexes.size()||(now-old>=400&&notified.compare_exchange_strong(old,now)))PostMessageW(window,source_message,0,0);
             };
             std::string dispatch_error;SourceDispatchStats dispatch;
@@ -5850,6 +5891,7 @@ struct App {
             governor_done=true;governor.request_stop();governor.join();
             {std::lock_guard lock(source_mutex);source_feedback=(!dispatch_error.empty()?"Проверка прервана: "+dispatch_error+" · ":stop.stop_requested()?"Проверка остановлена · ":"Проверка завершена · ")+std::to_string(done.load())+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+guard.summary()+" · Пик параллельности: "+std::to_string(dispatch.peak_native)+"/"+std::to_string(dispatch.peak_modern);
              if(!stop.stop_requested()&&dispatch_error.empty()){struct Stats{std::size_t total=0,decided=0,exclusive=0;};std::map<std::string,Stats> current;for(const auto& r:source_rows)for(const auto& id:r.source_ids){auto& stats=current[id];++stats.total;const bool decided=r.health&&(r.health->state==ProfileHealthState::reachable||r.health->state==ProfileHealthState::unavailable||r.health->state==ProfileHealthState::unexpected_http);if(decided)++stats.decided;if(r.health&&r.health->state==ProfileHealthState::reachable&&r.source_ids.size()==1)++stats.exclusive;}for(const auto& [id,stats]:current)if(stats.total&&stats.total==stats.decided&&source_states.contains(id))source_states[id]["exclusive_working"]=stats.exclusive;}}
+            if(write_cache&&rating_same&&rating_before&&scanner_control_ok(*rating_before)&&done.load()==indexes.size()&&!stop.stop_requested()&&dispatch_error.empty()&&!rating_updates.empty())try{auto after=probe_scan_controls(stop);if(scanner_rating_commit_allowed(rating_scope,scanner_observed_network(),*rating_before,after,rating_epoch==route_epoch.load()&&rating_same.load(),done.load()==indexes.size()&&dispatch_error.empty(),stop.stop_requested())){Store rating_store(dir,false,false);auto receipt=save_scanner_ratings(rating_store,rating_scope,rating_updates);std::lock_guard lock(source_mutex);source_feedback+=" · История: "+std::to_string(receipt.saved)+" сохранено / "+std::to_string(receipt.failed)+" не сохранено";}}catch(...){std::lock_guard lock(source_mutex);source_feedback+=" · История рейтинга не сохранена";}
             if(write_cache)try{SourceCache cache;{std::lock_guard lock(source_mutex);cache.fetched_at=source_fetched_at.empty()?utc_now():source_fetched_at;cache.source_states=source_states;cache.rows.reserve(source_rows.size());for(const auto& r:source_rows)cache.rows.push_back({r.uri,r.name,r.source_id,r.measured_at,r.previous_state,r.previous_https_ms,r.source_ids});}Store saved(dir,false,false);save_source_cache(saved,cache);}catch(...){std::lock_guard lock(source_mutex);source_feedback+=" · Не удалось сохранить историю результатов";}
             source_done=true;PostMessageW(window,source_message,0,0);
         });build();
@@ -5903,7 +5945,8 @@ struct App {
         const float mode_x=one_toolbar?2*(action_w+6):0.f;if(!one_toolbar)top+=35;const float third=(w-mode_x-12)/3;
         const char* modes[]={"Щадящий","Баланс","Максимум"};
         for(int i=0;i<3;++i){auto c=button(modes[i],mode_x+i*(third+6),top,third,30,[this,i]{if(source_running)return;source_performance=i;if(store&&!store->readonly())store->set("source-performance-v1",std::to_string(i));build();},source_performance==i,nullptr,25085+i);tab_visual(c,modes[i],-1,third,13.f);EnableWindow(c,!source_running);}top+=35;
-        struct Index {std::size_t index;std::int64_t latency;};
+        const ScannerRatingMap empty_ratings;const auto& historical=source_catalog_first?empty_ratings:scanner_history(true);const auto effective_source_rating_mode=scanner_rating_ready(source_history_cache)?source_rating_mode:0;
+        struct Index {std::size_t index;std::int64_t latency;const ScannerRatingSummary* rating;};
         std::vector<Index> filtered;std::vector<std::pair<std::size_t,SourceRow>> rows;
         std::map<std::string,std::string> reports;struct Counts{std::size_t checked=0,working=0,exclusive=0;};std::map<std::string,Counts> counts;
         std::string feedback;std::size_t total=0,worked=0,checked=0,first=0,last=0,page_size=12;
@@ -5911,9 +5954,9 @@ struct App {
          for(std::size_t i=0;i<source_rows.size();++i){auto& r=source_rows[i];
              bool good=r.health&&r.health->state==ProfileHealthState::reachable;if(good)++worked;const bool seen=r.health&&r.health->state!=ProfileHealthState::cancelled;if(seen)++checked;
              for(const auto& id:r.source_ids){auto& count=counts[id];if(seen)++count.checked;if(good){++count.working;if(r.source_ids.size()==1)++count.exclusive;}}
-             if(!source_catalog_first&&observed_country_matches(r.exit,source_country)&&anonymity_matches(r.exit,source_anonymity)&&(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol))filtered.push_back({i,good?r.health->latency_ms:0});
+             if(!source_catalog_first&&scanner_rating_filter(scanner_rating_for(historical,r.rating_id),effective_source_rating_mode)&&observed_country_matches(r.exit,source_country)&&anonymity_matches(r.exit,source_anonymity)&&(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol))filtered.push_back({i,good?r.health->latency_ms:0,&scanner_rating_for(historical,r.rating_id)});
          }
-         if(!source_catalog_first){if(source_filter=="Рабочие")std::stable_sort(filtered.begin(),filtered.end(),[](const auto& a,const auto& b){return a.latency<b.latency;});
+         if(!source_catalog_first){if(effective_source_rating_mode==1||effective_source_rating_mode==2)std::stable_sort(filtered.begin(),filtered.end(),[](const auto& a,const auto& b){return scanner_rating_precedes(*a.rating,*b.rating);});else if(source_filter=="Рабочие")std::stable_sort(filtered.begin(),filtered.end(),[](const auto& a,const auto& b){return a.latency<b.latency;});
          if(source_page*page_size>=filtered.size())source_page=0;first=std::min(source_page*page_size,filtered.size());last=std::min(first+page_size,filtered.size());for(auto i=first;i<last;++i){auto n=filtered[i].index;rows.emplace_back(n,source_rows[n]);}}}
         const auto info_text=(source_paused?std::string("Пауза · новые операции ожидают. "):std::string{})+(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback);const float info_w=compact_source?w:w*.49f;
         auto info=label(info_text,0,top,info_w,26,readable_font(info_text,info_w,13.f),true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);fit_text(info,info_text);
@@ -5946,6 +5989,7 @@ struct App {
         const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","wireguard","tuic","anytls","socks4","socks4a","Рабочие"};
         auto fw=(w-16)/5;
         for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=static_cast<float>(((filters.size()+4)/5)*36+4);
+        auto sort_history=dense_button("Сортировка и фильтр рейтинга источников",scanner_rating_ready(source_history_cache)?scanner_rating_mode_text(source_rating_mode):scanner_rating_status(source_history_cache),0,y,w,31,[&]{source_rating_mode=(source_rating_mode+1)%4;source_page=0;build();},source_rating_mode!=0,25451);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(source_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(source_rating_mode));EnableWindow(sort_history,scanner_rating_ready(source_history_cache));y+=37;
         y=country_filter_controls(w,y,code_id,source_country,true);y=anonymity_controls(w,y,source_anonymity,true);
         std::vector<std::size_t> checks,all_checks;for(const auto& row:rows)checks.push_back(row.first);for(auto row:filtered)all_checks.push_back(row.index);
         if(!source_running&&!all_checks.empty()){if(!checks.empty())button("Проверить страницу",0,y,half,34,[this,checks]{check_source(checks);});button("Проверить всё ("+std::to_string(all_checks.size())+")",half+8,y,half,34,[this,all_checks]{check_source(all_checks);},true);}
@@ -5953,20 +5997,21 @@ struct App {
         if(!source_running&&!route_busy()){std::vector<std::size_t> exits;for(const auto& [index,r]:rows){if(r.health&&r.health->state==ProfileHealthState::reachable&&classic_proxy_protocol(r.profile)&&!r.pinned_uri.empty())exits.push_back(index);}
             if(!exits.empty()){button("Выход и анонимность страницы ("+std::to_string(exits.size())+")",0,y,w,34,[this,exits]{check_source_exits(exits);});y+=40;}}
         button("←",0,y,50,30,[&]{if(source_page){--source_page;build();}});
-        label(std::to_string(filtered.empty()?0:first+1)+"–"+std::to_string(last)+" из "+std::to_string(filtered.size()),60,y,w-120,30,14,true);
+        SetWindowLongPtrW(label(std::to_string(filtered.empty()?0:first+1)+"–"+std::to_string(last)+" из "+std::to_string(filtered.size()),60,y,w-120,30,14,true),GWLP_ID,25452);
         button("→",w-50,y,50,30,[this,last,count=filtered.size()]{if(last<count){++source_page;build();}});y+=38;
-        for(const auto& [index,r]:rows){const bool good=r.health&&r.health->state==ProfileHealthState::reachable;const bool classic=good&&classic_proxy_protocol(r.profile);float extra=(classic&&r.exit?62.f:0.f)+(r.icmp?34.f:0.f);
-            panel(0,y,w,good&&!source_running?112.f+extra:81.f);
+        for(const auto& [index,r]:rows){const bool good=r.health&&r.health->state==ProfileHealthState::reachable;const bool classic=good&&classic_proxy_protocol(r.profile);const auto rating=scanner_rating_for(historical,r.rating_id);const float rating_space=rating.checks?28.f:0.f;float extra=(classic&&r.exit?62.f:0.f)+(r.icmp?34.f:0.f);
+            panel(0,y,w,(good&&!source_running?112.f+extra:81.f)+rating_space);
             label(r.profile.protocol+" · "+r.profile.host+":"+std::to_string(r.profile.port),10,y+4,w*.67f-12,27,14,true,true);
             label(good?std::to_string(r.health->latency_ms)+" мс HTTPS":"—",w*.68f,y+4,w*.31f-9,27,13,true,true,good?palette.accent:palette.muted);
             label(r.name+" · "+(r.health?r.health->detail:r.measured_at.empty()?"Не проверен":"История: "+std::string(r.previous_state=="reachable"?"Доступен ранее":r.previous_state=="inconclusive"?"Неопределённо":r.previous_state=="unexpected_http"?"HTTP не подтверждён":"Недоступен ранее")+" · "+r.measured_at+(r.previous_state=="reachable"?" · "+std::to_string(r.previous_https_ms)+" мс HTTPS":"")+" · требуется свежая проверка"),10,y+34,w-20,42,12,false,true,good?palette.accent:palette.muted);
-            if(good&&!source_running){const float action=(w-28)/3;button("Сохранить",10,y+78,action,29,[this,index]{
+            if(rating.checks){auto ctl=label(scanner_rating_text(rating),10,y+77,w-20,25,12,false,true,palette.muted);fit_text(ctl,scanner_rating_text(rating));if(index==rows.front().first)SetWindowLongPtrW(ctl,GWLP_ID,25453);}
+            if(good&&!source_running){const float action=(w-28)/3;button("Сохранить",10,y+78+rating_space,action,29,[this,index]{
                 if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");SubscriptionPlan plan;
                 {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||r.pinned_uri.empty())throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.pinned_uri);}
                 auto receipt=import_profiles(*store,plan);{std::lock_guard lock(source_mutex);source_feedback=receipt.added?"Сервер сохранён":"Сервер уже есть или хранилище заполнено";}build();},true);
-                if(classic&&!route_busy())button("IP и анонимность",14+action,y+78,action,29,[this,index]{check_source_exits({index});});if(!route_busy())button("ICMP пинг",18+2*action,y+78,action,29,[this,index]{check_source_ping(index);});if(classic&&r.exit)label(r.exit->detail,10,y+111,w-20,56,12,false,true,palette.muted);if(r.icmp)label("ICMP текущая сеть: "+r.icmp->detail,10,y+111+(classic&&r.exit?62.f:0.f),w-20,32,12,false,true,r.icmp->state=="ok"?palette.accent:palette.muted);
+                if(classic&&!route_busy())button("IP и анонимность",14+action,y+78+rating_space,action,29,[this,index]{check_source_exits({index});});if(!route_busy())button("ICMP пинг",18+2*action,y+78+rating_space,action,29,[this,index]{check_source_ping(index);});if(classic&&r.exit)label(r.exit->detail,10,y+111+rating_space,w-20,56,12,false,true,palette.muted);if(r.icmp)label("ICMP текущая сеть: "+r.icmp->detail,10,y+111+rating_space+(classic&&r.exit?62.f:0.f),w-20,32,12,false,true,r.icmp->state=="ok"?palette.accent:palette.muted);
             }
-            y+=(good&&!source_running?120.f+extra:89.f);
+            y+=(good&&!source_running?120.f+extra:89.f)+rating_space;
         }
         return y+12;
     }
@@ -6698,6 +6743,7 @@ struct App {
         case recovery_message:finish_route_recovery();return 0;
         case component_audit_message:finish_component_audit();return 0;
         case scan_message:finish_scan_update();return 0;
+        case scanner_rating_message:finish_scanner_history();return 0;
         case source_message:finish_source_update();return 0;
         case dns_message:finish_dns_check();return 0;
         case dpi_scan_message:finish_dpi_scan();return 0;

@@ -1,5 +1,7 @@
 #include "loopback.hpp"
 #include "contour/profile_scan_win.hpp"
+#include "contour/scanner_rating_win.hpp"
+#include "contour/profiles_win.hpp"
 #include "contour/platform.hpp"
 #include <iostream>
 using namespace contour;
@@ -43,6 +45,7 @@ int wmain(int argc,wchar_t** argv){try{
     if(argc==6&&std::wstring(argv[1])==L"--source-https-pair"){
         auto exe=std::filesystem::absolute(argv[2]);auto profile=GatewayProfile::parse(utf8(argv[3]));auto base=utf8(argv[4]);auto mode=std::wstring(argv[5]);
         auto url=[&](const std::string& path){return Url::parse(base+path);};
+        auto direct_control_url=Url::parse("https://127.0.0.1:"+std::to_string(url("/pair-204").port)+"/control-204");ScannerRatingScope measured_scope{scanner_observed_network(),scanner_scope_digest(url("/pair-204").string()+"|"+url("/pair-503").string()+"|204")};ScanControl before;if(mode!=L"reject"){before=probe_scan_controls_fixture(direct_control_url,direct_control_url);need(scanner_control_ok(before),"Independent owned control before scanner rating");}
         auto good=scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-503"));
         if(mode==L"reject"){need(good.state!=ProfileHealthState::reachable&&good.stages.target_http.state!=ProfileStageState::confirmed,"Untrusted source pair accepted or invented target HTTP");return 0;}
         need(good.state==ProfileHealthState::reachable&&good.http_code==204,"First source target not confirmed");
@@ -52,7 +55,13 @@ int wmain(int argc,wchar_t** argv){try{
         need(failed.state!=ProfileHealthState::reachable&&failed.http_code==429,"Both failed or rate limit lost");
         std::stop_source cancelled;cancelled.request_stop();
         need(scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-204"),cancelled.get_token()).state==ProfileHealthState::cancelled,"Pair cancellation not observed");
-        std::cout<<"PASS real ordered HTTPS source pair with first-success short circuit and verified fallback\n";return 0;
+        auto after=probe_scan_controls_fixture(direct_control_url,direct_control_url);need(scanner_control_ok(after),"Independent owned control after scanner rating");need(scanner_rating_commit_allowed(measured_scope,scanner_observed_network(),before,after,true,true,false),"Production comparable commit guard rejected actual controlled network");need(!scanner_rating_commit_allowed(measured_scope,scanner_scope_digest("mismatched-network"),before,after,true,true,false)&&!scanner_rating_commit_allowed(measured_scope,scanner_observed_network(),before,after,true,true,true)&&!scanner_rating_commit_allowed(measured_scope,scanner_observed_network(),before,after,true,false,false),"Changed network/cancel cannot commit measured rating");
+        struct RatingTemp{std::filesystem::path dir=std::filesystem::temp_directory_path()/("contour-rating-owned-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));~RatingTemp(){std::error_code ec;std::filesystem::remove_all(dir,ec);}} rating_temp;
+        const auto logical=profile_id(profile);auto sample=scanner_rating_observation(good,true);need(sample.has_value(),"Actual successful HTTPS rating missing");{Store rating_store(rating_temp.dir);auto receipt=save_scanner_ratings(rating_store,measured_scope,{{logical,*sample,"2026-12-29T00:00:00Z"}});need(receipt.saved==1&&!receipt.failed,"Actual controlled sample not persisted");}{Store reopened(rating_temp.dir,true);auto observed=load_scanner_ratings(reopened,measured_scope,{logical});need(observed.size()==1&&observed.at(logical).checks==1&&observed.at(logical).successes==1&&observed.at(logical).median_ms==good.latency_ms,"Actual controlled source rating reopen mismatch");}
+        need(scanner_rating_observation(good,true).has_value()&&scanner_rating_observation(fallback,true).has_value(),"Actual authenticated HTTPS samples not rated");need(!scanner_rating_observation(failed,true)&&!scanner_rating_observation(good,false),"Rate limit or plaintext incorrectly rated");
+        ProfileHealth local_error;local_error.stages.local_gateway=true;local_error.stages.peer_tcp.state=ProfileStageState::failed;need(!scanner_rating_observation(local_error,true),"Local core error rated as inaccessible server");need(scanner_rating_observation(local_error,true,true)==-1,"Actual typed remote refusal rating");
+        auto scope=ScannerRatingScope{scanner_scope_digest("owned-current-network"),scanner_saved_criteria(url("/pair-204"),204)},other=scope;other.criteria=scanner_saved_criteria(url("/pair-503"),204);need(scope.valid()&&scope!=other,"Exact URL and status rating criteria");
+        std::cout<<"PASS real ordered HTTPS source pair, independent controls and measured rating evidence\n";return 0;
     }
     if(argc==4&&std::wstring(argv[1])==L"--scan-controls"){
         auto base=std::string(utf8(argv[2]));auto mode=std::wstring(argv[3]);

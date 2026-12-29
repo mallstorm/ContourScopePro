@@ -686,15 +686,17 @@ SourceTcpCheck source_tcp_impl(const GatewayProfile& p,std::stop_token stop,bool
     struct Socket{SOCKET h=INVALID_SOCKET;~Socket(){if(h!=INVALID_SOCKET)closesocket(h);}} sock;
     sock.h=socket(family,SOCK_STREAM,IPPROTO_TCP);if(sock.h==INVALID_SOCKET)return result;u_long nonblock=1;if(ioctlsocket(sock.h,FIONBIO,&nonblock)!=0)return result;
     auto started=std::chrono::steady_clock::now(),deadline=started+std::chrono::milliseconds(1500);
-    int rc=connect(sock.h,reinterpret_cast<sockaddr*>(&target),size);
-    if(rc==0)result.connected=true;
-    else if(WSAGetLastError()==WSAEWOULDBLOCK){
+    result.connect_attempted=true;int rc=connect(sock.h,reinterpret_cast<sockaddr*>(&target),size);
+    auto attributable=[](int code){return code==WSAECONNREFUSED||code==WSAETIMEDOUT;};
+    const int initial=rc==0?0:WSAGetLastError();if(rc==0)result.connected=true;
+    else if(initial==WSAEWOULDBLOCK){
         while(!stop.stop_requested()&&std::chrono::steady_clock::now()<deadline){
             fd_set write,errors;FD_ZERO(&write);FD_ZERO(&errors);FD_SET(sock.h,&write);FD_SET(sock.h,&errors);timeval tv{0,100000};
-            rc=select(0,nullptr,&write,&errors,&tv);if(rc==SOCKET_ERROR||FD_ISSET(sock.h,&errors))break;if(rc>0&&FD_ISSET(sock.h,&write)){int error=0,n=sizeof(error);result.connected=getsockopt(sock.h,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&n)==0&&error==0;break;}
+            rc=select(0,nullptr,&write,&errors,&tv);if(rc==SOCKET_ERROR)break;if(rc>0&&(FD_ISSET(sock.h,&write)||FD_ISSET(sock.h,&errors))){int error=0,n=sizeof(error);if(getsockopt(sock.h,SOL_SOCKET,SO_ERROR,reinterpret_cast<char*>(&error),&n)==0){result.connected=error==0&&!FD_ISSET(sock.h,&errors);result.remote_failure=attributable(error);}break;}
         }
-    }
-    result.cancelled=stop.stop_requested();if(result.cancelled)result.connected=false;
+        if(!result.connected&&!stop.stop_requested()&&std::chrono::steady_clock::now()>=deadline)result.remote_failure=true;
+    }else result.remote_failure=attributable(initial);
+    result.cancelled=stop.stop_requested();if(result.cancelled){result.connected=false;result.remote_failure=false;}
     if(result.connected)result.ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
     return result;
 }
