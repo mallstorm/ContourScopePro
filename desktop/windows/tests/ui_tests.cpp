@@ -679,7 +679,8 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(110);
         if(!until([&]{
             Ptr<IUIAutomationElement> page;automation->ElementFromHandle(hwnd,page.put());if(!page.p)return false;
-            VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(L"Проверка сайта · completed");Ptr<IUIAutomationCondition> condition;
+            std::wstring actual_name;try{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Проверка сайта"&&r.state==contour::TaskState::completed&&r.target==contour::redact_url(url)){actual_name=contour::wide(r.title+" · completed · №"+std::to_string(r.id));break;}}catch(...){return false;}if(actual_name.empty())return false;
+            VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(actual_name.c_str());Ptr<IUIAutomationCondition> condition;
             automation->CreatePropertyCondition(UIA_NamePropertyId,v,condition.put());VariantClear(&v);Ptr<IUIAutomationElement> result;
             page->FindFirst(TreeScope_Descendants,condition.p,result.put());return result.p!=nullptr;
         },20))throw std::runtime_error("GUI diagnostic did not complete");
@@ -774,8 +775,10 @@ int wmain(int argc,wchar_t** argv) {
                     invoke_id(25292);if(!until([&]{return child(hwnd,5397)&&child(hwnd,25290);}))throw std::runtime_error("Task journal did not return from scheduling");
                     std::optional<contour::Report> replay;std::size_t reports_before=0;{contour::Store saved(data,true);const auto reports=saved.reports();reports_before=reports.size();for(const auto& r:reports)if(r.title=="Диагностика блокировок"&&r.result=="success"){replay=r;break;}}
                     if(!replay)throw std::runtime_error("Actual diagnostic report for repeat missing");const auto plan=contour::task_replay(*replay);if(plan.kind!=contour::TaskReplayKind::blocking)throw std::runtime_error("Diagnostic replay classification differs");
-                    invoke_name(L"Диагностика блокировок · completed");if(!until([&]{return child(hwnd,25293)&&IsWindowEnabled(child(hwnd,25293));}))throw std::runtime_error("Supported repeat task action unavailable");
-                    invoke_id(25293);if(!until([&]{return child(hwnd,10)&&child(hwnd,14)&&read_edit(10)==contour::wide(plan.origin)&&SendMessageW(child(hwnd,14),BM_GETCHECK,0,0)==BST_UNCHECKED;}))throw std::runtime_error("Historical repeat did not open sanitized origin with fresh consent");
+                    const auto expected_identity=contour::wide("№"+std::to_string(replay->id)+" · "+replay->started);const auto row_name=contour::wide(replay->title+" · completed · №"+std::to_string(replay->id));
+                    auto task_identity=[&]{wchar_t out[512]{};DWORD_PTR got=0;auto ctl=child(hwnd,25303);if(ctl)SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(out),SMTO_ABORTIFHUNG,1000,&got);return std::wstring(out);};
+                    invoke_name(row_name.c_str());if(!until([&]{auto ctl=child(hwnd,25293);return task_identity()==expected_identity&&ctl&&IsWindowEnabled(ctl);}))throw std::runtime_error("Exact selected repeat action unavailable: report "+std::to_string(replay->id)+" actual identity="+contour::utf8(task_identity()));
+                    invoke_id(25293);if(!until([&]{return child(hwnd,10)&&child(hwnd,14)&&read_edit(10)==contour::wide(plan.origin)&&SendMessageW(child(hwnd,14),BM_GETCHECK,0,0)==BST_UNCHECKED;})){auto actual=child(hwnd,10)?contour::utf8(read_edit(10)):"<missing>";auto consent=child(hwnd,14)?SendMessageW(child(hwnd,14),BM_GETCHECK,0,0):-1;std::size_t count=0;{contour::Store saved(data,true);count=saved.reports().size();}throw std::runtime_error("Historical exact repeat failed: report="+std::to_string(replay->id)+" expected="+plan.origin+" actual="+actual+" consent="+std::to_string(consent)+" count="+std::to_string(count)+" prior="+std::to_string(reports_before));}
                     {contour::Store saved(data,true);if(saved.reports().size()!=reports_before)throw std::runtime_error("Repeat silently executed a previous target");}
                     std::ofstream(evidence/L"tasks-repeat-safe.txt")<<"Actual diagnostic report replay opens origin-only editor with new unchecked consent, no job created or raw URL replayed.\n";
                 }

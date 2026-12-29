@@ -556,12 +556,12 @@ struct App {
         skin->zoom=static_cast<float>(zoom);
         SetWindowSubclass(c,skin_proc,1,reinterpret_cast<DWORD_PTR>(skin));
     }
-    void tile(const std::string& title,const std::string& detail,float x,float y,float w,float h,std::function<void()> action,bool active=false,int fixed_id=0,int icon=-1) {
+    HWND tile(const std::string& title,const std::string& detail,float x,float y,float w,float h,std::function<void()> action,bool active=false,int fixed_id=0,int icon=-1) {
         const int id=fixed_id?fixed_id:next_id++;
         auto ctl=widget(L"BUTTON",title,id,x,y,w,h,WS_TABSTOP|BS_PUSHBUTTON);
         auto* skin=new Skin;skin->palette=palette;skin->font=15;skin->bold=true;
         skin->button=skin->tile=true;skin->active_tab=active;skin->subtitle=wide(detail);if(icon>=0){skin->navigation=true;skin->nav_icon=icon;skin->font=reference_density()?16.f:12.f;skin->detail_font=reference_density()?15.f:13.f;if(reference_density()){skin->nav_scale=1.6f;skin->nav_center=21.f;skin->nav_text_x=43.f;skin->strong_outline=true;skin->accent_icon=true;}}skin->zoom=static_cast<float>(zoom);
-        SetWindowSubclass(ctl,skin_proc,1,reinterpret_cast<DWORD_PTR>(skin));actions[id]=std::move(action);
+        SetWindowSubclass(ctl,skin_proc,1,reinterpret_cast<DWORD_PTR>(skin));actions[id]=std::move(action);return ctl;
     }
     void chips(std::initializer_list<const char*> names,float width,float y,bool backup_action=false) {
         const bool right=backup_action&&width>=730;
@@ -5822,6 +5822,9 @@ struct App {
         }
         return y+12;
     }
+    std::string task_row_identity(const Report& r)const{return r.title+" · "+task_state_name(r.state)+" · №"+std::to_string(r.id);}
+    std::string task_detail_identity(const Report& r)const{return "№"+std::to_string(r.id)+" · "+r.started;}
+    std::string task_identity_tooltip(const Report& r)const{auto out=task_row_identity(r)+"\n"+r.started;if(r.target.starts_with("http://")||r.target.starts_with("https://")){try{out+="\n"+redact_url(r.target);}catch(...){}}return out;}
     float tasks_dashboard(float w){
         if(state().filter=="Расписание")return tasks_schedule_view(w);
         auto display=history;if(running){auto r=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& p){return p.id==r.id;});if(same==display.end())display.insert(display.begin(),r);else *same=r;}
@@ -5835,9 +5838,9 @@ struct App {
         y=base+76;const float ph=std::max(reference_body(w)?550.f:320.f,55+static_cast<float>(rows.size())*43);
         panel(0,y,tw,ph);SetWindowLongPtrW(label("Задача",11,y+8,tw*.47f-12,26,13,true,true),GWLP_ID,5397);label("Состояние",tw*.48f,y+8,tw*.25f,26,12,true,true,palette.muted);label("Прогресс",tw*.75f,y+8,tw*.23f,26,12,true,true,palette.muted);
         if(rows.empty())label("Задач пока нет.",12,y+49,tw-24,60,14,false,true,palette.muted);
-        float ry=y+37;for(const auto& r:rows){const auto id=r.id;dense_button(r.title+" · "+task_state_name(r.state),r.title,8,ry,tw*.47f-15,36,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id,0,12);label(task_result_title(r),tw*.48f,ry+4,tw*.25f-6,33,12,false,true,palette.muted);label(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):r.state==TaskState::completed?std::to_string(r.facts.size())+" этапов":"—",tw*.75f,ry+3,tw*.23f-4,25,12,true,true,palette.accent);if(r.units_total){line(tw*.75f,ry+29,tw*.23f-4,3,palette.border);line(tw*.75f,ry+29,(tw*.23f-4)*dashboard::progress(r.units_done,r.units_total),3,palette.accent);}line(8,ry+40,tw-16,1,palette.border);ry+=43;}
+        float ry=y+37;for(const auto& r:rows){const auto id=r.id;auto row=dense_button(task_row_identity(r),r.title+" · №"+std::to_string(r.id),8,ry,tw*.47f-15,36,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id,0,12);full_tooltip(row,task_identity_tooltip(r));label(task_result_title(r),tw*.48f,ry+4,tw*.25f-6,33,12,false,true,palette.muted);label(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):r.state==TaskState::completed?std::to_string(r.facts.size())+" этапов":"—",tw*.75f,ry+3,tw*.23f-4,25,12,true,true,palette.accent);if(r.units_total){line(tw*.75f,ry+29,tw*.23f-4,3,palette.border);line(tw*.75f,ry+29,(tw*.23f-4)*dashboard::progress(r.units_done,r.units_total),3,palette.accent);}line(8,ry+40,tw-16,1,palette.border);ry+=43;}
         const float dh=std::max(410.f,ph+76);panel(dx,base,dw,dh);section_heading(selected?selected->title:"Детали задачи",dx+12,base+9,dw-24,5398);
-        if(selected){const auto& r=*selected;label("Состояние: "+task_result_title(r),dx+12,base+41,dw-24,38,13,true,true,palette.accent);label("Запуск: "+r.started,dx+12,base+82,dw-24,40,12,false,true,palette.muted);
+        if(selected){const auto& r=*selected;label("Состояние: "+task_result_title(r),dx+12,base+41,dw-24,38,13,true,true,palette.accent);auto identity=label(task_detail_identity(r),dx+12,base+82,dw-24,40,12,false,true,palette.muted);SetWindowLongPtrW(identity,GWLP_ID,25303);full_tooltip(identity,task_identity_tooltip(r));
             label("Результаты: "+(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):std::to_string(r.facts.size())+" этапов"),dx+12,base+126,dw-24,40,13,false,true);
             section_heading("Журнал выполнения",dx+12,base+172,dw-24);std::string log;for(const auto& f:r.facts)log+=f.stage+" · "+f.detail+"\r\n";report_box(log.empty()?"Показаний пока нет.":log,dx+12,base+202,dw-24,dh-255);
             const bool repeat=task_replay(r).kind!=TaskReplayKind::unsupported;const float action=repeat?(dw-30)/2:dw-24;
@@ -5882,7 +5885,7 @@ struct App {
                     line(dx+16,box_y+76,(dw-32)*dashboard::progress(r.units_done,r.units_total),3,palette.accent);
                 }
                 label((r.route=="direct"?"Напрямую":r.route)+" · "+task_result_title(r),dx+16,box_y+83,dw-32,24,14,false,true,palette.muted);
-                label(r.started.empty()?"Время запуска не записано":r.started,dx+16,box_y+109,dw-32,24,13,false,true,palette.muted);
+                auto identity=label(task_detail_identity(r),dx+16,box_y+109,dw-32,24,13,false,true,palette.muted);SetWindowLongPtrW(identity,GWLP_ID,25303);full_tooltip(identity,task_identity_tooltip(r));
                 auto id=r.id;
                 button("Смотреть отчёт",dx+16,box_y+142,dw-32,36,[this,id]{show_report(id);},true);
                 if(running&&r.state==TaskState::running)button("Остановить",dx+16,box_y+183,dw-32,30,report_cancel_action(r.id));else if(task_replay(r).kind!=TaskReplayKind::unsupported){auto replay=button("Повторить задачу",dx+16,box_y+183,dw-32,30,replay_task_action(r),false,nullptr,25293);EnableWindow(replay,!running);}
@@ -5895,7 +5898,7 @@ struct App {
             if(!permitted(r))continue;
             any=true;const auto id=r.id;
             const auto detail=r.units_total?std::to_string(r.units_done)+" / "+std::to_string(r.units_total)+" проверено":task_result_title(r);
-            tile(r.title+" · "+task_state_name(r.state),detail,0,y,layout.first,63,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id);
+            auto row=tile(task_row_identity(r),detail,0,y,layout.first,63,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id);full_tooltip(row,task_identity_tooltip(r));
             y+=72;
         }
         if(!any){label("Задач пока нет. Начните локальную диагностику или проверку своего сайта.",0,y,layout.first,58);y+=64;}
