@@ -249,6 +249,17 @@ int wmain(int argc,wchar_t** argv) {
 
             verify_route(L"Моя сеть",L"Роутеры · Частично",L"Прочитать RouterOS");
             if(!has_text(L"Прочитать OpenWrt")||!has_text(L"Выбрать сертификат PEM")||!child(hwnd,4952)||!child(hwnd,4953)||(GetWindowLongPtrW(child(hwnd,4953),GWL_STYLE)&ES_PASSWORD)==0)throw std::runtime_error("Router form or protected password missing");
+            {
+                LoopbackFixture owned_router;auto endpoint=L"https://127.0.0.1:"+std::to_wstring(owned_router.port);set_exposure(10,endpoint.c_str());set_exposure(4952,L"owned-router-fixture");set_exposure(4953,L"owned-fixture-secret");
+                std::size_t prior=0;{contour::Store fixture(data,true);prior=fixture.reports().size();}
+                invoke_id(25611);HWND confirm=nullptr;
+                if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{},title[128]{};GetClassNameW(w,cls,64);GetWindowTextW(w,title,128);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&std::wstring(title)==L"Подтверждение владельца"&&GetDlgItem(w,IDNO)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));confirm=c.result;return confirm!=nullptr;},12))throw std::runtime_error("Exact router approval after passive scope missing");
+                std::wstring preview;struct Preview{std::wstring* text;};Preview value{&preview};EnumChildWindows(confirm,[](HWND w,LPARAM p){auto* v=reinterpret_cast<Preview*>(p);wchar_t cls[64]{},text[4096]{};DWORD_PTR got=0;GetClassNameW(w,cls,64);if(std::wstring(cls)==L"Static"&&SendMessageTimeoutW(w,WM_GETTEXT,4096,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got))*v->text+=text;return TRUE;},reinterpret_cast<LPARAM>(&value));
+                if(preview.find(endpoint)==std::wstring::npos||preview.find(L"Локальный контроль")==std::wstring::npos||owned_router.accepted.load()!=0)throw std::runtime_error("Router approval not bound to exact owned local endpoint or connection started before consent");
+                PostMessageW(confirm,WM_COMMAND,MAKEWPARAM(IDNO,BN_CLICKED),0);if(!until([&]{auto status=child(hwnd,25610);wchar_t text[512]{};DWORD_PTR got=0;return !IsWindow(confirm)&&status&&SendMessageTimeoutW(status,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got)&&std::wstring(text).find(L"Чтение отменено")!=std::wstring::npos;}))throw std::runtime_error("Router owner denial not applied");
+                {contour::Store saved(data,true);if(saved.reports().size()!=prior||owned_router.accepted.load()!=0||owned_router.requests.load()!=0||GetWindowTextLengthW(child(hwnd,4953))!=static_cast<int>(std::wstring_view(L"owned-fixture-secret").size()))throw std::runtime_error("Declined router scope changed report, connection or typed draft");}
+                std::ofstream(evidence/L"router-owned-approval-declined.txt")<<"Actual passive localhost scope then explicit exact endpoint owner dialog declined; zero accepted TCP connections/API requests, no report or credential send.\n";
+            }
             verify_route(L"Телевидение",L"Источники · Доступно",L"Импорт M3U из файла");
             verify_route(L"Телевидение",L"Проверка потоков · Доступно",L"Проверить поток");
             auto stream=child(hwnd,10);if(!stream||!(GetWindowLongPtrW(stream,GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("Stream URL must be masked");

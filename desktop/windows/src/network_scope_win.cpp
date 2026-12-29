@@ -59,7 +59,7 @@ bool NetworkScopeSnapshot::has_local_socket_source(const std::string& ip)const n
         return matches==1;
     }catch(...){return false;}
 }
-NetworkScopeSnapshot observe_network_scope() noexcept{
+NetworkScopeSnapshot observe_network_scope(bool include_route_table) noexcept{
     NetworkScopeSnapshot out;out.observed_ms=GetTickCount64();
     try{WSADATA wsa{};if(WSAStartup(MAKEWORD(2,2),&wsa))return out;struct Cleanup{~Cleanup(){WSACleanup();}} wsa_cleanup;
         out.observed_when=utc_now();out.adapters=local_adapters();auto profiles=network_profiles();out.scopes=local_lan_scopes();
@@ -72,6 +72,7 @@ NetworkScopeSnapshot observe_network_scope() noexcept{
             }
         }
         for(const auto& s:out.scopes){auto it=signatures.find(s.interface_index);auto key=lan_scope_receipt_key(s);if(it!=signatures.end()&&!key.empty()&&it->second.first==s.guid)out.lan.push_back({key,digest(Json::array({key,it->second.second}).dump())});}
+        if(!include_route_table){out.observed_ms=GetTickCount64();out.observed_when=utc_now();return out;}
         // Exact effective/default route inventory: only passive Windows table queries,
         // never claim the socket was egressed physically or bypassed a tunnel.
         PMIB_IPFORWARD_TABLE2 routes=nullptr;if(GetIpForwardTable2(AF_UNSPEC,&routes)!=NO_ERROR||!routes)return out;

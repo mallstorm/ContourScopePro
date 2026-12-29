@@ -9,7 +9,7 @@
 struct LoopbackFixture {
     SOCKET listener=INVALID_SOCKET;
     unsigned short port{};
-    std::atomic<unsigned> requests{0},seo_forbidden{0},gated_requests{0};std::atomic_bool release_gated{false};
+    std::atomic<unsigned> requests{0},accepted{0},seo_forbidden{0},gated_requests{0};std::atomic_bool release_gated{false};
     std::jthread thread;
     LoopbackFixture() {
         WSADATA data{};if(WSAStartup(MAKEWORD(2,2),&data))throw std::runtime_error("fixture WSAStartup");
@@ -21,7 +21,7 @@ struct LoopbackFixture {
             while(!stop.stop_requested()) {
                 fd_set ready;FD_ZERO(&ready);FD_SET(listener,&ready);timeval timeout{0,50000};
                 if(select(0,&ready,nullptr,nullptr,&timeout)<=0)continue;
-                SOCKET client=accept(listener,nullptr,nullptr);if(client==INVALID_SOCKET)continue;
+                SOCKET client=accept(listener,nullptr,nullptr);if(client==INVALID_SOCKET)continue;++accepted;
                 DWORD bound=500;setsockopt(client,SOL_SOCKET,SO_RCVTIMEO,reinterpret_cast<char*>(&bound),sizeof(bound));setsockopt(client,SOL_SOCKET,SO_SNDTIMEO,reinterpret_cast<char*>(&bound),sizeof(bound));
                 // TCP is a stream: headers may arrive in many fragments, especially
                 // through a real split strategy. Never answer a partial request.

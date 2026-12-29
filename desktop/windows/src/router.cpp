@@ -128,9 +128,33 @@ RouterObservation read_router(RouterKind kind,const std::string& user,const std:
  validate_router_credentials(user,secret);if(!http)throw std::invalid_argument("Нет транспорта API");
  try{return Reader(user,secret,std::move(http),stop).run(kind);}catch(const Error&){throw;}catch(const Json::exception&){throw Error("Некорректный JSON API роутера");}
 }
+namespace {
+bool valid_scope_digest(std::string_view value){return value.size()==64&&std::all_of(value.begin(),value.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');});}
+}
+bool RouterScopeGuard::observe(const RouterScopeEvidence& now)noexcept{
+    if(drifted_)return false;
+    try{
+        if(initial_.raw_key.empty()||now.raw_key!=initial_.raw_key||now.loopback!=initial_.loopback||
+           (!learned_network_.empty()&&(!valid_scope_digest(learned_network_)||now.network_digest!=learned_network_))){drifted_=true;return false;}
+        if(learned_network_.empty()&&!now.network_digest.empty()){if(!valid_scope_digest(now.network_digest)){drifted_=true;return false;}learned_network_=now.network_digest;}
+        return true;
+    }catch(...){drifted_=true;return false;}
+}
+bool RouterScopeGuard::comparable()const noexcept{return !drifted_&&!initial_.raw_key.empty()&&valid_scope_digest(initial_.network_digest);}
+std::string router_scope_material(const RouterEndpoint& endpoint,std::string_view trust,std::string_view network_digest,std::string_view leaf_digest){
+    if((trust!="system"&&!valid_scope_digest(trust))||!valid_scope_digest(network_digest)||!valid_scope_digest(leaf_digest))return {};
+    const auto canonical=router_endpoint(endpoint.kind,endpoint.origin.string());
+    return Json::array({canonical.kind==RouterKind::routeros?"routeros":"openwrt",canonical.origin.origin(),std::string(trust),std::string(network_digest),std::string(leaf_digest)}).dump();
+}
+namespace {std::optional<std::string> router_fact_digest(const Report& report,std::string_view stage){std::optional<std::string> value;for(const auto& f:report.facts)if(f.stage==stage){if(value||f.state!="observed"||!valid_scope_digest(f.detail))return {};value=f.detail;}return value;}}
+std::optional<std::string> router_snapshot_scope(const Report& report){return router_fact_digest(report,"TLS leaf SHA-256")?router_fact_digest(report,"Router scope receipt"):std::nullopt;}
+bool router_reports_comparable(const Report& before,const Report& after){
+    auto valid=[](const Report& r){return r.state==TaskState::completed&&r.result=="router_read"&&(r.title=="Роутер · RouterOS"||r.title=="Роутер · OpenWrt");};
+    auto a=router_snapshot_scope(before),b=router_snapshot_scope(after);
+    return valid(before)&&valid(after)&&a&&b&&*a==*b&&router_fact_digest(before,"TLS leaf SHA-256")==router_fact_digest(after,"TLS leaf SHA-256")&&before.title==after.title&&before.target==after.target&&before.route==after.route&&before.id!=after.id&&before.started<=after.started;
+}
 Report compare_router_reports(const Report& before,const Report& after){
- auto valid=[](const Report& r){return r.state==TaskState::completed&&r.result=="router_read"&&(r.title=="Роутер · RouterOS"||r.title=="Роутер · OpenWrt");};
- if(!valid(before)||!valid(after)||before.title!=after.title||before.target!=after.target||before.route!=after.route||before.id==after.id||before.started>after.started)throw std::invalid_argument("Для сравнения нужны два полных снимка одной точки и исходного адреса");
+ if(!router_reports_comparable(before,after))throw std::invalid_argument("Для сравнения нужны два полных снимка одной точки, доверия TLS и подтверждённой локальной сети");
  using Key=std::pair<std::string,std::string>;
  auto rows=[](const Report& r){std::multiset<Key> out;for(const auto& f:r.facts)if(f.state=="observed"&&(f.stage=="Система"||f.stage=="Интерфейс"||f.stage=="DHCP"))out.emplace(f.stage,f.detail);return out;};
  auto a=rows(before),b=rows(after);std::vector<Key> missing,added;

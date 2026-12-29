@@ -16,5 +16,5 @@ struct NetworkScopeSnapshot {
     bool has_local_socket_source(const std::string& ip)const noexcept;
 };
 std::string network_interface_guid(unsigned index);
-NetworkScopeSnapshot observe_network_scope() noexcept;
+NetworkScopeSnapshot observe_network_scope(bool include_route_table=true) noexcept;
 }

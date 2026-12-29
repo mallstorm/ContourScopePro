@@ -59,7 +59,8 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
    def run(mode,expected,pem=None):
     server.mode=mode;server.requests.clear();args=[sys.argv[1],str(server.server_port),mode]
     if pem is not None:args.append(str(pem))
-    subprocess.run(args,check=True,timeout=45)
+    result=subprocess.run(args,timeout=90,capture_output=True,text=True,encoding="utf-8",errors="replace");print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
+    if mode in ("custom-ca","routeros","compare","compare-trust","partial","openwrt","openwrt-fallback"):assert "VERIFIED-LEAF "+hashlib.sha256(der.read_bytes()).hexdigest() in result.stdout,(mode,result.stdout)
     assert server.requests==expected,(mode,server.requests,expected)
    run("untrusted",[])
    run("custom-ca",routes,cert)
@@ -67,6 +68,10 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
    run("untrusted",[])
    subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=20);trusted=True
    run("routeros",routes)
+   run("approval-drift",[])
+   run("approval-epoch",[])
+   run("compare",routes+routes)
+   run("compare-trust",routes+routes,cert)
    run("partial",routes)
    normal=["session.login","system.board","system.info","network.interface.dump","luci-rpc.getDHCPLeases"]
    run("openwrt",normal+["session.destroy"])
@@ -78,4 +83,36 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
    server.shutdown();thread.join(2)
  finally:
   if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=20)
-print("PASS actual owned RouterOS and OpenWrt HTTPS, ACL, fallback, session cleanup, strict TLS/redirect/size/cancel")
+ # Distinct CA and two verified leaf certificates prove that the receipt is the
+ # actual leaf DER, not configured CA. Rotate only the owned second fixture.
+ ca=root/"chain-ca.pem";ca_key=root/"chain-ca.key";ca_der=root/"chain-ca.der"
+ ext=root/"leaf.ext";ext.write_text("subjectAltName=IP:127.0.0.1\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n",encoding="ascii")
+ subprocess.run([openssl,"req","-x509","-newkey","rsa:2048","-nodes","-keyout",str(ca_key),"-out",str(ca),"-days","1","-subj","/CN=Contour distinct owned CA","-addext","basicConstraints=critical,CA:TRUE","-addext","keyUsage=critical,keyCertSign,cRLSign"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ subprocess.run([openssl,"x509","-in",str(ca),"-outform","DER","-out",str(ca_der)],check=True)
+ def leaf(number):
+  cert=root/f"leaf-{number}.pem";key=root/f"leaf-{number}.key";csr=root/f"leaf-{number}.csr";der=root/f"leaf-{number}.der";chain=root/f"leaf-{number}-chain.pem"
+  subprocess.run([openssl,"req","-new","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(csr),"-subj",f"/CN=Contour owned leaf {number}"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  subprocess.run([openssl,"x509","-req","-in",str(csr),"-CA",str(ca),"-CAkey",str(ca_key),"-set_serial",str(number),"-days","1","-extfile",str(ext),"-out",str(cert)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
+  chain.write_bytes(cert.read_bytes()+ca.read_bytes());context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(chain,key)
+  return context,hashlib.sha256(der.read_bytes()).hexdigest()
+ first_tls,first_leaf=leaf(1);second_tls,second_leaf=leaf(2)
+ assert first_leaf!=second_leaf and first_leaf!=hashlib.sha256(ca_der.read_bytes()).hexdigest()
+ class RotatingServer(http.server.ThreadingHTTPServer):
+  def get_request(self):
+   sock,address=super().get_request();self.connections+=1
+   context=second_tls if self.mode=="leaf-change" and self.connections>=2 else first_tls
+   try:return context.wrap_socket(sock,server_side=True),address
+   except: sock.close();raise
+ with RotatingServer(("127.0.0.1",0),Handler) as server:
+  server.mode="custom-chain";server.requests=[];server.connections=0
+  thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+  def chain_run(mode,expected):
+   server.mode=mode;server.requests.clear();server.connections=0
+   result=subprocess.run([sys.argv[1],str(server.server_port),mode,str(ca)],timeout=45,capture_output=True,text=True,encoding="utf-8",errors="replace");print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
+   assert server.requests==expected,(mode,server.requests,expected)
+   if mode=="custom-chain":assert "VERIFIED-LEAF "+first_leaf in result.stdout,result.stdout
+  chain_run("custom-chain",routes)
+  chain_run("leaf-change",routes[:2])
+  server.shutdown();thread.join(2)
+print("PASS actual owned RouterOS and OpenWrt HTTPS, ACL, fallback, session cleanup, strict TLS/redirect/size/cancel, distinct leaf DER and changed leaf stops further requests")

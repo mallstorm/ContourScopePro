@@ -102,7 +102,7 @@
 #include <vector>
 namespace contour {
 namespace {
-constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38,recovery_message=WM_APP+39,component_audit_message=WM_APP+40,scanner_rating_message=WM_APP+41,network_scope_message=WM_APP+42;
+constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38,recovery_message=WM_APP+39,component_audit_message=WM_APP+40,scanner_rating_message=WM_APP+41,network_scope_message=WM_APP+42,router_prepare_message=WM_APP+43;
 constexpr UINT_PTR rdp_timer=49,component_timer=50,dns_observation_timer=51,dns_scope_edit_timer=52,route_restore_wait_timer=53,route_resume_timer=54,app_socket_timer=55,network_scope_timer=56;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29,smart_dns_timer=39;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
@@ -577,7 +577,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(network_scope_worker.joinable()){network_scope_worker.request_stop();network_scope_worker.join();}for(auto* cache:{&scan_history_cache,&source_history_cache})if(cache->worker.joinable()){cache->worker.request_stop();cache->worker.join();}if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
+    ~App(){if(router_prepare_worker.joinable()){router_prepare_worker.request_stop();router_prepare_worker.join();}if(network_scope_worker.joinable()){network_scope_worker.request_stop();network_scope_worker.join();}for(auto* cache:{&scan_history_cache,&source_history_cache})if(cache->worker.joinable()){cache->worker.request_stop();cache->worker.join();}if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -2586,7 +2586,9 @@ struct App {
         for(const auto& r:history)if(r.title=="Проверка TCP-портов"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==5)break;}
         return y+12;
     }
-    std::string router_pem,router_pem_endpoint;
+    std::string router_pem,router_pem_endpoint,router_prepare_status;
+    struct RouterPrepared{RouterEndpoint endpoint;std::string pem;RouterScopeEvidence scope;std::uint64_t epoch=0;};
+    bool router_prepare_busy=false;std::mutex router_prepare_mutex;std::optional<RouterPrepared> router_prepare_pending;std::jthread router_prepare_worker;
     struct ExposureSaved {std::string host,ports;};
     static std::string exposure_port_text(const std::vector<unsigned short>& list){std::string out;for(auto port:list){if(!out.empty())out+=",";out+=std::to_string(port);}return out;}
     std::vector<ExposureSaved> exposure_saved(){
@@ -2651,39 +2653,66 @@ struct App {
         auto pem=read_router_ca_file(path);router_pem=std::move(pem);router_pem_endpoint=endpoint.origin.origin();build();
     }
     struct RouterCredentials{std::string user,pass;~RouterCredentials(){if(!user.empty())SecureZeroMemory(user.data(),user.size());if(!pass.empty())SecureZeroMemory(pass.data(),pass.size());}};
-    void start_router(RouterKind kind){
-        capture();if(!wifi_idle())throw std::runtime_error("Дождитесь текущей задачи.");
-        auto endpoint=router_endpoint(kind,values()[target_id]);auto key=std::make_shared<RouterCredentials>();
-        key->user=take_gateway_input(4952);key->pass=take_gateway_input(4953);validate_router_credentials(key->user,key->pass);
-        auto pem=router_pem_endpoint==endpoint.origin.origin()?router_pem:std::string{};
-        auto question=L"Прочитать систему, интерфейсы и DHCP своего роутера через HTTPS? Снимок будет сохранён в локальной истории. Конфигурация не изменяется.";
-        if(MessageBoxW(hwnd,question,L"Подтверждение владельца",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        if(worker.joinable())worker.join();
-        Report initial;initial.title=kind==RouterKind::routeros?"Роутер · RouterOS":"Роутер · OpenWrt";initial.target=endpoint.origin.origin();initial.route="HTTPS · собственная LAN";initial.started=utc_now();initial.state=TaskState::running;
-        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;
-        worker=std::jthread([this,endpoint=std::move(endpoint),key=std::move(key),pem=std::move(pem),id](std::stop_token stop) mutable{
-            auto result=diagnose_router(endpoint,key->user,key->pass,stop,pem);key.reset();result.id=id;
-            {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
-        });root=1;show_report(id);tray();
+    void router_prepare_feedback(std::string detail){
+        router_prepare_status=std::move(detail);if(auto status=GetDlgItem(viewport,25610)){SetWindowTextW(status,wide(router_prepare_status).c_str());InvalidateRect(status,nullptr,FALSE);}
+        for(int id:{25611,25612})if(auto c=GetDlgItem(viewport,id))EnableWindow(c,!router_prepare_busy);
     }
-    std::optional<Report> earlier_router_snapshot(const Report& r){
-        if(r.result!="router_read")return {};
-        for(const auto& old:history)if(old.id!=r.id&&old.id<r.id&&old.started<=r.started&&old.result=="router_read"&&old.state==TaskState::completed&&old.target==r.target&&old.title==r.title&&old.route==r.route)return old;
-        return {};
+    void start_router(RouterKind kind){
+        capture();if(router_prepare_busy||!wifi_idle())throw std::runtime_error("Дождитесь текущей задачи.");
+        auto endpoint=router_endpoint(kind,values()[target_id]);auto pem=router_pem_endpoint==endpoint.origin.origin()?router_pem:std::string{};auto epoch=route_epoch.load();
+        if(router_prepare_worker.joinable())router_prepare_worker.join();router_prepare_busy=true;router_prepare_feedback("Проверяем локальную сеть перед подтверждением…");
+        try{router_prepare_worker=std::jthread([this,endpoint=std::move(endpoint),pem=std::move(pem),epoch](std::stop_token stop)mutable{
+            auto scope=observe_router_scope(endpoint);if(stop.stop_requested())scope={};
+            {std::lock_guard lock(router_prepare_mutex);router_prepare_pending=RouterPrepared{std::move(endpoint),std::move(pem),std::move(scope),epoch};}PostMessageW(hwnd,router_prepare_message,0,0);
+        });}catch(...){router_prepare_busy=false;router_prepare_feedback("Не удалось начать проверку локальной сети");}
+    }
+    void finish_router_prepare(){
+        if(router_prepare_worker.joinable())router_prepare_worker.join();router_prepare_busy=false;std::optional<RouterPrepared> prepared;{std::lock_guard lock(router_prepare_mutex);prepared=std::move(router_prepare_pending);router_prepare_pending.reset();}
+        if(!prepared||root!=1||state().page!="tool:routers"||!IsWindowVisible(hwnd)||IsIconic(hwnd)){router_prepare_status.clear();return;}
+        try{
+            auto still_selected=[&]{
+                if(root!=1||state().page!="tool:routers"||route_epoch.load()!=prepared->epoch||!wifi_idle())return false;
+                capture();auto current=router_endpoint(prepared->endpoint.kind,values()[target_id]);const auto pem=router_pem_endpoint==current.origin.origin()?router_pem:std::string{};
+                return current.origin.origin()==prepared->endpoint.origin.origin()&&pem==prepared->pem;
+            };
+            if(!still_selected()||prepared->scope.raw_key.empty()){router_prepare_feedback("Сеть или адрес не подтверждены; повторите явный запрос. Данные входа не отправлялись.");return;}
+            router_prepare_feedback(prepared->scope.network_digest.empty()?"Локальный интерфейс подтверждён, профиль сети неизвестен":"Локальная сеть наблюдалась; подтвердите точную точку доступа");
+            auto question=wide(std::string("Прочитать ")+(prepared->endpoint.kind==RouterKind::routeros?"RouterOS":"OpenWrt")+" · "+prepared->endpoint.origin.origin()+"?\n\nСистема, интерфейсы и DHCP через проверенный HTTPS; "+(prepared->pem.empty()?"системное доверие TLS.":"выбранный PEM.")+"\n"+(prepared->scope.loopback?"Локальный контроль на этом компьютере.":prepared->scope.network_digest.empty()?"Профиль сети неизвестен: только разовое ручное чтение, без сравнения.":"Подтверждение относится к наблюдавшейся локальной сети.")+"\nСнимок сохраняется локально. Конфигурация не изменяется.");
+            if(MessageBoxW(hwnd,question.c_str(),L"Подтверждение владельца",MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2)!=IDYES){router_prepare_feedback("Чтение отменено. Данные входа не отправлялись.");return;}
+            if(!still_selected()){router_prepare_feedback("Адрес, доверие или маршрут изменились; данные входа не отправлялись.");return;}
+            auto key=std::make_shared<RouterCredentials>();key->user=take_gateway_input(4952);key->pass=take_gateway_input(4953);validate_router_credentials(key->user,key->pass);
+            if(worker.joinable())worker.join();Report initial;initial.title=prepared->endpoint.kind==RouterKind::routeros?"Роутер · RouterOS":"Роутер · OpenWrt";initial.target=prepared->endpoint.origin.origin();initial.route="HTTPS · собственная LAN";initial.started=utc_now();initial.state=TaskState::running;
+            persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;auto epoch=prepared->epoch;
+            worker=std::jthread([this,endpoint=std::move(prepared->endpoint),key=std::move(key),pem=std::move(prepared->pem),scope=std::move(prepared->scope),id,epoch](std::stop_token stop)mutable{
+                auto result=diagnose_router(endpoint,key->user,key->pass,stop,pem,scope,[this,epoch]{return route_epoch.load()==epoch;});key.reset();result.id=id;
+                {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
+            });root=1;show_report(id);tray();
+        }catch(const std::exception& e){router_prepare_feedback(std::string("Чтение не начато: ")+e.what());}
+    }
+    std::vector<Report> earlier_router_snapshots(const Report& r){
+        std::vector<Report> out;for(const auto& old:history)if(old.id<r.id&&router_reports_comparable(old,r)){out.push_back(old);if(out.size()>=20)break;}return out;
+    }
+    void choose_router_comparison(std::int64_t id){
+        const auto current=std::find_if(history.begin(),history.end(),[&](const auto& r){return r.id==id;});if(current==history.end())return;
+        const auto after=*current;auto candidates=earlier_router_snapshots(after);if(candidates.empty())return;
+        HMENU menu=CreatePopupMenu();if(!menu)return;for(std::size_t n=0;n<candidates.size();++n)AppendMenuW(menu,MF_STRING,static_cast<UINT_PTR>(n+1),wide(candidates[n].started).c_str());
+        POINT point{};GetCursorPos(&point);auto selected=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,point.x,point.y,0,hwnd,nullptr);DestroyMenu(menu);if(!selected||selected>candidates.size())return;
+        auto report=compare_router_reports(candidates[selected-1],after);persist(report);show_report(report.id);
     }
     float router_view(float w){
         label("Роутеры · только чтение",0,8,w,36,22,true);
-        label("RouterOS v7 REST / OpenWrt ubus. Только свой локальный IPv4 и HTTPS. Нужны разрешение владельца, включённый API и доверенный сертификат. Логин и пароль не сохраняются.",0,50,w,105,14,false,false,palette.muted);
+        label("RouterOS v7 REST / OpenWrt ubus. Только свой локальный IPv4 и HTTPS. Нужны разрешение владельца, включённый API и доверенный сертификат. Логин и пароль не сохраняются. Сравнение только для полной пары одной подтверждённой сети/TLS.",0,50,w,105,14,false,false,palette.muted);
         edit(target_id,"https://192.168.1.1",0,160,w,38);
         auto credential=[&](int id,const wchar_t* cue,bool mask){auto field=widget(L"EDIT","",id,0,mask?252:206,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|(mask?ES_PASSWORD:0));SendMessageW(field,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(field,EM_SETLIMITTEXT,mask?512:128,0);SendMessageW(field,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(cue));};
         credential(4952,L"Логин",false);credential(4953,L"Пароль",true);
         button("Выбрать сертификат PEM",0,300,w-96,38,[this]{select_router_ca();});button("Сбросить",w-88,300,88,38,[this]{router_pem.clear();router_pem_endpoint.clear();build();});
         label(router_pem.empty()?"Доверие: системное хранилище Windows":"Собственный сертификат выбран для "+router_pem_endpoint,0,344,w,47,13,false,false,palette.muted);
-        auto half=(w-8)/2;button("Прочитать RouterOS",0,397,half,42,[this]{start_router(RouterKind::routeros);},true);button("Прочитать OpenWrt",half+8,397,half,42,[this]{start_router(RouterKind::openwrt);},true);
-        float y=450;label("Локальная история снимков",0,y,w,30,16,true);y+=37;unsigned n=0;
+        auto half=(w-8)/2;auto ros=button("Прочитать RouterOS",0,397,half,42,[this]{start_router(RouterKind::routeros);},true,nullptr,25611);auto ow=button("Прочитать OpenWrt",half+8,397,half,42,[this]{start_router(RouterKind::openwrt);},true,nullptr,25612);EnableWindow(ros,!router_prepare_busy);EnableWindow(ow,!router_prepare_busy);
+        auto prep=label(router_prepare_status.empty()?"Перед подтверждением читается точная локальная сеть.":router_prepare_status,0,444,w,45,12,false,false,palette.muted);SetWindowLongPtrW(prep,GWLP_ID,25610);
+        float y=495;label("Локальная история снимков",0,y,w,30,16,true);y+=37;unsigned n=0;
         for(const auto& r:history)if((r.title=="Роутер · RouterOS"||r.title=="Роутер · OpenWrt")&&r.state!=TaskState::running){
-            tile(r.title+" · "+r.target,task_result_title(r)+" · "+r.started,0,y,w,67,[this,id=r.id]{show_report(id);});y+=73;
-            if(auto old=earlier_router_snapshot(r)){button("Сравнить с предыдущим полным снимком",0,y,w,38,[this,before=*old,after=r]{auto report=compare_router_reports(before,after);persist(report);show_report(report.id);});y+=45;}
+            tile(r.title+" · "+r.target,task_result_title(r)+" · "+r.started+(router_snapshot_scope(r)?" · сеть подтверждена":" · сеть не подтверждена"),0,y,w,67,[this,id=r.id]{show_report(id);});y+=73;
+            if(!earlier_router_snapshots(r).empty()){button("Сравнить с полным снимком…",0,y,w,38,[this,id=r.id]{choose_router_comparison(id);});y+=45;}
             if(++n==10)break;
         }
         return y+12;
@@ -6789,7 +6818,7 @@ struct App {
         return "CPU: "+ui_cpu_display+" · RAM: "+ram;
     }
     void build() {
-        if(!hwnd||!viewport||rebuilding)return;if(!network_scope_visible()){KillTimer(hwnd,network_scope_timer);network_scope_ui={};if(network_scope_worker.joinable())network_scope_worker.request_stop();}else{SetTimer(hwnd,network_scope_timer,1000,nullptr);request_network_scope();}if(root!=1||state().page!="route-app-sockets"){app_socket_monitor.select({});KillTimer(hwnd,app_socket_timer);}creating_caption=false;const bool navigation_changed=rendered_root!=root||rendered_page!=state().page;
+        if(!hwnd||!viewport||rebuilding)return;if(router_prepare_busy&&(root!=1||state().page!="tool:routers")&&router_prepare_worker.joinable())router_prepare_worker.request_stop();if(!network_scope_visible()){KillTimer(hwnd,network_scope_timer);network_scope_ui={};if(network_scope_worker.joinable())network_scope_worker.request_stop();}else{SetTimer(hwnd,network_scope_timer,1000,nullptr);request_network_scope();}if(root!=1||state().page!="route-app-sockets"){app_socket_monitor.select({});KillTimer(hwnd,app_socket_timer);}creating_caption=false;const bool navigation_changed=rendered_root!=root||rendered_page!=state().page;
         capture();dns_comparison_measurements.clear();if(rendered_page=="qr-scan"&&(rendered_root!=root||state().page!="qr-scan"))qr_leave();if(rendered_page=="media-mask"&&(rendered_root!=root||state().page!="media-mask"))mask_leave();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
         if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();for(auto c:widgets)DestroyWindow(c);widgets.clear();backdrops.clear();actions.clear();next_id=500;
         if(input_font)DeleteObject(input_font);
@@ -7147,6 +7176,7 @@ struct App {
         case scan_message:finish_scan_update();return 0;
         case scanner_rating_message:finish_scanner_history();return 0;
         case network_scope_message:finish_network_scope();return 0;
+        case router_prepare_message:finish_router_prepare();return 0;
         case source_message:finish_source_update();return 0;
         case dns_message:finish_dns_check();return 0;
         case dpi_scan_message:finish_dpi_scan();return 0;
