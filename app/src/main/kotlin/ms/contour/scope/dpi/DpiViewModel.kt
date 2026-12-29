@@ -32,8 +32,8 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putString("groups", groups.joinToString(",")).apply()
     }
     var custom by mutableStateOf("")
-    var parallel by mutableStateOf(4f)
-    var timeout by mutableStateOf(5f)
+    var parallel by mutableStateOf(1f)
+    var timeout by mutableStateOf(7f)
     var fullList by mutableStateOf(false)
     var autoApply by mutableStateOf(app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).getBoolean("auto_apply", false)); private set
     fun changeAutoApply(value: Boolean) { autoApply = value; app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putBoolean("auto_apply", value).apply() }
@@ -67,7 +67,23 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Делает строку активной; если обход уже работает — сразу перезапускает движок с ней. */
     fun applyLine(line: String) {
         cfg = DpiStore.applyLine(app, line)
-        note = if (DpiRuntime.running) { DpiRuntime.reload(app); "Стратегия применена, обход перезапущен" } else "Стратегия применена"
+        note = if (DpiRuntime.running) { DpiRuntime.reload(app); "Стратегия сохранена, перезапускаю локальный движок" }
+            else if (cfg.mode == "proxy") "Стратегия сохранена. Режим прокси не маршрутизирует YouTube сам по себе."
+            else "Стратегия сохранена. Чтобы проверить приложение, включите DPI VPN."
+    }
+
+    fun applyResult(score: StrategyScore) {
+        val p = search.progress.value
+        val current = p.verified && p.finished && !p.running && score.qualified && score.rounds >= 2 &&
+            p.network.isNotEmpty() && p.network == DpiSearch.networkKey(app) &&
+            p.configKey == DpiEvidence.configKey(cfg) &&
+            search.results.value.any { it.line == score.line && it.qualified } && !DpiSearch.vpnActive(app)
+        applyLine(score.line)
+        if (current && !DpiRuntime.running) {
+            requestStart = true
+            note = if (cfg.mode == "proxy") "Запускаю локальный прокси. Для YouTube выберите DPI VPN или карточку DPI."
+            else "Запускаю выбранный режим DPI; воспроизведение YouTube проверяется отдельно."
+        } else if (!current) note = "Пробная стратегия сохранена. Повторное подтверждение для текущего режима/сети отсутствует."
     }
 
     fun applyPreset(p: DpiPresets.Preset) = applyLine(p.line)
@@ -83,7 +99,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         val port = DpiRuntime.port
         if (port <= 0) { note = "Сначала запустите обход"; return }
         val chosen = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
-        val sites = DpiScoring.sample(chosen, 8) + DpiSites.control.first()
+        val sites = (DpiEvidence.quickSites(chosen, 8) + DpiSites.control.first()).distinct()
         checking = true
         health = emptyList()
         viewModelScope.launch {
@@ -119,13 +135,13 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         search.prepare()
         job = viewModelScope.launch {
             try {
-                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList))
+                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList, settings = cfg))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
                 cfg = DpiStore.load(app)
                 if (autoApply) {
                     val p = search.progress.value
                     val best = DpiScoring.bestForAuto(p, DpiSearch.networkKey(app), DpiSearch.vpnActive(app), search.results.value)
-                    if (best != null) { applyLine(best.line); requestStart = true }
+                    if (best != null && p.configKey == DpiEvidence.configKey(cfg)) { applyResult(best) }
                     else if (p.verified) note = "Сеть изменилась — автоматический запуск отменён"
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {

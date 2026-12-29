@@ -22,6 +22,7 @@ class DpiReliabilityTest {
         assertEquals(ProbeStage.BODY, DpiProbe.assessHttp(200, 32000, 65000, 65536, false).first)
         assertEquals(ProbeStage.BODY, DpiProbe.assessHttp(200, 1024, -1, 65536, true).first)
         assertEquals(ProbeStage.OK, DpiProbe.assessHttp(204, 0, 0, 65536, false).first)
+        assertEquals(ProbeStage.HTTP_STATUS, DpiProbe.assessHttp(200, 0, -1, 65536, false).first)
         val bodyError = DpiProbe.Result("example.org", false, 100, 100, "обрыв", ProbeStage.BODY)
         assertTrue(bodyError.transportFailed)
     }
@@ -40,9 +41,9 @@ class DpiReliabilityTest {
     }
 
     @Test fun onlyCurrentCompletedFullResultMayAutoApply() {
-        val good = StrategyScore("good", 2, 3, 100, true, true)
-        val quick = StrategyScore("quick", 3, 3, 10, true, false)
-        val broken = StrategyScore("broken", 3, 3, 10, false, true)
+        val good = StrategyScore("good", 3, 3, 100, true, true, qualified = true, rounds = 2)
+        val quick = StrategyScore("quick", 3, 3, 10, true, false, qualified = false, rounds = 1)
+        val broken = StrategyScore("broken", 3, 3, 10, false, true, qualified = false, rounds = 2)
         val scores = listOf(good, quick, broken)
         val finished = SearchProgress(finished = true, verified = true, network = "wifi")
         assertEquals(good, DpiScoring.bestForAuto(finished, "wifi", false, scores))

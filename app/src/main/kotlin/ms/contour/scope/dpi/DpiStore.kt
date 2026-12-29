@@ -27,6 +27,9 @@ data class DpiConfig(
     val watchdog: Boolean = true,
     /** Сайты, по которым вёлся последний подбор (через пробел): наблюдатель проверяет именно их. */
     val searchSites: String = "",
+    /** Prefer the actual underlying DNS in standalone DPI VPN. Legacy default
+     * 1.1.1.1 migrates to automatic; other explicit addresses are preserved. */
+    val dnsAuto: Boolean = true,
 ) {
     val isVpn get() = mode.startsWith("vpn")
 
@@ -49,6 +52,8 @@ object DpiStore {
     private const val PREFS = VpnRestoreStore.DPI_PREFS
     internal const val AUTOSTART = VpnRestoreStore.DPI_AUTOSTART
     internal fun prefs(context: Context) = VpnRestoreStore.dpiPrefs(context)
+
+    internal fun defaultDnsAuto(legacy: String?): Boolean = legacy.isNullOrBlank() || legacy.trim() == "1.1.1.1"
 
     fun autostart(context: Context) = VpnRestoreStore.dpiWanted(context)
     /** Last explicit start/stop is lifecycle state, not a draft configuration field. */
@@ -97,6 +102,7 @@ object DpiStore {
             dns = p.getString("dns", d.dns) ?: d.dns, ipv6 = p.getBoolean("ipv6", d.ipv6), autostart = p.getBoolean("autostart", d.autostart),
             chainXray = p.getBoolean("chainXray", d.chainXray), browserViaDpi = p.getBoolean("browserViaDpi", d.browserViaDpi), history = history,
             watchdog = p.getBoolean("watchdog", d.watchdog), searchSites = p.getString("searchSites", "") ?: "",
+            dnsAuto = p.getBoolean("dnsAuto", defaultDnsAuto(p.getString("dns", d.dns))),
         )
     }
 
@@ -110,7 +116,7 @@ object DpiStore {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("mode", c.mode).putStringSet("apps", c.apps).putInt("port", c.port).putString("line", c.line)
             .putBoolean("useSimple", c.useSimple).putString("simple", simple.toString()).putString("sni", c.sni)
-            .putBoolean("hostsOnly", c.hostsOnly).putString("hosts", c.hosts).putString("dns", c.dns).putBoolean("ipv6", c.ipv6)
+            .putBoolean("hostsOnly", c.hostsOnly).putString("hosts", c.hosts).putString("dns", c.dns).putBoolean("dnsAuto", c.dnsAuto).putBoolean("ipv6", c.ipv6)
             .putBoolean("chainXray", c.chainXray).putBoolean("browserViaDpi", c.browserViaDpi)
             .putBoolean("watchdog", c.watchdog).putString("searchSites", c.searchSites)
             .putString("history", JSONArray(c.history.take(15)).toString()).apply()

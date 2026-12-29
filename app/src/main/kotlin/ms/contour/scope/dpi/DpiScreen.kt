@@ -129,7 +129,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
                     )
                 }
                 val (label, c, s) = when (state.phase) {
-                    DpiPhase.RUNNING -> if (state.mode.startsWith("vpn") && !vpnActive) Triple("Запуск VPN", tones.warn, tones.warnSoft) else Triple(if (vpnActive) "VPN активен" else "Прокси готов", tones.good, tones.goodSoft)
+                    DpiPhase.RUNNING -> if (state.mode.startsWith("vpn") && !vpnActive) Triple("Запуск VPN", tones.warn, tones.warnSoft) else Triple(if (vpnActive) "VPN активен" else "Прокси готов", tones.good, MaterialTheme.colorScheme.surfaceContainerHigh)
                     DpiPhase.STARTING -> Triple("Запуск", tones.warn, tones.warnSoft)
                     DpiPhase.ERROR -> Triple("Ошибка", tones.bad, tones.badSoft)
                     else -> Triple("Выключен", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh)
@@ -137,6 +137,11 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
                 Pill(label, c, s)
             }
             Text("Стратегия: " + DpiPresets.titleOf(activeLine), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            if (running && cfg.isVpn) {
+                val counters = state.tunnelCounters
+                Text(counters?.let { "TUN: TX ${it.txPackets} пак. · RX ${it.rxPackets} пак. (весь туннель, не только YouTube)" }
+                    ?: "TUN: статистика пока недоступна", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (running && state.lastCheck.isNotBlank()) Text("Проверка наблюдателя: ${state.lastCheck}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (running && state.switches > 0) Text("Стратегия менялась автоматически: ${state.switches}", style = MaterialTheme.typography.bodySmall, color = tones.warn)
             Button(onToggle, Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp), enabled = DpiEngine.available(context) && state.phase != DpiPhase.STARTING && !(running && state.mode == "chain")) {
@@ -252,12 +257,16 @@ private fun SearchTab(vm: DpiViewModel) {
     val results by vm.search.results.collectAsState()
     val shown = if (progress.running || results.isNotEmpty()) results else vm.saved
     val historical = !progress.running && results.isEmpty() && vm.saved.isNotEmpty()
+    val currentEvidence = progress.verified && progress.network.isNotEmpty() &&
+        progress.network == DpiSearch.networkKey(context) && progress.configKey == DpiEvidence.configKey(vm.cfg) &&
+        !DpiSearch.vpnActive(context)
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             SoftCard {
                 Text("Подбор стратегии", style = MaterialTheme.typography.titleMedium)
-                Text("Сравнение доступности и DNS без обхода, затем проверка стратегий. Полный режим сравнивает стратегии даже при доступных сайтах. VPN на время подбора должен быть выключен.",
+                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. На мобильной сети стратегии идут по одной. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). VPN на время подбора выключен.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
+                if (vm.cfg.mode == "proxy") Text("Сейчас выбран SOCKS5: YouTube-приложение само его не использует. Для него настройте DPI VPN или маршрутизацию.", style = MaterialTheme.typography.bodySmall, color = tones.warn, modifier = Modifier.padding(bottom = 6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DpiSites.groups.forEach { g -> FilterChip(g.id in vm.groups, { vm.toggleGroup(g.id) }, label = { Text(g.title) }, enabled = !vm.searching) }
                 }
@@ -267,8 +276,8 @@ private fun SearchTab(vm: DpiViewModel) {
                     Spacer(Modifier.width(8.dp))
                     FilterChip(vm.fullList, { vm.fullList = true }, label = { Text("Полный (${DpiStrategies.all.size})") }, enabled = !vm.searching)
                 }
-                Text("Параллельно: ${vm.parallel.toInt()}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
-                AppSlider(vm.parallel, { vm.parallel = it }, valueRange = 1f..8f, steps = 6, enabled = !vm.searching)
+                Text("Параллельно по Wi-Fi: ${vm.parallel.toInt()} (мобильная сеть: 1)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
+                AppSlider(vm.parallel, { vm.parallel = it }, valueRange = 1f..3f, steps = 1, enabled = !vm.searching)
                 Text("Время ожидания: ${vm.timeout.toInt()} с", style = MaterialTheme.typography.labelMedium)
                 AppSlider(vm.timeout, { vm.timeout = it }, valueRange = 3f..10f, steps = 6, enabled = !vm.searching)
                 SwitchLine("Автоматически применить и включить", "Только лучшая полностью проверенная стратегия текущей сети", vm.autoApply) { if (!vm.searching) vm.changeAutoApply(it) }
@@ -295,7 +304,7 @@ private fun SearchTab(vm: DpiViewModel) {
         }
         if (vm.health.isNotEmpty()) item {
             SoftCard {
-                Text("Проверка активной стратегии", style = MaterialTheme.typography.titleSmall)
+                Text("Проверка активного локального SOCKS5 (не воспроизведение видео)", style = MaterialTheme.typography.titleSmall)
                 vm.health.forEach { r ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(if (r.ok) "✓" else "•", color = if (r.ok) tones.good else tones.warn, modifier = Modifier.width(18.dp))
@@ -311,13 +320,15 @@ private fun SearchTab(vm: DpiViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${s.ok} / ${s.total}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), color = if (s.rate >= 0.8 && s.controlOk) tones.good else if (s.rate > 0) tones.warn else tones.bad)
                     if (s.avgMs > 0) Text("${s.avgMs} мс", style = MaterialTheme.typography.bodySmall)
-                    if (!s.full) Pill("быстро", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
+                    if (s.qualified) Pill("2 прогона", tones.good, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
+                    else if (!s.full) Pill("быстро", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
                     if (!s.controlOk) Pill("контроль не пройден", tones.bad, tones.badSoft, Modifier.padding(start = 8.dp))
                 }
                 Text(s.line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 6.dp), maxLines = 4, overflow = TextOverflow.Ellipsis)
-                if (s.failed.isNotEmpty()) Text("Не открылись:\n" + s.failed.take(4).joinToString("\n") + if (s.failed.size > 4) "\n…" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (s.note.isNotBlank()) Text(s.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (s.failed.isNotEmpty()) Text("Не подтверждены:\n" + s.failed.take(4).joinToString("\n") + if (s.failed.size > 4) "\n…" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    Button({ vm.applyLine(s.line) }, enabled = !vm.searching) { Text(if (s.full && s.controlOk && s.ok > 0) "Применить" else "Пробное применение") }
+                    Button({ vm.applyResult(s) }, enabled = !vm.searching) { Text(if (s.qualified && currentEvidence && !historical) { if (vm.cfg.isVpn) "Применить и включить VPN" else "Применить и запустить SOCKS5" } else "Пробное применение") }
                     OutlinedButton({ copyText(context, s.line) }) { Text("Копировать") }
                 }
             }
@@ -363,7 +374,8 @@ private fun StrategyTab(vm: DpiViewModel) {
                 supportingText = { Text("По умолчанию 1080. При конфликте приложение выберет свободный порт.") })
             else Text("В VPN-режиме локальный порт назначается автоматически.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(cfg.sni, { vm.update(cfg.copy(sni = it.trim())) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Поддельный SNI ({sni})") }, singleLine = true)
-            OutlinedTextField(cfg.dns, { vm.update(cfg.copy(dns = it.trim())) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("DNS в VPN") }, singleLine = true)
+            SwitchLine("DNS текущей сети", "Для мобильных сетей. Изменение DNS/IPv6 в VPN требует остановки и повторного запуска.", cfg.dnsAuto) { vm.update(cfg.copy(dnsAuto = it)) }
+            if (!cfg.dnsAuto) OutlinedTextField(cfg.dns, { vm.update(cfg.copy(dns = it.trim())) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("DNS в VPN") }, singleLine = true)
             SwitchLine("IPv6 в VPN", "Выключено: IPv6-трафик выбранных приложений блокируется системой", cfg.ipv6) { vm.update(cfg.copy(ipv6 = it)) }
             SwitchLine("Применять только к доменам из списка", "Остальной трафик идёт без изменений", cfg.hostsOnly) { vm.update(cfg.copy(hostsOnly = it)) }
             if (cfg.hostsOnly) OutlinedTextField(cfg.hosts, { vm.update(cfg.copy(hosts = it)) }, Modifier.fillMaxWidth().padding(top = 8.dp), label = { Text("Домены через пробел") }, minLines = 2, maxLines = 6)

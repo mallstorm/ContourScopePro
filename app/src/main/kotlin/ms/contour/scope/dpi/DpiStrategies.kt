@@ -79,8 +79,19 @@ object DpiStrategies {
 object DpiSites {
     class Group(val id: String, val title: String, val domains: List<String>)
 
+    // A small set of real CDN hostnames present in the user-provided ByeByeDPI 1.8.2
+    // asset. They are diagnostic candidates, not permanently available endpoints.
+    val youtubeMediaEdges = listOf(
+        "rr1---sn-4axm-n8vs.googlevideo.com",
+        "rr1---sn-gvnuxaxjvh-o8ge.googlevideo.com",
+        "rr1---sn-ug5onuxaxjvh-p3ul.googlevideo.com",
+        "rr4---sn-q4flrnsl.googlevideo.com",
+        "rr16---sn-axq7sn76.googlevideo.com",
+        "rr1---sn-8ph2xajvh-5xge.googlevideo.com",
+    )
+
     val groups = listOf(
-        Group("youtube", "YouTube", listOf("www.youtube.com", "youtu.be", "i.ytimg.com", "yt3.ggpht.com", "youtubei.googleapis.com", "signaler-pa.youtube.com", "manifest.googlevideo.com", "redirector.googlevideo.com")),
+        Group("youtube", "YouTube", listOf("www.youtube.com", "youtu.be", "i.ytimg.com", "i9.ytimg.com", "yt3.ggpht.com", "youtubei.googleapis.com", "signaler-pa.youtube.com", "manifest.googlevideo.com", "redirector.googlevideo.com") + youtubeMediaEdges),
         Group("discord", "Discord", listOf("discord.com", "gateway.discord.gg", "cdn.discordapp.com", "media.discordapp.net", "status.discord.com")),
         Group("telegram", "Telegram", listOf("telegram.org", "web.telegram.org", "t.me", "core.telegram.org", "api.telegram.org")),
         Group("social", "Соцсети", listOf("www.instagram.com", "www.facebook.com", "x.com", "www.linkedin.com", "www.reddit.com", "www.tiktok.com")),

@@ -10,6 +10,14 @@ import kotlinx.coroutines.flow.update
 
 enum class DpiPhase { STOPPED, STARTING, RUNNING, ERROR }
 
+data class DpiTunnelCounters(val txPackets: Long, val txBytes: Long, val rxPackets: Long, val rxBytes: Long) {
+    companion object {
+        /** HEV JNI returns txPackets, txBytes, rxPackets, rxBytes. Unknown is null. */
+        fun fromHev(values: LongArray?): DpiTunnelCounters? =
+            values?.takeIf { it.size == 4 && it.all { x -> x >= 0 } }?.let { DpiTunnelCounters(it[0], it[1], it[2], it[3]) }
+    }
+}
+
 data class DpiState(
     val phase: DpiPhase = DpiPhase.STOPPED,
     val mode: String = "",
@@ -24,6 +32,7 @@ data class DpiState(
     val line: String = "",
     /** Итог последней проверки наблюдателя: сколько контрольных сайтов открылось. */
     val lastCheck: String = "",
+    val tunnelCounters: DpiTunnelCounters? = null,
 )
 
 /**
@@ -31,7 +40,7 @@ data class DpiState(
  * Один экземпляр на приложение — «основной» SOCKS5-порт, который используют режим прокси, VPN, браузер и цепочка Xray.
  *
  * Устойчивость:
- *  • строка стратегии, которую движок не принял, заменяется базовой [DpiConfig.SAFE_LINE] — обход всё равно запускается;
+ *  • строка, которую движок не принял, явно помечается ошибкой; не выдаём другую стратегию за выбранную;
  *  • процесс, упавший не более 5 раз в минуту, перезапускается;
  *  • наблюдатель раз в ~75 секунд открывает через обход заблокированные сайты последнего подбора и, если они перестали
  *    открываться (при этом интернет жив), переключается на следующую лучшую стратегию из сохранённых результатов.
@@ -70,19 +79,13 @@ object DpiRuntime {
             owner = ""; return false
         }
         _state.value = DpiState(DpiPhase.STARTING, config.mode, "Запуск byedpi…", wanted, line = config.effectiveLine())
-        var cfg = config
-        var e = DpiEngine(app)
-        var err = e.start(cfg.args(wanted))
-        var note = ""
-        if (err != null && err.startsWith("byedpi завершился") && cfg.effectiveLine() != DpiConfig.SAFE_LINE) {
-            // Движок не принял строку (неверный ключ): откат на базовую стратегию, чтобы обход всё равно заработал.
-            val safe = cfg.copy(line = DpiConfig.SAFE_LINE, useSimple = false)
-            val e2 = DpiEngine(app)
-            val err2 = e2.start(safe.args(wanted))
-            if (err2 == null) { e = e2; err = null; cfg = safe; note = " · строка не принята byedpi, включена базовая" } else e2.stop()
-        }
+        val cfg = config
+        val e = DpiEngine(app)
+        val err = e.start(cfg.args(wanted))
         if (err != null) {
-            _state.value = DpiState(DpiPhase.ERROR, config.mode, err, wanted, log = e.logLines, line = config.effectiveLine())
+            e.stop()
+            _state.value = DpiState(DpiPhase.ERROR, config.mode,
+                "Выбранная стратегия не запущена: $err", wanted, log = e.logLines, line = cfg.effectiveLine())
             owner = ""
             return false
         }
@@ -90,7 +93,7 @@ object DpiRuntime {
         activeConfig = cfg
         if (who == "service" && config.mode == "proxy") DpiStore.rememberProxyPort(app, config.port, wanted)
         val portNote = if (cfg.isVpn) "Локальный прокси готов" else if (wanted != cfg.port) "Порт ${cfg.port} занят, использован $wanted" else "Локальный прокси готов"
-        _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote + note, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine())
+        _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine())
         supervise(app, wanted, generation)
         watch(app, wanted, generation)
         return true
@@ -134,7 +137,7 @@ object DpiRuntime {
                     } else {
                         engine = fresh
                         _state.update { it.copy(phase = DpiPhase.RUNNING, message = "Локальный прокси готов (перезапусков: $restarts)",
-                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine()) }
+                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine(), lastCheck = "") }
                         true
                     }
                 }
@@ -156,25 +159,29 @@ object DpiRuntime {
                 try { Thread.sleep(WATCH_INTERVAL_MS) } catch (_: InterruptedException) { break }
                 if (!current(token) || !running) continue
                 val network = DpiSearch.networkKey(app)
-                if (network != lastNetwork) { bad = 0; tried.clear(); lastNetwork = network; DpiDns.clear() }
+                if (network != lastNetwork) { bad = 0; tried.clear(); lastNetwork = network; DpiDns.clear(); _state.update { it.copy(lastCheck = "Сеть изменилась: прежняя проверка не актуальна") } }
                 val cfg = activeConfig ?: continue
                 val saved = DpiStore.load(app)
                 if (!saved.watchdog) continue
                 val sites = DpiSites.parse(saved.searchSites)
                 if (sites.isEmpty()) continue
-                val probe = DpiScoring.sample(sites, 3)
+                val probe = (DpiEvidence.quickSites(sites, 6) + sites.filter(DpiEvidence::isMediaEdge)).distinct()
                 val results = probe.map { DpiProbe.https(it, wanted, 6000) }
                 val control = DpiProbe.https(DpiSites.control.first(), wanted, 6000)
-                val opened = results.count { it.ok }
+                val opened = results.count(DpiEvidence::meetsCriterion)
+                val evidence = DpiEvidence.assess(probe, listOf(control.host), emptySet(), listOf(results + control), false)
+                val coreOk = if (DpiEvidence.isYoutube(sites)) evidence.websiteOk && evidence.mediaOk else opened * 2 >= probe.size
                 if (!current(token) || network != DpiSearch.networkKey(app)) { bad = 0; continue }
-                _state.update { it.copy(lastCheck = "$opened из ${probe.size} проверок успешны" + if (control.ok) "" else ", контрольный сайт не открылся") }
-                if (opened > 0) { bad = 0; tried.clear(); continue }
+                _state.update { it.copy(lastCheck = "$opened из ${probe.size} подтверждено" +
+                    (if (DpiEvidence.isYoutube(sites)) " · сайт: ${if (evidence.websiteOk) "OK" else "нет"} · CDN HTTPS: ${if (evidence.mediaOk) "OK" else "нет"} (не видео)" else "") +
+                    if (control.ok) "" else ", контрольный сайт не открылся") }
+                if (coreOk) { bad = 0; tried.clear(); continue }
                 if (!control.ok) continue // нет сети вообще — стратегия ни при чём
                 bad++
                 if (bad < 2) continue
                 bad = 0
                 tried += cfg.line.trim()
-                val next = DpiSearch.loadSavedForNetwork(app).filter { it.full && it.controlOk && it.ok > 0 && it.line.trim() !in tried }.firstOrNull() ?: continue
+                val next = DpiSearch.loadSavedForNetwork(app, cfg).firstOrNull { it.qualified && it.rounds >= 2 && it.line.trim() !in tried } ?: continue
                 synchronized(this) { if (current(token) && running && network == DpiSearch.networkKey(app)) switchLine(app, next.line) }
             }
         }, "dpi-watchdog")
@@ -190,7 +197,7 @@ object DpiRuntime {
         val fresh = DpiStore.load(app).copy(mode = old.mode, port = old.port)
         activeConfig = fresh
         planned = true
-        _state.update { it.copy(phase = DpiPhase.STARTING, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine()) }
+        _state.update { it.copy(phase = DpiPhase.STARTING, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine(), lastCheck = "") }
         engine?.stop()
     }
 
@@ -198,6 +205,10 @@ object DpiRuntime {
     private fun switchLine(app: Context, line: String) {
         DpiStore.applyLine(app, line)
         reload(app, true)
+    }
+
+    @Synchronized fun reportTunnelCounters(values: LongArray?) {
+        if (owner == "vpn" && running) _state.update { it.copy(tunnelCounters = DpiTunnelCounters.fromHev(values)) }
     }
 
     fun refreshLog() { engine?.let { e -> _state.update { it.copy(log = e.logLines) } } }

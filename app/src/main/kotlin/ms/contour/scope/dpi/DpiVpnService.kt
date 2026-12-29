@@ -3,6 +3,7 @@ package ms.contour.scope.dpi
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.net.ConnectivityManager
 import android.os.ParcelFileDescriptor
 import com.v2ray.ang.service.TProxyService
 
@@ -12,7 +13,7 @@ class DpiVpnService : VpnService() {
     private var sessionTicket = 0L
     @Volatile private var cancelled = false
     private var shutdownDone = false
-    private var bridge: TProxyService? = null
+    @Volatile private var bridge: TProxyService? = null
     @Volatile private var starting = false
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -50,8 +51,33 @@ class DpiVpnService : VpnService() {
         if (!DpiRuntime.start(this, cfg, "vpn")) throw IllegalStateException(if (DpiRuntime.running) "Локальный DPI уже используется другим режимом" else DpiRuntime.state.value.message)
         val port = DpiRuntime.port
         val builder = Builder().setSession("«Контур» Обход DPI").setMtu(1500)
-            .addAddress("10.10.14.1", 30).addRoute("0.0.0.0", 0).addDnsServer(cfg.dns.ifBlank { "1.1.1.1" })
-        if (cfg.ipv6) builder.addAddress("fc00::10:10:14:1", 126).addRoute("::", 0).addDnsServer("2606:4700:4700::1111")
+            .addAddress("10.10.14.1", 30).addRoute("0.0.0.0", 0)
+        if (cfg.ipv6) builder.addAddress("fc00::10:10:14:1", 126).addRoute("::", 0)
+        // Capture the active physical network before establishing our VPN.
+        // Never force an unrelated public IPv4 resolver into a cellular network.
+        if (cfg.dnsAuto) {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val dns = cm.activeNetwork?.let { cm.getLinkProperties(it)?.dnsServers }.orEmpty()
+            val usable = dns.filter { it.address.size == 4 || cfg.ipv6 }
+            if (dns.isNotEmpty() && usable.isEmpty()) throw IllegalStateException(
+                "Текущая сеть предоставляет только IPv6 DNS. Включите IPv6 в настройках DPI VPN или задайте доступный DNS.")
+            usable.forEach { builder.addDnsServer(it) }
+            // If Android does not expose DNS, leaving it unspecified inherits the
+            // default network DNS; don't silently replace it with a public server.
+        } else {
+            val manual = cfg.dns.trim()
+            check(manual.isNotEmpty()) { "Укажите DNS или включите DNS текущей сети" }
+            val addr = try {
+                val fields = manual.split('.')
+                require((fields.size == 4 && fields.all { it.isNotBlank() && it.all(Char::isDigit) && (it.toIntOrNull() ?: -1) in 0..255 }) ||
+                    (manual.contains(':') && manual.matches(Regex("[0-9a-fA-F:.]+"))))
+                java.net.InetAddress.getByName(manual)
+            } catch (_: Exception) {
+                throw IllegalStateException("DNS должен быть числовым IPv4 или IPv6 адресом")
+            }
+            check(addr.address.size == 4 || cfg.ipv6) { "Для IPv6 DNS включите IPv6 в VPN" }
+            builder.addDnsServer(addr)
+        }
         if (android.os.Build.VERSION.SDK_INT >= 29) builder.setMetered(false)
         when (cfg.mode) {
             "vpn_only" -> {
@@ -76,6 +102,10 @@ class DpiVpnService : VpnService() {
             while (tun != null && sessionTicket == ticket) {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 val st = DpiRuntime.state.value
+                if (tun != null && sessionTicket == ticket && !cancelled && DpiRuntime.ownedBy("vpn") &&
+                    ms.contour.scope.vpn.session.VpnSessionManager.owns(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ticket)) {
+                    DpiRuntime.reportTunnelCounters(bridge?.stats())
+                }
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (st.phase != DpiPhase.RUNNING) { if (notReadySince == 0L) notReadySince = now } else notReadySince = 0L
                 if (tun != null && sessionTicket == ticket && (st.phase == DpiPhase.ERROR || st.phase == DpiPhase.STOPPED || !DpiRuntime.ownedBy("vpn") || (notReadySince > 0 && now - notReadySince > 15000))) {

@@ -30,6 +30,12 @@ data class StrategyScore(
     val full: Boolean,
     val failed: List<String> = emptyList(),
     val note: String = "",
+    // Older archived rows intentionally default to false: they did not prove
+    // repeated named-path website/CDN evidence.
+    val qualified: Boolean = false,
+    val rounds: Int = 0,
+    val websiteOk: Boolean = false,
+    val mediaOk: Boolean = false,
 ) {
     val rate: Double get() = if (total == 0) 0.0 else ok.toDouble() / total
 }
@@ -38,13 +44,13 @@ data class StrategyScore(
 object DpiScoring {
     /** Сначала не ломающие контрольные сайты, затем по доле открывшихся, затем полные проверки, затем по скорости. */
     val comparator: Comparator<StrategyScore> =
-        compareByDescending<StrategyScore> { it.controlOk }.thenByDescending { it.rate }.thenByDescending { it.full }.thenBy { if (it.avgMs <= 0) Long.MAX_VALUE else it.avgMs }
+        compareByDescending<StrategyScore> { it.qualified }.thenByDescending { it.controlOk }.thenByDescending { it.websiteOk && it.mediaOk }.thenByDescending { it.rate }.thenByDescending { it.full }.thenBy { if (it.avgMs <= 0) Long.MAX_VALUE else it.avgMs }
 
     fun rank(list: List<StrategyScore>): List<StrategyScore> = list.sortedWith(comparator)
 
     fun bestForAuto(progress: SearchProgress, network: String, vpnActive: Boolean, scores: List<StrategyScore>): StrategyScore? =
         if (progress.verified && progress.finished && !progress.running && network.isNotEmpty() && progress.network == network && !vpnActive)
-            rank(scores).firstOrNull { it.full && it.controlOk && it.ok > 0 } else null
+            rank(scores).firstOrNull { it.qualified && it.full && it.controlOk && it.rounds >= 2 } else null
 
     /** Сайты для проверки: только те, что не открылись без обхода (если заблокированных нет — все). */
     fun targetSites(all: List<String>, baselineFailed: Set<String>): List<String> {
@@ -78,6 +84,7 @@ data class SearchProgress(
     val finished: Boolean = false,
     val verified: Boolean = false,
     val network: String = "",
+    val configKey: String = "",
 )
 
 /** Подбор стратегии: базовая проверка без обхода → быстрый прогон всех стратегий параллельно → полная проверка лучших. */
@@ -90,6 +97,7 @@ class DpiSearch(private val context: Context) {
         val finalists: Int = 8,
         val sni: String = "google.com",
         val compareAllSites: Boolean = false,
+        val settings: DpiConfig? = null,
     )
 
     private val _progress = MutableStateFlow(SearchProgress())
@@ -113,7 +121,7 @@ class DpiSearch(private val context: Context) {
     suspend fun run(config: Config) = coroutineScope {
         prepare()
         // Preserve the archive, but never auto-apply earlier results after a new failed attempt.
-        context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().remove("resultsNetwork").apply()
+        context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().remove("resultsNetwork").remove("resultsConfigKey").apply()
         val network = networkKey(context)
         val blockedByVpn = vpnActive(context)
         if (blockedByVpn) { post { SearchProgress(message = "Выключите VPN: проверка должна идти по обычной сети, иначе результат неверный.", finished = true) }; return@coroutineScope }
@@ -124,76 +132,71 @@ class DpiSearch(private val context: Context) {
             if (vpnActive(context) || networkKey(context) != network)
                 throw NetworkChanged()
         }
-        post { SearchProgress(running = true, phase = "Проверка без обхода", message = "Проверяю доступность и DNS.", network = network) }
+        val settings = config.settings ?: DpiStore.load(context)
+        val configKey = DpiEvidence.configKey(settings)
+        val mobile = isCellular(context)
+        post { SearchProgress(running = true, phase = "Проверка без обхода",
+            message = "Проверяю реальные имена через обычный локальный SOCKS5, без принудительного адреса DoH.", network = network, configKey = configKey) }
         val timeoutMs = config.timeoutSec * 1000
         val engines = ConcurrentLinkedQueue<DpiEngine>()
         var baseMsg = ""
         try {
-            // Ordinary DNS baseline first, then a second baseline on fixed addresses.
-            // Every candidate uses the SAME address plan as the second baseline.
+            // Match the runtime SOCKS CONNECT by NAME. A fixed DoH A-record may
+            // select a different CDN/DC or break cellular IPv6/NAT64. It is not
+            // evidence for the actual named path used after selecting a strategy.
             val all = (config.sites + DpiSites.control).distinct()
             var engineError = ""
-            val base = withContext(Dispatchers.IO) { withEngine(engines, emptyList(), onError = { engineError = it }) { port -> checkAll(all, port, timeoutMs, 8, emptyMap()) } }
+            val base = withContext(Dispatchers.IO) {
+                withEngine(engines, emptyList(), onError = { engineError = it }) {
+                    checkAll(all, it, timeoutMs, if (mobile) 3 else 5)
+                }
+            }
             if (base == null) { finish("Не удалось запустить проверочный byedpi: $engineError"); return@coroutineScope }
             checkNetwork()
-            val transportFailed = base.filter { it.transportFailed && it.host in config.sites }.map { it.host }
-            val httpDenied = base.filter { !it.ok && it.httpReachable && it.host in config.sites }
-            if (transportFailed.isEmpty() && !config.compareAllSites) {
-                val denied = if (httpDenied.isEmpty()) "" else "\nСервер ответил, но доступ не подтверждён:\n" + httpDenied.take(4).joinToString("\n") { it.host + " — " + it.reason }
-                post { it.copy(running = false, finished = true, baselineBlocked = 0, baselineTotal = config.sites.size,
-                    message = "Транспортных сбоев не найдено. Подбор DPI не требуется.$denied") }
+            val controls = base.filter { it.host in DpiSites.control && it.ok }.map { it.host }
+            if (controls.isEmpty()) {
+                finish("Контрольные сайты недоступны на текущей сети. Подбор не может подтвердить обход.")
                 return@coroutineScope
             }
-            val candidates = ((if (config.compareAllSites) config.sites else transportFailed) + DpiSites.control).distinct()
-            post { it.copy(phase = "Проверка DNS", message = "Получаю одинаковые адреса для сравнения стратегий.") }
-            // Resolve once, with a bounded shared pool; retain one fixed address across comparisons.
-            DpiDns.clear()
-            val addresses = withContext(Dispatchers.IO) { resolvePlan(candidates, timeoutMs) }
-            val unresolved = candidates.filter { it in config.sites && !addresses.containsKey(it) }
-            val resolvedSites = candidates.filter(addresses::containsKey)
-            if (resolvedSites.none { it in DpiSites.control }) {
-                post { it.copy(running = false, finished = true, message = "DNS: не удалось получить адреса контрольных узлов.") }
-                return@coroutineScope
-            }
-            checkNetwork()
-            val fixedBase = withContext(Dispatchers.IO) {
-                withEngine(engines, emptyList()) { port -> checkAll(resolvedSites, port, timeoutMs, 8, addresses) }
-            }
-            if (fixedBase == null) { post { it.copy(running = false, finished = true, message = "Не удалось повторить контрольную проверку.") }; return@coroutineScope }
-            checkNetwork()
-            val controls = fixedBase.filter { it.host in DpiSites.control }
-            if (controls.none { it.ok }) {
-                post { it.copy(running = false, finished = true, message = "Контрольные сайты недоступны; сеть или DNS не подтверждены. Результат подбора был бы недостоверным.") }
-                return@coroutineScope
-            }
-            val fixedByHost = fixedBase.associateBy { it.host }
-            val dnsRecovered = transportFailed.filter { fixedByHost[it]?.ok == true }
-            val targets = DpiScoring.comparisonTargets(if (config.compareAllSites) config.sites else transportFailed, fixedBase, config.compareAllSites)
-            val blockedTargets = targets.filter { fixedByHost[it]?.transportFailed == true }
-            val why = fixedBase.filter { it.host in blockedTargets }.take(4).joinToString("\n") { it.host + " — " + it.reason }
-            val dnsNote = (if (dnsRecovered.isEmpty()) "" else "\nПосле смены DNS/адреса доступны без DPI: " + dnsRecovered.joinToString(", ")) +
-                (if (unresolved.isEmpty()) "" else "\nDNS-адрес не получен: " + unresolved.joinToString(", "))
-            val httpNote = if (httpDenied.isEmpty()) "" else "\nHTTP-отказы сервера (не доказательство DPI): " + httpDenied.take(4).joinToString(", ") { it.host + " " + it.status }
-            baseMsg = "Транспортно недоступно: ${blockedTargets.size}. Узлов для сравнения: ${targets.size}.\n$why$dnsNote$httpNote"
-            post { it.copy(baselineBlocked = blockedTargets.size, baselineTotal = config.sites.size, message = baseMsg) }
-            if (targets.isEmpty()) {
-                post { it.copy(running = false, finished = true, message = "Нет подходящих узлов для сравнения: $baseMsg") }
+            val targets = config.sites.distinct()
+            val good = base.filter { it.host in targets && DpiEvidence.meetsCriterion(it) }.map { it.host }.toSet()
+            val blocked = base.filter { it.host in targets && it.transportFailed }
+            val denied = base.filter { it.host in targets && !it.ok && it.httpReachable }
+            val baseAssess = DpiEvidence.assess(targets, controls, good, listOf(base), false)
+            baseMsg = "Транспортные сбои: ${blocked.size}; HTTP-ответы без подтверждённого контента: ${denied.size}. " +
+                "Узлов: ${targets.size}. Проверяется исходный DNS/имя, не фиксированный IPv4." +
+                (if (DpiEvidence.isYoutube(targets)) "\nYouTube: сайт ${if (baseAssess.websiteOk) "отвечает содержимым" else "не подтверждён"}, " +
+                    "CDN ${if (baseAssess.mediaOk) "отвечает" else "не подтверждён"}; это не проверка видеовоспроизведения." else "") +
+                (if (blocked.isNotEmpty()) "\n" + blocked.take(4).joinToString("\n") { it.host + " — " + it.reason } else "")
+            post { it.copy(baselineBlocked = blocked.size, baselineTotal = targets.size, message = baseMsg) }
+            // Even when a few website hosts answered, YouTube media can remain
+            // unreachable. Do not exit until both essential paths were observed.
+            val ordinaryGood = if (DpiEvidence.isYoutube(targets))
+                baseAssess.websiteOk && baseAssess.mediaOk && good.containsAll(targets.filterNot(DpiEvidence::isMediaEdge))
+            else blocked.isEmpty()
+            if (ordinaryGood && !config.compareAllSites) {
+                finish("Без обхода на локальном SOCKS не выявлено подтверждённого транспортного сбоя основных узлов. " +
+                    "Работа приложения и видео не проверены.\n$baseMsg")
                 return@coroutineScope
             }
             // Only a completed search makes this set eligible for the watchdog.
-            val controlHosts = controls.filter { it.ok }.map { it.host }
-            // 2. Быстрый прогон: часть заблокированных сайтов + контрольные.
-            val quickSites = DpiScoring.sample(targets, 6) + controlHosts.take(1)
+            val controlHosts = controls
+            // Always sample the actual website, API and a media edge, not just
+            // whichever happened to fail in the first baseline.
+            val quickSites = DpiEvidence.quickSites(targets, 6) + controlHosts.take(1)
             val strategies = config.strategies
             val quick = ConcurrentLinkedQueue<StrategyScore>()
-            post { it.copy(phase = "Быстрый прогон", done = 0, total = strategies.size, message = "Стратегий: ${strategies.size}, параллельно: ${config.parallel}\n$baseMsg") }
-            val gate = Semaphore(config.parallel.coerceIn(1, 8))
+            val effectiveParallel = if (mobile) 1 else config.parallel.coerceIn(1, 3)
+            post { it.copy(phase = "Быстрый прогон", done = 0, total = strategies.size,
+                message = "Стратегий: ${strategies.size}, параллельно: $effectiveParallel" +
+                    (if (mobile) " (мобильная сеть: последовательный запуск)" else "") + "\n$baseMsg") }
+            val gate = Semaphore(effectiveParallel)
             strategies.map { line ->
                 async(Dispatchers.IO) {
                     gate.withPermit {
                         if (!isActive) return@withPermit
                         checkNetwork()
-                        val score = evaluate(engines, line, quickSites, targets.toSet(), timeoutMs, config.sni, addresses, full = false)
+                        val score = evaluate(engines, line, quickSites, targets, controlHosts.take(1), good, timeoutMs, settings, mobile, full = false, checkNetwork = ::checkNetwork)
                         checkNetwork()
                         quick += score
                         post { it.copy(done = it.done + 1) }
@@ -202,33 +205,44 @@ class DpiSearch(private val context: Context) {
                 }
             }.awaitAll()
 
-            // 3. Полная проверка лучших на всех целевых сайтах.
+            // Full verification uses two independent rounds on all selected named
+            // targets and baseline-good controls. Extend to the next batch if
+            // the first finalists cannot confirm the website/CDN or preserve control.
             checkNetwork()
             publish(quick)
-            val finalists = DpiScoring.rank(quick.toList()).filter { it.ok > 0 && it.controlOk }.take(config.finalists)
-            post { it.copy(phase = "Полная проверка лучших", done = 0, total = finalists.size, message = "Проверяю ${targets.size} сайтов у каждой из ${finalists.size} стратегий\n$baseMsg") }
+            val candidates = DpiScoring.rank(quick.toList()).filter { it.ok > 0 && it.controlOk }
+                .take(config.finalists.coerceIn(1, 12) * 3)
             val fullResults = ConcurrentLinkedQueue<StrategyScore>()
-            finalists.map { f ->
-                async(Dispatchers.IO) {
-                    gate.withPermit {
-                        if (!isActive) return@withPermit
-                        checkNetwork()
-                        val score = evaluate(engines, f.line, targets + controlHosts, targets.toSet(), timeoutMs, config.sni, addresses, full = true)
-                        checkNetwork()
-                        fullResults += score
-                        post { it.copy(done = it.done + 1) }
-                        val merged = quick.filter { q -> fullResults.none { it.line == q.line } } + fullResults
-                        publish(merged)
+            for (batch in candidates.chunked(config.finalists.coerceIn(1, 12))) {
+                checkNetwork()
+                post { it.copy(phase = "Два полных прогона", done = fullResults.size, total = fullResults.size + batch.size,
+                    message = "Проверяю все ${targets.size} узлов и контрольные сайты повторно.\n$baseMsg") }
+                batch.map { candidate ->
+                    async(Dispatchers.IO) {
+                        gate.withPermit {
+                            if (!isActive) return@withPermit
+                            checkNetwork()
+                            val score = evaluate(engines, candidate.line, targets + controlHosts, targets, controlHosts,
+                                good, timeoutMs, settings, mobile, full = true, checkNetwork = ::checkNetwork)
+                            checkNetwork()
+                            fullResults += score
+                            post { it.copy(done = it.done + 1) }
+                            publish(quick.filter { q -> fullResults.none { it.line == q.line } } + fullResults)
+                        }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+                if (fullResults.any { it.qualified }) break
+            }
             checkNetwork()
-            val ranked = DpiScoring.rank(fullResults.toList()) + DpiScoring.rank(quick.filter { q -> fullResults.none { it.line == q.line } })
+            val ranked = DpiScoring.rank(fullResults.toList()) +
+                DpiScoring.rank(quick.filter { q -> fullResults.none { it.line == q.line } })
             _results.value = ranked
-            val best = ranked.firstOrNull { it.full && it.controlOk && it.ok > 0 }
-            save(ranked, network, targets)
-            post { it.copy(running = false, finished = true, verified = best != null, message = if (best == null) "Рабочих стратегий не найдено. Попробуйте полный список или другую сеть." else "Лучшая: ${best.ok} из ${best.total} сайтов") }
-            if (best == null) post { it.copy(message = it.message + "\n" + baseMsg) }
+            val best = ranked.firstOrNull { it.qualified }
+            save(ranked, network, targets, configKey)
+            post { it.copy(running = false, finished = true, verified = best != null,
+                message = if (best == null) "Подтверждённой стратегии нет. Частичные результаты доступны только для пробного применения.\n$baseMsg"
+                          else "Подтверждено в двух прогонах: ${best.ok} из ${best.total}. " +
+                              "Проверен локальный SOCKS5; фактическое воспроизведение YouTube в приложении ещё нужно подтвердить.") }
         } catch (_: NetworkChanged) {
             _results.value = emptyList()
             post { it.copy(running = false, finished = true, verified = false, message = "Сеть или VPN изменились. Подбор остановлен; начните заново.") }
@@ -244,24 +258,45 @@ class DpiSearch(private val context: Context) {
         }
     }
 
-    private fun checkAll(hosts: List<String>, port: Int, timeoutMs: Int, concurrency: Int, addresses: Map<String, String>): List<DpiProbe.Result> {
+    private fun checkAll(hosts: List<String>, port: Int, timeoutMs: Int, concurrency: Int): List<DpiProbe.Result> {
         val pool = java.util.concurrent.Executors.newFixedThreadPool(concurrency.coerceAtMost(hosts.size).coerceAtLeast(1))
         try {
-            val futures = hosts.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, timeoutMs, ip = addresses[h]) } }
+            val futures = hosts.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, timeoutMs) } }
             return futures.map { it.get() }
         } finally { pool.shutdownNow() }
     }
 
-    private fun evaluate(engines: ConcurrentLinkedQueue<DpiEngine>, line: String, sites: List<String>, targets: Set<String>, timeoutMs: Int, sni: String, addresses: Map<String, String>, full: Boolean): StrategyScore {
-        val args = DpiArgs.build(line, 0, sni).drop(2) // порт подставит withEngine
-        val results = withEngine(engines, args) { port -> checkAll(sites, port, timeoutMs, 4, addresses) }
-            ?: return StrategyScore(line, 0, targets.size.coerceAtLeast(1), 0, false, full, note = "процесс не запустился")
-        val tested = results.filter { it.host in targets }
-        val ok = tested.count { it.ok }
-        val control = results.filter { it.host in DpiSites.control }
-        val controlOk = control.isNotEmpty() && control.all { it.ok }
-        val okMs = tested.filter { it.ok }.map { it.ms }
-        return StrategyScore(line, ok, tested.size, if (okMs.isEmpty()) 0 else okMs.average().toLong(), controlOk, full, tested.filter { !it.ok }.map { it.host + " — " + it.reason })
+    private fun evaluate(engines: ConcurrentLinkedQueue<DpiEngine>, line: String, sites: List<String>,
+                         targets: List<String>, controls: List<String>, baselineGood: Set<String>,
+                         timeoutMs: Int, settings: DpiConfig, mobile: Boolean, full: Boolean, checkNetwork: () -> Unit): StrategyScore {
+        // Match the actual configuration incl. domain restriction and SNI, not
+        // just the naked test string. The candidate itself replaces the draft.
+        val args = settings.copy(line = line, useSimple = false).args(0).drop(2)
+        val rounds = mutableListOf<List<DpiProbe.Result>>()
+        repeat(if (full) 2 else 1) {
+            checkNetwork()
+            val result = withEngine(engines, args) { port ->
+                checkAll(sites, port, timeoutMs, if (mobile) 3 else 4)
+            } ?: return StrategyScore(line, 0, sites.count { it in targets }.coerceAtLeast(1), 0,
+                false, full, note = "процесс не запустился или строка не принята")
+            checkNetwork()
+            rounds += result
+        }
+        val measuredTargets = if (full) targets else sites.filter { it in targets }
+        val assessment = DpiEvidence.assess(measuredTargets, controls, baselineGood, rounds, full)
+        val measured = rounds.flatten().filter { it.host in measuredTargets }
+        val successMs = measured.filter { it.host in assessment.passed }.map { it.ms }
+        val failed = measuredTargets.filterNot { it in assessment.passed }.map { host ->
+            val reasons = measured.filter { it.host == host }.filterNot(DpiEvidence::meetsCriterion).map { it.reason }.distinct()
+            "$host — " + reasons.joinToString("; ").ifBlank { "нет повторного подтверждения" }
+        }
+        val note = if (full && DpiEvidence.isYoutube(targets)) {
+            "Сайт: ${if (assessment.websiteOk) "OK" else "не подтверждён"} · CDN HTTPS: " +
+                (if (assessment.mediaOk) "ответ получен (не видео)" else "не подтверждён") +
+                if (!assessment.noRegression) " · потеря ранее доступного узла" else ""
+        } else if (full && !assessment.noRegression) "потеря ранее доступного узла" else ""
+        return StrategyScore(line, assessment.passed.size, measuredTargets.size, if (successMs.isEmpty()) 0 else successMs.average().toLong(),
+            assessment.controlsOk, full, failed, note, assessment.qualified, rounds.size, assessment.websiteOk, assessment.mediaOk)
     }
 
     private fun <T> withEngine(engines: ConcurrentLinkedQueue<DpiEngine>, extra: List<String>, onError: (String) -> Unit = {}, block: (Int) -> T): T? {
@@ -280,23 +315,15 @@ class DpiSearch(private val context: Context) {
 
     private class NetworkChanged : CancellationException("Сеть изменилась")
 
-    private fun resolvePlan(hosts: List<String>, timeoutMs: Int): Map<String, String> {
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(6.coerceAtMost(hosts.size).coerceAtLeast(1))
-        try {
-            return hosts.map { host ->
-                pool.submit<Pair<String, String?>> { host to (DpiDns.doh(host, minOf(timeoutMs, 2000)) ?: DpiDns.system(host, minOf(timeoutMs, 3000).toLong())) }
-            }.map { it.get() }.mapNotNull { (host, ip) -> ip?.takeUnless { DpiDns.bogus(it) }?.let { host to it } }.toMap()
-        } finally { pool.shutdownNow() }
-    }
-
-    private fun save(list: List<StrategyScore>, network: String, sites: List<String>) {
+    private fun save(list: List<StrategyScore>, network: String, sites: List<String>, configKey: String) {
         val arr = JSONArray()
         list.take(30).forEach { s ->
             arr.put(JSONObject().put("line", s.line).put("ok", s.ok).put("total", s.total).put("ms", s.avgMs).put("control", s.controlOk).put("full", s.full)
-                .put("failed", JSONArray(s.failed)))
+                .put("failed", JSONArray(s.failed)).put("note", s.note).put("qualified", s.qualified).put("rounds", s.rounds)
+                .put("websiteOk", s.websiteOk).put("mediaOk", s.mediaOk))
         }
         context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().putString("results", arr.toString()).putLong("resultsAt", System.currentTimeMillis())
-            .putString("resultsNetwork", network).putString("searchSites", sites.joinToString(" ")).apply()
+            .putString("resultsNetwork", network).putString("resultsConfigKey", configKey).putString("searchSites", sites.joinToString(" ")).apply()
     }
 
     companion object {
@@ -305,15 +332,17 @@ class DpiSearch(private val context: Context) {
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
                 StrategyScore(o.getString("line"), o.getInt("ok"), o.getInt("total"), o.optLong("ms"), o.optBoolean("control", true), o.optBoolean("full"),
-                    o.optJSONArray("failed")?.let { f -> (0 until f.length()).map { f.getString(it) } } ?: emptyList())
+                    o.optJSONArray("failed")?.let { f -> (0 until f.length()).map { f.getString(it) } } ?: emptyList(),
+                    o.optString("note"), o.optBoolean("qualified", false), o.optInt("rounds", 0), o.optBoolean("websiteOk"), o.optBoolean("mediaOk"))
             }
         } catch (e: Exception) { emptyList() }
 
-        fun loadSavedForNetwork(context: Context): List<StrategyScore> {
+        fun loadSavedForNetwork(context: Context, settings: DpiConfig = DpiStore.load(context)): List<StrategyScore> {
             val prefs = context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE)
             val current = networkKey(context)
             return if (current.isNotEmpty() && current == prefs.getString("resultsNetwork", "") &&
-                System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context) else emptyList()
+                DpiEvidence.configKey(settings) == prefs.getString("resultsConfigKey", "") &&
+                System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context).filter { it.qualified && it.rounds >= 2 } else emptyList()
         }
 
         fun networkKey(context: Context): String { return try {
@@ -325,6 +354,11 @@ class DpiSearch(private val context: Context) {
                 .filter { caps.hasTransport(it) }
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) "" else "${n.networkHandle}:${transports.joinToString(",")}:${links?.interfaceName}:${links?.dnsServers?.joinToString(",") { it.hostAddress.orEmpty() }}"
         } catch (_: Exception) { "" } }
+
+        fun isCellular(context: Context): Boolean = try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        } catch (_: Exception) { false }
 
         fun vpnActive(context: Context): Boolean {
             if (ms.contour.scope.vpn.session.VpnSessionManager.state.value.phase.occupies) return true

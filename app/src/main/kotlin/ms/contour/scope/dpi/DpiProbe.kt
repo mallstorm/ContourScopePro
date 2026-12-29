@@ -24,6 +24,8 @@ object DpiProbe {
         val expected = if (declared >= 0) minOf(declared, limit.toLong()) else -1L
         if (expected >= 0 && received < expected) return ProbeStage.BODY to "Обрыв тела: $received из $expected Б"
         if (timedOut && received < limit && (expected < 0 || received < expected)) return ProbeStage.BODY to "Тайм-аут чтения ($received Б)"
+        if (status in 200..299 && status != 204 && status != 205 && limit > 0 && received == 0L)
+            return ProbeStage.HTTP_STATUS to "HTTP $status — пустое тело, содержимое не подтверждено"
         return ProbeStage.OK to "HTTP $status"
     }
 
