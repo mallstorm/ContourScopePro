@@ -102,7 +102,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38,recovery_message=WM_APP+39,component_audit_message=WM_APP+40,scanner_rating_message=WM_APP+41;
-constexpr UINT_PTR rdp_timer=49,component_timer=50,dns_observation_timer=51,dns_scope_edit_timer=52;
+constexpr UINT_PTR rdp_timer=49,component_timer=50,dns_observation_timer=51,dns_scope_edit_timer=52,route_restore_wait_timer=53,route_resume_timer=54;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29,smart_dns_timer=39;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -393,6 +393,7 @@ struct App {
     struct RoutePoolDisplay {std::string name;std::vector<std::string> labels;};
     std::map<std::string,RoutePoolDisplay> route_pool_display;std::string route_pool_shape;
     NativeRouteHost route_host;NativeRouteMonitor route_monitor;RouteHostPhase route_phase=RouteHostPhase::off;std::string route_last_event,route_header_count="0 / 0",route_header_dns;std::vector<std::pair<std::string,std::string>> route_events;
+    RouteRestoreCoordinator route_restore_wait,route_resume_wait;std::uint64_t route_restore_generation=0,route_resume_generation=0;bool route_sleep_seen=false,route_sleep_was_ready=false,route_sleep_was_waiting=false,route_resume_auto=false;std::string route_restore_note,route_restore_config,route_sleep_config,route_active_config_identity,route_active_physical_identity;
     std::atomic_uint64_t route_epoch{0};bool route_pending=false,route_attempted=false,route_stop_requested=false,route_recovery_required=false,route_need_dpi=false,route_need_tor=false,route_need_i2p=false,route_started_dpi=false,route_started_tor=false,route_started_i2p=false;
     std::string route_fallback="direct",route_default_profile,route_dns="auto",route_feedback,route_recovery_note;std::jthread route_recovery_worker;std::mutex route_recovery_mutex;Json route_recovery_result=Json::object();std::string route_recovery_error;bool route_recovery_busy=false,legacy_accept_requested=false;std::string legacy_accept_digest;
     bool route_dns_via_default=true;
@@ -472,10 +473,75 @@ struct App {
         intent.user_dpi(false);bool saved=true;try{save_runtime_intent();}catch(...){saved=false;}dpi_core.stop();dpi_phase=GatewayPhase::off;record_dpi_event(dpi_status());KillTimer(hwnd,dpi_timer);tray();build();
         if(!saved)MessageBoxW(hwnd,L"Шлюз остановлен, но сохранение выключенного состояния не удалось. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);
     }
+    void route_restore_update(std::string note){
+        if(route_restore_note==note)return;route_restore_note=std::move(note);route_events.emplace_back(utc_now(),route_restore_note);if(route_events.size()>48)route_events.erase(route_events.begin());tray();
+        if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"||state().page=="route-settings"))))build();
+    }
+    void cancel_route_waits(){
+        route_restore_wait.cancel();route_resume_wait.cancel();route_resume_auto=false;route_sleep_was_ready=route_sleep_was_waiting=false;route_restore_config.clear();route_sleep_config.clear();KillTimer(hwnd,route_restore_wait_timer);KillTimer(hwnd,route_resume_timer);
+    }
+    std::string route_restore_config_identity(){
+        try{if(!store)return {};std::string raw;auto append=[&](const std::string& value){raw+=std::to_string(value.size())+":"+value+";";};
+            for(const char* key:{"routing-cards-dpapi-v1","gateway-profiles-dpapi-v1","custom-dns-profiles-v1","dpi-options-v2","dpi-strategy-v1"})append(store->get(key));
+            append(route_fallback);append(route_default_profile);append(route_dns);append(route_dns_via_default?"1":"0");
+            auto cards=routing_cards(*store);if(std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled&&c.mode==CardMode::smart_dns;})){auto registry=read_registry(L"dns-registry.json");for(const auto& card:cards)if(card.enabled&&card.mode==CardMode::smart_dns){auto endpoint=std::string{};for(const auto& row:registry.at("providers"))if(row.value("id","")==card.provider_id){endpoint=row.at("protocols").value(card.dns_transport,"");break;}if(endpoint.empty())return {};append(card.provider_id);append(card.dns_transport);append(endpoint);}}
+            return scanner_scope_digest(raw);
+        }catch(...){return {};}
+    }
+    void schedule_route_restore(const std::string& reason){
+        if(exiting||!store||store->readonly()||!intent.start_routing(false)||route_recovery_required||route_busy())return;
+        route_restore_config=route_restore_config_identity();if(route_restore_config.empty()){route_restore_update("Автовосстановление: конфигурация недоступна. Включите вручную.");return;}route_restore_generation=route_restore_wait.begin(GetTickCount64());SetTimer(hwnd,route_restore_wait_timer,1500,nullptr);route_restore_update(reason);
+    }
+    bool route_restore_prerequisites(){
+        if(running||scan_running||source_running||scan_exit_running||source_exit_running||smart_dns_busy()||dns_running)return false;
+        try{auto cards=routing_cards(*store);return std::any_of(cards.begin(),cards.end(),[](const auto& c){return c.enabled;})&&(route_fallback!="server"||!route_default_profile.empty());}catch(...){return false;}
+    }
+    void tick_route_restore(){
+        if(!route_restore_wait.pending()){KillTimer(hwnd,route_restore_wait_timer);return;}
+        if(exiting||!store||store->readonly()||!intent.start_routing(false)||route_recovery_required||route_busy()){route_restore_wait.cancel();KillTimer(hwnd,route_restore_wait_timer);route_restore_update("Автовосстановление отменено или заблокировано.");return;}
+        if(route_restore_config.empty()||route_restore_config_identity()!=route_restore_config){route_restore_wait.cancel();KillTimer(hwnd,route_restore_wait_timer);route_restore_update("Конфигурация изменилась. Включите маршрутизацию вручную.");return;}
+        const bool eligible=route_restore_prerequisites();auto observed=read_physical_route_network();
+        switch(route_restore_wait.observe(route_restore_generation,GetTickCount64(),observed,eligible)){
+        case RouteRestoreDecision::start_once:
+            KillTimer(hwnd,route_restore_wait_timer);route_restore_update("Физическая сеть подтверждена дважды. Один запрос запуска; требуется UAC.");start_route(true);return;
+        case RouteRestoreDecision::expired:KillTimer(hwnd,route_restore_wait_timer);route_restore_update("Ожидание сети/карточек истекло. Включите вручную.");return;
+        case RouteRestoreDecision::stabilizing:route_restore_update("Автовосстановление: повторная проверка физической сети.");return;
+        case RouteRestoreDecision::waiting:route_restore_update(!eligible?"Автовосстановление ожидает включённых карточек или завершения задачи.":observed.other_route?"Автовосстановление ожидает освобождения другого маршрута.":"Автовосстановление ожидает физическую сеть.");return;
+        default:return;
+        }
+    }
+    void route_power_suspend(){
+        if(route_sleep_seen)return;route_sleep_seen=true;++route_epoch;route_sleep_was_ready=route_phase==RouteHostPhase::ready&&!route_stop_requested&&!route_recovery_required;route_sleep_was_waiting=route_restore_wait.pending();route_sleep_config=route_sleep_was_ready?route_active_config_identity:route_restore_config;
+        route_restore_wait.cancel();KillTimer(hwnd,route_restore_wait_timer);route_resume_wait.cancel();KillTimer(hwnd,route_resume_timer);route_resume_auto=false;
+    }
+    void route_power_resume(){
+        if(!route_sleep_seen)return;route_sleep_seen=false;++route_epoch;
+        const bool had_route=std::exchange(route_sleep_was_ready,false),was_waiting=std::exchange(route_sleep_was_waiting,false);
+        if(!had_route){if(was_waiting&&!route_sleep_config.empty()&&route_sleep_config==route_restore_config_identity()&&intent.start_routing(false)&&!route_recovery_required&&!route_busy()&&!route_stop_requested)schedule_route_restore("После сна: ожидание физической сети.");else route_restore_update(route_busy()?"После сна: начатая операция маршрутизации продолжается; автоматический повтор не запущен.":"После сна: маршрутизация выключена; автоматический запуск не запрошен.");return;}
+        route_resume_auto=intent.start_routing(false)&&!route_stop_requested;route_resume_generation=route_resume_wait.begin(GetTickCount64(),30000);SetTimer(hwnd,route_resume_timer,1500,nullptr);route_restore_update("После сна: проверка действующего туннеля без изменения сети.");
+    }
+    void tick_route_resume(){
+        if(!route_resume_wait.pending()){KillTimer(hwnd,route_resume_timer);return;}
+        if(exiting||route_stop_requested||route_recovery_required||route_recovery_busy){route_resume_wait.cancel();route_resume_auto=false;KillTimer(hwnd,route_resume_timer);route_restore_update("После сна: восстановление требует подтверждения; автоматического запуска нет.");return;}
+        const auto phase=route_host.phase();
+        if(phase==RouteHostPhase::ready&&route_phase==RouteHostPhase::ready&&!route_pending){
+            const auto guid=route_host.adapter_guid();auto adapter=read_route_adapter(guid);auto observed=guid.empty()?PhysicalRouteObservation{}:read_physical_route_network(guid);
+            const bool eligible=adapter&&adapter->link_up&&route_resume_same_physical(route_active_physical_identity,observed);const auto decision=route_resume_wait.observe(route_resume_generation,GetTickCount64(),observed,eligible);
+            if(decision==RouteRestoreDecision::start_once){KillTimer(hwnd,route_resume_timer);route_resume_auto=false;route_restore_update("После сна: существующий туннель и текущая сеть подтверждены; повторный запуск не нужен.");}
+            else if(decision==RouteRestoreDecision::expired){KillTimer(hwnd,route_resume_timer);route_resume_auto=false;route_restore_update("После сна: текущее состояние не подтверждено. Проверьте журнал; автоматического запуска нет.");}
+            return;
+        }
+        if(!route_busy()&&!route_attempted&&(phase==RouteHostPhase::off||phase==RouteHostPhase::error)){
+            route_resume_wait.cancel();KillTimer(hwnd,route_resume_timer);const auto allow=std::exchange(route_resume_auto,false);
+            if(allow&&route_host.rollback_confirmed()&&!route_recovery_required&&intent.start_routing(false)&&!route_sleep_config.empty()&&route_sleep_config==route_restore_config_identity())schedule_route_restore("После сна: прежний туннель остановлен, ожидается исходная сеть.");
+            else route_restore_update("После сна: туннель не активен. Повторный запуск только вручную.");return;
+        }
+        if(route_resume_wait.observe(route_resume_generation,GetTickCount64(),{},false)==RouteRestoreDecision::expired){KillTimer(hwnd,route_resume_timer);route_resume_auto=false;route_restore_update("После сна: ожидание host завершено; автоматического запуска нет.");}
+    }
     void restore_runtime(){
         KillTimer(hwnd,restore_timer);if(exiting||!store||store->readonly())return;
         if(intent.start_dpi()&&dpi_phase==GatewayPhase::off)try{start_local_dpi(false);}catch(...){dpi_phase=GatewayPhase::error;}
-        if(route_recovery_required){if(store&&!store->get("system-route-recovery-v1").empty())begin_route_recovery(false);}else if(intent.start_routing(false)&&!route_busy())start_route(true);
+        if(route_recovery_required){if(store&&!store->get("system-route-recovery-v1").empty())begin_route_recovery(false);}else if(intent.start_routing(false)&&!route_busy())schedule_route_restore("Автовосстановление: ожидание физической сети.");
     }
     std::wstring current_startup_command() const{
         std::wstring path(32768,L'\0');auto n=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));if(!n||n>=path.size())throw std::runtime_error("Не определён путь приложения");path.resize(n);
@@ -882,7 +948,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {cancel_route_waits();route_restore_note.clear();directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -4662,6 +4728,7 @@ struct App {
     std::string route_status_text()const{
         if(route_recovery_required)return route_recovery_busy?"Проверка восстановления сети · только чтение":"Восстановление сети требует проверки";
         if(route_pending)return "Подготовка выбранных локальных шлюзов";
+        if(route_restore_wait.pending())return "Ожидание физической сети для восстановления";
         switch(route_phase){
         case RouteHostPhase::off:return "Системный туннель выключен";
         case RouteHostPhase::awaiting_admin:return "Ожидается подтверждение администратора";
@@ -4791,7 +4858,7 @@ struct App {
         sync_route_monitor();auto sample=route_monitor.snapshot();float y=8;
         label("Мониторинг маршрутизации",0,y,w,38,23,true);y+=46;
         auto text_label=[&](std::string text,int id,float height,float size,bool bold=false){auto c=label(text,0,y,w,height,size,bold);SetWindowLongPtrW(c,GWLP_ID,id);y+=height+5;};
-        text_label(route_status_text()+(route_host.stage().empty()?"":" · "+route_host.stage()),4670,36,16,true);if(!route_feedback.empty()){label("Последняя причина: "+safe_route_note(route_feedback),0,y,w,68,14,true,false,palette.muted);y+=75;}if(route_recovery_required)y=route_recovery_controls(w,y);text_label(monitor_status(sample),4671,42,14);
+        text_label(route_status_text()+(route_host.stage().empty()?"":" · "+route_host.stage()),4670,36,16,true);if(!route_feedback.empty()){label("Последняя причина: "+safe_route_note(route_feedback),0,y,w,68,14,true,false,palette.muted);y+=75;}if(route_recovery_required)y=route_recovery_controls(w,y);if(!route_restore_note.empty())text_label(route_restore_note,25471,45,13);text_label(monitor_status(sample),4671,42,14);
         text_label(monitor_total(sample),4672,36,15,true);text_label(monitor_speed(sample),4673,34,16,true);
         auto graph=widget(L"STATIC","График реальных счётчиков туннеля",4675,0,y,w,170,SS_NOTIFY);SetWindowSubclass(graph,route_meter_proc,7,reinterpret_cast<DWORD_PTR>(this));y+=178;
         text_label(monitor_errors(sample),4674,46,13);label("Счётчики адаптера Контур с первого доступного замера, включая служебный трафик. Не статистика отдельных карточек или сервера. Адреса и содержимое не записываются.",0,y,w,70,12,false,false,palette.muted);y+=78;
@@ -4873,7 +4940,7 @@ struct App {
     void finish_route_attempt(){
         save_route_diagnostic();
         if(route_attempted&&route_host.rollback_confirmed()){if(store&&!store->readonly())store->set("system-route-pending-v1","0");route_attempted=false;route_recovery_required=false;stop_auto_modules();}
-        else if(route_attempted){route_recovery_required=true;route_recovery_note="Приватный host не подтвердил восстановление. Выполняется только чтение исходного снимка.";if(!exiting)begin_route_recovery(false);}
+        else if(route_attempted){cancel_route_waits();route_restore_note="Автовосстановление не продолжится: требуется подтвердить восстановление сети.";route_recovery_required=true;route_recovery_note="Приватный host не подтвердил восстановление. Выполняется только чтение исходного снимка.";if(!exiting)begin_route_recovery(false);}
     }
     std::string effective_route_dns(){
         if(route_dns!="auto")return route_dns;
@@ -4911,6 +4978,7 @@ struct App {
         const auto recovery_directory=directory;route_host.start(std::move(request),[recovery_directory](const Json& receipt){if(!valid_route_recovery_baseline(receipt))return false;return Store::persist_route_recovery_baseline(recovery_directory,receipt.dump());});route_phase=route_host.phase();route_feedback.clear();
     }
     void start_route(bool restoring=false){
+        if(!restoring){cancel_route_waits();route_restore_note.clear();}
         if(route_busy()||route_recovery_required||!store||store->readonly())return;
         if(scan_exit_running||source_exit_running){route_feedback="Дождитесь завершения проверки выхода прокси";build();return;}
         if(smart_dns_busy()){route_feedback="Остановите локальный шлюз Smart DNS перед включением туннеля";build();return;}
@@ -4929,7 +4997,7 @@ struct App {
         if(route_need_tor||route_need_i2p)explanation+=L" Для частных зон используется синтетический локальный DNS; обычный DNS их не получает. После отключения может понадобиться заново открыть браузер. Это не Tor Browser."; 
         if(intent.restore)explanation+=L" Состояние сохраняется до ручного отключения; после нового входа Windows потребуется UAC.";
         if(!restoring&&MessageBoxW(hwnd,explanation.c_str(),L"Контур · системная маршрутизация",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        route_stop_requested=false;
+        route_stop_requested=false;route_active_config_identity=route_restore_config_identity();{auto physical=read_physical_route_network();route_active_physical_identity=physical.ready&&!physical.other_route?physical.identity:std::string{};}
         ++route_epoch;route_pending=true;route_feedback.clear();
         SetTimer(hwnd,route_timer,500,nullptr);
         try{if(route_need_dpi){dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::off||dpi_phase==GatewayPhase::error){dpi_running=dpi_selected_options();dpi_core.start(bundled_dpi(),dpi_running);dpi_phase=dpi_core.poll();route_started_dpi=true;}SetTimer(hwnd,dpi_timer,350,nullptr);}
@@ -4938,6 +5006,7 @@ struct App {
         }catch(const std::exception& e){route_pending=false;stop_auto_modules();route_feedback=e.what();KillTimer(hwnd,route_timer);build();return;}refresh_route();build();
     }
     void stop_route(){
+        cancel_route_waits();route_restore_note="Автовосстановление отключено вручную.";
         ++route_epoch;route_stop_requested=true;intent.user_routing(false);try{save_runtime_intent();}catch(...){MessageBoxW(hwnd,L"Остановка продолжится, но выключенное состояние не сохранено. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);}
         if(!route_busy()){route_feedback="Восстановление маршрутизации отключено";build();return;}
         if(route_pending){route_pending=false;stop_auto_modules();route_feedback="Подключение отменено";route_phase=RouteHostPhase::off;sync_route_monitor();KillTimer(hwnd,route_timer);tray();build();return;}
@@ -5050,6 +5119,7 @@ struct App {
         panel(0,y,w,bar_h);
         const float toggle_w=wide?(w>=1000?w*.48f:255.f):w-20;
         if(route_busy()){auto ctl=dense_button("Отключить маршрутизацию","",10,wide?row_center(y,bar_h,34):y+10,toggle_w,34,[&]{stop_route();},true);switch_visual(ctl,route_phase==RouteHostPhase::ready?"Маршрутизация включена":route_status_text(),true);}
+        else if(route_restore_wait.pending()||route_resume_wait.pending()){auto ctl=dense_button("Отменить восстановление маршрутизации","Отменить ожидание",10,wide?row_center(y,bar_h,34):y+10,toggle_w,34,[&]{stop_route();},false,25472);fit_text(ctl,"Отменить автоматическое восстановление");}
         else if(!route_recovery_required){auto ctl=dense_button("Включить маршрутизацию","",10,wide?row_center(y,bar_h,34):y+10,toggle_w,34,[&]{start_route();});switch_visual(ctl,"Маршрутизация выключена",false);}
         else label("Запуск заблокирован до восстановления сети",10,wide?row_center(y,bar_h,40):y+7,toggle_w,40,13,true,true,palette.muted);
         const float ax=wide?toggle_w+18:10,aw=wide?(w-ax-78)/3:(w-36)/3;const float addw=reference_rows?aw*1.22f:aw,otherw=reference_rows?(3*aw-addw)/2:aw,action_h=reference_rows?42.f:34.f,ay=wide?row_center(y,bar_h,action_h):y+54;
@@ -5127,6 +5197,7 @@ struct App {
         const int columns=wide?4:3;const float tw=dashboard::cell(w,columns,6);
         int position=0;for(int i=0;i<7;++i){if(wide&&i==4)continue;const auto& item=entries[i];dense_button(item.label,i==4?"Журнал маршрутизации":item.label,(position%columns)*(tw+6),y+(position/columns)*35,tw,30,[this,page=std::string(item.page)]{switch_routing_workspace(page);},i==0,item.id);++position;}
         y+=((position+columns-1)/columns)*35;
+        if(!route_restore_note.empty()){auto note=label(route_restore_note,0,y,w,40,12,false,false,palette.muted);SetWindowLongPtrW(note,GWLP_ID,25471);y+=45;}
         label(route_feedback.empty()?"Статус применения правила не подтверждает доступ к сервису.":route_feedback,0,y,w,37,12,false,false,palette.muted);return y+44;
     }
     float card_editor_view(float w){
@@ -6808,7 +6879,7 @@ struct App {
         if(console)console->stop();
         if(mqtt)mqtt->stop();
         if(vnc)vnc->stop();
-        KillTimer(hwnd,restore_timer);KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
+        KillTimer(hwnd,restore_timer);cancel_route_waits();KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
         exiting=true;smart_dns_core.request_stop();KillTimer(hwnd,smart_dns_timer);KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);smart_dns_core.stop();reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         clear_mask_hits(mask_pending);
@@ -6865,7 +6936,13 @@ struct App {
             }
             return 0;
         }
+        case WM_POWERBROADCAST:
+            if(wp==PBT_APMSUSPEND){route_power_suspend();return TRUE;}
+            if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND){route_power_resume();return TRUE;}
+            break;
         case WM_TIMER:
+            if(wp==route_restore_wait_timer){tick_route_restore();return 0;}
+            if(wp==route_resume_timer){tick_route_resume();return 0;}
             if(wp==dns_scope_edit_timer){KillTimer(hwnd,dns_scope_edit_timer);if(root==1&&state().page=="tool:smartdns"&&dns_section==0){DWORD start=0,end=0;auto field=GetDlgItem(viewport,extra_id);const bool focused=field&&GetFocus()==field;if(focused)SendMessageW(field,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));build();if(focused)if(auto next=GetDlgItem(viewport,extra_id))SendMessageW(next,EM_SETSEL,start,end);}return 0;}
             if(wp==dns_observation_timer){dns_observation_tick();return 0;}
             if(wp==component_timer){expire_component_receipts();return 0;}
@@ -6926,7 +7003,7 @@ struct App {
                 if(!last_tray_activation||now-last_tray_activation>=250){last_tray_activation=now;toggle_tray();}
             }
             if((tray_v4&&event==WM_CONTEXTMENU)||(!tray_v4&&event==WM_RBUTTONUP)){
-                auto menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,tray_open,L"Открыть Контур");if(running)AppendMenuW(menu,MF_STRING,tray_stop,L"Остановить задачу");if(route_busy())AppendMenuW(menu,MF_STRING,tray_route_stop,L"Отключить маршрутизацию");AppendMenuW(menu,MF_STRING,tray_exit,L"Выход");
+                auto menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,tray_open,L"Открыть Контур");if(running)AppendMenuW(menu,MF_STRING,tray_stop,L"Остановить задачу");if(route_busy()||route_restore_wait.pending()||route_resume_wait.pending())AppendMenuW(menu,MF_STRING,tray_route_stop,route_busy()?L"Отключить маршрутизацию":L"Отменить восстановление");AppendMenuW(menu,MF_STRING,tray_exit,L"Выход");
                 POINT p;GetCursorPos(&p);SetForegroundWindow(hwnd);int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);PostMessageW(hwnd,WM_NULL,0,0);tray_command(chosen);
             }return 0;}
         case WM_QUERYENDSESSION:cancel();return TRUE;

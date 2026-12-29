@@ -579,6 +579,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                         worker.join(timeout=5)
                         server.server_close()
     assert proc is not None and proc.returncode == 0 and "STOPPED" in output, "Full tunnel rollback unconfirmed"
+    assert output.count("PHYSICAL_EGRESS stable-exact-owned-guid-exclusion")==1,"Actual physical egress exclusion receipt missing"
     observed = [line.split() for line in output if line.startswith("MONITOR ")]
     assert len(observed) == 1 and len(observed[0]) == 6, "Actual Wintun aggregate monitor evidence missing"
     before_rx, before_tx, after_rx, after_tx, rate_points = map(int, observed[0][1:])

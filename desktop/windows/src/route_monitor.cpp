@@ -6,6 +6,26 @@ namespace {
 std::uint64_t add(std::uint64_t a,std::uint64_t b){return b>std::numeric_limits<std::uint64_t>::max()-a?std::numeric_limits<std::uint64_t>::max():a+b;}
 void append(RouteMonitorSnapshot& s,RouteRatePoint p){s.points.push_back(p);if(s.points.size()>120)s.points.erase(s.points.begin());}
 }
+bool route_resume_same_physical(const std::string& active_identity,const PhysicalRouteObservation& observation)noexcept{return !active_identity.empty()&&observation.ready&&!observation.other_route&&observation.identity==active_identity;}
+std::uint64_t RouteRestoreCoordinator::begin(std::uint64_t now,std::uint64_t wait_ms){
+    ++generation_;deadline_=add(now,std::min<std::uint64_t>(wait_ms,120000));candidate_.clear();first_ms_=0;pending_=true;return generation_;
+}
+void RouteRestoreCoordinator::cancel()noexcept{++generation_;pending_=false;candidate_.clear();first_ms_=0;}
+RouteRestoreDecision RouteRestoreCoordinator::observe(std::uint64_t generation,std::uint64_t now,const PhysicalRouteObservation& observation,bool eligible){
+    if(!pending_||generation!=generation_)return RouteRestoreDecision::idle;
+    if(now>=deadline_){pending_=false;candidate_.clear();return RouteRestoreDecision::expired;}
+    if(!eligible||!observation.ready||observation.other_route||observation.identity.empty()){candidate_.clear();first_ms_=0;return RouteRestoreDecision::waiting;}
+    if(candidate_!=observation.identity||now<first_ms_){candidate_=observation.identity;first_ms_=now;return RouteRestoreDecision::stabilizing;}
+    if(now-first_ms_<1000)return RouteRestoreDecision::stabilizing;
+    pending_=false;candidate_.clear();return RouteRestoreDecision::start_once;
+}
+void PhysicalRouteDriftGuard::start(const PhysicalRouteObservation& observation){baseline_=observation.ready&&!observation.other_route?observation.identity:std::string{};mismatch_since_.reset();}
+PhysicalDriftState PhysicalRouteDriftGuard::observe(const PhysicalRouteObservation& observation,std::uint64_t now){
+    if(baseline_.empty())return PhysicalDriftState::unavailable;
+    if(route_resume_same_physical(baseline_,observation)){mismatch_since_.reset();return PhysicalDriftState::stable;}
+    if(!mismatch_since_||now<*mismatch_since_){mismatch_since_=now;return PhysicalDriftState::suspect;}
+    return now-*mismatch_since_>=1000?PhysicalDriftState::changed:PhysicalDriftState::suspect;
+}
 void RouteMonitorHistory::start(std::uint64_t now){state_={};state_.active=true;state_.start_ms=now;previous_.reset();gap_=false;}
 void RouteMonitorHistory::stop(){state_.active=false;state_.available=false;state_.rx_per_sec.reset();state_.tx_per_sec.reset();previous_.reset();gap_=false;}
 void RouteMonitorHistory::observe(std::optional<RouteCounterSample> sample,std::uint64_t now){

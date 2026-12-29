@@ -8,6 +8,7 @@
 #include <softpub.h>
 #include <objbase.h>
 #include "contour/tunnel_run_win.hpp"
+#include "contour/route_monitor_win.hpp"
 #include "contour/gateway_win.hpp"
 #include "contour/dns_health.hpp"
 #include "contour/subscription.hpp"
@@ -234,6 +235,7 @@ struct NativeTunnelRun::Impl {
     Json acknowledged_baseline,rollback_receipt={{"restored",true},{"no_mutation",true},{"graceful",true}};bool rollback_verified=true;std::string readiness_issue;std::function<void(const std::string&)> stage_observer;
     void notify(const std::string& stage)noexcept{if(stage_observer)try{stage_observer(stage);}catch(...){}}
     std::optional<RouteConnectivity> direct_control_before;unsigned direct_control_mask=0;
+    PhysicalRouteDriftGuard physical_guard;PhysicalDriftState physical_state=PhysicalDriftState::unavailable;std::string physical_guid;std::uint64_t physical_next_ms=0;
     bool full=false,started=false,pending_restore=false;TunnelRunPhase phase=TunnelRunPhase::off;std::string error;
     std::chrono::steady_clock::time_point deadline;
     bool readiness(){
@@ -282,6 +284,7 @@ struct NativeTunnelRun::Impl {
             routes=std::move(expected_routes);addresses=std::move(expected_addresses);full=full_mode;dns_addresses.clear();
             if(full){auto dns=config.at("inbounds").at(0).at("settings").at("dns");if(dns.size()!=2)throw std::runtime_error("Expected two TUN DNS peers");dns_addresses.push_back(Prefix::parse(dns.at(0).get<std::string>()+"/32"));dns_addresses.push_back(Prefix::parse(dns.at(1).get<std::string>()+"/128"));if(equal_addr(dns_addresses[0].address,addresses.at(0).address)||equal_addr(dns_addresses[1].address,addresses.at(1).address))throw std::runtime_error("DNS must target TUN peer addresses");}
             baseline=default_routes();baseline_dns=dns_inventory();guard_baseline=xray_sublayers();
+            physical_guid=guid_value;physical_guard.start(full?read_physical_route_network():PhysicalRouteObservation{});physical_state=physical_guard.available()?PhysicalDriftState::stable:PhysicalDriftState::unavailable;physical_next_ms=GetTickCount64()+1500;
             if(!acknowledged_baseline.is_null()&&!acknowledged_baseline.empty()){if(!valid_route_recovery_baseline(acknowledged_baseline)||acknowledged_baseline.at("guid")!=guid_value||acknowledged_baseline.at("routes")!=recovery_digest(baseline)||acknowledged_baseline.at("dns")!=recovery_digest(baseline_dns)||acknowledged_baseline.at("wfp")!=guard_digest(guard_baseline))throw std::runtime_error("Network baseline changed before tunnel launch; no routes changed");}
             if(full&&!guard_baseline.empty())throw std::runtime_error("Another Xray WFP tunnel is running");
             Handle core,driver;core.h=CreateFileW(exe.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
@@ -507,6 +510,10 @@ TunnelRunPhase NativeTunnelRun::poll(std::stop_token stop){
                 p.direct_control_before.reset();p.direct_control_mask=0;
             }
             p.phase=TunnelRunPhase::ready;
+            if(p.full&&p.physical_guard.available()){
+                const auto now=GetTickCount64();if(now>=p.physical_next_ms){p.physical_next_ms=now+1000;p.physical_state=p.physical_guard.observe(read_physical_route_network(p.physical_guid),now);if(p.physical_state==PhysicalDriftState::changed){p.fail("Observed physical egress or DNS changed/lost; owned tunnel stopped for baseline verification");return p.phase;}}
+                if(p.physical_state==PhysicalDriftState::suspect)p.notify("physical-egress-recheck");
+            }
         }
         else if(p.phase==TunnelRunPhase::ready||std::chrono::steady_clock::now()>p.deadline)p.fail(p.readiness_issue.empty()?"Tunnel readiness not confirmed":p.readiness_issue);
     }catch(const std::exception& e){p.fail(e.what());}return p.phase;

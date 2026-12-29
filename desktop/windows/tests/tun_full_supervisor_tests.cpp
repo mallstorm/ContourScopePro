@@ -53,9 +53,10 @@ int wmain(int argc,wchar_t** argv){try{
         card.rotation_seconds=rotation?600u:0u;card.score_best=score;card.card_id="fixture-card";plan.cards={card,{denied,std::nullopt,{}}};
     }else plan.cards={{allowed,GatewayProfile::parse((alternate?"socks4://fixture-user@127.0.0.1:":"socks5://127.0.0.1:")+std::to_string(port)),{},!alternate},{denied,std::nullopt,{}}};
     // All owned full-tunnel cases go through the disposable fixture entrance; it still starts the real alternate core when required.
-    Json saved_baseline;if(split)saved_baseline=capture_route_recovery_baseline(plan.guid);NativeTunnelRun run;run.start_full_fixture(std::filesystem::absolute(argv[1]),plan,std::filesystem::absolute(argv[8]),combined);
+    auto physical_before=read_physical_route_network();if(split&&(!physical_before.ready||physical_before.other_route||physical_before.identity.empty()))throw std::runtime_error("Actual owned runner physical egress baseline unavailable");Json saved_baseline;if(split)saved_baseline=capture_route_recovery_baseline(plan.guid);NativeTunnelRun run;run.start_full_fixture(std::filesystem::absolute(argv[1]),plan,std::filesystem::absolute(argv[8]),combined);
     for(int n=0;n<400&&run.poll()==TunnelRunPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));
     if(run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Default-route TUN not ready":run.error());
+    if(split){auto physical_active=read_physical_route_network(plan.guid);if(!route_resume_same_physical(physical_before.identity,physical_active)){run.stop();throw std::runtime_error("Physical observation must exclude only exact owned tunnel GUID");}std::cout<<"PHYSICAL_EGRESS stable-exact-owned-guid-exclusion"<<std::endl;}
     // Only the existing owned split fixture samples the exact live GUID through the UI\x27s production read-only monitor.
     std::unique_ptr<NativeRouteMonitor> monitor;RouteMonitorSnapshot baseline;if(split){monitor=std::make_unique<NativeRouteMonitor>();monitor->select(plan.guid);for(int n=0;n<30&&!monitor->snapshot().available;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));baseline=monitor->snapshot();if(!baseline.available||!baseline.active){run.stop();throw std::runtime_error("Actual owned Wintun counter baseline unavailable");}}
     std::cout<<"READY"<<std::endl;
@@ -65,6 +66,7 @@ int wmain(int argc,wchar_t** argv){try{
     HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
     std::string last_telemetry;
     while(std::chrono::steady_clock::now()<until){
+        if(split&&run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Owned physical egress guard lost readiness":run.error());
         if(rotation||score){
             if(run.poll()!=TunnelRunPhase::ready)throw std::runtime_error(run.error().empty()?"Owned tunnel lost readiness":run.error());
             auto wire=encode_card_pool_telemetry(run.card_pool_telemetry());auto decoded=decode_card_pool_telemetry(wire);
