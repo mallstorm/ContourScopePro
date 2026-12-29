@@ -7,6 +7,7 @@
 #include <iostream>
 #include <filesystem>
 #include <vector>
+#include <set>
 using namespace contour;
 namespace {
 void require(bool v,const char* error){if(!v)throw std::runtime_error(error);}
@@ -40,6 +41,7 @@ int wmain(int argc,wchar_t** argv){try{
     require(!native_modern_core_known_unsupported(NativeWindowsVersion{10,0,14393})&&!native_modern_core_known_unsupported(std::nullopt),"New/unknown OS must not falsely deny launch");
     require(native_modern_core_error(NativeWindowsVersion{6,3,9600}).find("6.3")!=std::string::npos&&native_modern_core_error(NativeWindowsVersion{10,0,20348}).empty(),"Accurate compatibility detail");
     auto host_os=native_windows_version();require(host_os.has_value(),"Hosted Windows version did not resolve");
+    for(const std::string service:{"YouTube","Telegram","Discord"}){auto quick=dpi_service_targets(service,false),full=dpi_service_targets(service,true);std::set<std::string> hosts;for(const auto& rule:full)require(hosts.insert(Url::parse(rule.url).host).second,"DPI full targets duplicate host");require(quick.size()==2&&full.size()>=5&&Url::parse(quick[0].url).host!=Url::parse(quick[1].url).host&&!quick[0].transport_only&&quick[1].transport_only&&quick[0].expected_http>0&&!quick[1].expected_http,"DPI independent named targets and distinct criteria missing");for(const auto& rule:dpi_control_targets(true))require(!hosts.contains(Url::parse(rule.url).host)&&rule.expected_http==204&&!rule.transport_only,"DPI controls overlap target or are not exact");}
     if(argc==5&&std::wstring(argv[1])==L"--dpi-https"){
         NativeDpi dpi;auto module=std::filesystem::absolute(argv[2]);auto target=Url::parse(utf8(argv[3]));
         require(target.secure(),"Standalone DPI TLS fixture requires HTTPS");
@@ -48,8 +50,8 @@ int wmain(int argc,wchar_t** argv){try{
         auto binding=dpi.probe_binding();require(binding&&binding->valid()&&!binding->requires_authentication(),"Native DPI owned binding unavailable");
         auto result=probe_gateway_binding(*binding,target,200,"c29ja3M1");
         const auto expected=std::wstring(argv[4]);
-        if(expected==L"reject")require(result.state!=ProfileHealthState::reachable&&result.http_code==0,"Untrusted DPI TLS accepted");
-        else {require(expected==L"success","Invalid TLS fixture mode");require(result.state==ProfileHealthState::reachable&&result.http_code==200,result.detail.c_str());LoopbackFixture control;auto control_result=probe_gateway_binding(*binding,Url::parse(control.url("/200")),200,"status: ready.*");const auto row=summarize_service_receipt({result},1,{control_result},1,false);require(control.requests.load()==1&&row.passed&&row.complete&&row.local_tcp==1&&row.tls==1&&row.reachable==1&&row.http_codes=="200"&&row.control_ok==1,"DPI actual strict HTTPS service stage receipt differs");}
+        if(expected==L"reject"){require(result.state!=ProfileHealthState::reachable&&result.http_code==0,"Untrusted DPI TLS accepted");require(probe_gateway_dpi_target(*binding,{target.string(),0,"",true}).state!=ProfileHealthState::reachable,"Untrusted transport-only DPI TLS accepted");}
+        else {require(expected==L"success","Invalid TLS fixture mode");require(result.state==ProfileHealthState::reachable&&result.http_code==200,result.detail.c_str());const auto content=probe_gateway_dpi_target(*binding,{target.string(),200,"c29ja3M1",false});require(content.state==ProfileHealthState::reachable&&content.http_code==200,"Actual named DPI HTTP content criterion missing");const auto transport=probe_gateway_dpi_target(*binding,{target.string(),0,"",true});require(transport.state==ProfileHealthState::reachable&&transport.http_code==404&&transport.stages.target_tls.state==ProfileStageState::confirmed&&transport.stages.target_http.state==ProfileStageState::confirmed,"Actual TLS+404 transport-only DPI receipt missing");require(content.stages.expected_http==200&&transport.stages.expected_http==0,"Transport-only HTTP was treated as content criterion");LoopbackFixture control;auto control_result=probe_gateway_binding(*binding,Url::parse(control.url("/200")),200,"status: ready.*");const auto row=summarize_service_receipt({result},1,{control_result},1,false);require(control.requests.load()==1&&row.passed&&row.complete&&row.local_tcp==1&&row.tls==1&&row.reachable==1&&row.http_codes=="200"&&row.control_ok==1,"DPI actual strict HTTPS service stage receipt differs");}
         dpi.stop();require(!binding->valid(),"Stopped DPI TLS binding still valid");
         std::cout<<"PASS direct native DPI TLS "<<(expected==L"success"?"trusted":"untrusted rejected")<<"\n";return 0;
     }
@@ -115,6 +117,7 @@ int wmain(int argc,wchar_t** argv){try{
         bool stopped=false;try{Sock socket;connect_local(socket,port);}catch(...){stopped=true;}require(stopped,"DPI listener remains after stop");
         bool fallback=false;try{check_gateway(b,fixture.port);}catch(...){fallback=true;}require(fallback,"DPI outage silently fell back");
         b.stop();
+        {auto presets=dpi_strategies();require(presets.size()==32,"Expected all 32 Windows presets");std::set<std::wstring> unique;for(const auto& [strategy,name]:presets)require(unique.insert(dpi_arguments(dpi_options(strategy))).second,"Duplicate Windows DPI command");}
         for(const auto& [strategy,name]:dpi_strategies()){
             dpi.start(module,strategy);
             for(int n=0;n<100&&dpi.poll()==GatewayPhase::starting;++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));

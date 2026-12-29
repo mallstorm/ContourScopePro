@@ -72,6 +72,11 @@ ProfileHealth probe_dns_address_https(const Url& target,const std::string& addre
 ProfileHealth probe_dns_address_https_fixture(const Url& target,const std::string& address,std::stop_token stop={});
 // HEAD only, reports the actual strict TLS/HTTP result through the owned listener.
 ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop={});
+// DPI named SOCKS runtime path. Transport-only HEAD is never an assertion of content access.
+struct DpiTargetRule {std::string url;int expected_http=0;std::string marker;bool transport_only=false;};
+std::vector<DpiTargetRule> dpi_service_targets(const std::string& service,bool full);
+std::vector<DpiTargetRule> dpi_control_targets(bool full);
+ProfileHealth probe_gateway_dpi_target(const GatewayProbeBinding& binding,const DpiTargetRule&,std::stop_token stop={});
 // A provider/transport comparison preserves actual per-domain DNS and HTTPS
 // observations. HTTPS response codes are not proof of account access.
 // Observation generations invalidate old results permanently after an observed network/route transition.

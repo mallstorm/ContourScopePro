@@ -724,7 +724,30 @@ std::vector<std::pair<DpiStrategy,std::string>> dpi_strategies(){return {
     {DpiStrategy::split1,"Split 1"},{DpiStrategy::split2,"Split 2"},{DpiStrategy::split3,"Split 3"},
     {DpiStrategy::sni1,"Split SNI +1"},{DpiStrategy::sni3,"Split SNI +3"},
     {DpiStrategy::tls1,"TLS record SNI +1"},{DpiStrategy::tls5,"TLS record SNI +5"},
-    {DpiStrategy::tls_split,"TLS record + Split"},{DpiStrategy::win_disorder,"Split + Disorder (Windows)"}
+    {DpiStrategy::tls_split,"TLS record + Split"},{DpiStrategy::win_disorder,"Split + Disorder (Windows)"},
+    {DpiStrategy::split5,"Split 5"},
+    {DpiStrategy::sni2,"Split SNI +2"},
+    {DpiStrategy::sni5,"Split SNI +5"},
+    {DpiStrategy::sni_mid,"Split SNI middle"},
+    {DpiStrategy::tls2,"TLS record SNI +2"},
+    {DpiStrategy::tls3,"TLS record SNI +3"},
+    {DpiStrategy::tls_mid,"TLS record SNI middle"},
+    {DpiStrategy::disorder1,"Disorder 1"},
+    {DpiStrategy::disorder_sni,"Disorder SNI +1"},
+    {DpiStrategy::disorder_sni3,"Disorder SNI +3"},
+    {DpiStrategy::oob1,"OOB 1"},
+    {DpiStrategy::oob_sni,"OOB SNI +1"},
+    {DpiStrategy::disoob1,"Disorder OOB 1"},
+    {DpiStrategy::disoob_sni,"Disorder OOB SNI +3"},
+    {DpiStrategy::tls_split3,"TLS + Split SNI +3"},
+    {DpiStrategy::tls_disorder,"TLS + Disorder SNI"},
+    {DpiStrategy::fake4,"Fake TTL 4"},
+    {DpiStrategy::fake6,"Fake TTL 6"},
+    {DpiStrategy::fake8,"Fake TTL 8"},
+    {DpiStrategy::fake10,"Fake TTL 10"},
+    {DpiStrategy::fake_split6,"Fake TTL 6 + Split"},
+    {DpiStrategy::fake_disorder8,"Fake TTL 8 + Disorder"},
+    {DpiStrategy::fake_sni6,"Fake SNI TTL 6"}
 };}
 DpiOptions dpi_options(DpiStrategy strategy){
     switch(strategy){
@@ -737,6 +760,29 @@ DpiOptions dpi_options(DpiStrategy strategy){
     case DpiStrategy::tls5:return {{},"5+s",{}};
     case DpiStrategy::tls_split:return {"1+s","1+s",{}};
     case DpiStrategy::win_disorder:return {"1+s",{},"3+s"};
+    case DpiStrategy::split5:{DpiOptions options;options.split="5";return options;}
+    case DpiStrategy::sni2:{DpiOptions options;options.split="2+s";return options;}
+    case DpiStrategy::sni5:{DpiOptions options;options.split="5+s";return options;}
+    case DpiStrategy::sni_mid:{DpiOptions options;options.split="0+sm";return options;}
+    case DpiStrategy::tls2:{DpiOptions options;options.tls_record="2+s";return options;}
+    case DpiStrategy::tls3:{DpiOptions options;options.tls_record="3+s";return options;}
+    case DpiStrategy::tls_mid:{DpiOptions options;options.tls_record="1+sm";return options;}
+    case DpiStrategy::disorder1:{DpiOptions options;options.disorder="1";return options;}
+    case DpiStrategy::disorder_sni:{DpiOptions options;options.disorder="1+s";return options;}
+    case DpiStrategy::disorder_sni3:{DpiOptions options;options.disorder="3+s";return options;}
+    case DpiStrategy::oob1:{DpiOptions options;options.oob="1";return options;}
+    case DpiStrategy::oob_sni:{DpiOptions options;options.oob="1+s";return options;}
+    case DpiStrategy::disoob1:{DpiOptions options;options.disoob="1";return options;}
+    case DpiStrategy::disoob_sni:{DpiOptions options;options.disoob="3+s";return options;}
+    case DpiStrategy::tls_split3:{DpiOptions options;options.tls_record="1+s";options.split="3+s";return options;}
+    case DpiStrategy::tls_disorder:{DpiOptions options;options.tls_record="1+s";options.disorder="1+s";return options;}
+    case DpiStrategy::fake4:{DpiOptions options;options.fake="-1";options.fake_ttl="4";return options;}
+    case DpiStrategy::fake6:{DpiOptions options;options.fake="-1";options.fake_ttl="6";return options;}
+    case DpiStrategy::fake8:{DpiOptions options;options.fake="-1";options.fake_ttl="8";return options;}
+    case DpiStrategy::fake10:{DpiOptions options;options.fake="-1";options.fake_ttl="10";return options;}
+    case DpiStrategy::fake_split6:{DpiOptions options;options.fake="-1";options.fake_ttl="6";options.split="1+s";return options;}
+    case DpiStrategy::fake_disorder8:{DpiOptions options;options.fake="-1";options.fake_ttl="8";options.disorder="1+s";return options;}
+    case DpiStrategy::fake_sni6:{DpiOptions options;options.fake="-1";options.fake_ttl="6";options.fake_sni="www.google.com";return options;}
     }
     throw std::invalid_argument("Invalid DPI strategy");
 }

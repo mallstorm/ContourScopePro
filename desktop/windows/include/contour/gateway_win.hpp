@@ -62,7 +62,7 @@ public:
 };
 // Local ByeDPI SOCKS5 module. Does not install services, intercept system traffic,
  // claim public reachability, or start without an explicit request.
-enum class DpiStrategy { split1, split2, split3, sni1, sni3, tls1, tls5, tls_split, win_disorder };
+enum class DpiStrategy { split1, split2, split3, sni1, sni3, tls1, tls5, tls_split, win_disorder, split5, sni2, sni5, sni_mid, tls2, tls3, tls_mid, disorder1, disorder_sni, disorder_sni3, oob1, oob_sni, disoob1, disoob_sni, tls_split3, tls_disorder, fake4, fake6, fake8, fake10, fake_split6, fake_disorder8, fake_sni6 };
 std::vector<std::pair<DpiStrategy,std::string>> dpi_strategies();
 // Only position forms verified by the bundled Windows ByeDPI 0.17.3 presets.
 struct DpiOptions {

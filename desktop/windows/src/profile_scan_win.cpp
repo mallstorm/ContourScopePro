@@ -194,7 +194,7 @@ ProfileHealth ScanFailureGuard::filter(ProfileHealth result){
     return result;
 }
 std::string ScanFailureGuard::summary(){std::lock_guard lock(mutex_);return scan_control_label(control_);}
-static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,bool head){
+static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop,bool head,long dpi_budget=0){
     ProfileHealth result;result.stages.local_gateway=true;result.stages.target_host=target.host;result.stages.target_secure=target.secure();result.stages.expected_http=expected_status;if(!target.secure())result.stages.target_tls.state=ProfileStageState::not_applicable;
     try{
         if((!head&&(expected_status<100||expected_status>599))||(head&&!target.secure())||marker.size()>256||target.host.size()>253)throw std::invalid_argument("Недопустимый критерий проверки");
@@ -215,7 +215,7 @@ static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const
         set(request.h,CURLOPT_OPENSOCKETFUNCTION,open_socket);set(request.h,CURLOPT_OPENSOCKETDATA,&context);
         set(request.h,CURLOPT_PROTOCOLS_STR,"http,https");set(request.h,CURLOPT_FOLLOWLOCATION,0L);set(request.h,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));
         set(request.h,CURLOPT_SSL_VERIFYPEER,1L);set(request.h,CURLOPT_SSL_VERIFYHOST,2L);
-        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,head?18000L:4000L);set(request.h,CURLOPT_TIMEOUT_MS,head?26000L:9000L);set(request.h,CURLOPT_NOSIGNAL,1L);
+        set(request.h,CURLOPT_CONNECTTIMEOUT_MS,dpi_budget?3500L:head?18000L:4000L);set(request.h,CURLOPT_TIMEOUT_MS,dpi_budget?dpi_budget:head?26000L:9000L);set(request.h,CURLOPT_NOSIGNAL,1L);
         if(head)set(request.h,CURLOPT_NOBODY,1L);
         set(request.h,CURLOPT_WRITEFUNCTION,write_body);set(request.h,CURLOPT_WRITEDATA,&context);
         set(request.h,CURLOPT_XFERINFOFUNCTION,progress);set(request.h,CURLOPT_XFERINFODATA,&context);set(request.h,CURLOPT_NOPROGRESS,0L);
@@ -243,6 +243,19 @@ static ProfileHealth probe_gateway_impl(const GatewayProbeBinding& binding,const
 
 ProfileHealth probe_gateway_binding(const GatewayProbeBinding& binding,const Url& target,int expected_status,const std::string& marker,std::stop_token stop){return probe_gateway_impl(binding,target,expected_status,marker,stop,false);}
 ProfileHealth probe_gateway_https_head(const GatewayProbeBinding& binding,const Url& target,std::stop_token stop){return probe_gateway_impl(binding,target,0,{},stop,true);}
+std::vector<DpiTargetRule> dpi_service_targets(const std::string& service,bool full){
+    std::vector<DpiTargetRule> result;
+    if(service=="YouTube")result={{"https://www.youtube.com/generate_204",204,"",false},{"https://i.ytimg.com/",0,"",true},{"https://youtu.be/",0,"",true},{"https://yt3.ggpht.com/",0,"",true},{"https://youtubei.googleapis.com/",0,"",true},{"https://signaler-pa.youtube.com/",0,"",true},{"https://manifest.googlevideo.com/",0,"",true},{"https://redirector.googlevideo.com/",0,"",true}};
+    else if(service=="Telegram")result={{"https://telegram.org/",200,"Telegram",false},{"https://web.telegram.org/",0,"",true},{"https://t.me/",0,"",true},{"https://core.telegram.org/",0,"",true},{"https://api.telegram.org/",0,"",true}};
+    else if(service=="Discord")result={{"https://discord.com/api/v10/gateway",200,"url",false},{"https://gateway.discord.gg/",0,"",true},{"https://cdn.discordapp.com/",0,"",true},{"https://media.discordapp.net/",0,"",true},{"https://status.discord.com/",0,"",true}};
+    else throw std::invalid_argument("Неизвестная цель подбора DPI");
+    if(!full)result.resize(2);return result;
+}
+std::vector<DpiTargetRule> dpi_control_targets(bool full){std::vector<DpiTargetRule> result={{"https://www.gstatic.com/generate_204",204,"",false},{"https://cp.cloudflare.com/generate_204",204,"",false}};if(!full)result.resize(1);return result;}
+ProfileHealth probe_gateway_dpi_target(const GatewayProbeBinding& binding,const DpiTargetRule& rule,std::stop_token stop){
+    if(rule.transport_only&&(rule.expected_http||!rule.marker.empty()))throw std::invalid_argument("Транспортная проверка не должна имитировать HTTP-критерий");
+    return probe_gateway_impl(binding,Url::parse(rule.url),rule.expected_http,rule.marker,stop,rule.transport_only,6500L);
+}
 namespace {
 template<class Probe>ProfileHealth try_https_targets(const Url& a,const Url& b,Probe test,std::stop_token stop){
     auto first=test(a);
