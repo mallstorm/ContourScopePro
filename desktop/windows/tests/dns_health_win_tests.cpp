@@ -64,6 +64,25 @@ void test_gateway(const Url& endpoint,bool trusted){
 int main(int argc,char** argv){try{
     if(argc!=3&&argc!=4)throw std::runtime_error("endpoint and expectation required");
     auto url=Url::parse(argv[1]);std::string expected=argv[2];
+    if(expected=="custom-doh"||expected=="custom-doh-reject"){
+        if(url.host!="127.0.0.1"||!url.secure()||url.path!="/dns-custom")throw std::runtime_error("Owned custom DoH fixture input");
+        SecureDnsEndpoint endpoint{SecureDnsTransport::doh,"contour-ci.example.com",url.port,"127.0.0.1",url.path};
+        auto a=probe_custom_doh_fixture(endpoint,"contour-ci.example.com",1);
+        if(expected=="custom-doh-reject"){if(a.state==DnsHealthState::answered||a.valid_resolver_reply)throw std::runtime_error("Untrusted custom DoH accepted");}
+        else {
+            auto aaaa=probe_custom_doh_fixture(endpoint,"contour-ci.example.com",28);
+            if(a.state!=DnsHealthState::answered||aaaa.state!=DnsHealthState::answered||a.values!=std::vector<std::string>{"127.0.0.1"}||aaaa.values!=std::vector<std::string>{"::1"}||a.http_protocol!="HTTPS/TLS")throw std::runtime_error("Actual pinned custom DoH DNS A/AAAA failed: "+a.detail+" / "+aaaa.detail);
+            auto wrong=endpoint;wrong.host="wrong.contour-ci.example.com";auto bad=probe_custom_doh_fixture(wrong,"contour-ci.example.com",1);if(bad.state==DnsHealthState::answered||bad.valid_resolver_reply)throw std::runtime_error("Wrong TLS hostname accepted");
+            auto redirect=endpoint;redirect.https_path="/dns-custom-redirect";bad=probe_custom_doh_fixture(redirect,"contour-ci.example.com",1);if(bad.state==DnsHealthState::answered||bad.valid_resolver_reply)throw std::runtime_error("Redirect accepted in pinned custom DoH");
+        }
+        auto local_endpoint=parse_custom_dns_endpoint("https://127.0.0.1:"+std::to_string(url.port)+"/dns-custom-gateway","doh",false);NativeSmartDnsGateway gateway;gateway.start(local_endpoint);if(gateway.poll()!=SmartDnsGatewayPhase::error)throw std::runtime_error("Production custom gateway accepted private resolver");
+        gateway.start_secure_fixture(local_endpoint,url.port);for(unsigned i=0;i<50&&gateway.poll()==SmartDnsGatewayPhase::starting;++i)std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        if(gateway.poll()!=SmartDnsGatewayPhase::listening)throw std::runtime_error("Owned custom gateway not listening");auth_policy(gateway);auto binding=gateway.probe_binding();if(!binding||!binding->valid())throw std::runtime_error("Owned custom gateway binding missing");
+        auto fetched=probe_gateway_binding(*binding,Url::parse("https://contour-ci.example.com:"+std::to_string(url.port)+"/dns-custom-target"),200,"owned custom DNS");
+        if((expected=="custom-doh"&&fetched.state!=ProfileHealthState::reachable)||(expected=="custom-doh-reject"&&fetched.state!=ProfileHealthState::unavailable))throw std::runtime_error("Owned custom gateway target result: "+fetched.detail);
+        gateway.request_stop();if(binding->valid())throw std::runtime_error("Custom gateway binding survived stop");for(unsigned i=0;i<100&&gateway.poll()==SmartDnsGatewayPhase::stopping;++i)std::this_thread::sleep_for(std::chrono::milliseconds(30));if(gateway.poll()!=SmartDnsGatewayPhase::off)throw std::runtime_error("Owned custom gateway stop failed");
+        std::cout<<"PASS owned custom DoH pinned peer, exact TLS hostname and HTTPS path, trust/redirect refusal, actual authenticated SOCKS gateway\n";return 0;
+    }
     if(expected=="availability-control"){
         if(argc!=4||url.host!="127.0.0.1")throw std::runtime_error("Owned control and unreachable loopback endpoint required");
         auto down=Url::parse(argv[3]);if(!down.secure()||down.host!="127.0.0.1"||down.port==url.port)throw std::runtime_error("Wrong owned failure endpoint");

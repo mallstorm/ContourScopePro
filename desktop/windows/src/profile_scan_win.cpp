@@ -773,13 +773,23 @@ DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t 
     return result;
 }
 
-DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
+DnsHealth probe_custom_dns(const std::string& raw,const std::string& transport,const std::string& domain,std::uint16_t type,std::stop_token stop){
+    DnsHealth result;
+    try{
+        auto endpoint=parse_custom_dns_endpoint(raw,transport);if(stop.stop_requested()){result.state=DnsHealthState::cancelled;result.detail="Отменено";return result;}
+        std::vector<std::string> peers;if(public_source_ipv4(endpoint.host)||public_source_ipv6(endpoint.host))peers.push_back(endpoint.host);else peers=resolve_source_host(endpoint.host,stop);
+        if(stop.stop_requested()){result.state=DnsHealthState::cancelled;result.detail="Отменено";return result;}
+        endpoint.pinned_peer=choose_public_source_address(peers);
+        return probe_secure_dns(endpoint,domain,type,stop);
+    }catch(const std::exception& e){result.state=stop.stop_requested()?DnsHealthState::cancelled:DnsHealthState::transport_error;result.detail=stop.stop_requested()?"Отменено":e.what();return result;}
+}
+static DnsHealth probe_secure_dns_impl(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop,bool fixture){
     DnsHealth result;auto begun=std::chrono::steady_clock::now(),query_start=begun;bool measured=false;
-    const auto kind=endpoint.transport==SecureDnsTransport::dot?"DoT":"DoQ";
+    const auto kind=endpoint.transport==SecureDnsTransport::doh?"DoH":endpoint.transport==SecureDnsTransport::dot?"DoT":"DoQ";
     try{
         auto check=[&]{if(stop.stop_requested())throw Cancelled{};if(std::chrono::steady_clock::now()-begun>std::chrono::seconds(22))throw std::runtime_error("Истекло время защищённого DNS");};check();
         auto packet=dns_wire_query(domain,type);
-        NativeGateway gateway;gateway.start_dns_probe(bundled_xray(),endpoint,domain);
+        NativeGateway gateway;if(fixture)gateway.start_dns_route(bundled_xray(),endpoint,{domain},true);else gateway.start_dns_probe(bundled_xray(),endpoint,domain);
         for(;;){check();auto phase=gateway.poll();if(phase==GatewayPhase::listening)break;if(phase==GatewayPhase::error||phase==GatewayPhase::off)throw std::runtime_error(gateway.error().empty()?"Защищённый DNS шлюз не запущен":gateway.error());std::this_thread::sleep_for(std::chrono::milliseconds(40));}
         struct Wsa{Wsa(){WSADATA d{};if(WSAStartup(MAKEWORD(2,2),&d)!=0)throw std::runtime_error("Winsock недоступен");}~Wsa(){WSACleanup();}} wsa;
         struct Socket{SOCKET h=INVALID_SOCKET;~Socket(){if(h!=INVALID_SOCKET)closesocket(h);}} s;
@@ -801,11 +811,17 @@ DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& 
         if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"Ответ DNS усечён":"DNS RCODE "+std::to_string(response.rcode);if(response.rcode==2)result.detail+=" (сервер или защищённый транспорт не ответил)";}
         else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
         else{result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}
-        if(result.state==DnsHealthState::answered||result.state==DnsHealthState::no_address)result.http_protocol=endpoint.transport==SecureDnsTransport::dot?"TLS/TCP":"QUIC/TLS";
+        if(result.state==DnsHealthState::answered||result.state==DnsHealthState::no_address)result.http_protocol=endpoint.transport==SecureDnsTransport::doh?"HTTPS/TLS":endpoint.transport==SecureDnsTransport::dot?"TLS/TCP":"QUIC/TLS";
     }catch(const Cancelled&){result.state=DnsHealthState::cancelled;result.detail="Отменено";}
     catch(const std::exception& e){result.state=stop.stop_requested()?DnsHealthState::cancelled:DnsHealthState::transport_error;result.detail=stop.stop_requested()?"Отменено":e.what();}
     result.latency_ms=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-(measured?query_start:begun)).count();
     result.detail=std::string(kind)+" · "+result.detail;return result;
+}
+
+DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){return probe_secure_dns_impl(endpoint,domain,type,stop,false);}
+DnsHealth probe_custom_doh_fixture(const SecureDnsEndpoint& endpoint,const std::string& domain,std::uint16_t type,std::stop_token stop){
+    if(endpoint.transport!=SecureDnsTransport::doh||endpoint.pinned_peer!="127.0.0.1"||(endpoint.host!="contour-ci.example.com"&&endpoint.host!="wrong.contour-ci.example.com")||domain!="contour-ci.example.com")throw std::invalid_argument("Owned custom DoH fixture required");
+    return probe_secure_dns_impl(endpoint,domain,type,stop,true);
 }
 
 namespace {
@@ -819,7 +835,8 @@ DnsMatrixRow matrix_probe(std::string id,std::string name,std::string transport,
         DnsMatrixHost host;host.target=target;
         if(!target.target.secure()||!public_source_hostname(target.target.host)||(fixture&&target.target.host!="contour-ci.example.com"))return row;
         try{
-            if(row.transport=="doh"){
+            if(custom_dns_id(row.id)&&!fixture){host.a=probe_custom_dns(endpoint,row.transport,target.target.host,1,stop);if(!fresh())break;host.aaaa=probe_custom_dns(endpoint,row.transport,target.target.host,28,stop);}
+            else if(row.transport=="doh"){
                 auto url=Url::parse(endpoint);
                 host.a=probe_doh(url,target.target.host,1,stop);if(!fresh())break;host.aaaa=probe_doh(url,target.target.host,28,stop);
             }else if(row.transport=="dot"||row.transport=="doq"){

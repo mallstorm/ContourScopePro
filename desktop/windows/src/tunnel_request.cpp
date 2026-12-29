@@ -46,9 +46,9 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
     require(request.contains("cards")&&request.at("cards").is_array()&&request.at("cards").size()>0&&request.at("cards").size()<=128,"No enabled routing cards or card limit");
     std::map<std::string,std::pair<unsigned short,std::string>> modules;std::set<unsigned short> used_ports;std::set<std::string> card_ids;
     for(const auto& card:request.at("cards")){
-        only(card,{"mode","executables","domains","profile","provider","dns_transport","port","reserves","rotation_seconds","score_best","card_id"});
+        only(card,{"mode","executables","domains","profile","provider","dns_transport","dns_endpoint","port","reserves","rotation_seconds","score_best","card_id"});
         auto mode=field(card,"mode",20),uri=field(card,"profile",4096,true),provider=field(card,"provider",80,true);const auto transport=card.contains("dns_transport")?field(card,"dns_transport",3):std::string("doh");
-        require((transport=="doh"||transport=="dot"||transport=="doq")&&(mode=="smart-dns"||!card.contains("dns_transport")),"Invalid Smart DNS transport");
+        require((transport=="doh"||transport=="dot"||transport=="doq")&&(mode=="smart-dns"||(!card.contains("dns_transport")&&!card.contains("dns_endpoint"))),"Invalid Smart DNS transport");
         auto card_id=field(card,"card_id",80,true);if(card.contains("card_id"))require(valid_route_card_id(card_id)&&card_ids.insert(card_id).second,"Invalid or repeated card ID");
         auto paths=list(card,"executables",32,1024),domains=list(card,"domains",64,253);
         for(auto& path:paths)path=verify_process(path);
@@ -74,7 +74,9 @@ TunnelOptions parse_tunnel_request(const Json& request,const Json& registry,cons
         }else if(mode=="smart-dns"){
             require(uri.empty()&&!provider.empty()&&!domains.empty()&&!card.contains("port"),"Smart DNS card requires provider and domains");
             std::string endpoint;for(const auto& p:registry.at("providers"))if(p.value("id","")==provider){endpoint=p.at("protocols").value(transport,"");break;}
-            require(!endpoint.empty(),"Selected Smart DNS provider unavailable");
+            if(custom_dns_id(provider)){
+                auto custom=field(card,"dns_endpoint",512);auto canonical=canonical_custom_dns_endpoint(parse_custom_dns_endpoint(custom,transport));require(custom==canonical&&(endpoint.empty()||endpoint==custom),"Custom DNS endpoint mismatch");endpoint=custom;
+            }else{require(!provider.starts_with("custom-dns-")&&!card.contains("dns_endpoint"),"Custom endpoint forbidden for registry provider");require(!endpoint.empty(),"Selected Smart DNS provider unavailable");}
             if(transport!="doh")(void)parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);
             result.smart_dns.push_back({provider,endpoint,domains,transport});exit=GatewayProfile::parse("direct");
         }else if(mode=="dpi"||mode=="tor"||mode=="i2p"){

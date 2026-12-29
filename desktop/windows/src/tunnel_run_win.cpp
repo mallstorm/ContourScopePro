@@ -413,18 +413,18 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
             bound=tunnel_bind_card_pools(bound,resolved_local,internal_paths);
         }
         // Deduplicate exact transport+endpoint: one persistent bridge and numeric bootstrap per group before route mutation.
-        std::vector<std::unique_ptr<NativeGateway>> dns_bridges;std::vector<std::shared_ptr<void>> dns_processes;std::map<std::string,std::string> bootstrap;
-        struct DnsGroup{std::vector<std::string> domains;std::vector<std::size_t> policies;};
+        std::vector<std::unique_ptr<NativeGateway>> dns_bridges;std::vector<std::shared_ptr<void>> dns_processes;std::map<std::pair<std::string,bool>,std::string> bootstrap;
+        struct DnsGroup{std::vector<std::string> domains;std::vector<std::size_t> policies;bool custom=false;};
         std::map<std::pair<std::string,std::string>,DnsGroup> dns_groups;
-        for(std::size_t i=0;i<bound.smart_dns.size();++i){auto& policy=bound.smart_dns[i];if(policy.transport=="doh")continue;auto& g=dns_groups[{policy.transport,policy.doh_url}];g.policies.push_back(i);g.domains.insert(g.domains.end(),policy.domains.begin(),policy.domains.end());}
+        for(std::size_t i=0;i<bound.smart_dns.size();++i){auto& policy=bound.smart_dns[i];if(!smart_dns_uses_bridge(policy))continue;auto& g=dns_groups[{policy.transport,policy.doh_url}];g.custom|=custom_dns_id(policy.provider_id);g.policies.push_back(i);g.domains.insert(g.domains.end(),policy.domains.begin(),policy.domains.end());}
         for(const auto& [key,g]:dns_groups){
             if(stop.stop_requested()||dns_bridges.size()>=8)throw std::runtime_error("Protected DNS bridge limit (8 endpoints) or cancellation; no route mutation");
-            auto ep=parse_secure_dns_endpoint(key.second,key.first=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,!fixture);
+            auto ep=key.first=="doh"?parse_custom_dns_endpoint(key.second,key.first,!fixture):parse_secure_dns_endpoint(key.second,key.first=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,!fixture);
             if(fixture){if(ep.host!="127.0.0.1")throw std::runtime_error("Owned local DNS fixture required");ep.pinned_peer=ep.host;}
             else{
-                if(!bootstrap.contains(ep.host)){std::vector<std::string> peers;if(public_source_ipv4(ep.host)||public_source_ipv6(ep.host))peers.push_back(ep.host);else peers=resolve_source_host(ep.host,stop);
-                    auto found=std::find_if(peers.begin(),peers.end(),[](const auto& ip){return public_source_ipv4(ip)||public_source_ipv6(ip);});if(found==peers.end())throw std::runtime_error("Selected DNS resolver public bootstrap failed; no route mutation");bootstrap.emplace(ep.host,*found);}
-                ep.pinned_peer=bootstrap.at(ep.host);
+                const auto bootstrap_key=std::make_pair(ep.host,g.custom);if(!bootstrap.contains(bootstrap_key)){std::vector<std::string> peers;if(public_source_ipv4(ep.host)||public_source_ipv6(ep.host))peers.push_back(ep.host);else peers=resolve_source_host(ep.host,stop);
+                    if(g.custom)bootstrap.emplace(bootstrap_key,choose_public_source_address(peers));else{auto found=std::find_if(peers.begin(),peers.end(),[](const auto& ip){return public_source_ipv4(ip)||public_source_ipv6(ip);});if(found==peers.end())throw std::runtime_error("Selected DNS resolver public bootstrap failed; no route mutation");bootstrap.emplace(bootstrap_key,*found);}}
+                ep.pinned_peer=bootstrap.at(bootstrap_key);
             }
             auto local=std::make_unique<NativeGateway>();local->start_dns_route(exe,ep,g.domains,fixture);
             auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
@@ -458,7 +458,7 @@ void NativeTunnelRun::start_common(const std::filesystem::path& exe,const Tunnel
 void NativeTunnelRun::start_full_fixture(const std::filesystem::path& exe,const TunnelOptions& plan,const std::filesystem::path& log,bool owned_vless_tls){
     try{
         wchar_t ci[8]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||!plan.interface_name.starts_with("ContourLabFull-")||!log.is_absolute())throw std::runtime_error("Full fixture diagnostics require disposable CI");
-        if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()||std::any_of(plan.smart_dns.begin(),plan.smart_dns.end(),[](const auto& p){return p.transport!="doh";})){if(owned_vless_tls)throw std::runtime_error("Owned VLESS trust fixture requires native direct configuration");start_common(exe,plan,true,log);return;}
+        if(!tunnel_card_pools(plan).empty()||!tunnel_bridge_profiles(plan).empty()||std::any_of(plan.smart_dns.begin(),plan.smart_dns.end(),[](const auto& p){return smart_dns_uses_bridge(p);})){if(owned_vless_tls)throw std::runtime_error("Owned VLESS trust fixture requires native direct configuration");start_common(exe,plan,true,log);return;}
         Winsock w;auto cfg=tunnel_config(plan);cfg["log"]["loglevel"]="debug";
         if(owned_vless_tls){
             // This option is never exposed by the ordinary authenticated route host or profile importer.

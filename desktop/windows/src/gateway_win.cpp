@@ -209,8 +209,7 @@ class SmartDnsFront {
         auto selected=secure_;if(selected&&!fixture_){
             std::vector<std::string> peers;
             if(public_source_ipv4(selected->host)||public_source_ipv6(selected->host))peers.push_back(selected->host);else peers=resolve_source_host(selected->host,stop);
-            auto it=std::find_if(peers.begin(),peers.end(),[](const auto& ip){return public_source_ipv4(ip)||public_source_ipv6(ip);});if(it==peers.end()||!active(stop))return false;
-            selected->pinned_peer=*it;
+            if(!active(stop))return false;if(selected->strict_public_bootstrap||selected->transport==SecureDnsTransport::doh){try{selected->pinned_peer=choose_public_source_address(peers);}catch(...){return false;}}else{auto it=std::find_if(peers.begin(),peers.end(),[](const auto& ip){return public_source_ipv4(ip)||public_source_ipv6(ip);});if(it==peers.end())return false;selected->pinned_peer=*it;}
         }
         // Use only validated A/AAAA returned by the selected transport; never local target DNS or fallback provider.
         for(std::uint16_t type:{std::uint16_t(1),std::uint16_t(28)}){
@@ -429,12 +428,13 @@ void NativeSmartDnsGateway::start(const SecureDnsEndpoint& endpoint){
     auto& p=*p_;if(p.session)throw std::runtime_error("Остановите текущий Smart DNS шлюз");p.error.clear();
     try{
         const auto address=(endpoint.host.find(':')!=std::string::npos?"["+endpoint.host+"]":endpoint.host)+":"+std::to_string(endpoint.port);
-        auto checked=parse_secure_dns_endpoint(address,endpoint.transport,true);
-        if(checked.host!=endpoint.host||checked.port!=endpoint.port||!endpoint.port||!endpoint.pinned_peer.empty())throw std::invalid_argument("Smart DNS: неверный адрес DoT/DoQ");
+        auto checked=parse_secure_dns_endpoint(endpoint.transport==SecureDnsTransport::doh?canonical_custom_dns_endpoint(endpoint):address,endpoint.transport,true);
+        if(checked.host!=endpoint.host||checked.port!=endpoint.port||checked.https_path!=endpoint.https_path||!endpoint.port||!endpoint.pinned_peer.empty())throw std::invalid_argument("Smart DNS: неверный адрес DoT/DoQ");
         if(auto compatibility=native_modern_core_error(native_windows_version());!compatibility.empty())throw std::runtime_error(compatibility);
         const auto actual=bundled_xray().parent_path().parent_path()/L"sing-box"/L"sing-box.exe";
         Handle checked_core;checked_core.h=CreateFileW(actual.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr);
         if(checked_core.h==INVALID_HANDLE_VALUE||!verify_native_file(checked_core.h,"221a7ecb4e3caa723f77976ed4e085d625f54d776d1425492aeef4a90cb814d6"))throw std::runtime_error("sing-box 1.14.11 missing or SHA-256 mismatch");
+        checked.strict_public_bootstrap=endpoint.strict_public_bootstrap||endpoint.transport==SecureDnsTransport::doh;
         p.session=std::make_unique<SmartDnsFront>(std::move(checked),0);
         p.phase=SmartDnsGatewayPhase::starting;p.deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
     }catch(const std::exception& e){p.phase=SmartDnsGatewayPhase::error;p.error=e.what();}

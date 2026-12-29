@@ -38,6 +38,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.send_error(400);return
             self.server.metric_calls+=1
             self.metrics_json({"rows":[{"clicks":0,"impressions":20,"ctr":0,"position":10}]});return
+        if self.path in ("/dns-custom","/dns-custom-redirect","/dns-custom-hit","/dns-custom-gateway"):
+            expected_host=("127.0.0.1" if self.path=="/dns-custom-gateway" else "contour-ci.example.com")+f":{self.server.server_port}"
+            if self.headers.get("Host")!=expected_host or self.headers.get("Content-Type")!="application/dns-message" or not 17<=n<=512:
+                self.send_error(400);return
+            if self.path=="/dns-custom-hit":
+                self.server.custom_redirect_hits+=1;self.send_error(500);return
+            off=12;labels=[]
+            while off<len(q) and q[off]:
+                length=q[off];off+=1
+                if length>63 or off+length>len(q):self.send_error(400);return
+                labels.append(q[off:off+length]);off+=length
+            off+=1
+            if off+4>len(q) or b".".join(labels).lower()!=b"contour-ci.example.com":
+                self.send_error(400);return
+            kind,cls=struct.unpack_from("!HH",q,off)
+            if kind not in (1,28) or cls!=1:self.send_error(400);return
+            if self.path=="/dns-custom-redirect":
+                self.server.custom_redirect_calls+=1;self.send_response(302);self.send_header("Location","/dns-custom-hit");self.send_header("Content-Length","0");self.end_headers();return
+            (self.server.custom_gateway_requests if self.path=="/dns-custom-gateway" else self.server.custom_doh_requests).append(kind)
+            answer=bytearray(q[:off+4]);answer[2:4]=b"\x81\x80";answer[4:12]=struct.pack("!HHHH",1,1,0,0)
+            data=b"\x7f\x00\x00\x01" if kind==1 else bytes.fromhex("00000000000000000000000000000001")
+            answer.extend(b"\xc0\x0c"+struct.pack("!HHIH",kind,1,60,len(data))+data)
+            self.send_response(200);self.send_header("Content-Type","application/dns-message");self.send_header("Content-Length",str(len(answer)));self.end_headers();self.wfile.write(answer);return
         if n<17 or n>512 or self.headers.get("Content-Type")!="application/dns-message":
             self.send_error(400);return
         kind=int.from_bytes(q[-4:-2],"big")
@@ -74,6 +97,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(403);self.send_header("Content-Length","0");self.end_headers();return
         self.send_error(404)
     def do_GET(self):
+        if self.path=="/dns-custom-target" and self.headers.get("Host")==f"contour-ci.example.com:{self.server.server_port}":
+            self.server.custom_gateway_hits+=1;body=b"owned custom DNS";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         if self.path=="/source-conditional":
             if self.headers.get("X-Injected") is not None:self.send_error(400);return
             if self.headers.get("If-None-Match")=='"owned-v1"' and self.headers.get("If-Modified-Since")=="Sat, 26 Dec 2026 00:00:00 GMT":
@@ -312,14 +337,14 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0;server.custom_doh_requests=[];server.custom_redirect_calls=0;server.custom_redirect_hits=0;server.custom_gateway_requests=[];server.custom_gateway_hits=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
     def run(url,expect):
         subprocess.run([str(cli),url,expect],check=True,timeout=35)
     def dns(path,expect):
-        if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=30)
+        if len(sys.argv)>=5:subprocess.run([sys.argv[4],base+path,expect],check=True,timeout=90 if expect.startswith("custom-doh") else 30)
     def watch(expect):
         if len(sys.argv)>=8:subprocess.run([sys.argv[7],base+'/fixture',expect],check=True,timeout=35)
     def metrics(expect):
@@ -403,6 +428,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         dns("/dns-access","access-reject")
         dns("/dns-access","gateway-reject")
         dns("/dns-matrix","matrix-reject")
+        dns("/dns-custom","custom-doh-reject")
+        assert not server.custom_doh_requests and server.custom_redirect_calls==0 and server.custom_redirect_hits==0 and not server.custom_gateway_requests and server.custom_gateway_hits==0,"Custom untrusted TLS sent DNS"
         assert server.matrix_dns_calls==0 and server.matrix_head_calls==0 and server.matrix_switch_calls==0,"Untrusted matrix reached application endpoints"
         assert server.dns_head_calls==0 and server.dns_get_calls==0 and server.dns_access_calls==0,"Untrusted target/resolver received application request"
         lookup("/lookup","reject")
@@ -483,6 +510,8 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
         if len(sys.argv)>=5:assert server.dns_head_calls==1,"Expected exactly one HEAD to the address actually returned by DoH"
         dns("/dns-access","gateway")
         dns("/dns-matrix","matrix")
+        dns("/dns-custom","custom-doh")
+        if len(sys.argv)>=5:assert server.custom_doh_requests==[1,28] and server.custom_redirect_calls==1 and server.custom_redirect_hits==0 and server.custom_gateway_requests==[1] and server.custom_gateway_hits==1,"Custom DoH exact HTTPS path/name and no redirect: "+str((server.custom_doh_requests,server.custom_redirect_calls,server.custom_redirect_hits))
         if len(sys.argv)>=5:assert server.matrix_dns_calls==13 and server.matrix_head_calls==6 and server.matrix_switch_calls==2,"Matrix per-target DNS and HTTPS counts differed"
         if len(sys.argv)>=5:assert server.dns_head_calls==2 and server.dns_get_calls==1 and server.dns_access_calls==3,"Native gateway target/DNS request counts differed"
         if len(sys.argv)>=5:

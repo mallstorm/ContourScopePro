@@ -103,6 +103,18 @@ int main(int argc,char** argv){try{
     malformed=wire;malformed[0]["ratings"]=wire[1]["ratings"];bad_status(malformed);
     malformed=wire;malformed[0]["cards"]=Json::array({"socks5://private@secret"});bad_status(malformed);
     score.preferred.reset();score.ratings={{0,-1,0,0,false},{0,-1,0,0,false}};need(!decode_card_pool_telemetry(encode_card_pool_telemetry({score}))[0].preferred,"No observations must not imply selected exit");
+    const auto custom_id=std::string("custom-dns-12345678-1234-1234-1234-123456789abc");auto custom=req;custom["cards"][0]["provider"]=custom_id;custom["cards"][0]["dns_transport"]="doh";custom["cards"][0]["dns_endpoint"]="https://dns.example.com/custom-dns";
+    auto custom_plan=parse(custom);need(custom_plan.smart_dns.size()==1&&smart_dns_uses_bridge(custom_plan.smart_dns[0])&&custom_plan.smart_dns[0].doh_url=="https://dns.example.com/custom-dns","Elevated custom DoH semantic and bridge");
+    bool custom_unbound=false;try{(void)tunnel_config(custom_plan);}catch(...){custom_unbound=true;}need(custom_unbound,"Custom DoH must not bypass owned bridge");
+    custom_plan.smart_dns[0].local_dns_port=18530;auto custom_cfg=tunnel_config(custom_plan);need(custom_cfg["dns"]["servers"][0]["address"]=="tcp+local://127.0.0.1:18530","Custom DoH routed to owned scoped bridge");
+    auto custom_dot=custom;custom_dot["cards"][0]["dns_transport"]="dot";custom_dot["cards"][0]["dns_endpoint"]="tls://dns.example.com:853";need(smart_dns_uses_bridge(parse(custom_dot).smart_dns[0]),"Elevated DoT-only custom plan");
+    bad=custom;bad["cards"][0].erase("dns_endpoint");rejects(bad);bad=custom;bad["cards"][0]["provider"]="magic";rejects(bad);
+    bad=custom;bad["cards"][0]["provider"]="custom-dns-invalid";rejects(bad);
+    bad=custom;bad["cards"][0]["dns_endpoint"]="https://127.0.0.1/dns-query";rejects(bad);
+    bad=custom;bad["cards"][0]["dns_endpoint"]="https://dns.example.com/query?secret=value";rejects(bad);
+    bad=custom;bad["cards"][0]["dns_transport"]="doq";rejects(bad);
+    bad=custom;bad["cards"][0]["dns_endpoint"]="https://dns.example.com:443/custom-dns";rejects(bad);
+    std::cout<<"PASS elevated custom DNS endpoint validation, no built-in override or unbound direct path\n";
     auto alt=req;alt["cards"].push_back(Json{{"mode","server"},{"executables",Json::array()},{"domains",Json::array({"example.net"})},{"profile","socks4://fixture@127.0.0.1:11080"}});
     auto alternate=parse(alt);need(tunnel_bridge_profiles(alternate).size()==1,"Alternate core selected");
     bool unresolved=false;try{(void)tunnel_config(alternate);}catch(...){unresolved=true;}need(unresolved,"Unbound alternate core leaked into Xray config");

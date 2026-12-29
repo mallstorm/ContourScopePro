@@ -401,6 +401,7 @@ struct App {
     struct DnsPeerRegion{std::string endpoint,network;std::uint64_t route=0,generation=0;DnsRegion region;};std::map<std::string,DnsPeerRegion> dns_peer_regions;
     std::mutex dns_observation_mutex;DnsObservationClock dns_observation_clock;std::uint64_t dns_ui_observed_generation=0;
     std::vector<HWND> dns_comparison_measurements;DnsObservationStamp dns_matrix_stamp,dns_single_stamp;bool dns_matrix_complete=false,dns_single_complete=false;
+    std::string custom_dns_edit_id,custom_dns_transport="doh",custom_dns_feedback,custom_dns_test_endpoint,custom_dns_test_transport,custom_dns_test_text;DnsObservationStamp custom_dns_test_stamp;bool custom_dns_test_complete=false,custom_dns_running=false;
     std::string dns_single_domain;std::map<std::string,std::string> dns_single_endpoints;
     std::map<std::string,std::pair<DnsHealth,DnsHealth>> dns_results;std::map<std::string,std::string> dns_access_results;std::string dns_service="ChatGPT",dns_transport="doh",dns_feedback;
     int dns_section=1;std::set<std::string> dns_matrix_services{"ChatGPT"};std::vector<DnsMatrixRow> dns_matrix_rows;std::vector<std::pair<std::string,ProfileHealth>> smart_dns_gateway_rows;std::size_t dns_matrix_total=0,dns_matrix_finished=0;std::string dns_matrix_scope,dns_matrix_open,dns_selected_id,dns_selected_transport="doh";bool dns_selection_loaded=false;
@@ -881,7 +882,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -4625,7 +4626,7 @@ struct App {
     Json read_registry(const wchar_t* file) {
         auto path=bundled_xray().parent_path().parent_path()/file;
         if(!std::filesystem::is_regular_file(path)||std::filesystem::file_size(path)>1024*1024)throw std::runtime_error("Реестр не найден или повреждён");
-        std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Реестр недоступен");auto j=Json::parse(f);if(std::wstring_view(file)==L"dns-registry.json")validate_dns_registry(j);return j;
+        std::ifstream f(path,std::ios::binary);if(!f)throw std::runtime_error("Реестр недоступен");auto j=Json::parse(f);if(std::wstring_view(file)==L"dns-registry.json"){validate_dns_registry(j);if(store)try{j=merge_custom_dns_registry(j,load_custom_dns_profiles(*store));}catch(const std::exception& e){custom_dns_feedback=e.what();}}return j;
     }
     static std::string join_lines(const std::vector<std::string>& items){std::string text;for(const auto& item:items){if(!text.empty())text+="\r\n";text+=item;}return text;}
     static std::vector<std::string> split_lines(std::string text,bool domains=false){
@@ -5231,9 +5232,9 @@ struct App {
         return !stop.stop_requested()&&dns_observation_current(initial,observe_dns_network(),true);
     }
     void dns_observation_tick(){
-        {std::lock_guard lock(dns_mutex);if(!dns_running&&dns_results.empty()&&dns_matrix_rows.empty()&&dns_peer_regions.empty()){KillTimer(hwnd,dns_observation_timer);return;}}
+        {std::lock_guard lock(dns_mutex);if(!dns_running&&dns_results.empty()&&dns_matrix_rows.empty()&&dns_peer_regions.empty()&&custom_dns_test_text.empty()){KillTimer(hwnd,dns_observation_timer);return;}}
         auto current=observe_dns_network();const bool changed=dns_ui_observed_generation!=current.generation;dns_ui_observed_generation=current.generation;
-        if(changed&&root==1&&state().page=="tool:smartdns"&&IsWindowVisible(hwnd))build();
+        if(changed&&root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom")&&IsWindowVisible(hwnd))build();
     }
     std::string dns_endpoint_now(const std::string& id,const std::string& transport){
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& p:registry.at("providers"))if(p.value("id","")==id)return p.at("protocols").value(transport,"");}catch(...){}return {};
@@ -5279,13 +5280,13 @@ struct App {
         }return {};
     }
     void finish_dns_check(){
-        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();dns_running=false;dns_registry_running=false;dns_access_running=false;
+        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();dns_running=false;dns_registry_running=false;dns_access_running=false;custom_dns_running=false;
             std::optional<DnsAvailabilityRun> completed;{std::lock_guard lock(dns_mutex);completed=std::move(dns_availability_pending);dns_availability_pending.reset();}
             if(completed)try{if(!completed->controlled||route_busy()||route_recovery_required||completed->epoch!=route_epoch.load()||completed->network!=dns_health_network()||!store||store->readonly()){dns_feedback="Контроль сети не подтверждён / проверка неполная. Рейтинг и отметки не изменены.";}else{auto registry=read_registry(L"dns-registry.json");for(const auto& provider:completed->providers){bool same=false;for(const auto& row:registry.at("providers"))if(row.value("id","")==provider.id&&dns_signature(row)==dns_endpoint_signature(provider))same=true;if(!same)throw std::runtime_error("Реестр изменился: рейтинг и отметки не обновлены");}auto ledger=dns_health_ledger();record_dns_availability(ledger,completed->network,completed->providers,true,utc_now());write_protected_setting(*store,"dns-health-ledger-v1",ledger);const auto count=std::count_if(completed->providers.begin(),completed->providers.end(),[](const auto& row){return dns_provider_quarantine(row,true);});dns_feedback="Контроль завершён: "+std::to_string(completed->providers.size())+" провайдеров · автоисключено "+std::to_string(count)+" · только текущая сеть. Карточки не изменены.";}}catch(const std::exception& e){dns_feedback=e.what();}
         }
-        if(root==1&&state().page=="tool:smartdns"&&IsWindowVisible(hwnd))build();
+        if(root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom")&&IsWindowVisible(hwnd))build();
     }
-    bool needs_dns_peer_region(const std::string& id,const std::string& endpoint)const{try{return declared_dns_region(id,Url::parse(endpoint).host).kind==DnsRegionKind::unknown;}catch(...){return false;}}
+    bool needs_dns_peer_region(const std::string& id,const std::string& endpoint)const{if(custom_dns_id(id))return false;try{return declared_dns_region(id,Url::parse(endpoint).host).kind==DnsRegionKind::unknown;}catch(...){return false;}}
     DnsRegion dns_peer_region_lookup(const std::filesystem::path& dir,const std::vector<const DnsHealth*>& samples,std::stop_token stop){
         std::set<std::string> peers;for(auto sample:samples)if(sample&&sample->http_code==200&&(sample->state==DnsHealthState::answered||sample->state==DnsHealthState::no_address||sample->state==DnsHealthState::dns_error)&&!sample->endpoint_peer.empty()&&(public_source_ipv4(sample->endpoint_peer)||public_source_ipv6(sample->endpoint_peer)))peers.insert(sample->endpoint_peer);
         if(peers.empty()||peers.size()>8||stop.stop_requested())return {};
@@ -5311,6 +5312,7 @@ struct App {
                 auto before=probe_route_connectivity(7,stop);if(!unchanged()||!route_connectivity_healthy(before))throw std::runtime_error("Независимый контроль до проверки не пройден");std::atomic_size_t next{0},finished{0};std::atomic_bool all{true};std::vector<std::jthread> workers;
                 for(unsigned n=0;n<std::min<std::size_t>(3,providers.size());++n)workers.emplace_back([&]{try{for(;;){auto index=next.fetch_add(1);if(index>=providers.size())break;if(!unchanged()){all=false;break;}auto& provider=providers[index];
                     if(!observe_dns_availability(provider,[&](const DnsAvailabilitySample& transport,const std::string& domain){
+                        if(custom_dns_id(provider.id))return probe_custom_dns(transport.endpoint,transport.transport,domain,1,stop);
                         if(transport.transport=="doh")return probe_doh(Url::parse(transport.endpoint),domain,1,stop);
                         auto endpoint=parse_secure_dns_endpoint(transport.endpoint,transport.transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);
                         std::vector<std::string> peers;if(public_source_ipv4(endpoint.host)||public_source_ipv6(endpoint.host))peers.push_back(endpoint.host);else peers=resolve_source_host(endpoint.host,stop);
@@ -5343,7 +5345,7 @@ struct App {
         dns_worker=std::jthread([this,checks=std::move(checks),domain,transport,https_check,initial,region_network,region_epoch,region_dir,window=hwnd](std::stop_token stop){
             std::size_t finished=0;for(const auto& [id,endpoint]:checks){
                 if(!dns_worker_fresh(initial,stop))break;DnsHealth a,aaaa;
-                try{if(transport=="doh"){auto url=Url::parse(endpoint);a=probe_doh(url,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_doh(url,domain,28,stop);}else{auto secure=parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);a=probe_secure_dns(secure,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_secure_dns(secure,domain,28,stop);}}
+                try{if(custom_dns_id(id)){a=probe_custom_dns(endpoint,transport,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_custom_dns(endpoint,transport,domain,28,stop);}else if(transport=="doh"){auto url=Url::parse(endpoint);a=probe_doh(url,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_doh(url,domain,28,stop);}else{auto secure=parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);a=probe_secure_dns(secure,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_secure_dns(secure,domain,28,stop);}}
                 catch(const std::exception& e){a.detail=aaaa.detail=e.what();}
                 std::string access;
                 if(https_check&&dns_worker_fresh(initial,stop)){
@@ -5389,7 +5391,7 @@ struct App {
             const auto transport=dns_selected_transport;const auto endpoint=row.at("protocols").value(transport,"");if(endpoint.empty()){std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback="Выбранный транспорт отсутствует в актуальном реестре. Выберите DNS заново.";}if(endpoint.empty()){MessageBoxW(hwnd,L"Выбранный транспорт отсутствует в актуальном реестре. Выберите DNS заново.",L"Smart DNS",MB_OK|MB_ICONWARNING);build();return;}
             smart_dns_provider=row.value("name",id)+(transport=="dot"?" · DoT":transport=="doq"?" · DoQ":" · DoH");smart_dns_provider_id=id;
             {std::lock_guard lock(dns_mutex);smart_dns_gateway_feedback.clear();smart_dns_gateway_rows.clear();}
-            if(transport=="doh")smart_dns_core.start(Url::parse(endpoint));else smart_dns_core.start(parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq));smart_dns_phase=smart_dns_core.poll();
+            if(custom_dns_id(id))smart_dns_core.start(parse_custom_dns_endpoint(endpoint,transport));else if(transport=="doh")smart_dns_core.start(Url::parse(endpoint));else smart_dns_core.start(parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq));smart_dns_phase=smart_dns_core.poll();
             if(smart_dns_phase!=SmartDnsGatewayPhase::off)SetTimer(hwnd,smart_dns_timer,400,nullptr);
             tray();build();return;
         }
@@ -5743,10 +5745,62 @@ struct App {
         label("Проверяется выбранный защищённый транспорт в текущей сети Windows; системный DNS и карточки не меняются. DNS + HTTPS выполняет HEAD к одному публичному IP каждой семьи из ответа DoH, проверяя TLS и код HTTP без перенаправлений. Это диагностика, а не доступ к аккаунту или включение Smart DNS для Windows.",0,y,w,118,13,false,false,palette.muted);
         return y+129;
     }
+    bool custom_dns_editable()const{return !dns_running&&!route_busy()&&!route_recovery_required&&!smart_dns_busy()&&store&&!store->readonly();}
+    CustomDnsProfile custom_dns_draft(){
+        capture();return validate_custom_dns_profile({custom_dns_edit_id.empty()?"custom-dns-00000000-0000-0000-0000-000000000000":custom_dns_edit_id,values()[target_id],custom_dns_transport,values()[code_id]});
+    }
+    void reset_custom_dns_editor(const CustomDnsProfile& p={}){
+        if(dns_running)return;custom_dns_edit_id=p.id;custom_dns_transport=p.transport.empty()?"doh":p.transport;custom_dns_feedback.clear();
+        if(auto c=GetDlgItem(viewport,target_id))SetWindowTextW(c,wide(p.name).c_str());if(auto c=GetDlgItem(viewport,code_id))SetWindowTextW(c,wide(p.endpoint).c_str());
+        values()[target_id]=p.name;values()[code_id]=p.endpoint;build();
+    }
+    void persist_custom_dns(){
+        if(!custom_dns_editable())return;
+        try{auto draft=custom_dns_draft();if(custom_dns_edit_id.empty())draft.id.clear();auto saved=save_custom_dns_profile(*store,std::move(draft));reset_custom_dns_editor(saved);custom_dns_feedback="Свой DNS сохранён. Выберите его отдельно; активный маршрут не меняется.";}
+        catch(const std::exception& e){custom_dns_feedback=e.what();}build();
+    }
+    void start_custom_dns_test(){
+        if(!custom_dns_editable())return;
+        try{
+            auto draft=custom_dns_draft();if(MessageBoxW(hwnd,L"Отправить только DNS A и AAAA для example.com на указанный сервер? Это не проверка доступа к аккаунтам и не запуск маршрута.",L"Свой Smart DNS",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            auto initial=dns_current_observation();if(initial.network.empty())throw std::runtime_error("Исходная сеть не определена");
+            if(dns_worker.joinable())dns_worker.join();dns_ui_observed_generation=initial.generation;SetTimer(hwnd,dns_observation_timer,1500,nullptr);
+            {std::lock_guard lock(dns_mutex);custom_dns_test_endpoint=draft.endpoint;custom_dns_test_transport=draft.transport;custom_dns_test_stamp=initial;custom_dns_test_complete=false;custom_dns_test_text="Проверка DNS…";}
+            dns_done=false;dns_running=true;dns_access_running=true;custom_dns_running=true;dns_worker=std::jthread([this,draft,initial,window=hwnd](std::stop_token stop){
+                DnsHealth a,aaaa;bool complete=false;try{if(dns_worker_fresh(initial,stop)){a=probe_custom_dns(draft.endpoint,draft.transport,"example.com",1,stop);if(dns_worker_fresh(initial,stop)){aaaa=probe_custom_dns(draft.endpoint,draft.transport,"example.com",28,stop);complete=dns_worker_fresh(initial,stop);}}}catch(...){}
+                {std::lock_guard lock(dns_mutex);custom_dns_test_complete=complete;custom_dns_test_text=complete?"DNS A: "+dns_result_text(a)+" · AAAA: "+dns_result_text(aaaa):"Проверка не завершена или сеть изменилась";}
+                dns_done=true;PostMessageW(window,dns_message,0,0);
+            });custom_dns_feedback="Проверяется только выбранный защищённый DNS.";build();
+        }catch(const std::exception& e){custom_dns_feedback=e.what();build();}
+    }
+    float custom_dns_view(float w){
+        load_dns_selection();label("Свои Smart DNS профили",0,8,w,36,21,true);label("Локальные профили DoH / DoT, отдельные от реестра. Сохранение и выбор не запускают туннель.",0,50,w,52,13,false,false,palette.muted);
+        const bool editable=custom_dns_editable();float y=108;const float half=(w-8)/2;
+        auto type=dense_button("Транспорт своего DNS",custom_dns_transport=="doh"?"DoH · HTTPS":"DoT · TLS",0,y,half,35,[&]{if(custom_dns_editable()&&custom_dns_edit_id.empty()){capture();custom_dns_transport=custom_dns_transport=="doh"?"dot":"doh";build();}},false,25461);EnableWindow(type,editable&&custom_dns_edit_id.empty());
+        auto fresh=dense_button("Новый профиль DNS","＋ Новый",half+8,y,half,35,[&]{reset_custom_dns_editor();},false,25464);EnableWindow(fresh,editable);y+=42;
+        auto name=edit(target_id,"Название профиля",0,y,w,36);EnableWindow(name,editable);SendMessageW(name,EM_SETLIMITTEXT,128,0);y+=43;
+        auto endpoint=edit(code_id,custom_dns_transport=="doh"?"https://dns.example.com/dns-query":"dns.example.com:853",0,y,w,36);EnableWindow(endpoint,editable);SendMessageW(endpoint,EM_SETLIMITTEXT,512,0);y+=43;
+        auto save=dense_button("Сохранить свой DNS","Сохранить",0,y,half,37,[&]{persist_custom_dns();},true,25462);EnableWindow(save,editable);
+        auto test=dense_button(custom_dns_running?"Остановить проверку":"Проверить свой DNS",custom_dns_running?"Остановить":"Проверить DNS",half+8,y,half,37,[&]{if(custom_dns_running)dns_worker.request_stop();else start_custom_dns_test();},false,25463);EnableWindow(test,editable||custom_dns_running);y+=44;
+        auto feedback_ctl=label(custom_dns_feedback.empty()?"URL без пароля, параметров и фрагмента. TLS и публичный IP обязательны.":custom_dns_feedback,0,y,w,55,13,false,false,palette.muted);SetWindowLongPtrW(feedback_ctl,GWLP_ID,25465);y+=62;
+        std::string result;{const auto observed=dns_current_observation();std::lock_guard lock(dns_mutex);bool exact=false;try{exact=custom_dns_test_endpoint==canonical_custom_dns_endpoint(parse_custom_dns_endpoint(values()[code_id],custom_dns_transport))&&custom_dns_test_transport==custom_dns_transport;}catch(...){}
+            if(!custom_dns_test_text.empty())result=(exact&&dns_observation_current(custom_dns_test_stamp,observed,custom_dns_test_complete)?std::string("Текущая проверка · "):std::string("Прошлая/неполная проверка · "))+custom_dns_test_text;}
+        auto result_ctl=label(result.empty()?"Не проверено":result,0,y,w,63,13,false,false,palette.muted);SetWindowLongPtrW(result_ctl,GWLP_ID,25466);y+=70;
+        auto assign=dense_button("Назначить выбранный свой DNS","Назначить выбранный карточке",0,y,w,35,[&]{push("dns-catalog-assign");},true,25470);EnableWindow(assign,editable&&custom_dns_id(dns_selected_id)&&dns_provider_supports(dns_selected_id,dns_selected_transport));y+=44;
+        label("Сохранённые профили DNS",0,y,w,30,16,true);y+=37;
+        try{if(!store)throw std::runtime_error("Хранилище недоступно");auto profiles=load_custom_dns_profiles(*store);if(profiles.empty()){label("Своих профилей пока нет",0,y,w,34,13,false,false,palette.muted);return y+42;}
+            for(std::size_t i=0;i<profiles.size();++i){const auto p=profiles[i];const bool chosen=dns_selected_id==p.id&&dns_selected_transport==p.transport;reference_selection_panel(0,y,w,104,chosen);provider_glyph(p.id,p.name,10,y+9,32);fit_text(label(p.name+" · "+dns_transport_name(p.transport),49,y+8,w-59,28,15,true,true),p.name);fit_text(label(p.endpoint,12,y+39,w-24,24,12,false,true,palette.muted),p.endpoint);const auto third=(w-32)/3;
+                auto choose=dense_button("Выбрать свой DNS "+p.name,chosen?"✓ Выбран":"Выбрать",10,y+68,third,29,[this,p]{choose_dns_matrix_provider(p.id,p.transport);},chosen,i==0?25467:0);EnableWindow(choose,!dns_running);
+                auto change=dense_button("Редактировать свой DNS "+p.name,"Редактировать",16+third,y+68,third,29,[this,p]{reset_custom_dns_editor(p);},false,i==0?25468:0);EnableWindow(change,editable);
+                auto erase=dense_button("Удалить свой DNS "+p.name,"Удалить",22+2*third,y+68,third,29,[this,p]{if(!custom_dns_editable()||MessageBoxW(hwnd,L"Удалить сохранённый DNS? Назначенный карточке профиль удалить нельзя.",L"Свой Smart DNS",MB_YESNO|MB_ICONWARNING)!=IDYES)return;try{delete_custom_dns_profile(*store,p.id);if(dns_selected_id==p.id){dns_selected_id.clear();store->set("smart-dns-selected-v1","");}if(custom_dns_edit_id==p.id)reset_custom_dns_editor();custom_dns_feedback="Профиль удалён.";}catch(const std::exception& e){custom_dns_feedback=e.what();}build();},false,i==0?25469:0);EnableWindow(erase,editable);y+=112;
+            }
+        }catch(const std::exception& e){label(e.what(),0,y,w,55,13);y+=63;}
+        return y+12;
+    }
     float smart_dns_connection_view(float w){
         load_dns_selection();label("Подключение Smart DNS",0,8,w,36,21,true);
         label("Выбран: "+dns_selection_text(),0,51,w,42,15,true,false,palette.accent);
-        button("Выбрать в каталоге DNS",0,99,w,37,[&]{dns_section=1;build();});
+        button("Выбрать в каталоге DNS",0,99,(w-8)/2,37,[&]{dns_section=1;build();});button("Свои DNS профили",(w+8)/2,99,(w-8)/2,37,[&]{push("dns-custom");},false,nullptr,25460);
         label("Локальный шлюз · SOCKS5",0,145,w,29,17,true);
         label((smart_dns_provider.empty()?"Нет активного провайдера":smart_dns_provider)+" · "+smart_dns_gateway_status(),0,180,w,50,14,true,false,palette.accent);
         label("Приложение должно поддерживать SOCKS5 с временным логином и паролем и передачу имени домена. Системный DNS не меняется.",0,238,w,66,14,false,false,palette.muted);
@@ -5762,7 +5816,7 @@ struct App {
         }else{
             auto ctl=button(dns_selected_transport=="doh"?"Запустить шлюз выбранного DoH":dns_selected_transport=="dot"?"Запустить шлюз выбранного DoT":"Запустить шлюз выбранного DoQ",0,y,w,40,[&]{start_smart_dns_gateway(dns_selected_id); },true,nullptr,5325);
             EnableWindow(ctl,!dns_running&&!route_busy()&&!dns_selected_id.empty());y+=48;
-            if(dns_selected_transport!="doh"){label("DoT / DoQ: TLS / QUIC без fallback. До 4 одновременных соединений; отдельный защищённый DNS-процесс на запрос A/AAAA может добавить задержку. Слушатель не подтверждает доступность сервера.",0,y,w,84,13,false,false,palette.muted);y+=91;}
+            if(dns_selected_transport!="doh"||custom_dns_id(dns_selected_id)){label("Защищённый DNS: TLS / QUIC без fallback. До 4 одновременных соединений; отдельный защищённый DNS-процесс на запрос A/AAAA может добавить задержку. Слушатель не подтверждает доступность сервера.",0,y,w,84,13,false,false,palette.muted);y+=91;}
         }
         std::string note;std::vector<std::pair<std::string,ProfileHealth>> checks;
         {std::lock_guard lock(dns_mutex);note=smart_dns_gateway_feedback;checks=smart_dns_gateway_rows;}
@@ -6582,6 +6636,7 @@ struct App {
         else if(page=="route-pools")end=route_pool_monitor_view(contentw);
         else if(page=="card-dns")end=card_dns_view(contentw);
         else if(page=="dns-catalog-assign")end=dns_catalog_assign_view(contentw);
+        else if(page=="dns-custom")end=custom_dns_view(contentw);
         else if(page=="routing-sources")end=routing_sources_view(contentw);
         else if(page=="profile-scan")end=profile_scan_view(contentw);
         else if(page=="gateway")end=gateway_view(contentw);
@@ -6843,6 +6898,7 @@ struct App {
             if(lp==0&&HIWORD(wp)==0&&LOWORD(wp)>=tray_open&&LOWORD(wp)<=tray_route_stop){tray_command(LOWORD(wp));return 0;}
             if(HIWORD(wp)==EN_SETFOCUS||HIWORD(wp)==BN_SETFOCUS)PostMessageW(hwnd,focus_message,reinterpret_cast<WPARAM>(reinterpret_cast<HWND>(lp)),0);
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&root==1&&state().page=="tool:smartdns"&&dns_section==0&&LOWORD(wp)==extra_id)dns_edit_scope_changed();
+            if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&root==1&&state().page=="dns-custom"&&LOWORD(wp)==code_id)if(auto note=GetDlgItem(viewport,25466)){SetWindowTextW(note,L"Адрес изменён · текущий замер не подтверждён");InvalidateRect(note,nullptr,FALSE);}
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&!browser_syncing_address&&root==1&&state().page=="browser"&&LOWORD(wp)==target_id)browser_address_dirty=true;
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="tool:satellite"&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id)&&dish_geometry){dish_geometry.reset();if(auto c=GetDlgItem(viewport,4641)){SetWindowTextW(c,L"Координаты изменены. Рассчитайте направление заново.");InvalidateRect(c,nullptr,FALSE);}if(auto c=GetDlgItem(viewport,4642))InvalidateRect(c,nullptr,FALSE);}
             if(HIWORD(wp)==EN_CHANGE&&!rebuilding&&state().page=="media-mask"&&!mask_busy&&(LOWORD(wp)==target_id||LOWORD(wp)==code_id||LOWORD(wp)==marker_id||LOWORD(wp)==extra_id)){

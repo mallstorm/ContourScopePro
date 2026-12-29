@@ -13,9 +13,10 @@ if os.name != "nt" or os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.g
 
 core, client, supervisor = [pathlib.Path(x).resolve() for x in sys.argv[1:4]]
 combined = len(sys.argv)==6 and sys.argv[4]=="--combined"
+custom = len(sys.argv)==5 and sys.argv[4]=="--custom-dns"
 secure_loss = len(sys.argv)==5 and sys.argv[4]=="--secure-loss"
 secure = len(sys.argv)==5 and sys.argv[4] in ("--secure","--secure-loss")
-if len(sys.argv)!=4 and not combined and not secure: raise RuntimeError("Unexpected fixture command")
+if len(sys.argv)!=4 and not combined and not secure and not custom: raise RuntimeError("Unexpected fixture command")
 dpi_module = pathlib.Path(sys.argv[5]).resolve() if combined else None
 if combined: assert hashlib.sha256(dpi_module.read_bytes()).hexdigest()=="eb53ceeeb981cc6735ac24bb1e51e725280b86630e80fdf19ddc4ee4a5b54ef4", "Pinned ByeDPI mismatch"
 openssl = shutil.which("openssl")
@@ -179,6 +180,8 @@ class OwnedH2Dns(socketserver.BaseRequestHandler):
                             reply = dns_reply(body, name, typ, end, idx)
                             with self.server.lock:
                                 self.server.dns_calls.append((idx, name, typ))
+                            if custom and idx==0 and name.startswith("withheld-"):
+                                conn.send_headers(event.stream_id, [(":status","503"),("content-length","0")],end_stream=True);continue
                             conn.send_headers(event.stream_id, [(":status","200"),("content-type","application/dns-message"),("content-length",str(len(reply)))])
                             conn.send_data(event.stream_id, reply, end_stream=True)
                         except (ValueError, UnicodeError, IndexError, struct.error):
@@ -326,10 +329,10 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     media.calls = 0
     servers=[https,dns_h2,media]
     dot=None;quic=None;secure_calls=[]
-    if secure:
+    if secure or custom:
         from secure_dns_fixture import DotServer,Handler,QuicFixture
-        dot=DotServer(("127.0.0.1",0),Handler);dot.context=ctx;dot.answers=RouteAnswers(0,https.lock,secure_calls);servers.append(dot)
-        quic=QuicFixture(cert,key,RouteAnswers(1,https.lock,secure_calls))
+        dot=DotServer(("127.0.0.1",0),Handler);dot.context=ctx;dot.answers=RouteAnswers(1 if custom else 0,https.lock,secure_calls);servers.append(dot)
+        if secure:quic=QuicFixture(cert,key,RouteAnswers(1,https.lock,secure_calls))
     combined_http=None;dpi_proc=None;vless_proc=None;preflight_proc=None;vless_server_log=root/"vless-server.log";preflight_log=root/"vless-preflight.log";user=""
     if combined:
         combined_http=http.server.ThreadingHTTPServer(("127.0.0.1",0),CombinedHttp);combined_http.calls=[];combined_http.lock=threading.Lock();servers.append(combined_http)
@@ -353,6 +356,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
         base = f"https://127.0.0.1:{dns_h2.server_address[1]}"
         args=[str(supervisor),str(core),"ContourLabFull-"+guid[:8],guid,str(allowed),str(denied),str(media.server_address[1]),base+"/alpha",str(log),"--split",base+"/beta",base+"/common"]
         if secure:args[9]="--secure-split";args.extend([str(dot.server_address[1]),str(quic.port)])
+        if custom:args[9]="--custom-split";args[7]=f"https://127.0.0.1:{dns_h2.server_address[1]}/alpha";args.append(str(dot.server_address[1]))
         if combined:
             dpi_port=owned_free_port();vless_port=owned_free_port();user=str(uuid.uuid4());target_port=combined_http.server_port
             while vless_port==dpi_port:vless_port=owned_free_port()
@@ -425,7 +429,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
             assert query_dns(name, 28) == AAAA_MARKERS[i], name
         negative = f"negative-{tag}.{DNS_SUFFIXES[0]}"
         query_dns(negative, 1, negative=True)
-        if secure:
+        if secure or custom:
             negative2=f"negative-{tag}.{DNS_SUFFIXES[1]}";query_dns(negative2,1,negative=True)
         # Actual media route, separate from Smart DNS, through the selected
         # process+Host rule to owned SOCKS; DNS comes from common resolver.
@@ -481,11 +485,22 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                 with https.lock:
                     assert {idx for idx,host,_ in secure_calls if host==failed}=={i} and not any(host==failed for _,host,_ in https.dns_calls),"Withheld protected query not observed or leaked"
             assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after protected endpoint failures"
+        if custom:
+            blocked=f"withheld-{tag}.{DNS_SUFFIXES[0]}"
+            try:query_dns(blocked,1,negative=True)
+            except socket.timeout:pass
+            with https.lock:
+                assert {idx for idx,host,_ in https.dns_calls if host==blocked}=={0} and not any(host==blocked for _,host,_ in secure_calls),"Custom DoH HTTP refusal leaked to another resolver"
+            assert query_dns(f"independent-{tag}.{DNS_SUFFIXES[2]}",1)==A_MARKERS[2],"Ordinary DNS lost after custom DoH refusal"
         with https.lock:
             calls, tls = list(https.dns_calls), list(https.tls_calls)
             if secure:
                 assert all(idx==2 for idx,_,_ in calls),("Protected DNS leaked to DoH",calls)
                 assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"DoQ negative did not reach selected server"
+                calls+=list(secure_calls)
+            if custom:
+                assert all(idx in (0,2) for idx,_,_ in calls) and all(idx==1 for idx,_,_ in secure_calls),"Custom DNS transport or common resolver overlap"
+                assert {idx for idx,host,_ in secure_calls if host==negative2}=={1},"Custom DoT negative not handled by selected resolver"
                 calls+=list(secure_calls)
         for i, name in enumerate(names):
             for typ in (1, 28):
@@ -542,7 +557,7 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
                     stop_rows = [line.removeprefix("RECOVERY_STOP ") for line in output if line.startswith("RECOVERY_STOP ")]
                     assert len(baseline_rows) == len(stop_rows) == 1, "Actual durable baseline/stop receipts missing"
                     native = json.loads(stop_rows[0])
-                    if secure:assert native["dns_bridges_exited"] is True,native
+                    if secure or custom:assert native["dns_bridges_exited"] is True,native
                     if secure_loss:assert len([line for line in output if line.startswith("DNS_BRIDGE_LOSS ") and line.endswith(" restored")])==1,"Actual owned DNS bridge loss not observed"
                     assert all(native.get(k) is True for k in ("restored", "core_exited", "adapter_absent", "routes_match", "dns_match", "wfp_match")), native
                     proof = subprocess.run([str(supervisor), "--assess-recovery"], input=baseline_rows[0]+"\n", capture_output=True, text=True, timeout=15)
@@ -570,3 +585,4 @@ with tempfile.TemporaryDirectory(prefix="contour-smart-dns-split-") as tmp:
     assert after_rx >= before_rx and after_tx >= before_tx and after_rx + after_tx > before_rx + before_tx and rate_points >= 2, "No measured post-baseline adapter delta"
     print("PASS actual Wintun monitor observed aggregate delta during owned fixture traffic and preserved stopped totals")
     print("PASS full Wintun separate A/AAAA DNS zones, no negative fallback, Windows DNS + strict loopback TLS, independent media process route, rollback")
+    if custom:print("PASS owned custom DoH/DoT scoped bridge under real full TUN, refusal no fallback and baseline rollback")

@@ -1,4 +1,5 @@
 #pragma once
+#include "contour/dns_health.hpp"
 #include "profiles_win.hpp"
 #include "tunnel_plan.hpp"
 namespace contour {
@@ -15,6 +16,9 @@ struct RoutingCard {
     std::string dns_transport="doh"; // old encrypted cards implicitly DoH
 };
 std::string new_card_id();
+std::vector<CustomDnsProfile> load_custom_dns_profiles(const Store& store);
+CustomDnsProfile save_custom_dns_profile(Store& store,CustomDnsProfile profile);
+void delete_custom_dns_profile(Store& store,const std::string& id);
 std::vector<RoutingCard> routing_cards(const Store& store);
 void save_routing_card(Store& store,RoutingCard card);
 void delete_routing_card(Store& store,const std::string& id);

@@ -187,6 +187,7 @@ TunnelOptions tunnel_bind_bridge(const TunnelOptions& o,const std::string& execu
     if(std::none_of(bound.internal_direct.begin(),bound.internal_direct.end(),[&](const auto& p){return lower(normalize_process_route_path(p))==lower(normalized);}))bound.internal_direct.push_back(normalized);
     return bound;
 }
+bool smart_dns_uses_bridge(const SmartDnsDomainPolicy& policy) noexcept{return policy.transport!="doh"||custom_dns_id(policy.provider_id);}
 void validate_tunnel_options(const TunnelOptions& o){
     // Semantic validation only; synthetic endpoints never leave this function.
     auto pools=tunnel_card_pools(o);auto test=o;
@@ -205,7 +206,7 @@ void validate_tunnel_options(const TunnelOptions& o){
         std::vector<GatewayProfile> local;for(std::size_t n=0;n<profiles.size();++n)local.push_back(GatewayProfile::parse("socks5://validation:synthetic-validation@127.0.0.1:"+std::to_string(61000+n)));
         test=tunnel_bind_bridge(test,"C:/ContourValidation/Modules/sing-box/sing-box.exe",local);
     }
-    unsigned short validation_port=61100;std::map<std::pair<std::string,std::string>,std::pair<unsigned short,std::size_t>> secure_groups;for(auto& policy:test.smart_dns)if(policy.transport!="doh"){if(policy.local_dns_port)invalid("Untrusted prebound DNS policy");auto key=std::make_pair(policy.transport,policy.doh_url);if(!secure_groups.contains(key)){if(secure_groups.size()>=8)invalid("At most 8 distinct protected DNS endpoints");secure_groups[key]={validation_port++,0};}auto& group=secure_groups.at(key);group.second+=policy.domains.size();if(group.second>128)invalid("At most 128 domains per protected DNS endpoint");policy.local_dns_port=group.first;}
+    unsigned short validation_port=61100;std::map<std::pair<std::string,std::string>,std::pair<unsigned short,std::size_t>> secure_groups;for(auto& policy:test.smart_dns)if(smart_dns_uses_bridge(policy)){if(policy.local_dns_port)invalid("Untrusted prebound DNS policy");auto key=std::make_pair(policy.transport,policy.doh_url);if(!secure_groups.contains(key)){if(secure_groups.size()>=8)invalid("At most 8 distinct protected DNS endpoints");secure_groups[key]={validation_port++,0};}auto& group=secure_groups.at(key);group.second+=policy.domains.size();if(group.second>128)invalid("At most 128 domains per protected DNS endpoint");policy.local_dns_port=group.first;}
     (void)tunnel_config(test);
 }
 Json tunnel_config(const TunnelOptions& o){
@@ -239,8 +240,8 @@ Json tunnel_config(const TunnelOptions& o){
     if(o.smart_dns.size()>32)invalid("Too many Smart DNS policies");
     for(const auto& policy:o.smart_dns){
         if(policy.provider_id.empty()||policy.domains.empty()||policy.domains.size()>64)invalid("Invalid Smart DNS policy");
-        const bool protected_transport=policy.transport=="dot"||policy.transport=="doq";
-        if(protected_transport){const auto endpoint=parse_secure_dns_endpoint(policy.doh_url,policy.transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,false);if(endpoint.port==53)invalid("Protected DNS port 53 conflicts with system DNS capture");if(!policy.local_dns_port)invalid("Protected DNS requires owned bridge");}
+        const bool protected_transport=smart_dns_uses_bridge(policy);
+        if(protected_transport){if(policy.transport!="doh"&&policy.transport!="dot"&&policy.transport!="doq")invalid("Invalid protected DNS transport");const auto endpoint=custom_dns_id(policy.provider_id)?parse_custom_dns_endpoint(policy.doh_url,policy.transport,false):parse_secure_dns_endpoint(policy.doh_url,policy.transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,false);if(endpoint.port==53)invalid("Protected DNS port 53 conflicts with system DNS capture");if(!policy.local_dns_port)invalid("Protected DNS requires owned bridge");}
         else {const auto url=Url::parse(policy.doh_url);if(policy.transport!="doh"||policy.local_dns_port||!url.secure()||url.path=="/"||policy.doh_url.find('#')!=std::string::npos)invalid("Invalid DoH policy");}
         Json match=Json::array();for(const auto& raw:policy.domains){auto d=normalize_route_domain(raw);if(!private_domain_namespace(d).empty())invalid("Private network cannot use ordinary Smart DNS");
             for(const auto& previous:dns_claims)if(d==previous||d.ends_with("."+previous)||previous.ends_with("."+d))invalid("Conflicting shared DNS domain policies");
