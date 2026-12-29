@@ -1,4 +1,6 @@
 #include "contour/batch.hpp"
+#include "contour/dns_provider_mark.hpp"
+#include <set>
 #include "contour/import.hpp"
 #include "contour/store.hpp"
 #include <sqlite3.h>
@@ -20,6 +22,10 @@ struct Directory {
 }
 int main(){
  try{
+    using M=DnsProviderMark;
+    const std::pair<std::string_view,M> marks[]={{"dns-ai",M::ai},{"geohide-eu",M::geohide},{"geohide-us",M::geohide},{"comss-one",M::comss},{"xbox-dns",M::xbox},{"malw-link",M::malw},{"malw-link-cloudflare",M::malw},{"bezmezhau",M::bezmezhau},{"geodema",M::geodema},{"webshift",M::webshift},{"magicdns-ru",M::magic},{"magicdns",M::magic},{"magicdns-alt",M::magic},{"dagami",M::dagami},{"dagami-test",M::dagami}};
+    std::set<M> families;for(auto [id,mark]:marks){require(dns_provider_mark(id)==mark,"Known DNS provider family mark");families.insert(mark);}require(families.size()==10,"Ten distinct real provider families");
+    require(dns_provider_mark("geohide")==M::geohide&&dns_provider_mark("comss.one")==M::comss,"Explicit provider aliases");require(dns_provider_mark("")==M::unknown&&dns_provider_mark("user-custom")==M::unknown&&dns_provider_mark("magicdns-fake")==M::unknown,"Unknown DNS neutral mark");
     for(auto host:{"127.0.0.1","127.255.0.2","::1","0:0:0:0:0:0:0:1"})require(is_loopback_literal(host),"loopback literal");
     for(auto host:{"localhost","127.0.0.1.example","192.168.1.1","::ffff:127.0.0.1","::2","example.test"})require(!is_loopback_literal(host),"non-loopback rejected");
     auto plan=BatchPlan::parse_loopback("# owned fixture\nhttp://127.0.0.1:8000/200\nhttp://127.0.0.1:8000/403\nhttp://127.0.0.1:8000/200\nhttps://[::1]/");

@@ -1,4 +1,5 @@
 #include "contour/ui.hpp"
+#include "contour/dns_provider_mark.hpp"
 #include "contour/runtime_intent.hpp"
 #include "contour/platform.hpp"
 #include "contour/ip_lookup_win.hpp"
@@ -118,7 +119,7 @@ struct Skin {
     bool bold=false,button=false,card=false,draw_text=true,tile=false,active_tab=false,hero=false,navigation=false;
     int nav_icon=-1;float nav_scale=1.f,nav_center=16.f,nav_text_x=30.f;
     std::wstring subtitle,visual_text;
-    int service_mark=-1;
+    int service_mark=-1;int provider_mark=-1;bool provider_inline=false;
     bool brand=false,flat=false,toggle_switch=false,checkbox=false,choice_check=false,hover=false,ellipsize=false,left_align=false,primary_fill=false,large_switch=false,switch_right=false,pill=false,check_button=false,strong_outline=false,accent_icon=false,caption_control=false,caption_close=false;
     IDWriteTextFormat* detail_format=nullptr;
     bool row_text_center=false;
@@ -158,6 +159,44 @@ struct Skin {
         default:break;
         }
         if(nav_scale!=1.f)target->SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+    // Original, illustrative provider-family symbols, not third-party brand artwork.
+    // Shapes remain distinct in monochrome and use the current accessible palette.
+    void paint_provider_mark(float cx,float cy,float diameter){
+        if(provider_mark<0||diameter<4)return;const float k=diameter/24.f;
+        auto p=[&](float x,float y){return D2D1::Point2F(cx+x*k,cy+y*k);};
+        auto lin=[&](float a,float b,float c,float d){target->DrawLine(p(a,b),p(c,d),brush,1.65f*k);};
+        auto ring=[&](float x,float y,float r){target->DrawEllipse(D2D1::Ellipse(p(x,y),r*k,r*k),brush,1.55f*k);};
+        auto dot=[&](float x,float y,float r){target->FillEllipse(D2D1::Ellipse(p(x,y),r*k,r*k),brush);};
+        auto path=[&](std::initializer_list<D2D1_POINT_2F> points,bool closed=false){ID2D1PathGeometry* g=nullptr;ID2D1GeometrySink* sink=nullptr;if(SUCCEEDED(factory->CreatePathGeometry(&g))&&SUCCEEDED(g->Open(&sink))){auto it=points.begin();if(it!=points.end()){sink->BeginFigure(*it++,D2D1_FIGURE_BEGIN_HOLLOW);for(;it!=points.end();++it)sink->AddLine(*it);sink->EndFigure(closed?D2D1_FIGURE_END_CLOSED:D2D1_FIGURE_END_OPEN);}if(SUCCEEDED(sink->Close()))target->DrawGeometry(g,brush,1.65f*k);}release(sink);release(g);};
+        brush->SetColor(color(palette.panel));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-11*k,cy-11*k,cx+11*k,cy+11*k),5*k,5*k),brush);
+        brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-11*k,cy-11*k,cx+11*k,cy+11*k),5*k,5*k),brush,1*k);
+        brush->SetColor(color(palette.text));
+        using M=DnsProviderMark;switch(static_cast<M>(provider_mark)){
+        case M::ai: // central processor and four neural terminals
+            path({p(-4,-4),p(4,-4),p(4,4),p(-4,4)},true);dot(0,0,1.7f);
+            for(int i:{-1,1}){lin(i*4,0,i*8,0);dot(i*8,0,1.5f);lin(0,i*4,0,i*8);dot(0,i*8,1.5f);}break;
+        case M::geohide: // masked globe
+            ring(0,0,7.5f);target->DrawEllipse(D2D1::Ellipse(p(0,0),3.2f*k,7.5f*k),brush,1.4f*k);lin(-7,0,7,0);brush->SetColor(color(palette.accent));path({p(-8,5),p(0,-3),p(8,5)});break;
+        case M::comss: // shield with a security check
+            path({p(-7,-6),p(0,-9),p(7,-6),p(6,3),p(0,8),p(-6,3)},true);path({p(-4,0),p(-1,3),p(4,-3)});break;
+        case M::xbox: // game-controller silhouette, no proprietary X artwork
+            path({p(-8,4),p(-7,-4),p(-3,-6),p(3,-6),p(7,-4),p(8,4),p(6,7),p(2,3),p(-2,3),p(-6,7)},true);lin(-6,-1,-2,-1);lin(-4,-3,-4,1);dot(4,-2,1.1f);dot(6,0,1.1f);break;
+        case M::malw: // interlocking network links
+            ring(-3,0,4.7f);ring(3,0,4.7f);brush->SetColor(color(palette.accent));lin(-2,-4,2,-4);lin(-2,4,2,4);break;
+        case M::bezmezhau: // infinity and boundary-free arrows
+            path({p(-8,0),p(-5,-4),p(-2,-4),p(5,4),p(8,0),p(5,-4),p(2,-4),p(-5,4),p(-8,0)});break;
+        case M::geodema: // map locator
+            path({p(0,8),p(-6,0),p(-6,-4),p(-3,-7),p(3,-7),p(6,-4),p(6,0),p(0,8)},true);ring(0,-3,2.5f);break;
+        case M::webshift: // two offset route arrows
+            path({p(-9,-3),p(7,-3),p(3,-7)});lin(7,-3,3,1);path({p(9,4),p(-7,4),p(-3,8)});lin(-7,4,-3,0);break;
+        case M::magic: // four-point spark and smaller satellite
+            path({p(0,-9),p(2,-2),p(9,0),p(2,2),p(0,9),p(-2,2),p(-9,0),p(-2,-2)},true);brush->SetColor(color(palette.accent));dot(7,-7,1.4f);break;
+        case M::dagami: // nested angular gemstone
+            path({p(0,-9),p(8,-2),p(0,9),p(-8,-2)},true);path({p(-8,-2),p(8,-2),p(0,2),p(-8,-2)});lin(0,2,0,9);break;
+        default: // neutral resolver/network infrastructure
+            for(float y:{-5.f,1.f,7.f}){lin(-6,y,6,y);dot(-6,y,1.3f);dot(6,y,1.3f);}lin(0,-8,0,8);break;
+        }
     }
     void paint(HWND hwnd) {
         PAINTSTRUCT ps;BeginPaint(hwnd,&ps);RECT rc{};GetClientRect(hwnd,&rc);
@@ -245,6 +284,7 @@ struct Skin {
                     target->FillEllipse(D2D1::Ellipse(point,2.1f,2.1f),brush);
                 brush->SetOpacity(1.0f);
             }
+            if(provider_mark>=0)paint_provider_mark(provider_inline?nav_center:size.width*.5f,size.height*.5f,provider_inline?std::min(28.f,size.height-4):std::min(size.width,size.height)-2);
             if(draw_text&&!brand&&!check_button&&service_mark<0) {
                 if(!format) {
                     writer->CreateTextFormat(L"Segoe UI",nullptr,bold?DWRITE_FONT_WEIGHT_SEMI_BOLD:DWRITE_FONT_WEIGHT_NORMAL,DWRITE_FONT_STYLE_NORMAL,DWRITE_FONT_STRETCH_NORMAL,font,L"ru-RU",&format);
@@ -295,7 +335,7 @@ LRESULT CALLBACK skin_proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD
     case WM_MOUSELEAVE:if(s->hover){s->hover=false;InvalidateRect(hwnd,nullptr,FALSE);}break;
     case BM_SETCHECK:if(s->checkbox){auto result=DefSubclassProc(hwnd,msg,wp,lp);InvalidateRect(hwnd,nullptr,FALSE);return result;}break;
     case WM_GETOBJECT:if(s->button&&static_cast<LONG>(lp)==UiaRootObjectId)return automation_object(hwnd,wp,lp);break;
-    case WM_NCDESTROY:{RemovePropW(hwnd,L"Contour.RowCenter");RemovePropW(hwnd,L"Contour.RowStack");RemovePropW(hwnd,automation_tag_name);auto result=DefSubclassProc(hwnd,msg,wp,lp);RemoveWindowSubclass(hwnd,skin_proc,1);delete s;return result;}
+    case WM_NCDESTROY:{RemovePropW(hwnd,L"Contour.DnsProviderMark");RemovePropW(hwnd,L"Contour.RowCenter");RemovePropW(hwnd,L"Contour.RowStack");RemovePropW(hwnd,automation_tag_name);auto result=DefSubclassProc(hwnd,msg,wp,lp);RemoveWindowSubclass(hwnd,skin_proc,1);delete s;return result;}
     }
     return DefSubclassProc(hwnd,msg,wp,lp);
 }
@@ -552,11 +592,13 @@ struct App {
         return std::clamp((width-4.f)/(static_cast<float>(chars)*.64f*scale),floor,desired);
     }
     HWND provider_glyph(const std::string& id,const std::string& name,float x,float y,float size){
-        auto ctl=label(name.empty()||static_cast<unsigned char>(name[0])>=128?"DNS":name.substr(0,1),x,y,size,size,12,true,true,palette.text);DWORD_PTR d=0;
-        if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->card=true;
-            // Distinct generic provider badges, not invented official logos.
-            st->palette.panel=id=="comss-one"?0xb92b33:id=="dns-ai"?0x167d78:id=="geohide-eu"||id=="geohide-us"?0x254e90:0x244755;
-        }return ctl;
+        auto ctl=label("",x,y,size,size,12,false,true);DWORD_PTR d=0;
+        if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->provider_mark=static_cast<int>(dns_provider_mark(id));st->draw_text=false;}
+        SetPropW(ctl,L"Contour.DnsProviderMark",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(dns_provider_mark(id))+1));
+        full_tooltip(ctl,name+" · условная пиктограмма сервиса");return ctl;
+    }
+    void provider_inline_visual(HWND ctl,const std::string& id){
+        DWORD_PTR d=0;if(GetWindowSubclass(ctl,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->provider_mark=static_cast<int>(dns_provider_mark(id));st->provider_inline=true;st->navigation=true;st->nav_icon=-1;st->nav_center=22.f;st->nav_text_x=42.f;}
     }
     HWND service_glyph(const std::string& name,float x,float y,float size){
         int icon=name=="ChatGPT"?0:name=="Claude"?1:name=="YouTube"?2:name=="RuTube"?3:name=="Telegram"?4:5;
@@ -5347,7 +5389,7 @@ struct App {
             try{auto registry=read_registry(L"dns-registry.json");int displayed=0;for(const auto& provider:registry.at("providers")){
                 auto id=provider.value("id",""),name=provider.value("name",id);if(id.empty()||provider.at("protocols").value("doh","").empty())continue;
                 if(displayed>=5)break;++displayed;panel(0,y,w,39);const bool chosen=dns_selected_id==id&&dns_selected_transport=="doh";
-                label(name,10,y+7,namew-14,30,13,true,true);
+                provider_glyph(id,name,9,row_center(y,39,27),27);fit_text(label(name,42,row_center(y,39,28),namew-46,28,13,true,true),name);
                 label("—",namew,y+9,dnsw-4,24,13,false,true,palette.muted);label("—",namew+dnsw,y+9,httpw-4,24,13,false,true,palette.muted);
                 for(std::size_t k=0;k<shown.size();++k)label("—",service_x+k*servicew,y+9,servicew-3,24,12,false,true,palette.muted);
                 dense_button(chosen?"Выбран":"Выбрать",chosen?"✓":"□",w-86,y+5,34,29,[this,id]{choose_dns_matrix_provider(id,"doh");},chosen,0,15);
@@ -5359,7 +5401,7 @@ struct App {
             const auto key=row.id+"|"+row.transport;
             const bool selected=dns_selected_id==row.id&&dns_selected_transport==row.transport,opened=dns_matrix_open==key;
             panel(0,y,w,41);if(selected)line(1,y+3,2,35,palette.accent);
-            label(row.name+" · "+row.transport,10,y+7,namew-15,33,13,true,true);
+            provider_glyph(row.id,row.name,9,row_center(y,41,27),27);fit_text(label(row.name+" · "+row.transport,42,row_center(y,41,28),namew-47,28,13,true,true),row.name+" · "+row.transport);
             label(std::to_string(row.dns_answered)+"/"+std::to_string(row.requested),namew,y+9,dnsw-4,28,12,true,true,row.dns_answered?palette.accent:palette.muted);
             label(std::to_string(row.https_ok)+"/"+std::to_string(row.requested),namew+dnsw,y+9,httpw-4,28,12,true,true,row.https_ok?palette.accent:palette.muted);
             std::map<std::string,std::pair<unsigned,unsigned>> stats;for(const auto& host:row.hosts){auto& v=stats[host.target.service];++v.second;auto pass=[](const std::optional<ProfileHealth>& p){return p&&p->state==ProfileHealthState::reachable&&p->http_code>=200&&p->http_code<400;};if(pass(host.ipv4)||pass(host.ipv6))++v.first;}
@@ -5407,12 +5449,12 @@ struct App {
             for(const auto& host:row.hosts){auto& stats=service_stats[host.target.service];++stats.second;auto success=[](const std::optional<ProfileHealth>& p){return p&&p->http_code>=200&&p->http_code<400&&p->state==ProfileHealthState::reachable;};if(success(host.ipv4)||success(host.ipv6))++stats.first;}
             std::string services;for(const auto& [service,stats]:service_stats){if(!services.empty())services+=" · ";services+=service+" "+std::to_string(stats.first)+"/"+std::to_string(stats.second);}
             if(wide){
-                label(row.name+" · "+row.transport+(row.complete?"":" · неполный"),10,y+6,w*.25f,32,16,true,true);
+                provider_glyph(row.id,row.name,10,y+6,28);fit_text(label(row.name+" · "+row.transport+(row.complete?"":" · неполный"),44,y+6,w*.25f-34,28,14,true,true),row.name+" · "+row.transport);
                 label(dns,w*.27f,y+7,w*.22f,30,13,true,true,palette.muted);
                 label(https,w*.49f,y+7,w*.50f-12,30,13,true,true,palette.text);
                 label(services.empty()?"Нет измерений по сервисам":services,10,y+39,w-20,31,13,false,true,palette.muted);
             }else{
-                label(row.name+" · "+row.transport+(row.complete?"":" · неполный"),10,y+5,w-20,26,16,true,true);
+                provider_glyph(row.id,row.name,10,y+4,27);fit_text(label(row.name+" · "+row.transport+(row.complete?"":" · неполный"),44,y+4,w-54,27,15,true,true),row.name+" · "+row.transport);
                 label(https,10,y+32,w-20,25,13,true,true,palette.text);label(dns,10,y+57,w-20,24,13,false,true,palette.muted);
                 label(services.empty()?"Нет измерений по сервисам":services,10,y+82,w-20,35,12,false,true,palette.muted);
             }
@@ -5429,7 +5471,7 @@ struct App {
         return y+12;
     }
     float dns_catalog_assign_view(float w){
-        SetWindowLongPtrW(label("Назначить Smart DNS карточке",0,6,w,40,22,true),GWLP_ID,5415);label("Выбранный DoH: "+selected_dns_label(dns_selected_id)+" · сохранение не запускает туннель",0,52,w,58,14,false,false,palette.muted);float y=118;
+        SetWindowLongPtrW(label("Назначить Smart DNS карточке",0,6,w,40,22,true),GWLP_ID,5415);provider_glyph(dns_selected_id,selected_dns_label(dns_selected_id),0,60,36);label("Выбранный DoH: "+selected_dns_label(dns_selected_id)+" · сохранение не запускает туннель",44,52,w-44,58,14,false,false,palette.muted);float y=118;
         if(!store||store->readonly()||route_busy()||dns_selected_transport!="doh"||dns_selected_id.empty()){label("Назначение недоступно: остановите маршрутизацию и выберите DoH.",0,y,w,48,14);return y+58;}
         auto cards=routing_cards(*store);bool any=false;const auto provider=dns_selected_id;
         for(const auto& card:cards)if(card.mode==CardMode::smart_dns){any=true;tile(card.name,"Текущий провайдер: "+selected_dns_label(card.provider_id),0,y,w,64,[this,id=card.id,provider]{
@@ -5456,7 +5498,7 @@ struct App {
         const DnsMatrixRow* chosen=nullptr;for(const auto& r:measured)if(r.id==dns_selected_id&&r.transport==dns_selected_transport)chosen=&r;
         const std::array<std::pair<std::string,std::string>,4> facts={{{"Выбранный DNS",dns_selected_id.empty()?"Не выбран":selected_dns_label(dns_selected_id)},{"Задержка DNS",chosen&&chosen->dns_answered?std::to_string(chosen->avg_dns_ms)+" мс":"—"},{"Доступность",chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested):"—"},{"Совместимость","YouTube / TG / GPT / Claude"}}};
         float card_x=0;const std::array<float,4> weights={.257f,.196f,.219f,.328f};const std::array<int,4> glyphs={3,20,21,22};for(int i=0;i<4;++i){const float width=full?(w-36)*weights[i]:cw,x=card_x;panel(x,y,width,full?114.f:108.f);
-            const float inset=full?80.f:10.f;if(full){auto glyph=label("",x+13,y+14,56,58,14,false,true,palette.accent);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_icon=glyphs[i];st->navigation=true;st->nav_center=28.f;st->nav_scale=2.35f;st->accent_icon=true;}}auto title=label(facts[i].first,x+inset,y+10,width-inset-10,25,readable_font(facts[i].first,width-inset-10,full?17.f:14.f),false,true);fit_text(title,facts[i].first);if(i==2)SetWindowLongPtrW(title,GWLP_ID,25204);
+            const float inset=full?80.f:10.f;if(full&&i==0){provider_glyph(dns_selected_id,facts[i].second,x+13,y+16,56);}else if(full){auto glyph=label("",x+13,y+14,56,58,14,false,true,palette.accent);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_icon=glyphs[i];st->navigation=true;st->nav_center=28.f;st->nav_scale=2.35f;st->accent_icon=true;}}auto title=label(facts[i].first,x+inset,y+10,width-inset-10,25,readable_font(facts[i].first,width-inset-10,full?17.f:14.f),false,true);fit_text(title,facts[i].first);if(i==2)SetWindowLongPtrW(title,GWLP_ID,25204);
             if(i<3){std::string value=facts[i].second;if(i==2&&chosen&&chosen->complete&&chosen->requested)value=std::to_string(100*chosen->https_ok/chosen->requested)+" %";auto v=label(value,x+inset,y+36,width-inset-10,37,readable_font(value,width-inset-10,full?24.f:18.f),true,true,palette.text);fit_text(v,value);if(i==2)SetWindowLongPtrW(v,GWLP_ID,25205);std::string note;if(i==0)note=smart_dns_phase==SmartDnsGatewayPhase::listening?"Активен: "+smart_dns_provider:"Локальный шлюз выключен";else if(i==1)note=chosen&&chosen->dns_answered?std::to_string(chosen->dns_answered)+" DNS-ответов":"Нет замера";else note=chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested)+" HTTPS":"HTTPS не измерено";auto detail=label(note,x+inset,y+78,width-inset-10,26,readable_font(note,width-inset-10,full?13.f:11.f),false,true,palette.muted);fit_text(detail,note);if(i==2)SetWindowLongPtrW(detail,GWLP_ID,25206);}
             else{const float left=full?inset:8.f,sw=(width-left-8)/4;for(int k=0;k<4;++k){service_glyph(compatibility[k],x+left+k*sw+(sw-std::min(full?37.f:30.f,sw))*.5f,y+38,std::min(full?37.f:30.f,sw));auto fact=compatibility_fact(chosen,compatibility[k]);label(fact,x+left+k*sw,y+77,sw,25,full?15.f:12.f,true,true,fact=="✓"?palette.accent:palette.muted);}}card_x+=width+12;}y+=full?140.f:120.f;
         const float searchw=w*(full?.31f:.27f),filter_h=full?42.f:36.f;edit(target_id,"Поиск провайдера / URL",0,y,searchw,filter_h);
@@ -5523,7 +5565,7 @@ struct App {
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& row:registry.at("providers")){
             auto id=row.value("id",""),name=row.value("name",id);if(id.empty())continue;
             const auto access=access_results.find(id);const bool do_https=dns_transport=="doh";const float row_height=do_https?(access==access_results.end()?190.f:262.f):150.f;
-            panel(0,y,w,row_height);label(name,12,y+8,w-24,24,16,true,true);
+            panel(0,y,w,row_height);provider_glyph(id,name,12,y+6,28);fit_text(label(name,48,y+6,w-60,28,16,true,true),name);
             auto it=results.find(id);const bool supported=!row.at("protocols").value(dns_transport,"").empty();
             auto summary=!supported?"Этот транспорт не заявлен":it==results.end()?"Доступность не проверена":"A: "+dns_result_text(it->second.first)+"\nAAAA: "+dns_result_text(it->second.second);
             label(summary,12,y+35,w-24,42,12,false,true,palette.muted);
@@ -5577,13 +5619,13 @@ struct App {
     }
     float dns_rules_view(float w){
         label("Правила сервисов",0,7,w,36,21,true);label("Smart DNS назначается отдельно карточке. Сохранённая конфигурация не означает активный туннель.",0,48,w,50,13,false,false,palette.muted);float y=104;
-        if(store)for(const auto& card:routing_cards(*store))if(card.mode==CardMode::smart_dns){panel(0,y,w,68);service_glyph(card.name,12,y+15,34);label(card.name,55,y+8,w*.40f-55,25,16,true,true);label(std::to_string(card.domains.size())+" доменов",55,y+37,w*.40f-55,22,12,false,true,palette.muted);label(selected_dns_label(card.provider_id),w*.42f,y+12,w*.34f,43,14,true,true);auto action=dense_button("Настроить "+card.name,"Настроить",w*.77f,y+17,w*.23f-10,34,[this,card]{if(!route_busy())edit_card(card);});EnableWindow(action,!route_busy());y+=76;}
+        if(store)for(const auto& card:routing_cards(*store))if(card.mode==CardMode::smart_dns){panel(0,y,w,68);service_glyph(card.name,12,y+15,34);label(card.name,55,y+8,w*.40f-55,25,16,true,true);label(std::to_string(card.domains.size())+" доменов",55,y+37,w*.40f-55,22,12,false,true,palette.muted);provider_glyph(card.provider_id,selected_dns_label(card.provider_id),w*.42f,row_center(y,68,30),30);fit_text(label(selected_dns_label(card.provider_id),w*.42f+37,y+12,w*.34f-37,43,14,true,true),selected_dns_label(card.provider_id));auto action=dense_button("Настроить "+card.name,"Настроить",w*.77f,y+17,w*.23f-10,34,[this,card]{if(!route_busy())edit_card(card);});EnableWindow(action,!route_busy());y+=76;}
         dense_button("Открыть маршрутизацию","Открыть маршрутизацию",0,y,w,36,[&]{open_section("keys");},true);return y+48;
     }
     float dns_journal_view(float w){
         label("Журнал Smart DNS",0,7,w,36,21,true);std::vector<DnsMatrixRow> rows;std::string status,scope;{std::lock_guard lock(dns_mutex);rows=dns_matrix_rows;status=dns_feedback;scope=dns_matrix_scope;}
         float y=53;panel(0,y,w,66);label(status.empty()?"В этом сеансе проверок нет":status,12,y+8,w-24,25,14,true,true,palette.accent);label(scope.empty()?"Домены не измерены":scope,12,y+35,w-24,24,12,false,true,palette.muted);y+=76;
-        for(const auto& row:rows){panel(0,y,w,69);label(row.name+" · "+row.transport,12,y+8,w-24,25,15,true,true);label(row.complete?("DNS "+std::to_string(row.dns_answered)+"/"+std::to_string(row.requested)+" · HTTPS 2xx/3xx "+std::to_string(row.https_ok)+"/"+std::to_string(row.requested)):"Замер неполный",12,y+37,w-24,25,13,false,true,palette.muted);y+=77;}
+        for(const auto& row:rows){panel(0,y,w,69);provider_glyph(row.id,row.name,12,y+6,28);fit_text(label(row.name+" · "+row.transport,48,y+6,w-60,28,15,true,true),row.name+" · "+row.transport);label(row.complete?("DNS "+std::to_string(row.dns_answered)+"/"+std::to_string(row.requested)+" · HTTPS 2xx/3xx "+std::to_string(row.https_ok)+"/"+std::to_string(row.requested)):"Замер неполный",12,y+37,w-24,25,13,false,true,palette.muted);y+=77;}
         dense_button("Открыть подробное сравнение","Открыть подробное сравнение",0,y,w,35,[&]{dns_section=0;state().scroll=0;build();});return y+45;
     }
     float smart_dns_view(float w){
@@ -5597,7 +5639,7 @@ struct App {
         label("Провайдер Smart DNS",0,8,w,36,21,true);label("Доступность зависит от сети. Здесь показан каталог, не результат проверки.",0,49,w,50,13,false,false,palette.muted);float y=110;
         try{auto registry=read_registry(L"dns-registry.json");auto excluded=dns_excluded();for(const auto& p:registry.at("providers")){
             auto id=p.value("id",""),name=p.value("name",id);if(id.empty())continue;
-            tile(name,excluded.contains(id)?"DoH · исключён из массовой проверки":"DoH · проверку можно запустить в Smart DNS",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id);y+=70;
+            provider_inline_visual(tile(name,excluded.contains(id)?"DoH · исключён из массовой проверки":"DoH · проверку можно запустить в Smart DNS",0,y,w,61,[this,id]{card_draft.provider_id=id;back();},card_draft.provider_id==id),id);y+=70;
         }}catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+12;
     }
     void finish_source_update(){
