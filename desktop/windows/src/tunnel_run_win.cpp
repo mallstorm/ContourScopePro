@@ -447,6 +447,10 @@ std::vector<CardPoolTelemetry> NativeTunnelRun::card_pool_telemetry()const{
 std::vector<RouteTrafficRow> NativeTunnelRun::route_traffic()const{return p_->phase==TunnelRunPhase::ready?p_->metrics.snapshot():std::vector<RouteTrafficRow>{};}
 bool NativeTunnelRun::verify_owned_metrics_fixture(unsigned short owned_port)const{
     wchar_t ci[8]{},hosted[32]{};if(GetEnvironmentVariableW(L"GITHUB_ACTIONS",ci,8)!=4||std::wstring(ci)!=L"true"||GetEnvironmentVariableW(L"RUNNER_ENVIRONMENT",hosted,32)!=13||std::wstring(hosted)!=L"github-hosted"||!p_->name.starts_with(L"ContourLabFull-")||p_->phase!=TunnelRunPhase::ready)return false;
+    // Owned dummy credential only: prove both guards run on an exception, not only the successful launch path.
+    Json dummy={{"inbounds",Json::array({Json{{"tag","contour-private-metrics-in"},{"settings",{{"accounts",Json::array({Json{{"pass",std::string(48,'a')}}})}}}}})}};
+    std::string dummy_payload="owned-dummy-payload";try{MetricsConfigWipe config_guard{dummy};SecureStringWipe payload_guard{dummy_payload};throw std::runtime_error("Owned exception cleanup test");}catch(...){}
+    if(!dummy["inbounds"][0]["settings"]["accounts"][0]["pass"].get_ref<std::string&>().empty()||!std::all_of(dummy_payload.begin(),dummy_payload.end(),[](char c){return c==0;}))return false;
     return p_->metrics.fixture_isolated(owned_port);
 }
 bool NativeTunnelRun::owned_metrics_fixture_closed()const{
