@@ -274,6 +274,16 @@ void from_json(const Json& j,Report& r) {
     r.state=task_state_from(j.at("state").get<std::string>());j.at("result").get_to(r.result);j.at("facts").get_to(r.facts);
 }
 
+bool stop_matching_job(const TaskRunIdentity& live,const TaskRunIdentity& requested,std::stop_source source) noexcept{
+    return live.generation&&live.generation==requested.generation&&live.kind==requested.kind&&!live.key.empty()&&live.key==requested.key&&source.stop_possible()&&source.request_stop();
+}
+TaskReplay task_replay(const Report& report){
+    if(report.id<=0||report.parent_id||report.state==TaskState::running||report.state==TaskState::queued||report.result=="imported_history")return {};
+    if(report.title=="Локальная диагностика"&&report.target=="local://adapters")return {TaskReplayKind::local,{}};
+    const auto kind=report.title=="Диагностика блокировок"?TaskReplayKind::blocking:report.title=="Проверка сайта"?TaskReplayKind::site:TaskReplayKind::unsupported;
+    if(kind==TaskReplayKind::unsupported)return {};
+    try{const auto sep=report.target.find("://");if(sep==std::string::npos)return {};const auto end=report.target.find_first_of("/?#",sep+3);const auto url=Url::parse(report.target.substr(0,end));auto host=url.host;if(host.ends_with("."))host.pop_back();if(host=="onion"||host=="i2p"||host.ends_with(".onion")||host.ends_with(".i2p"))return {};return {kind,url.origin()};}catch(...){return {};}
+}
 std::array<DiagnosticTiming,5> diagnostic_timings(const Report& report){
     std::array<DiagnosticTiming,5> out={{{"DNS","DNS (резолвер)"},{"TCP","TCP (отдельный probe)"},{"TLS","HTTPS send (TLS + запрос)"},{"HTTP","HTTP (ответ / ошибка запроса)"},{"TLS/HTTP","TLS/HTTP (смешанная ошибка)"}}};
     if(report.result=="imported_history")return out;

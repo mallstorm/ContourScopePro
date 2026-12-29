@@ -342,7 +342,7 @@ struct App {
     std::string storage_error,theme="dark";
     double zoom=.90;bool close_to_tray=true,creating_caption=false,tray_restore_maximized=false,custom_caption_active=true;
     int root=0,next_id=500,content_height=0;
-    bool rebuilding=false,running=false,exiting=false,tray_registered=false,tray_v4=false;
+    bool rebuilding=false,running=false,exiting=false,tray_registered=false,tray_v4=false;std::uint64_t report_generation=0;
     ULONGLONG last_tray_activation=0;int rendered_root=0;std::string rendered_page;
     std::array<RootState,4> roots;
     std::vector<HWND> widgets,backdrops;HWND full_text_tooltips=nullptr;std::map<HWND,std::wstring> tooltip_texts;
@@ -650,7 +650,7 @@ struct App {
         Report initial;initial.title="Пакетная проверка";initial.target="batch://loopback";initial.started=utc_now();initial.state=TaskState::running;initial.units_total=plan.targets.size();
         store->save(initial);history.insert(history.begin(),initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch=BatchOutcome{initial,{}};}
-        running=true;done=false;const auto id=initial.id;
+        ++report_generation;running=true;done=false;const auto id=initial.id;
         worker=std::jthread([this,plan,id](std::stop_token stop) {
             auto update=[this,id](const BatchOutcome& progress) {
                 auto copy=progress;copy.aggregate.id=id;for(auto& child:copy.children)child.parent_id=id;
@@ -712,7 +712,7 @@ struct App {
         Report initial;initial.title=local?"Локальная диагностика":blocking?"Диагностика блокировок":"Проверка сайта";initial.target=local?"local://adapters":redact_url(options.target.string());initial.route=options.route_context;
         initial.started=utc_now();initial.state=TaskState::running;persist(initial);if(blocking)blocking_report_id=initial.id;
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
-        running=true;done=false;const auto id=initial.id;const bool reference_dns=blocking&&blocking_reference_enabled;
+        ++report_generation;running=true;done=false;const auto id=initial.id;const bool reference_dns=blocking&&blocking_reference_enabled;
         worker=std::jthread([this,local,options,id,reference_dns](std::stop_token stop) {
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=local?diagnose_local(stop,update):diagnose(options,stop,update);result.id=id;
@@ -739,7 +739,27 @@ struct App {
         if(worker.joinable())worker.join();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}running=false;tray();build();
     }
-    void cancel(){if(watch_busy&&watch_worker.joinable())watch_worker.request_stop();if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
+    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
+    bool cancel_report(const TaskRunIdentity& requested){
+        if(!running||!worker.joinable())return false;const auto live_report=snapshot();
+        return stop_matching_job({TaskWorkKind::report,std::to_string(live_report.id),report_generation},requested,worker.get_stop_source());
+    }
+    std::function<void()> report_cancel_action(std::optional<std::int64_t> expected={}){
+        const auto id=expected.value_or(running?snapshot().id:0);const TaskRunIdentity identity{TaskWorkKind::report,std::to_string(id),report_generation};
+        return [this,identity]{(void)cancel_report(identity);};
+    }
+    void prepare_task_replay(std::int64_t id,const std::string& started,const std::string& title,const std::string& target){
+        if(running||!store)throw std::runtime_error("Сначала дождитесь завершения текущей задачи");
+        auto saved=store->report(id);if(!saved||saved->started!=started||saved->title!=title||saved->target!=target)throw std::runtime_error("Запись задачи изменилась");const auto plan=task_replay(*saved);
+        if(plan.kind==TaskReplayKind::local){start(true);return;}
+        if(plan.kind==TaskReplayKind::unsupported)throw std::runtime_error("Этот тип задачи нельзя безопасно повторить из истории");
+        capture();root=1;state().page=plan.kind==TaskReplayKind::blocking?"tool:blocking":"probe";state().back.clear();state().scroll=0;
+        auto& input=state().inputs[state().page];input.clear();input[target_id]=plan.origin;state().consents[state().page]=false;
+        if(plan.kind==TaskReplayKind::blocking){blocking_report_id=0;blocking_service.clear();blocking_reference_enabled=false;}
+        build();
+    }
+    std::function<void()> replay_task_action(const Report& report){return [this,id=report.id,started=report.started,title=report.title,target=report.target]{prepare_task_replay(id,started,title,target);};}
+
     void show_report(std::int64_t id){state().selected=id;state().technical=false;state().report_line=0;push("report");}
     std::optional<Report> selected_report() {
         if(running){auto s=snapshot();if(s.id==state().selected)return s;}
@@ -896,7 +916,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title=catalogue?"DVB: обновление справочника":"Спутник: датчики Windows";initial.target=catalogue?"local://dish-catalog":"local://dish-sensors";initial.route=catalogue?"Прямой HTTPS к открытому справочнику":"Локальный WinRT";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
-        dish_busy=true;running=true;done=false;
+        dish_busy=true;++report_generation;running=true;done=false;
         if(catalogue){dish_show_catalog=true;dish_packages=false;dish_page=0;dish_filter.clear();values()[extra_id].clear();if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");}
         worker=std::jthread([this,catalogue,initial](std::stop_token stop){
             auto r=initial;
@@ -946,7 +966,7 @@ struct App {
         if(read){auto a=label("Снимок датчиков Windows · "+std::string(sensor.compass_present?"компас найден":"компас недоступен")+" · "+(sensor.inclinometer_present?"инклинометр найден":"инклинометр недоступен")+"\r\nИстинный север: "+dish_degrees(sensor.true_heading)+" · магнитный: "+dish_degrees(sensor.magnetic_heading)+"\r\nНаклон "+dish_degrees(sensor.pitch)+" · крен "+dish_degrees(sensor.roll)+" · поворот "+dish_degrees(sensor.yaw),0,y,w,106,14);SetWindowLongPtrW(a,GWLP_ID,4644);y+=110;label(sensor.note,0,y,w,62,12,false,false,palette.muted);y+=66;}
         label("Каталог спутников и каналов",0,y,w,32,19,true);y+=36;
         button("Импорт DVB",0,y,half,40,[&]{import_dish();},false,nullptr,4645);button("Обновить OpenATV",half+10,y,half,40,[&]{start_dish_job(true);},false,nullptr,4646);y+=48;
-        if(dish_busy){button("Отменить задачу",0,y,w,38,[&]{cancel();});y+=46;}else if(catalog_count){button("Очистить локальный каталог",0,y,w,34,[&]{if(MessageBoxW(hwnd,L"Очистить локальный каталог? Исходный файл не изменится.",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;if(store&&store->readonly()){MessageBoxW(hwnd,L"Хранилище открыто только для чтения.",L"Контур",MB_OK);return;}if(store)store->set("dish-catalog-v1","");{std::lock_guard lock(dish_mutex);dish_catalog={};dish_note="Каталог очищен";}dish_show_catalog=false;dish_packages=false;dish_page=0;dish_selected.clear();dish_selected_tuning.clear();build();});y+=41;}
+        if(dish_busy){button("Отменить задачу",0,y,w,38,report_cancel_action());y+=46;}else if(catalog_count){button("Очистить локальный каталог",0,y,w,34,[&]{if(MessageBoxW(hwnd,L"Очистить локальный каталог? Исходный файл не изменится.",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;if(store&&store->readonly()){MessageBoxW(hwnd,L"Хранилище открыто только для чтения.",L"Контур",MB_OK);return;}if(store)store->set("dish-catalog-v1","");{std::lock_guard lock(dish_mutex);dish_catalog={};dish_note="Каталог очищен";}dish_show_catalog=false;dish_packages=false;dish_page=0;dish_selected.clear();dish_selected_tuning.clear();build();});y+=41;}
         if(!note.empty()){auto status=label(note,0,y,w,57,14,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,4647);y+=63;}
         auto third=(w-12)/3;button("Спутники",0,y,third,38,[&]{capture();dish_show_catalog=false;dish_packages=false;dish_page=0;build();},!dish_show_catalog);button("Пакеты",third+6,y,third,38,[&]{capture();dish_show_catalog=true;dish_packages=true;dish_page=0;build();},dish_show_catalog&&dish_packages);button("Каналы · "+std::to_string(catalog_count),2*(third+6),y,third,38,[&]{capture();dish_show_catalog=true;dish_packages=false;dish_page=0;build();},dish_show_catalog&&!dish_packages);y+=46;
         if(dish_show_catalog){for(int i=0;i<3;++i){std::string mode=i==0?"Все":i==1?"FTA":"CA";button(mode,i*(third+6),y,third,32,[this,mode]{dish_access=mode;dish_page=0;build();},dish_access==mode);}y+=39;
@@ -1103,7 +1123,7 @@ struct App {
         auto uri=Url::parse(tv_http_source(source));if(!uri.secure()&&MessageBoxW(hwnd,L"HTTP не защищён TLS. Выполнить ограниченную проверку выбранного потока?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         if(worker.joinable())worker.join();std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title=title.starts_with("Архив ·")?"Проверка архива":"Проверка медиапотока";initial.target=redact_url(uri.string());initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;
         worker=std::jthread([this,uri=std::move(uri),title=std::move(title),route=std::move(route),initial](std::stop_token stop) mutable {
             Report result=initial;
             try{
@@ -1148,7 +1168,7 @@ struct App {
         if(worker.joinable())worker.join();
         std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title="Запись телевидения";initial.target=redact_url(uri.string());initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;
         worker=std::jthread([this,uri=std::move(uri),path=std::move(path),title=record_title,seconds,limit,initial](std::stop_token stop) mutable {
             Report result=initial;
             try{
@@ -1201,7 +1221,7 @@ struct App {
         if(MessageBoxW(hwnd,confirm.c_str(),L"Контур · Сетевое ТВ",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         if(worker.joinable())worker.join();
         Report initial;initial.title="Локальное multicast IPTV";initial.target=groups.front().string();initial.route="Физический интерфейс "+scope.name;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;
         worker=std::jthread([this,scope,groups=std::move(groups),initial](std::stop_token stop){
             auto update=[this](const Fact& fact){{std::lock_guard lock(live_mutex);live.facts.push_back(fact);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=diagnose_multicast(scope,groups,initial.route,stop,update);result.id=initial.id;
@@ -1254,7 +1274,7 @@ struct App {
         if(worker.joinable())worker.join();clear_mask_hits(mask_result);clear_mask_hits(mask_pending);
         auto plan=std::move(*mask_plan);mask_plan.reset();std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title="Поиск потоков по маске";initial.target=plan.origin;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}mask_busy=true;mask_discard=false;running=true;done=false;mask_note="Проверяются варианты одного сервера…";
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}mask_busy=true;mask_discard=false;++report_generation;running=true;done=false;mask_note="Проверяются варианты одного сервера…";
         worker=std::jthread([this,plan=std::move(plan),route,initial](std::stop_token stop) mutable {
             auto report=initial;try{
                 mask_pending=scan_media_mask(plan,route,stop);report.state=mask_pending.cancelled?TaskState::cancelled:TaskState::completed;report.result=mask_pending.limited?"mask_limited":mask_pending.hits.empty()?"mask_no_sample":"mask_samples";
@@ -1642,7 +1662,7 @@ struct App {
         y+=39;panel(0,y,w,87);label("Цель (домен или IP)",12,y+7,w*.50f-12,21,12,true,true,palette.muted);
         edit(target_id,"https://example.com",12,y+29,w*.53f-12,32);
         auto check=dense_button("Проверить ресурс","▶ Запустить",w*.55f,y+29,w*.23f-5,32,[&]{start(false,true);},true);EnableWindow(check,!running);
-        auto stop=dense_button("Остановить","■ Стоп",w*.79f,y+29,w*.21f-12,32,[&]{cancel();});EnableWindow(stop,running);
+        auto stop=dense_button("Остановить","■ Стоп",w*.79f,y+29,w*.21f-12,32,report_cancel_action(blocking_report_id));EnableWindow(stop,running&&blocking_report_id&&snapshot().id==blocking_report_id);
         auto consent=widget(L"BUTTON","Проверяю публичный или разрешённый ресурс",consent_id,12,y+61,w-24,24,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);skin(consent,12,false,false,false,palette.panel,palette.text);DWORD_PTR check_style=0;if(GetWindowSubclass(consent,skin_proc,1,&check_style))reinterpret_cast<Skin*>(check_style)->checkbox=true;y+=96;
         const std::array<std::string,10> services={"ChatGPT","Claude","Gemini","Grok","Copilot","YouTube","RuTube","Telegram","Discord","Signal"};
         const float sw=dashboard::cell(w,5,6);for(int i=0;i<10;++i){auto svc=services[i];dense_button(svc,svc,(i%5)*(sw+6),y+(i/5)*32,sw,28,[this,svc]{blocking_service=svc;auto domains=blocking_domains(svc);if(!domains.empty())blocking_target(domains.front());},blocking_service==svc);}y+=69;
@@ -1685,7 +1705,7 @@ struct App {
         label("При включении домен запрашивается у Cloudflare по HTTPS из текущей сети.",0,y,w,43,12,false,false,palette.muted);y+=49;
         auto consent=widget(L"BUTTON","Проверяю публичный или разрешённый ресурс",consent_id,0,y,w,36,BS_AUTOCHECKBOX|WS_TABSTOP|BS_NOTIFY);
         SendMessageW(consent,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(consent,BM_SETCHECK,ownership_confirmed()?BST_CHECKED:BST_UNCHECKED,0);y+=44;
-        const auto half=(w-8)/2;auto go=button("Проверить ресурс",0,y,half,42,[&]{start(false,true);},true);EnableWindow(go,!running);auto stop=button("Остановить",half+8,y,half,42,[&]{cancel();});EnableWindow(stop,running);y+=51;
+        const auto half=(w-8)/2;auto go=button("Проверить ресурс",0,y,half,42,[&]{start(false,true);},true);EnableWindow(go,!running);auto stop=button("Остановить",half+8,y,half,42,report_cancel_action(blocking_report_id));EnableWindow(stop,running&&blocking_report_id&&snapshot().id==blocking_report_id);y+=51;
         const auto latest=blocking_latest_report();SetWindowLongPtrW(label(latest?blocking_conclusion(*latest):"Выполните проверку DNS → TCP → TLS → HTTP. Результат относится к текущей сети.",0,y,w,85,13,false,false,palette.muted),GWLP_ID,5419);y+=94;return diagnostic_timing_panel(latest,0,y,w,true);
     }
     float blocking_results_view(float w){
@@ -1724,7 +1744,7 @@ struct App {
         return y+10;
     }
 
-    std::vector<SiteWatch> watches;bool watches_loaded=false,watches_bad=false,watch_busy=false;
+    std::vector<SiteWatch> watches;bool watches_loaded=false,watches_bad=false,watch_busy=false,watch_cancel_requested=false,watch_return_tasks=false;std::uint64_t watch_generation=0,watch_revision=0;
     std::jthread watch_worker;std::optional<WatchSample> watch_result;std::optional<SiteWatch> watch_inflight;
     std::string watch_feedback,watch_selected,watch_edit_old;int watch_edit_interval=720;bool watch_edit_content=false;
     void load_watches(){
@@ -1734,7 +1754,7 @@ struct App {
     }
     void save_watches(std::vector<SiteWatch> next){
         if(!store||store->readonly()||watches_bad)throw std::runtime_error("Защищённое хранилище наблюдения недоступно");
-        write_protected_setting(*store,"site-watches-v1",site_watches_json(next));watches=std::move(next);
+        write_protected_setting(*store,"site-watches-v1",site_watches_json(next));watches=std::move(next);++watch_revision;
     }
     std::optional<std::size_t> watch_index(const std::string& target)const{for(std::size_t j=0;j<watches.size();++j)if(watches[j].target==target)return j;return {};}
     static std::string watch_time_string(std::int64_t value){
@@ -1753,30 +1773,30 @@ struct App {
     bool start_watch(std::size_t index,bool manual){
         load_watches();if(exiting||watches_bad||!store||store->readonly()||watch_busy||running||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready)||index>=watches.size()||(!manual&&!watches[index].enabled))return false;
         if(watch_worker.joinable())watch_worker.join();auto next=watches;next[index].last_attempt=watch_now();save_watches(std::move(next));
-        watch_inflight=watches[index];watch_result.reset();watch_busy=true;watch_feedback="Проверка выполняется";
+        watch_inflight=watches[index];watch_result.reset();watch_cancel_requested=false;++watch_generation;watch_busy=true;watch_feedback="Проверка выполняется";
         watch_worker=std::jthread([this,selected=*watch_inflight](std::stop_token stop){watch_result=probe_site_watch(selected,stop);PostMessageW(hwnd,watch_message,0,0);});
         tray();return true;
     }
     void watch_tick(){
         load_watches();if(watches_bad||watches.empty()||watch_busy||running||!store||store->readonly()||route_recovery_required||(route_busy()&&route_phase!=RouteHostPhase::ready))return;
-        try{auto due=next_site_watch(watches,watch_now());if(due&&start_watch(*due,false)&&root==1&&(state().page=="site-monitor"||state().page=="watch-detail"))build();}
+        try{auto due=next_site_watch(watches,watch_now());if(due&&start_watch(*due,false)&&((root==1&&(state().page=="site-monitor"||state().page=="watch-detail"))||(root==2&&state().page.empty()&&state().filter=="Расписание")))build();}
         catch(const std::exception& e){watch_feedback=e.what();watches_bad=true;}
     }
     void finish_watch(){
         if(watch_worker.joinable())watch_worker.join();watch_busy=false;
         try{
-            if(watch_result&&watch_inflight){
+            if(watch_result&&watch_inflight&&!watch_cancel_requested){
                 auto index=watch_index(watch_inflight->target);
                 if(index&&watches[*index].enabled==watch_inflight->enabled&&watches[*index].rule.expected_code==watch_inflight->rule.expected_code&&watches[*index].rule.marker==watch_inflight->rule.marker&&watches[*index].watch_content==watch_inflight->watch_content&&watches[*index].last_attempt==watch_inflight->last_attempt){
                     auto next=watches;auto notices=record_watch_sample(next[*index],*watch_result);save_watches(std::move(next));watch_alert(watches[*index],*watch_result,notices);watch_feedback="Проверка записана";
                 }
             }else watch_feedback="Проверка остановлена";
         }catch(const std::exception& e){watch_feedback=e.what();watches_bad=true;}
-        watch_result.reset();watch_inflight.reset();tray();if(root==1&&(state().page=="site-monitor"||state().page=="watch-detail"))build();
+        watch_result.reset();watch_inflight.reset();watch_cancel_requested=false;tray();if((root==1&&(state().page=="site-monitor"||state().page=="watch-detail"))||(root==2&&state().page.empty()&&state().filter=="Расписание"))build();
     }
-    void edit_watch(std::string target={}){
+    void edit_watch(std::string target={},bool return_tasks=false){
         load_watches();if(watches_bad||!store||store->readonly())throw std::runtime_error("Защищённое хранилище недоступно");
-        watch_edit_old=target;watch_edit_interval=720;watch_edit_content=false;
+        watch_return_tasks=return_tasks;watch_edit_old=target;watch_edit_interval=720;watch_edit_content=false;
         auto& input=roots[1].inputs["watch-editor"];input.clear();roots[1].consents["watch-editor"]=false;
         if(auto index=watch_index(target)){auto& w=watches[*index];input[target_id]=w.target;input[code_id]=w.rule.expected_code?std::to_string(*w.rule.expected_code):"";input[marker_id]=w.rule.marker;watch_edit_interval=w.interval_minutes;watch_edit_content=w.watch_content;}
         push("watch-editor");
@@ -1788,7 +1808,7 @@ struct App {
         auto next=watches;SiteWatch item;if(auto index=watch_index(watch_edit_old)){item=watches[*index];next.erase(next.begin()+*index);if(item.target!=target){item.history.clear();item.last_cert_alert_day=-1;}item.reset_baseline=true;}else item.enabled=true;
         item.target=target;item.rule=rule;item.interval_minutes=watch_edit_interval;item.watch_content=watch_edit_content;item.last_attempt=0;item.last_content_hash.clear();
         next.push_back(std::move(item));save_watches(std::move(next));if(watch_inflight&&watch_inflight->target==watch_edit_old&&watch_worker.joinable())watch_worker.request_stop();
-        watch_feedback="Наблюдение сохранено";state().page="site-monitor";state().back.clear();state().scroll=0;build();watch_tick();
+        watch_feedback="Наблюдение сохранено";if(watch_return_tasks){root=2;state().page.clear();state().filter="Расписание";watch_return_tasks=false;}else state().page="site-monitor";state().back.clear();state().scroll=0;build();watch_tick();
     }
     void toggle_watch(const std::string& target){
         auto index=watch_index(target);if(!index)return;auto next=watches;next[*index].enabled=!next[*index].enabled;if(next[*index].enabled)next[*index].last_attempt=0;
@@ -1800,6 +1820,41 @@ struct App {
         auto index=watch_index(target);if(!index)return;auto next=watches;next.erase(next.begin()+*index);save_watches(std::move(next));
         if(watch_inflight&&watch_inflight->target==target&&watch_worker.joinable())watch_worker.request_stop();
         state().page="site-monitor";state().back.clear();state().scroll=0;build();
+    }
+    bool cancel_watch_exact(const TaskRunIdentity& requested){
+        if(!watch_busy||!watch_inflight||!watch_worker.joinable())return false;
+        if(!stop_matching_job({TaskWorkKind::watch,watch_inflight->target,watch_generation},requested,watch_worker.get_stop_source()))return false;
+        watch_cancel_requested=true;watch_feedback="Остановка выбранного наблюдения";build();return true;
+    }
+    void task_watch_editor(const std::string& target={}){
+        capture();root=1;state().page="site-monitor";state().back.clear();state().scroll=0;edit_watch(target,true);
+    }
+    void task_watch_start(const std::string& target,std::uint64_t revision){
+        if(revision!=watch_revision)return;auto index=watch_index(target);if(!index)return;
+        if(!start_watch(*index,true))watch_feedback="Запуск не выполнен: другая задача, восстановление сети или недоступное хранилище";build();
+    }
+    void task_watch_toggle(const std::string& target,std::uint64_t revision){if(revision!=watch_revision)return;toggle_watch(target);}
+    float tasks_schedule_view(float w){
+        load_watches();float y=6;const auto half=(w-8)/2;
+        dense_button("Журнал задач","Журнал задач",0,y,half,33,[&]{state().filter="Все";state().scroll=0;build();},false,25292);
+        auto add=dense_button("Добавить расписание сайта","Добавить расписание",half+8,y,half,33,[&]{task_watch_editor();},true,25291);EnableWindow(add,store&&!store->readonly()&&!watches_bad);y+=45;
+        label("Расписание сайтов · действует в открытом Контуре или в трее",0,y,w,40,17,true);y+=45;
+        label(watches_bad?"Защищённый список недоступен; задания не запускаются.":"Периодические проверки только явно разрешённых сайтов. После обычного выхода таймер не работает.",0,y,w,51,13,false,false,palette.muted);y+=58;
+        if(!watch_feedback.empty()){label(watch_feedback,0,y,w,35,13,false,false,palette.muted);y+=42;}
+        if(watches.empty()){label("Нет добавленных расписаний.",0,y,w,45,14,false,false,palette.muted);return y+55;}
+        const bool two=w>=660;const auto now=watch_now();const auto revision=watch_revision;
+        for(std::size_t n=0;n<watches.size();++n){const auto& site=watches[n];const auto target=site.target;const bool active=watch_busy&&watch_inflight&&watch_inflight->target==target;const float h=two?143.f:180.f;
+            panel(0,y,w,h);const auto name=redact_url(target);auto title=label(name,10,y+6,w-20,24,14,true,true);fit_text(title,name);
+            std::string next="Пауза";if(site.enabled){const auto delta=now-site.last_attempt;next=!site.last_attempt||delta>=site.interval_minutes*60LL||delta< -86400?"Ожидает запуска":watch_time_string(site.last_attempt+site.interval_minutes*60LL);}
+            const auto status=active?(watch_cancel_requested?"Остановка":"В работе"):!site.enabled?"Пауза":site.history.empty()?"Ещё не проверен":watch_status_label(site.history.front().verdict);
+            label(status+" · "+std::to_string(site.interval_minutes)+" мин · следующий: "+next,10,y+34,w-20,28,12,false,true,active?palette.accent:palette.muted);
+            label("Последняя попытка: "+watch_time_string(site.last_attempt),10,y+64,w-20,25,12,false,true,palette.muted);
+            const int base=25300+static_cast<int>(n)*4;const float bw=dashboard::cell(w-20,two?4:2,6);const float by=y+96;
+            auto run=dense_button("Проверить сайт сейчас","Проверить",10,by,bw,31,[this,target,revision]{task_watch_start(target,revision);},true,base);EnableWindow(run,!watch_busy&&!running&&store&&!store->readonly()&&!route_recovery_required);
+            auto toggle=dense_button(site.enabled?"Приостановить расписание":"Возобновить расписание",site.enabled?"Пауза":"Возобновить",10+bw+6,by,bw,31,[this,target,revision]{task_watch_toggle(target,revision);},site.enabled,base+1);EnableWindow(toggle,store&&!store->readonly());
+            const TaskRunIdentity identity{TaskWorkKind::watch,target,watch_generation};auto stop=dense_button("Отменить эту проверку","Стоп",two?10+2*(bw+6):10,two?by:by+37,bw,31,[this,identity]{(void)cancel_watch_exact(identity);},false,base+2);EnableWindow(stop,active&&!watch_cancel_requested);
+            auto edit=dense_button("Настроить расписание","Настроить",two?10+3*(bw+6):10+bw+6,two?by:by+37,bw,31,[this,target,revision]{if(revision==watch_revision)task_watch_editor(target);},false,base+3);EnableWindow(edit,store&&!store->readonly());y+=h+8;
+        }return y+6;
     }
     float site_monitor_view(float w){
         load_watches();label("Наблюдение за сайтами",0,8,w,36,22,true);
@@ -1830,11 +1885,11 @@ struct App {
         label("Состояние сайта",0,8,w,35,22,true);label(s.target,0,52,w,42,15,true,false,palette.accent);
         label(s.enabled?"Наблюдение включено":"На паузе",0,99,w,30,15,true);label("Последняя попытка · "+watch_time_string(s.last_attempt),0,135,w,38,13,false,false,palette.muted);
         const float half=(w-10)/2;
-        button(s.enabled?"Приостановить":"Возобновить",0,181,half,38,[this,target=s.target]{toggle_watch(target);},s.enabled);
+        button(s.enabled?"Приостановить":"Возобновить",0,181,half,38,[this,target=s.target,revision=watch_revision]{task_watch_toggle(target,revision);},s.enabled);
         button("Настроить",half+10,181,half,38,[this,target=s.target]{edit_watch(target);});
-        button("Проверить сейчас",0,229,half,38,[this,target=s.target]{auto j=watch_index(target);if(!j||!start_watch(*j,true))MessageBoxW(hwnd,L"Дождитесь текущей проверки или переключения маршрута.",L"Контур",MB_OK);build();},true);
+        button("Проверить сейчас",0,229,half,38,[this,target=s.target,revision=watch_revision]{task_watch_start(target,revision);},true);
         button("Удалить наблюдение",half+10,229,half,38,[this,target=s.target]{delete_watch(target);});
-        if(watch_busy&&watch_inflight&&watch_inflight->target==s.target){button("Остановить проверку",0,277,w,38,[&]{watch_worker.request_stop();});}
+        if(watch_busy&&watch_inflight&&watch_inflight->target==s.target){const TaskRunIdentity identity{TaskWorkKind::watch,s.target,watch_generation};auto stop=button("Остановить проверку",0,277,w,38,[this,identity]{(void)cancel_watch_exact(identity);});EnableWindow(stop,!watch_cancel_requested);}
         float y=327;label("История · последние "+std::to_string(s.history.size())+" проверок",0,y,w,30,15,true);y+=37;
         for(const auto& sample:s.history){
             auto detail=(sample.http_code?"HTTP "+std::to_string(sample.http_code):"HTTP не подтверждён")+" · "+std::to_string(sample.elapsed_ms)+" мс";
@@ -1877,7 +1932,7 @@ struct App {
         if(worker.joinable())worker.join();
         std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title=metric_kind_name(kind);initial.target=target.starts_with("sc-domain:")?target:redact_url(target);initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,kind,target=std::move(target),key=std::move(secret.value),route=std::move(route),id](std::stop_token stop) mutable {
             MetricSecret scoped{std::move(key)};auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=query_search_metrics(kind,target,scoped.value,route,native_metrics_request,stop,update);result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
@@ -1916,7 +1971,7 @@ struct App {
         ownership_confirmed()=false;if(auto c=GetDlgItem(viewport,consent_id))SendMessageW(c,BM_SETCHECK,BST_UNCHECKED,0);
         if(worker.joinable())worker.join();{std::lock_guard lock(connection_mutex);options.route_context=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title="SEO · обход сайта";initial.target=redact_url(options.root.string());initial.route=options.route_context;initial.started=utc_now();initial.state=TaskState::running;initial.units_total=options.max_pages;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,options=std::move(options),id](std::stop_token stop){
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=crawl_site(options,stop,update);result.id=id;{std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
@@ -1943,7 +1998,7 @@ struct App {
         std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection+" · на момент начала";}
         Report initial;initial.title=external?"Внешний IP":"Поиск IP / ASN";initial.target=external?(family==LookupKind::ipv4?"local://public-ipv4":"local://public-ipv6"):target.canonical;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
-        running=true;done=false;auto id=initial.id;auto bgp=ip_bgp_enabled;
+        ++report_generation;running=true;done=false;auto id=initial.id;auto bgp=ip_bgp_enabled;
         worker=std::jthread([this,external,family,target=std::move(target),route=std::move(route),id,bgp](std::stop_token stop){
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             auto result=external?diagnose_external_ip(family,route,stop,update):diagnose_ip_lookup(target,bgp,route,stop,update);result.id=id;
@@ -1964,7 +2019,7 @@ struct App {
         if(worker.joinable())worker.join();dbip_pending={};dbip_pending_page=state().page;dbip_note.clear();if(query){dbip_rows.clear();dbip_results_page=dbip_pending_page;}
         {std::lock_guard lock(dbip_mutex);dbip_progress="Подготовка DB-IP…";}
         Report initial;initial.title=title;initial.target="local://db-ip";initial.route="DB-IP · "+std::string(query?"офлайн":"локальная установка или явно выбранная HTTPS-загрузка");initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}dbip_busy=true;running=true;done=false;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}dbip_busy=true;++report_generation;running=true;done=false;
         worker=std::jthread([this,operation=std::move(operation),initial,query](std::stop_token stop)mutable{
             Report report=initial;ULONGLONG last=0;
             try{
@@ -2120,7 +2175,7 @@ struct App {
         initial.target=kind==LanJob::neighbors?"local://neighbors":kind==LanJob::discover?"local://lan/"+scope.source:kind==LanJob::services?"local://services/"+scope.source:"local://ports/"+target;initial.route=route;initial.started=utc_now();initial.state=TaskState::running;
         if(kind==LanJob::discover)initial.units_total=lan_scan_targets(scope).size();else if(kind==LanJob::ports)initial.units_total=ports.size();else if(kind==LanJob::services)initial.units_total=2;
         persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
-        running=true;done=false;auto id=initial.id;
+        ++report_generation;running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,kind,scope=std::move(scope),target=std::move(target),ports=std::move(ports),route=std::move(route),id](std::stop_token stop){
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);if(f.stage=="Port")++live.units_done;}PostMessageW(hwnd,progress_message,0,0);};
             Report result;if(kind==LanJob::neighbors)result=diagnose_neighbors(route,stop,update);else if(kind==LanJob::discover)result=discover_lan(scope,route,stop,update);else if(kind==LanJob::services)result=diagnose_lan_services(scope,route,stop,update);else result=diagnose_ports(target,ports,route,stop,update);
@@ -2155,7 +2210,7 @@ struct App {
         store_speed_settings();if(worker.joinable())worker.join();
         std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title="Скорость сети";initial.target="speed://current-route";initial.route=route;initial.started=utc_now();initial.state=TaskState::running;persist(initial);
-        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,opts=speed_settings,server=speed_server_id,down=speed_custom_down,up=speed_custom_up,route=std::move(route),id](std::stop_token stop){
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);}PostMessageW(hwnd,progress_message,0,0);};
             Report result;try{result=run_speed_test(opts,server,down,up,route,stop,update);}catch(const std::exception& e){result.title="Скорость сети";result.target="speed://current-route";result.route=route;result.started=result.finished=utc_now();result.state=TaskState::failed;result.result="speed_no_data";result.facts.push_back({"Скорость","error",e.what(),0});}
@@ -2324,7 +2379,7 @@ struct App {
         if(worker.joinable())worker.join();std::string route;
         {std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection;}
         Report initial;initial.title="Доступ извне · текущая сеть";initial.target=target.host;initial.route=route+" · внешний источник не подтверждён";initial.started=utc_now();initial.state=TaskState::running;initial.units_total=target.literal?ports.size():0;
-        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,target=std::move(target),ports=std::move(ports),route=std::move(route),id](std::stop_token stop){
             auto update=[this](const Fact& f){{std::lock_guard lock(live_mutex);live.facts.push_back(f);if(f.stage=="Port")++live.units_done;}PostMessageW(hwnd,progress_message,0,0);};
             auto result=diagnose_exposure(target,ports,route,stop,update);result.id=id;
@@ -2364,7 +2419,7 @@ struct App {
         if(MessageBoxW(hwnd,question,L"Подтверждение владельца",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         if(worker.joinable())worker.join();
         Report initial;initial.title=kind==RouterKind::routeros?"Роутер · RouterOS":"Роутер · OpenWrt";initial.target=endpoint.origin.origin();initial.route="HTTPS · собственная LAN";initial.started=utc_now();initial.state=TaskState::running;
-        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}running=true;done=false;auto id=initial.id;
+        persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;
         worker=std::jthread([this,endpoint=std::move(endpoint),key=std::move(key),pem=std::move(pem),id](std::stop_token stop) mutable{
             auto result=diagnose_router(endpoint,key->user,key->pass,stop,pem);key.reset();result.id=id;
             {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
@@ -2402,7 +2457,7 @@ struct App {
         if(worker.joinable())worker.join();Report initial;initial.title="Радиомонитор Windows";initial.target="local://wwan";initial.route="Локальный системный WinRT";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
         {std::lock_guard lock(radio_mutex);radio_data={};radio_series.clear();radio_note="Чтение профилей Windows…";}
-        radio_started=true;radio_busy=true;radio_meter=meter;radio_discard=false;running=true;done=false;
+        radio_started=true;radio_busy=true;radio_meter=meter;radio_discard=false;++report_generation;running=true;done=false;
         worker=std::jthread([this,initial,meter](std::stop_token stop){
             Report r=initial;unsigned measured=0,wwan=0,with_bars=0;
             try{
@@ -2431,7 +2486,7 @@ struct App {
         {std::lock_guard lock(radio_mutex);data=radio_data;series=radio_series;note=radio_note;}
         float y=8;auto half=(w-10)/2;label("Радиомонитор",0,y,w,38,23,true);y+=44;
         label("Фактические WWAN-профили Windows: сигнал 0–5 делений, технология и регистрация. Wi-Fi измеряется отдельно в dBm.",0,y,w,62,14,false,false,palette.muted);y+=70;
-        if(radio_busy){button("Остановить измерение",0,y,w,40,[&]{cancel();},true);y+=48;}
+        if(radio_busy){button("Остановить измерение",0,y,w,40,report_cancel_action(),true);y+=48;}
         else{button("Обновить WWAN",0,y,half,40,[&]{start_radio(false);},true,nullptr,4591);button("90 замеров",half+10,y,half,40,[&]{start_radio(true);});y+=48;}
         button("Wi-Fi · сигнал и эфир",0,y,half,36,[&]{push("tool:wifi");});button("Карта покрытия",half+10,y,half,36,[&]{push("radio-survey");},true);y+=44;
         if(!radio_started){label("Нажмите «Обновить WWAN». До чтения системного API показания отсутствуют.",0,y,w,54,14,false,false,palette.muted);y+=62;}
@@ -2548,7 +2603,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title=adapter.empty()?"Wi-Fi: локальная диагностика":"Wi-Fi: измерение сигнала";initial.target="local://wifi";initial.route="Локальный WLAN API Windows";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
-        wifi_started=true;wifi_busy=true;wifi_meter=!adapter.empty();wifi_page=0;running=true;done=false;
+        wifi_started=true;wifi_busy=true;wifi_meter=!adapter.empty();wifi_page=0;++report_generation;running=true;done=false;
         if(wifi_meter){std::lock_guard lock(wifi_mutex);wifi_samples.clear();}
         worker=std::jthread([this,active,adapter=std::move(adapter),initial](std::stop_token stop){
             Report r=initial;
@@ -2585,7 +2640,7 @@ struct App {
         label("Wi-Fi",0,8,w,36,24,true);
         label("Локальный анализ эфира Windows. SSID и BSSID остаются в оперативной памяти; к сетям автоматически не подключаемся.",0,48,w,58,14,false,false,palette.muted);
         const auto half=(w-10)/2;
-        if(wifi_busy){button(wifi_meter?"Остановить измеритель":"Отменить сканирование",0,114,w,40,[&]{cancel();},true);}
+        if(wifi_busy){button(wifi_meter?"Остановить измеритель":"Отменить сканирование",0,114,w,40,report_cancel_action(),true);}
         else{button("Сканировать Wi-Fi",0,114,half,40,[&]{start_wifi(true);},true);button("Список Windows",half+10,114,half,40,[&]{start_wifi(false);});}
         float y=164;
         if(!wifi_started){label("Нажмите «Сканировать» для нового замера или «Список Windows» для просмотра кеша.",0,y,w,54);return y+66;}
@@ -2641,7 +2696,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="WebDAV · "+action;initial.target="local://webdav";initial.route="Прямой WinHTTP (без системного прокси)";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(dav_mutex);dav_note=action+"…";}
-        running=true;done=false;dav_busy=true;dav_page=0;
+        ++report_generation;running=true;done=false;dav_busy=true;dav_page=0;
         worker=std::jthread([this,client=std::move(client),directory=std::move(directory),op=std::move(op),refresh,opening,initial](std::stop_token stop){
             Report report=initial;std::optional<DavReply> result;
             try{
@@ -2689,13 +2744,13 @@ struct App {
             edit(code_id,"Логин",0,168,w,38);
             auto pwd=widget(L"EDIT","",4500,0,217,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);
             SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,4096,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Пароль (не сохраняется)"));
-            if(dav_busy)button("Отменить",0,267,w,42,[&]{cancel();},true);else button("Подключиться",0,267,w,42,[&]{connect_dav();},true);
+            if(dav_busy)button("Отменить",0,267,w,42,report_cancel_action(),true);else button("Подключиться",0,267,w,42,[&]{connect_dav();},true);
             label(note.empty()?"Сертификат проверяется Windows. Без перенаправлений и скрытых внешних приложений.":note,0,318,w,62,14,false,false,palette.muted);return 392;
         }
         panel(0,82,w,82);label(session->origin(),12,88,w-24,25,15,true,true);
         label(directory,12,115,w-24,24,14,false,true,palette.muted);
         const auto half=(w-10)/2;float y=173;
-        if(dav_busy){button("Остановить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        if(dav_busy){button("Остановить операцию",0,y,w,38,report_cancel_action(),true);y+=46;}
         else{
             button("Вверх",0,y,half,38,[this,session,directory]{dav_open(session,dav_parent(session->root(),directory));});
             button("Обновить",half+10,y,half,38,[this,session,directory]{dav_open(session,directory);},true);y+=46;
@@ -2829,7 +2884,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="SNMP · "+std::string(walk?"Чтение ветки":"Чтение значения");initial.target="local://snmp";initial.route="Локальный UDP";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(snmp_mutex);snmp_result={};}
-        running=true;done=false;snmp_busy=true;snmp_page=0;
+        ++report_generation;running=true;done=false;snmp_busy=true;snmp_page=0;
         worker=std::jthread([this,host=std::move(host),port,community=std::move(community),oid=std::move(oid),walk,initial](std::stop_token stop) mutable{
             Report report=initial;auto r=snmp_read(host,static_cast<unsigned short>(port),std::move(community),oid,walk,stop);if(!community.empty())SecureZeroMemory(community.data(),community.size());
             report.state=r.cancelled?TaskState::cancelled:r.complete?TaskState::completed:TaskState::failed;report.result=r.complete?"snmp_read":r.rows.empty()?"snmp_failed":"snmp_partial";report.facts.push_back({"SNMP","observed","Получено значений: "+std::to_string(r.rows.size())+"; "+r.note,0});
@@ -2842,7 +2897,7 @@ struct App {
         auto pwd=widget(L"EDIT","",4505,0,206,w,38,WS_TABSTOP|WS_BORDER|ES_AUTOHSCROLL|ES_PASSWORD);SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,128,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Community (слово доступа)"));
         edit(code_id,"1.3.6.1.2.1.1",0,252,w,38);
         auto half=(w-10)/2;float y=298;
-        if(snmp_busy){button("Отменить",0,y,w,38,[&]{cancel();},true);y+=46;}
+        if(snmp_busy){button("Отменить",0,y,w,38,report_cancel_action(),true);y+=46;}
         else{button("Одно значение",0,y,half,38,[&]{start_snmp(false);});button("Прочитать ветку",half+10,y,half,38,[&]{start_snmp(true);},true);y+=46;
             auto preset=[&](const char* title,const char* oid,float x,float yy){button(title,x,yy,half,34,[this,oid]{if(auto field=GetDlgItem(viewport,code_id))SetWindowTextW(field,wide(oid).c_str());});};
             preset("Об устройстве","1.3.6.1.2.1.1",0,y);preset("Интерфейсы","1.3.6.1.2.1.2.2.1",half+10,y);y+=42;
@@ -2860,7 +2915,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="SSH/SFTP · "+title;initial.target="local://ssh";initial.route="Прямой TCP, SSH с проверкой ключа";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(ssh_mutex);ssh_note=title+"…";}
-        running=true;done=false;ssh_busy=true;ssh_page=0;
+        ++report_generation;running=true;done=false;ssh_busy=true;ssh_page=0;
         worker=std::jthread([this,op=std::move(op),initial](std::stop_token stop){
             Report r=initial;
             try{
@@ -2931,11 +2986,11 @@ struct App {
             button("Выбрать RSA/ECDSA ключ",0,y,half,38,[&]{auto path=file_dialog(false,L"Файлы ключей\0*.*\0\0",nullptr);if(!path.empty()){ssh_key_file=std::move(path);build();}});
             button("Вход с паролем",half+10,y,half,38,[&]{ssh_key_file.clear();build();});y+=46;
             if(!ssh_key_file.empty()){label("Ключ: "+utf8(ssh_key_file.filename().wstring()),0,y,w,28,13,false,false,palette.muted);y+=32;}
-            if(ssh_busy)button("Отменить",0,y,w,40,[&]{cancel();},true);else button("Подключиться",0,y,w,40,[&]{connect_ssh();},true);y+=48;
+            if(ssh_busy)button("Отменить",0,y,w,40,report_cancel_action(),true);else button("Подключиться",0,y,w,40,[&]{connect_ssh();},true);y+=48;
             label(note.empty()?"Совместимые ключи: RSA-SHA2/ECDSA. Ed25519 и старые SHA-1 режимы не используются.":note,0,y,w,65,14,false,false,palette.muted);return y+76;
         }
         panel(0,y,w,65);label("Сеанс подтверждён · "+observed.algorithm,12,y+6,w-24,24,15,true,true,palette.accent);label(observed.fingerprint,12,y+32,w-24,24,12,false,true,palette.muted);y+=74;
-        if(ssh_busy){button("Остановить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        if(ssh_busy){button("Остановить операцию",0,y,w,38,report_cancel_action(),true);y+=46;}
         else{
             button("Команды",0,y,half,38,[&]{ssh_file_mode=false;build();},!ssh_file_mode);button("SFTP — файлы",half+10,y,half,38,[&]{ssh_file_mode=true;build();},ssh_file_mode);y+=46;
             button("Отключиться",0,y,w,36,[&]{{std::lock_guard lock(ssh_mutex);ssh_client.reset();ssh_files={};ssh_output.clear();ssh_note="Отключено";}build();});y+=44;
@@ -2989,7 +3044,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="FTP/FTPS · "+title;initial.target="local://ftp";initial.route="Пассивный FTP, прямое соединение";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(ftp_mutex);ftp_note=title+"…";}
-        running=true;done=false;ftp_busy=true;ftp_page=0;
+        ++report_generation;running=true;done=false;ftp_busy=true;ftp_page=0;
         worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
             Report r=initial;
             try{auto note=op(stop);r.state=TaskState::completed;r.result="ftp_ok";r.facts.push_back({"FTP/FTPS","observed","Сервер подтвердил операцию; имена и данные не сохраняются в отчёте",0});std::lock_guard lock(ftp_mutex);ftp_note=std::move(note);}
@@ -3091,7 +3146,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="UPnP/DLNA · "+title;initial.target="local://dlna";initial.route="Текущая локальная сеть Windows, выбранный интерфейс или устройство";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(dlna_mutex);dlna_note=title+"…";}
-        running=true;done=false;dlna_busy=true;dlna_visual_page=0;dlna_found_page=0;
+        ++report_generation;running=true;done=false;dlna_busy=true;dlna_visual_page=0;dlna_found_page=0;
         worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
             Report r=initial;
             try{auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr))throw std::runtime_error("COM недоступен");struct Com{~Com(){CoUninitialize();}} com;
@@ -3127,7 +3182,7 @@ struct App {
         float y=8;auto half=(w-10)/2;
         label("UPnP / DLNA",0,y,w,38,23,true);y+=44;
         if(!note.empty()){label(note,0,y,w,52,14,false,false,palette.muted);y+=57;}
-        if(dlna_busy){button("Отменить",0,y,w,38,[&]{cancel();},true);return y+48;}
+        if(dlna_busy){button("Отменить",0,y,w,38,report_cancel_action(),true);return y+48;}
         if(!dev){
             label("Найдите медиасервер по SSDP или укажите его описание. Список и папки читаются внутри Контура.",0,y,w,52,14,false,false,palette.muted);y+=60;
             mqtt_edit(4550,L"http://192.168.1.2:8200/desc.xml",0,y,w,38);y+=46;
@@ -3169,7 +3224,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="ONVIF · "+title;initial.target="local://camera";initial.route="Текущий локальный маршрут Windows · только чтение";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(camera_mutex);camera_note=title+"…";}
-        running=true;done=false;camera_busy=true;camera_discard=false;camera_page=0;
+        ++report_generation;running=true;done=false;camera_busy=true;camera_discard=false;camera_page=0;
         worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
             Report r=initial;
             try{auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr))throw std::runtime_error("COM недоступен");struct Com{~Com(){CoUninitialize();}} com;
@@ -3231,7 +3286,7 @@ struct App {
         {std::lock_guard lock(camera_mutex);client=camera_client;dev=camera_device;uri=camera_uri;note=camera_note;}
         float y=8;auto half=(w-10)/2;label("ONVIF · камеры",0,y,w,38,23,true);y+=44;
         if(!note.empty()){label(note,0,y,w,52,14,false,false,palette.muted);y+=58;}
-        if(camera_busy){button("Отменить",0,y,w,38,[&]{cancel();},true);return y+48;}
+        if(camera_busy){button("Отменить",0,y,w,38,report_cancel_action(),true);return y+48;}
         if(!client||!dev){
             label("Прочитать сведения и профили своей камеры. ONVIF Media1/Media2, UsernameToken и HTTP Digest; без изменения настроек. Пароль только на сеанс.",0,y,w,64,14,false,false,palette.muted);y+=71;
             mqtt_edit(4560,L"http://192.168.1.2/onvif/device_service",0,y,w,38);y+=46;
@@ -3306,7 +3361,7 @@ struct App {
         if(worker.joinable())worker.join();
         Report initial;initial.title="SMB3 · "+title;initial.target="local://smb";initial.route="Прямой локальный SMB3, шифрование";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}{std::lock_guard lock(smb_mutex);smb_note=title+"…";}
-        running=true;done=false;smb_busy=true;smb_discard=false;smb_page=0;
+        ++report_generation;running=true;done=false;smb_busy=true;smb_discard=false;smb_page=0;
         worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
             Report r=initial;
             try{auto note=op(stop);r.state=TaskState::completed;r.result="smb3_ok";r.facts.push_back({"SMB3","observed","Защищённая операция подтверждена; путь, учётная запись и файлы не сохраняются в отчёте",0});std::lock_guard lock(smb_mutex);if(!smb_discard)smb_note=std::move(note);}
@@ -3349,11 +3404,11 @@ struct App {
             mqtt_edit(4582,L"Домен или имя сервера (необязательно)",0,y,w,38);y+=46;
             mqtt_edit(4583,L"Пользователь",0,y,w,38);y+=46;
             mqtt_edit(4584,L"Пароль (не сохраняется)",0,y,w,38,true);y+=46;
-            if(smb_busy)button("Отменить",0,y,w,40,[&]{cancel();},true);else button("Открыть папку",0,y,w,40,[&]{connect_smb();},true);y+=48;
+            if(smb_busy)button("Отменить",0,y,w,40,report_cancel_action(),true);else button("Открыть папку",0,y,w,40,[&]{connect_smb();},true);y+=48;
             if(!note.empty()){label(note,0,y,w,54,14,false,false,palette.muted);y+=60;}return y+10;
         }
         panel(0,y,w,66);label(listing.path.empty()?"Корень общей папки":listing.path,12,y+7,w-24,25,15,true,true);label(smb_summary(listing),12,y+34,w-24,24,13,false,true,palette.muted);y+=74;
-        if(smb_busy){button("Отменить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        if(smb_busy){button("Отменить операцию",0,y,w,38,report_cancel_action(),true);y+=46;}
         else{
             button("Вверх",0,y,half,36,[this,client,listing]{auto parts=smb_path(listing.path);if(!parts.empty())parts.pop_back();list_smb(client,smb_join(parts));});
             button("Обновить",half+10,y,half,36,[this,client,listing]{list_smb(client,listing.path);},true);y+=44;
@@ -3389,11 +3444,11 @@ struct App {
             edit(marker_id,"Логин (пусто — anonymous)",0,y,w,38);y+=46;
             auto pwd=widget(L"EDIT","",4520,0,y,w,38,WS_TABSTOP|WS_BORDER|ES_PASSWORD|ES_AUTOHSCROLL);SendMessageW(pwd,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);SendMessageW(pwd,EM_SETLIMITTEXT,4096,0);SendMessageW(pwd,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Пароль (не сохраняется)"));y+=46;
             edit(extra_id,"Корень от папки входа, / по умолчанию",0,y,w,38);y+=46;
-            if(ftp_busy)button("Отменить",0,y,w,40,[&]{cancel();},true);else button("Подключиться",0,y,w,40,[&]{connect_ftp();},true);y+=48;
+            if(ftp_busy)button("Отменить",0,y,w,40,report_cancel_action(),true);else button("Подключиться",0,y,w,40,[&]{connect_ftp();},true);y+=48;
             if(!note.empty()){label(note,0,y,w,54,14,false,false,palette.muted);y+=60;}return y+10;
         }
         panel(0,y,w,66);label(client->origin(),12,y+7,w-24,25,15,true,true);label(listing.directory+" · "+(listing.mlsd?"MLSD":"LIST (только просмотр)"),12,y+34,w-24,24,13,false,true,palette.muted);y+=74;
-        if(ftp_busy){button("Отменить операцию",0,y,w,38,[&]{cancel();},true);y+=46;}
+        if(ftp_busy){button("Отменить операцию",0,y,w,38,report_cancel_action(),true);y+=46;}
         else{
             button("Вверх",0,y,half,36,[this,client,listing]{list_ftp(client,ssh_parent(client->root(),listing.directory));});button("Обновить",half+10,y,half,36,[this,client,listing]{list_ftp(client,listing.directory);},true);y+=44;
             button("Отключиться",0,y,w,36,[&]{{std::lock_guard lock(ftp_mutex);ftp_client.reset();ftp_listing={};ftp_note="Отключено";}build();});y+=44;
@@ -5762,10 +5817,11 @@ struct App {
         return y+12;
     }
     float tasks_dashboard(float w){
+        if(state().filter=="Расписание")return tasks_schedule_view(w);
         auto display=history;if(running){auto r=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& p){return p.id==r.id;});if(same==display.end())display.insert(display.begin(),r);else *same=r;}
         std::array<unsigned,3> counts{};for(const auto& r:display)if(r.parent_id==0&&r.result!="imported_history"){if(r.state==TaskState::running)++counts[0];else if(task_has_problem(r))++counts[2];else if(r.state==TaskState::completed)++counts[1];}
-        const float tw=w*.64f-4,dx=tw+8,dw=w-dx;float y=6;const float tab=dashboard::cell(tw,4,6);
-        const char* filters[]={"Все","В работе","Завершены","С ошибкой"};const int task_icons[]={9,5,21,23};for(int i=0;i<4;++i){auto f=std::string(filters[i]);auto ctl=dense_button(f,f,i*(tab+6),y,tab,30,[this,f]{state().filter=f;state().scroll=0;build();},state().filter==f,0,12);tab_visual(ctl,f,task_icons[i],tab,reference_body(w)?14.f:12.f);}
+        const float tw=w*.64f-4,dx=tw+8,dw=w-dx;float y=6;const float tab=dashboard::cell(tw,5,6);
+        const char* filters[]={"Все","В работе","Завершены","С ошибкой","Расписание"};const int task_icons[]={9,5,21,23,9};for(int i=0;i<5;++i){auto f=std::string(filters[i]);auto ctl=dense_button(f,f,i*(tab+6),y,tab,30,[this,f]{state().filter=f;state().scroll=0;build();},state().filter==f,i==4?25290:0,12);tab_visual(ctl,f,task_icons[i],tab,reference_body(w)?14.f:12.f);}
         const float base=y+40,cw=dashboard::cell(tw,3,8);const char* names[]={"В работе","Завершено","Ошибки"};for(int i=0;i<3;++i){float x=i*(cw+8);panel(x,base,cw,67);const bool glyph_on=cw>=130;const float inset=glyph_on?46.f:9.f;if(glyph_on){auto glyph=label(" ",x+8,base+13,35,40,12,false,true,palette.accent);icon_visual(glyph,i==0?5:i==1?21:23,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=17.5f;st->nav_scale=1.7f;st->accent_icon=true;}}label(names[i],x+inset,base+7,cw-inset-9,25,readable_font(names[i],cw-inset-9,13.f),true,true,palette.muted);label(std::to_string(counts[i]),x+inset,base+32,cw-inset-9,30,21,true,true,palette.accent);}
         auto permitted=[&](const Report& r){if(r.parent_id>0||r.result=="imported_history")return false;if(state().filter=="В работе")return r.state==TaskState::running;if(state().filter=="Завершены")return r.state==TaskState::completed;if(state().filter=="С ошибкой")return task_has_problem(r);return true;};
         std::vector<Report> rows;for(const auto& r:display)if(permitted(r))rows.push_back(r);
@@ -5778,12 +5834,14 @@ struct App {
         if(selected){const auto& r=*selected;label("Состояние: "+task_result_title(r),dx+12,base+41,dw-24,38,13,true,true,palette.accent);label("Запуск: "+r.started,dx+12,base+82,dw-24,40,12,false,true,palette.muted);
             label("Результаты: "+(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):std::to_string(r.facts.size())+" этапов"),dx+12,base+126,dw-24,40,13,false,true);
             section_heading("Журнал выполнения",dx+12,base+172,dw-24);std::string log;for(const auto& f:r.facts)log+=f.stage+" · "+f.detail+"\r\n";report_box(log.empty()?"Показаний пока нет.":log,dx+12,base+202,dw-24,dh-255);
-            dense_button("Смотреть отчёт","Смотреть отчёт",dx+12,base+dh-43,dw-24,34,[this,id=r.id]{show_report(id);},true);}
+            const bool repeat=task_replay(r).kind!=TaskReplayKind::unsupported;const float action=repeat?(dw-30)/2:dw-24;
+            dense_button("Смотреть отчёт","Отчёт",dx+12,base+dh-43,action,34,[this,id=r.id]{show_report(id);},true);if(repeat){auto replay=dense_button("Повторить задачу (с новой целью при необходимости)","Повторить",dx+18+action,base+dh-43,action,34,replay_task_action(r),false,25293);EnableWindow(replay,!running);}}
         else label("Выберите задачу в списке.",dx+12,base+45,dw-24,50,14,false,true,palette.muted);
-        y+=ph+9;if(running){dense_button("Остановить","■ Остановить",0,y,tw,32,[&]{cancel();});y+=39;}
+        y+=ph+9;if(running){dense_button("Остановить текущую задачу","■ Остановить текущую",0,y,tw,32,report_cancel_action());y+=39;}
         return std::max(y,base+dh)+9;
     }
     float task_list(float w) {
+        if(state().filter=="Расписание")return tasks_schedule_view(w);
         if(w>=730)return tasks_dashboard(w);
         auto display=history;
         if(running){auto status=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& r){return r.id==status.id;});if(same==display.end())display.insert(display.begin(),status);else *same=status;}
@@ -5793,6 +5851,7 @@ struct App {
         const char* names[]={"В работе","Завершено","С ошибкой"};const float cell=(w-20)/3;
         for(int i=0;i<3;++i){auto x=i*(cell+10);panel(x,8,cell,60);label(names[i],x+10,15,cell-20,20,12,true,true,palette.muted);label(std::to_string(counts[i]),x+10,37,cell-20,27,21,true,true,i==2&&counts[i]?palette.text:palette.accent);}
         chips({"Все","В работе","Завершены","С ошибкой"},w,79);
+        dense_button("Расписание","Расписание сайтов",0,117,w,32,[&]{state().filter="Расписание";state().scroll=0;build();},false,25290);
         const auto layout=dashboard::split(w,0.56f);
         auto permitted=[&](const Report& r) {
             if(r.parent_id>0||r.result=="imported_history")return false;
@@ -5803,7 +5862,7 @@ struct App {
         };
         auto selected=selected_report();
         if(selected&&!permitted(*selected))selected.reset();
-        float y=153;const float box_y=125,box_h=224;
+        float y=192;const float box_y=164,box_h=224;
         if(layout.two||selected) {
             const float dx=layout.second_x,dw=layout.second;
             panel(dx,box_y,dw,box_h);
@@ -5820,7 +5879,7 @@ struct App {
                 label(r.started.empty()?"Время запуска не записано":r.started,dx+16,box_y+109,dw-32,24,13,false,true,palette.muted);
                 auto id=r.id;
                 button("Смотреть отчёт",dx+16,box_y+142,dw-32,36,[this,id]{show_report(id);},true);
-                if(running&&r.state==TaskState::running)button("Остановить",dx+16,box_y+183,dw-32,30,[&]{cancel();});
+                if(running&&r.state==TaskState::running)button("Остановить",dx+16,box_y+183,dw-32,30,report_cancel_action(r.id));else if(task_replay(r).kind!=TaskReplayKind::unsupported){auto replay=button("Повторить задачу",dx+16,box_y+183,dw-32,30,replay_task_action(r),false,nullptr,25293);EnableWindow(replay,!running);}
             } else label("Выберите задачу в списке.",dx+16,box_y+55,dw-32,52,15,false,true,palette.muted);
             if(!layout.two)y=box_y+box_h+40;
         }
@@ -5834,7 +5893,7 @@ struct App {
             y+=72;
         }
         if(!any){label("Задач пока нет. Начните локальную диагностику или проверку своего сайта.",0,y,layout.first,58);y+=64;}
-        if(running&&(!selected||selected->state!=TaskState::running)){button("Остановить текущую задачу",0,y,246,36,[&]{cancel();});y+=45;}
+        if(running&&(!selected||selected->state!=TaskState::running)){button("Остановить текущую задачу",0,y,246,36,report_cancel_action());y+=45;}
         return layout.two?std::max(y,box_y+box_h+16):y+8;
     }
     float report_view(float w,float available) {
@@ -5845,7 +5904,7 @@ struct App {
         panel(0,44,w,95);
         label(task_result_title(*r),15,56,w-30,30,20,true,true,task_has_problem(*r)?palette.text:palette.accent);
         label(r->target,15,91,w-30,36,13,false,true,palette.muted);
-        if(r->state==TaskState::running)button("Остановить",0,151,action,36,[&]{cancel();});
+        if(r->state==TaskState::running)button("Остановить",0,151,action,36,report_cancel_action(r->id));
         else button("Экспорт HTML",0,151,action,36,[&]{export_html();});
         button(state().technical?"Краткий отчёт":"Технические детали",action+8,151,action,36,[&]{state().technical=!state().technical;build();},false,nullptr,407);
         if(r->state!=TaskState::running&&r->state!=TaskState::queued&&store&&!store->readonly())

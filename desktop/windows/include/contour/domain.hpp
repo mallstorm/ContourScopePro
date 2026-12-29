@@ -76,6 +76,13 @@ struct Report {
     std::string result;
     std::vector<Fact> facts;
 };
+enum class TaskWorkKind {report,watch};
+struct TaskRunIdentity {TaskWorkKind kind=TaskWorkKind::report;std::string key;std::uint64_t generation=0;};
+// Shared exact cancellation gate for independent workers; a stale or unrelated identity is never stopped.
+bool stop_matching_job(const TaskRunIdentity& live,const TaskRunIdentity& requested,std::stop_source source) noexcept;
+enum class TaskReplayKind {unsupported,local,site,blocking};
+struct TaskReplay {TaskReplayKind kind=TaskReplayKind::unsupported;std::string origin;};
+TaskReplay task_replay(const Report& report);
 // Timing aggregates actual reported samples; TLS here is WinHTTP HTTPS send, not an isolated handshake.
 struct DiagnosticTiming {std::string stage,label;std::int64_t elapsed_ms=0;unsigned samples=0,failed=0;};
 std::array<DiagnosticTiming,5> diagnostic_timings(const Report& report);

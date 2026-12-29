@@ -10,6 +10,8 @@
 #include "resource_memory.hpp"
 #include "contour/store.hpp"
 #include "contour/browser_history_win.hpp"
+#include "contour/protected_settings.hpp"
+#include "contour/site_watch.hpp"
 #include "contour/platform.hpp"
 #include "contour/routing_cards_win.hpp"
 #include "media_fixture.hpp"
@@ -738,7 +740,7 @@ int wmain(int argc,wchar_t** argv) {
                     if(id==186){right(5391,5392);if(!child(hwnd,25040)||!child(hwnd,25041)||IsWindowEnabled(child(hwnd,25040))!=IsWindowEnabled(child(hwnd,25041)))throw std::runtime_error("LAN preferred adapter selection and scan consent affordance inconsistent");}
                     if(id==187){right(5393,5394);for(int field:{25250,25251,25252})if(!child(hwnd,field)||!IsWindowEnabled(child(hwnd,field)))throw std::runtime_error("Ordinary browser history/favorites controls missing");wchar_t caption[128]{};DWORD_PTR got=0;if(!SendMessageTimeoutW(child(hwnd,25250),WM_GETTEXT,128,reinterpret_cast<LPARAM>(caption),SMTO_ABORTIFHUNG,1000,&got)||std::wstring(caption)!=L"История обычного веба: выкл.")throw std::runtime_error("History privacy preference did not default off");}
                     if(id==101)right(5395,5396);
-                    if(id==102)right(5397,5398);
+                    if(id==102){right(5397,5398);if(!child(hwnd,25290)||!IsWindowEnabled(child(hwnd,25290)))throw std::runtime_error("Task schedule entry point unavailable");}
                     if(id==103)right(5399,5400);
                     if(id==190){right(5401,5402);if(!child(hwnd,25020)||!child(hwnd,25021)||!IsWindowEnabled(child(hwnd,25020))||!IsWindowEnabled(child(hwnd,25021)))throw std::runtime_error("Reference settings route/DNS selection controls absent or unavailable");}
                 }
@@ -750,6 +752,29 @@ int wmain(int argc,wchar_t** argv) {
                     invoke_id(5430);if(!until([&]{return child(hwnd,5432)!=nullptr&&child(hwnd,5431)!=nullptr;}))throw std::runtime_error("Scanner search did not filter actual saved profiles");
                     invoke_id(5431);if(!until([&]{return child(hwnd,13)&&!child(hwnd,5432);}))throw std::runtime_error("Scanner search reset did not restore saved profiles");
                     if(!read_edit(13).empty())throw std::runtime_error("Scanner search reset did not clear actual query");
+                }
+                if(id==102&&!compact){
+                    LoopbackFixture owned_watch;const auto watch_url=owned_watch.url("/slow");const auto watch_input=contour::wide(watch_url);
+                    invoke_id(25290);if(!until([&]{return child(hwnd,25291)!=nullptr;}))throw std::runtime_error("Existing scheduler not accessible from Tasks");
+                    invoke_id(25291);if(!until([&]{return child(hwnd,10)&&child(hwnd,14);}))throw std::runtime_error("Owned schedule editor unavailable");
+                    DWORD_PTR set=0;auto target_field=child(hwnd,10);if(!SendMessageTimeoutW(target_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(watch_input.c_str()),SMTO_ABORTIFHUNG,1000,&set))throw std::runtime_error("Owned schedule address input unavailable");
+                    auto consent=child(hwnd,14);if(SendMessageW(consent,BM_GETCHECK,0,0)!=BST_CHECKED){Ptr<IUIAutomationElement> element;check(automation->ElementFromHandle(consent,element.put()),"schedule consent element");Ptr<IUIAutomationTogglePattern> toggle;check(element->GetCurrentPatternAs(UIA_TogglePatternId,__uuidof(IUIAutomationTogglePattern),reinterpret_cast<void**>(toggle.put())),"schedule consent toggle");check(toggle->Toggle(),"explicit owned periodic authorization");}
+                    invoke_name(L"Добавить и включить");
+                    auto persisted_watch=[&]()->std::optional<contour::SiteWatch>{try{contour::Store saved(data,true);auto rows=contour::site_watches_from_json(contour::read_protected_setting(saved,"site-watches-v1"));for(auto& item:rows)if(item.target==watch_url)return item;}catch(...){}return {};};
+                    if(!until([&]{auto saved=persisted_watch();auto run=child(hwnd,25300);return saved&&saved->enabled&&saved->history.size()==1&&saved->history.front().verdict==contour::PageStatus::success&&owned_watch.requests.load()==1&&run&&IsWindowEnabled(run);},20))throw std::runtime_error("Actual authorized schedule did not execute owned endpoint or return to Tasks");
+                    invoke_id(25301);if(!until([&]{auto saved=persisted_watch();return saved&&!saved->enabled&&saved->history.size()==1;}))throw std::runtime_error("Owned schedule pause not persisted");
+                    auto prior=persisted_watch();invoke_id(25300);
+                    if(!until([&]{auto saved=persisted_watch();auto stop=child(hwnd,25302);return saved&&prior&&saved->last_attempt>prior->last_attempt&&owned_watch.requests.load()==2&&stop&&IsWindowEnabled(stop);}))throw std::runtime_error("Manual exact owned watch not active");
+                    invoke_id(25302);if(!until([&]{auto saved=persisted_watch();auto run=child(hwnd,25300);return saved&&!saved->enabled&&saved->history.size()==1&&run&&IsWindowEnabled(run);},15))throw std::runtime_error("Cancelled owned watch persisted an unwanted result or remained active");
+                    snapshot(hwnd,evidence/L"design-tasks-owned-schedule.png");
+                    std::ofstream(evidence/L"tasks-schedule-owned.txt")<<"Actual owned scheduled HTTP success, explicit pause persisted, manual next generation actual request cancelled without another sample; paused state retained.\n";
+                    invoke_id(25292);if(!until([&]{return child(hwnd,5397)&&child(hwnd,25290);}))throw std::runtime_error("Task journal did not return from scheduling");
+                    std::optional<contour::Report> replay;std::size_t reports_before=0;{contour::Store saved(data,true);const auto reports=saved.reports();reports_before=reports.size();for(const auto& r:reports)if(r.title=="Диагностика блокировок"&&r.result=="success"){replay=r;break;}}
+                    if(!replay)throw std::runtime_error("Actual diagnostic report for repeat missing");const auto plan=contour::task_replay(*replay);if(plan.kind!=contour::TaskReplayKind::blocking)throw std::runtime_error("Diagnostic replay classification differs");
+                    invoke_name(L"Диагностика блокировок · completed");if(!until([&]{return child(hwnd,25293)&&IsWindowEnabled(child(hwnd,25293));}))throw std::runtime_error("Supported repeat task action unavailable");
+                    invoke_id(25293);if(!until([&]{return child(hwnd,10)&&child(hwnd,14)&&read_edit(10)==contour::wide(plan.origin)&&SendMessageW(child(hwnd,14),BM_GETCHECK,0,0)==BST_UNCHECKED;}))throw std::runtime_error("Historical repeat did not open sanitized origin with fresh consent");
+                    {contour::Store saved(data,true);if(saved.reports().size()!=reports_before)throw std::runtime_error("Repeat silently executed a previous target");}
+                    std::ofstream(evidence/L"tasks-repeat-safe.txt")<<"Actual diagnostic report replay opens origin-only editor with new unchecked consent, no job created or raw URL replayed.\n";
                 }
                 if(id==103){auto project_field=child(hwnd,10);DWORD_PTR result=0;std::wstring absent=L"contour-owned-project-not-present";if(!project_field||!child(hwnd,25010)||!child(hwnd,25011)||!SendMessageTimeoutW(project_field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(absent.c_str()),SMTO_ABORTIFHUNG,1000,&result))throw std::runtime_error("Reference project search controls unavailable");invoke_id(25010);if(!until([&]{return child(hwnd,25012)&&child(hwnd,25011);}))throw std::runtime_error("Project search did not filter stored projects");invoke_id(25011);if(!until([&]{return child(hwnd,10)&&!child(hwnd,25012);})||!read_edit(10).empty())throw std::runtime_error("Project search reset did not restore actual projects");}
                 if(id==185&&!compact){
