@@ -7069,7 +7069,8 @@ struct App {
         if(!tray_registered&&!IsWindowVisible(hwnd)&&!exiting)ShowWindow(hwnd,SW_SHOWNORMAL);
     }
     void show_from_tray() {
-        WINDOWPLACEMENT placement{sizeof(placement)};GetWindowPlacement(hwnd,&placement);if(IsZoomed(hwnd)||tray_restore_maximized||(placement.flags&WPF_RESTORETOMAXIMIZED)){ShowWindow(hwnd,SW_MAXIMIZE);tray_restore_maximized=true;build();SetForegroundWindow(hwnd);return;}
+        auto restore_view=[&]{build();if(IsWindowVisible(hwnd)&&!IsIconic(hwnd))RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN|RDW_UPDATENOW|RDW_FRAME);SetForegroundWindow(hwnd);};
+        WINDOWPLACEMENT placement{sizeof(placement)};GetWindowPlacement(hwnd,&placement);if(IsZoomed(hwnd)||tray_restore_maximized||(placement.flags&WPF_RESTORETOMAXIMIZED)){ShowWindow(hwnd,SW_MAXIMIZE);tray_restore_maximized=true;restore_view();return;}
         if(!IsZoomed(hwnd)) {
             NOTIFYICONIDENTIFIER ident{sizeof(ident)};ident.hWnd=hwnd;ident.uID=1;RECT icon{};
             POINT cursor{};GetCursorPos(&cursor);
@@ -7083,7 +7084,7 @@ struct App {
                 SetWindowPos(hwnd,HWND_TOP,std::max(mi.rcWork.left,mi.rcWork.right-w-4),std::max(mi.rcWork.top,mi.rcWork.bottom-h-4),w,h,SWP_NOACTIVATE);
             }
         }
-        ShowWindow(hwnd,SW_SHOW);build();SetForegroundWindow(hwnd);
+        ShowWindow(hwnd,SW_SHOW);restore_view();
     }
     void toggle_tray() {
         if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){tray_restore_maximized=IsZoomed(hwnd);mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(camera_player)camera_player->stop();if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}

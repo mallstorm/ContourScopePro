@@ -1158,3 +1158,7 @@ CI161 both verified 119+2 skips: actual native same-name distinct EXE TCP Establ
 - Stable observation refresh updates only the visible local snapshot timestamp widget (ID25605) without rebuilding layout or changing user inputs.
 
 - Held rebase after CI166 candidate052ccdb7 retains explicit ordinary WebView2 kind/phase receipt and pending editor guard, all actual UI assertions+diagnostics. No changes to verified native WebView2 mechanism.
+
+
+## CI167 hidden restore repaint correction
+- 2022 actual LAN scope/previous-only receipts and native owned HTTPS local socket/GUID/pure tests passed. #12 reached last hidden startup receipt: no initial show, tray callback restored, caption close hid, manual second launch restored exact same process; only final PrintWindow screenshot raster unexpectedly uniform (missing design-hidden-start-restored.png). Existing build synchronously redraws only navigation changes, not same-page tray restoration. Explicit user-visible show_from_tray now performs complete synchronous native paint including child/frame on both normal/max restore, no hidden-start flash. Test additionally waits exact same visible original HWND with actual overview control, explicit redraw+DWM flush, keeps original nonuniform raster threshold and actual PrintWindow, reports exact failed filename/dimensions/colors. No LAN/browser/TUN logic modification.
