@@ -118,6 +118,7 @@ int wmain(int argc,wchar_t** argv){
                 browser.navigate(origin+"/data-seed");need(reached(browser,"Contour data seeded"),"Owned cookies/localStorage not seeded");
                 auto check_clear=[&](BrowserDataKind kind){
                     need(browser.clear_browser_data(kind),"Profile clear refused: "+browser.browser_data_receipt().detail);
+                    need(browser.browser_data_receipt().pending(),"Clear did not enter actual pending phase");browser.navigate(origin+"/clear-blocked");browser.back();browser.forward();browser.reload();
                     need(until([&]{browser.snapshot();return !browser.browser_data_receipt().pending();},35),"Clear completion timeout");
                     auto receipt=browser.browser_data_receipt();need(receipt.phase==BrowserDataPhase::succeeded&&receipt.operation&&receipt.kind==kind,"Actual API callback failed: "+receipt.detail);
                     need(!browser.confirmed_page_source()&&browser.snapshot().address=="about:blank","Clear did not invalidate previous page proof");

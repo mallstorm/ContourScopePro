@@ -1140,3 +1140,5 @@ CI161 both verified 119+2 skips: actual native same-name distinct EXE TCP Establ
 - Directory-chain insert exception closes unregistered handle. Separate weak in-process operation lease prevents a second clear even in a new ordinary session while previous callback still retains its identity/locks; no auto-retry.
 
 - Held rebase on exact CI164 candidate9bbe66c8 preserves actual trusted SPA click and native receipt/no extra HTTP, independent passive socket view timer, exact positive UI counts and failure diagnostics. Browser clear remains separate until CI164 both verified.
+
+- Toolbar guard: stable actual Go/Back/Forward/Reload native control IDs; clear pending disables all, callbacks re-enable actual allowed state and history masks old navigation stack; accepted clear does not destroy an unsubmitted draft. Owned native immediate pending Go/Back/Forward/Reload sentinel must not hit server; actual GUI draft unchanged/no request during cache clear, explicit Go and real Back enabled, history callback disables Back/Forward and preserves independent ledger.

@@ -75,7 +75,7 @@ try:
         line=messages.get(timeout=75);print(line,flush=True)
         if line=="STOP-SOCKS":
             assert {"/private-path","/second-page","/spa-entry","/slow-page"}.issubset(set(web.paths)) and "/spa-current" not in web.paths and web.paths.count("/spa-entry")==1,web.paths
-            assert web.cookies==[True,True,False] and web.paths.count("/owned-cache")==2,(web.cookies,web.paths)
+            assert web.cookies==[True,True,False] and web.paths.count("/owned-cache")==2 and "/clear-blocked" not in web.paths,(web.cookies,web.paths)
             assert web.count>=1 and "xcoesgyw3ulahljraxbdfg3lloesn3lcbuyw3awzosyka6ujtgcvymqd.onion" in socks.domains and "contour-fixture.i2p" in socks.domains,(web.count,socks.domains)
             socks.shutdown();socks.server_close();stopped=True
             p.stdin.write("CONTINUE\n");p.stdin.flush()

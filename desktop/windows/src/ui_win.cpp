@@ -3789,7 +3789,7 @@ struct App {
         question+=L"\n\nТолько обычный встроенный браузер Контура. Активная страница будет закрыта. Edge, Chrome, Tor/I2P, история Контура и закладки не затрагиваются.";
         if(MessageBoxW(hwnd,question.c_str(),L"Данные встроенного браузера",MB_YESNO|MB_ICONWARNING|MB_DEFBUTTON2)!=IDYES)return;
         if(!store||store->readonly()||!browser||browser_mode!=BrowserMode::web||root!=1||state().page!="browser"||browser->ordinary_data_session()!=session)return;
-        browser_pending_address.clear();if(browser->clear_browser_data(kind)){browser_address_dirty=false;browser_syncing_address=true;if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");browser_syncing_address=false;}refresh_browser();
+        browser_pending_address.clear();if(browser->clear_browser_data(kind)&&!browser_address_dirty){browser_syncing_address=true;if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");browser_syncing_address=false;}refresh_browser();
     }
     float browser_ledger_controls(float x,float y,float w,bool current){
         const bool enabled=browser_history_enabled();const float column=dashboard::cell(w,2,6);auto toggle=dense_button(enabled?"История обычного веба: вкл.":"История обычного веба: выкл.",enabled?"История: вкл.":"История: выкл.",x,y,column,31,[&]{browser_toggle_history();},enabled,25250);
@@ -3812,6 +3812,11 @@ struct App {
     void refresh_browser(){
         if(!browser)return;auto snapshot=browser->snapshot();
         if(!browser_visible)return;
+        const bool clear_pending=browser->browser_data_receipt().pending();
+        if(auto c=GetDlgItem(viewport,25579))EnableWindow(c,!clear_pending&&snapshot.can_back);
+        if(auto c=GetDlgItem(viewport,25580))EnableWindow(c,!clear_pending&&snapshot.can_forward);
+        if(auto c=GetDlgItem(viewport,25581))EnableWindow(c,!clear_pending&&(snapshot.phase==BrowserPhase::ready||snapshot.phase==BrowserPhase::loading||snapshot.phase==BrowserPhase::error));
+        if(auto c=GetDlgItem(viewport,25582))EnableWindow(c,!clear_pending&&snapshot.phase!=BrowserPhase::unavailable&&snapshot.phase!=BrowserPhase::off);
         if(snapshot.mode==BrowserMode::web&&snapshot.completed_navigation&&snapshot.completed_navigation!=browser_last_sequence){browser_last_sequence=snapshot.completed_navigation;try{if(store&&!store->readonly())record_browser_visit(*store,snapshot);}catch(...){browser_ledger_feedback="Не удалось записать историю Контура";if(auto ctl=GetDlgItem(viewport,25254))SetWindowTextW(ctl,wide(browser_ledger_feedback).c_str());}}
         for(int id:{25576,25577,25578})if(auto clear=GetDlgItem(viewport,id))EnableWindow(clear,store&&!store->readonly()&&browser->ordinary_data_session()&&browser->browser_data_receipt().phase!=BrowserDataPhase::uncertain);
         if(auto save=GetDlgItem(viewport,25253))EnableWindow(save,store&&!store->readonly()&&current_browser_site(snapshot));if(auto page=GetDlgItem(viewport,25571))EnableWindow(page,store&&!store->readonly()&&current_browser_page_bookmark().has_value());
@@ -3821,7 +3826,7 @@ struct App {
             auto field=GetDlgItem(viewport,target_id);if(field&&GetFocus()!=field){auto next=wide(snapshot.address);int n=GetWindowTextLengthW(field);std::wstring current(static_cast<std::size_t>(n)+1,0);GetWindowTextW(field,current.data(),n+1);current.resize(n);if(current!=next){browser_syncing_address=true;SetWindowTextW(field,next.c_str());browser_syncing_address=false;}}
         }
     }
-    void browser_go_address(){if(!browser)return;auto address=value(target_id);if(address.empty())return;browser->navigate(address);if(browser->snapshot().phase!=BrowserPhase::error)browser_address_dirty=false;refresh_browser();}
+    void browser_go_address(){if(!browser||browser->browser_data_receipt().pending())return;auto address=value(target_id);if(address.empty())return;browser->navigate(address);if(browser->snapshot().phase!=BrowserPhase::error)browser_address_dirty=false;refresh_browser();}
     float browser_view(float w){
         browser_visible=true;
         if(!browser_surface){browser_surface=CreateWindowExW(0,L"STATIC",L"Встроенный браузер",WS_CHILD,0,0,1,1,viewport,reinterpret_cast<HMENU>(279),instance,nullptr);if(!browser_surface)throw std::runtime_error("Browser surface unavailable");browser=std::make_unique<NativeBrowser>(hwnd,browser_message,browser_surface);}
@@ -3833,12 +3838,12 @@ struct App {
             dense_button("I2P","I2P",2*(tabs+6),y,tabs,31,[&]{open_browser(BrowserMode::i2p);},browser_mode==BrowserMode::i2p);
             dense_button("Сети","Режим подключения",3*(tabs+6),y,tabs,31,[&]{browser->close();back();});y+=40;
             const float nav=30;
-            dense_button("←","←",0,y,nav,34,[&]{browser_address_dirty=false;browser->back();});
-            dense_button("→","→",nav+5,y,nav,34,[&]{browser_address_dirty=false;browser->forward();});
-            dense_button("Обновить","↻",2*(nav+5),y,nav,34,[&]{browser_address_dirty=false;browser->reload();});
+            dense_button("←","←",0,y,nav,34,[&]{if(browser&&!browser->browser_data_receipt().pending()&&browser->snapshot().can_back){browser_address_dirty=false;browser->back();}},false,25579);
+            dense_button("→","→",nav+5,y,nav,34,[&]{if(browser&&!browser->browser_data_receipt().pending()&&browser->snapshot().can_forward){browser_address_dirty=false;browser->forward();}},false,25580);
+            dense_button("Обновить","↻",2*(nav+5),y,nav,34,[&]{if(browser&&!browser->browser_data_receipt().pending()){browser_address_dirty=false;browser->reload();}},false,25581);
             const float inputx=3*(nav+5);
             edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",inputx,y,w-inputx-89,34);
-            dense_button("Перейти","Перейти",w-82,y,82,34,[&]{browser_go_address();},true);y+=43;
+            dense_button("Перейти","Перейти",w-82,y,82,34,[&]{browser_go_address();},true,25582);y+=43;
             auto status=label("Браузер запускается…",0,y,left,36,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);y+=42;
             browser_y=y;browser_width=left;browser_height=std::clamp(w*.58f,browser_mode==BrowserMode::web?550.f:350.f,600.f);
             panel(dx,y,dw,browser_height);section_heading("Режим подключения",dx+10,y+8,dw-20);
@@ -3851,9 +3856,9 @@ struct App {
             return y+browser_height+12;
         }
         label("Браузер · "+browser_mode_label(),0,8,w,32,21,true);
-        float buttons=(w-24)/4;button("←",0,48,buttons,32,[&]{browser_address_dirty=false;browser->back();});button("→",buttons+8,48,buttons,32,[&]{browser_address_dirty=false;browser->forward();});button("Обновить",2*(buttons+8),48,buttons,32,[&]{browser_address_dirty=false;browser->reload();});button("Сети",3*(buttons+8),48,buttons,32,[&]{browser->close();back();});
+        float buttons=(w-24)/4;button("←",0,48,buttons,32,[&]{if(browser&&!browser->browser_data_receipt().pending()&&browser->snapshot().can_back){browser_address_dirty=false;browser->back();}},false,nullptr,25579);button("→",buttons+8,48,buttons,32,[&]{if(browser&&!browser->browser_data_receipt().pending()&&browser->snapshot().can_forward){browser_address_dirty=false;browser->forward();}},false,nullptr,25580);button("Обновить",2*(buttons+8),48,buttons,32,[&]{if(browser&&!browser->browser_data_receipt().pending()){browser_address_dirty=false;browser->reload();}},false,nullptr,25581);button("Сети",3*(buttons+8),48,buttons,32,[&]{browser->close();back();});
         float inputw=std::max(100.f,w-92);edit(target_id,browser_mode==BrowserMode::i2p?"http://имя.i2p":browser_mode==BrowserMode::tor?"http://адрес.onion":"https://example.com",0,89,inputw,37);
-        button("Перейти",inputw+8,89,84,37,[&]{browser_go_address();},true);
+        button("Перейти",inputw+8,89,84,37,[&]{browser_go_address();},true,nullptr,25582);
         auto status=label("Браузер запускается…",0,135,w,44,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,278);
         browser_y=184;browser_width=w;browser_height=std::clamp(w*0.96f,290.f,480.f);
         if(browser_start_pending){browser_start_pending=false;
