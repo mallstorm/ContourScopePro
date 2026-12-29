@@ -109,7 +109,7 @@ ID2D1Factory* factory=nullptr;
 IDWriteFactory* writer=nullptr;
 template<class T>void release(T*& p){if(p){p->Release();p=nullptr;}}
 D2D1_COLOR_F color(unsigned rgb){return D2D1::ColorF(rgb);}
-struct Palette {unsigned bg=0x071119,panel=0x16262e,border=0x344b56,text=0xe1e8eb,muted=0x9bb0ba,accent=0x28e0cc,accentText=0x09221f,selected=0x105049,sidebar=0x09131a,footer=0x0d1821;};
+struct Palette {unsigned bg=0x071119,panel=0x16262e,border=0x344b56,text=0xe1e8eb,muted=0x9bb0ba,accent=0x28e0cc,accentText=0x09221f,selected=0x105049,sidebar=0x09131a,footer=0x0d1821;bool high_contrast=false;};
 struct Skin {
     ID2D1HwndRenderTarget* target=nullptr;
     ID2D1SolidColorBrush* brush=nullptr;
@@ -169,21 +169,25 @@ struct Skin {
         auto ring=[&](float x,float y,float r){target->DrawEllipse(D2D1::Ellipse(p(x,y),r*k,r*k),brush,1.55f*k);};
         auto dot=[&](float x,float y,float r){target->FillEllipse(D2D1::Ellipse(p(x,y),r*k,r*k),brush);};
         auto path=[&](std::initializer_list<D2D1_POINT_2F> points,bool closed=false){ID2D1PathGeometry* g=nullptr;ID2D1GeometrySink* sink=nullptr;if(SUCCEEDED(factory->CreatePathGeometry(&g))&&SUCCEEDED(g->Open(&sink))){auto it=points.begin();if(it!=points.end()){sink->BeginFigure(*it++,D2D1_FIGURE_BEGIN_HOLLOW);for(;it!=points.end();++it)sink->AddLine(*it);sink->EndFigure(closed?D2D1_FIGURE_END_CLOSED:D2D1_FIGURE_END_OPEN);}if(SUCCEEDED(sink->Close()))target->DrawGeometry(g,brush,1.65f*k);}release(sink);release(g);};
+        const std::array<unsigned,11> dark_marks={0x63e0d2,0x65dcdf,0x9fbfff,0xff9f99,0xa0e77e,0xc6a5ff,0xffd17b,0x7ee7af,0x92c9ff,0xf3b6ee,0xffbd8a};
+        const std::array<unsigned,11> light_marks={0x176b64,0x006e76,0x345c9e,0xb53646,0x38751b,0x6e47a5,0x956003,0x196d45,0x315f9b,0x933e85,0x975118};
+        const auto index=static_cast<std::size_t>(provider_mark);const unsigned bg=palette.panel;const unsigned luminance=299*((bg>>16)&255)+587*((bg>>8)&255)+114*(bg&255);const bool light=luminance>128000;
+        const unsigned accent=palette.high_contrast?palette.text:index<dark_marks.size()?(light?light_marks[index]:dark_marks[index]):palette.accent;
         brush->SetColor(color(palette.panel));target->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-11*k,cy-11*k,cx+11*k,cy+11*k),5*k,5*k),brush);
-        brush->SetColor(color(palette.accent));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-11*k,cy-11*k,cx+11*k,cy+11*k),5*k,5*k),brush,1*k);
-        brush->SetColor(color(palette.text));
+        brush->SetColor(color(palette.high_contrast?palette.text:palette.border));target->DrawRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(cx-11*k,cy-11*k,cx+11*k,cy+11*k),5*k,5*k),brush,1*k);
+        brush->SetColor(color(accent));
         using M=DnsProviderMark;switch(static_cast<M>(provider_mark)){
         case M::ai: // central processor and four neural terminals
             path({p(-4,-4),p(4,-4),p(4,4),p(-4,4)},true);dot(0,0,1.7f);
             for(int i:{-1,1}){lin(i*4,0,i*8,0);dot(i*8,0,1.5f);lin(0,i*4,0,i*8);dot(0,i*8,1.5f);}break;
         case M::geohide: // masked globe
-            ring(0,0,7.5f);target->DrawEllipse(D2D1::Ellipse(p(0,0),3.2f*k,7.5f*k),brush,1.4f*k);lin(-7,0,7,0);brush->SetColor(color(palette.accent));path({p(-8,5),p(0,-3),p(8,5)});break;
+            ring(0,0,7.5f);target->DrawEllipse(D2D1::Ellipse(p(0,0),3.2f*k,7.5f*k),brush,1.4f*k);lin(-7,0,7,0);brush->SetColor(color(palette.text));path({p(-8,5),p(0,-3),p(8,5)});break;
         case M::comss: // shield with a security check
             path({p(-7,-6),p(0,-9),p(7,-6),p(6,3),p(0,8),p(-6,3)},true);path({p(-4,0),p(-1,3),p(4,-3)});break;
         case M::xbox: // game-controller silhouette, no proprietary X artwork
             path({p(-8,4),p(-7,-4),p(-3,-6),p(3,-6),p(7,-4),p(8,4),p(6,7),p(2,3),p(-2,3),p(-6,7)},true);lin(-6,-1,-2,-1);lin(-4,-3,-4,1);dot(4,-2,1.1f);dot(6,0,1.1f);break;
         case M::malw: // interlocking network links
-            ring(-3,0,4.7f);ring(3,0,4.7f);brush->SetColor(color(palette.accent));lin(-2,-4,2,-4);lin(-2,4,2,4);break;
+            ring(-3,0,4.7f);ring(3,0,4.7f);brush->SetColor(color(palette.text));lin(-2,-4,2,-4);lin(-2,4,2,4);break;
         case M::bezmezhau: // infinity and boundary-free arrows
             path({p(-8,0),p(-5,-4),p(-2,-4),p(5,4),p(8,0),p(5,-4),p(2,-4),p(-5,4),p(-8,0)});break;
         case M::geodema: // map locator
@@ -191,7 +195,7 @@ struct Skin {
         case M::webshift: // two offset route arrows
             path({p(-9,-3),p(7,-3),p(3,-7)});lin(7,-3,3,1);path({p(9,4),p(-7,4),p(-3,8)});lin(-7,4,-3,0);break;
         case M::magic: // four-point spark and smaller satellite
-            path({p(0,-9),p(2,-2),p(9,0),p(2,2),p(0,9),p(-2,2),p(-9,0),p(-2,-2)},true);brush->SetColor(color(palette.accent));dot(7,-7,1.4f);break;
+            path({p(0,-9),p(2,-2),p(9,0),p(2,2),p(0,9),p(-2,2),p(-9,0),p(-2,-2)},true);brush->SetColor(color(palette.text));dot(7,-7,1.4f);break;
         case M::dagami: // nested angular gemstone
             path({p(0,-9),p(8,-2),p(0,9),p(-8,-2)},true);path({p(-8,-2),p(8,-2),p(0,2),p(-8,-2)});lin(0,2,0,9);break;
         default: // neutral resolver/network infrastructure
@@ -509,7 +513,7 @@ struct App {
         if(SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0)&&(contrast.dwFlags&HCF_HIGHCONTRASTON)) {
             auto rgb=[](COLORREF c){return (static_cast<unsigned>(GetRValue(c))<<16)|(static_cast<unsigned>(GetGValue(c))<<8)|GetBValue(c);};
             palette.bg=palette.panel=rgb(GetSysColor(COLOR_WINDOW));palette.text=palette.muted=rgb(GetSysColor(COLOR_WINDOWTEXT));
-            palette.selected=palette.sidebar=palette.footer=palette.bg;palette.accent=palette.border=rgb(GetSysColor(COLOR_WINDOWTEXT));palette.accentText=palette.bg;
+            palette.selected=palette.sidebar=palette.footer=palette.bg;palette.accent=palette.border=rgb(GetSysColor(COLOR_WINDOWTEXT));palette.accentText=palette.bg;palette.high_contrast=true;
         }
         background.palette=palette;background.draw_text=false;background.zoom=static_cast<float>(zoom);
         release(background.brush);release(background.target);viewport_background.palette=palette;viewport_background.draw_text=false;viewport_background.zoom=static_cast<float>(zoom);release(viewport_background.brush);release(viewport_background.target);if(viewport)InvalidateRect(viewport,nullptr,FALSE);
@@ -5498,7 +5502,7 @@ struct App {
         const DnsMatrixRow* chosen=nullptr;for(const auto& r:measured)if(r.id==dns_selected_id&&r.transport==dns_selected_transport)chosen=&r;
         const std::array<std::pair<std::string,std::string>,4> facts={{{"Выбранный DNS",dns_selected_id.empty()?"Не выбран":selected_dns_label(dns_selected_id)},{"Задержка DNS",chosen&&chosen->dns_answered?std::to_string(chosen->avg_dns_ms)+" мс":"—"},{"Доступность",chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested):"—"},{"Совместимость","YouTube / TG / GPT / Claude"}}};
         float card_x=0;const std::array<float,4> weights={.257f,.196f,.219f,.328f};const std::array<int,4> glyphs={3,20,21,22};for(int i=0;i<4;++i){const float width=full?(w-36)*weights[i]:cw,x=card_x;panel(x,y,width,full?114.f:108.f);
-            const float inset=full?80.f:10.f;if(full&&i==0){provider_glyph(dns_selected_id,facts[i].second,x+13,y+16,56);}else if(full){auto glyph=label("",x+13,y+14,56,58,14,false,true,palette.accent);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_icon=glyphs[i];st->navigation=true;st->nav_center=28.f;st->nav_scale=2.35f;st->accent_icon=true;}}auto title=label(facts[i].first,x+inset,y+10,width-inset-10,25,readable_font(facts[i].first,width-inset-10,full?17.f:14.f),false,true);fit_text(title,facts[i].first);if(i==2)SetWindowLongPtrW(title,GWLP_ID,25204);
+            const float inset=full?80.f:10.f;if(full&&i==0){provider_glyph(dns_selected_id,facts[i].second,x+13,row_center(y,114,56),56);}else if(full){auto glyph=label("",x+13,y+14,56,58,14,false,true,palette.accent);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_icon=glyphs[i];st->navigation=true;st->nav_center=28.f;st->nav_scale=2.35f;st->accent_icon=true;}}auto title=label(facts[i].first,x+inset,y+10,width-inset-10,25,readable_font(facts[i].first,width-inset-10,full?17.f:14.f),false,true);fit_text(title,facts[i].first);if(i==2)SetWindowLongPtrW(title,GWLP_ID,25204);
             if(i<3){std::string value=facts[i].second;if(i==2&&chosen&&chosen->complete&&chosen->requested)value=std::to_string(100*chosen->https_ok/chosen->requested)+" %";auto v=label(value,x+inset,y+36,width-inset-10,37,readable_font(value,width-inset-10,full?24.f:18.f),true,true,palette.text);fit_text(v,value);if(i==2)SetWindowLongPtrW(v,GWLP_ID,25205);std::string note;if(i==0)note=smart_dns_phase==SmartDnsGatewayPhase::listening?"Активен: "+smart_dns_provider:"Локальный шлюз выключен";else if(i==1)note=chosen&&chosen->dns_answered?std::to_string(chosen->dns_answered)+" DNS-ответов":"Нет замера";else note=chosen&&chosen->complete?std::to_string(chosen->https_ok)+" / "+std::to_string(chosen->requested)+" HTTPS":"HTTPS не измерено";auto detail=label(note,x+inset,y+78,width-inset-10,26,readable_font(note,width-inset-10,full?13.f:11.f),false,true,palette.muted);fit_text(detail,note);if(i==2)SetWindowLongPtrW(detail,GWLP_ID,25206);}
             else{const float left=full?inset:8.f,sw=(width-left-8)/4;for(int k=0;k<4;++k){service_glyph(compatibility[k],x+left+k*sw+(sw-std::min(full?37.f:30.f,sw))*.5f,y+38,std::min(full?37.f:30.f,sw));auto fact=compatibility_fact(chosen,compatibility[k]);label(fact,x+left+k*sw,y+77,sw,25,full?15.f:12.f,true,true,fact=="✓"?palette.accent:palette.muted);}}card_x+=width+12;}y+=full?140.f:120.f;
         const float searchw=w*(full?.31f:.27f),filter_h=full?42.f:36.f;edit(target_id,"Поиск провайдера / URL",0,y,searchw,filter_h);
