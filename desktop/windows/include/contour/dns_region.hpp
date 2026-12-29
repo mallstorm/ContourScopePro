@@ -12,6 +12,7 @@ struct DnsRegion {
 };
 inline DnsRegion declared_dns_region(std::string_view id,std::string_view host){
     using K=DnsRegionKind;
+    if(id=="dns-ai"&&host=="dns.dns-ai.ru")return {K::declared,"RU осн.","RU · осн. заявл.","DNS-AI сообщает, что адрес ведёт на несколько равноправных серверов, а статистика относится к основным резолверам в России. Не гарантия каждого endpoint или физической локации. Источник: https://dns-ai.ru/status (29.12.2026)."};
     if(id=="geohide-eu"&&host=="eu.geohide.ru")return {K::declared,"EU","EU · заявл.","Регион EU заявлен GeoHide, не подтверждённая страна сервера. Источник: https://status.dns.geohide.ru/ru (проверено 29.12.2026)."};
     if(id=="geohide-us"&&host=="us.geohide.ru")return {K::declared,"US","US · заявл.","Регион US заявлен GeoHide, не измеренное местоположение DNS. Источник: https://status.dns.geohide.ru/ru (проверено 29.12.2026)."};
     if(id=="malw-link-cloudflare"&&host=="5u35p8m9i7.cloudflare-gateway.com")return {K::anycast,"Anycast","Глобал. / Anycast","Cloudflare Gateway использует глобальный DNS Anycast, не фиксированную страну. Источник: https://developers.cloudflare.com/reference-architecture/diagrams/sase/gateway-dns-for-isp/ (29.12.2026)."};
