@@ -17,7 +17,7 @@ bool equal_path(const std::filesystem::path& a,const std::filesystem::path& b){c
 bool under_path(const std::filesystem::path& file,const std::filesystem::path& root){auto i=file.begin(),j=root.begin();for(;j!=root.end();++j,++i){if(i==file.end()||!equal_path(*i,*j))return false;}return true;}
 bool local_syntax(std::filesystem::path& file){
     const auto initial=file.root_name().wstring();if(!initial.empty()&&(initial.size()!=2||initial[1]!=L':'))return false;
-    std::error_code error;file=std::filesystem::absolute(file,error).lexically_normal();if(error||file.root_name().wstring().size()!=2||file.root_name().wstring()[1]!=L':')return false;
+    std::error_code error;file=std::filesystem::absolute(file,error).lexically_normal().make_preferred();if(error||file.root_name().wstring().size()!=2||file.root_name().wstring()[1]!=L':')return false;
     const auto drive=GetDriveTypeW(file.root_path().c_str());if(drive!=DRIVE_FIXED&&drive!=DRIVE_REMOVABLE&&drive!=DRIVE_CDROM&&drive!=DRIVE_RAMDISK)return false;
     for(const auto& part:file.relative_path()){
         auto name=part.wstring();if(name.empty()||name.find(L':')!=std::wstring::npos||name.back()==L'.'||name.back()==L' ')return false;
@@ -25,10 +25,19 @@ bool local_syntax(std::filesystem::path& file){
         if(stem==L"CON"||stem==L"PRN"||stem==L"AUX"||stem==L"NUL"||(stem.size()==4&&(stem.starts_with(L"COM")||stem.starts_with(L"LPT"))&&stem[3]>=L'1'&&stem[3]<=L'9'))return false;
     }return true;
 }
-Location local_location(std::filesystem::path& file,bool directory=false){
-    if(!local_syntax(file))return Location::unsafe;
+Location location_attributes(const std::filesystem::path& file,bool directory){
     auto current=file.root_path();for(const auto& part:file.relative_path()){current/=part;const auto attrs=GetFileAttributesW(current.c_str());if(attrs==INVALID_FILE_ATTRIBUTES){const auto code=GetLastError();return code==ERROR_FILE_NOT_FOUND||code==ERROR_PATH_NOT_FOUND?Location::missing:Location::unsafe;}if(attrs&FILE_ATTRIBUTE_REPARSE_POINT)return Location::unsafe;}
     const auto attrs=GetFileAttributesW(file.c_str());return attrs!=INVALID_FILE_ATTRIBUTES&&bool(attrs&FILE_ATTRIBUTE_DIRECTORY)==directory?Location::ok:Location::unsafe;
+}
+Location local_location(std::filesystem::path& file,bool directory=false){
+    if(!local_syntax(file))return Location::unsafe;
+    const auto first=location_attributes(file,directory);if(first!=Location::ok)return first;
+    // Windows TEMP and module paths may use existing 8.3 aliases. Expand only
+    // after proving the original components are local and not reparse points.
+    std::array<wchar_t,32768> long_name{};const auto count=GetLongPathNameW(file.c_str(),long_name.data(),static_cast<DWORD>(long_name.size()));
+    if(!count||count>=long_name.size())return Location::unsafe;
+    std::filesystem::path expanded(std::wstring(long_name.data(),count));if(!local_syntax(expanded)||location_attributes(expanded,directory)!=Location::ok)return Location::unsafe;
+    file=std::move(expanded);return Location::ok;
 }
 bool final_matches(HANDLE h,const std::filesystem::path& expected){
     std::array<wchar_t,32768> final{};const auto n=GetFinalPathNameByHandleW(h,final.data(),static_cast<DWORD>(final.size()),FILE_NAME_NORMALIZED|VOLUME_NAME_DOS);if(!n||n>=final.size())return false;
@@ -70,11 +79,15 @@ bool safe_project_export_destination(const std::filesystem::path& input,const st
     try{
         auto file=input;auto data=data_input;auto app=app_input;
         if(!local_syntax(file)||!equal_path(file.extension(),L".json")||local_location(data,true)!=Location::ok||local_location(app,true)!=Location::ok)return false;
+        auto parent=file.parent_path();if(local_location(parent,true)!=Location::ok)return false;file=parent/file.filename();
+        auto existing=file;const auto state=local_location(existing);if(state==Location::ok)file=existing;else if(state!=Location::missing)return false;if(!equal_path(file.extension(),L".json"))return false;
         auto exact_directory=[](const std::filesystem::path& path){Handle h;h.h=CreateFileW(path.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);return h.h!=INVALID_HANDLE_VALUE&&final_matches(h.h,path);};if(!exact_directory(data)||!exact_directory(app)||under_path(file,app/L"Modules"))return false;
         const std::vector<std::filesystem::path> protected_files={data/L"contour.sqlite3",data/L"contour.sqlite3-wal",data/L"contour.sqlite3-shm",app/L"Contour.exe",app/L"ContourRouteHost.exe",app/L"build-manifest.json",app/L"manifest.json",app/L"Modules"/L"xray"/L"xray.exe",app/L"Modules"/L"xray"/L"wintun.dll",app/L"Modules"/L"dpi"/L"ciadpi.exe",app/L"Modules"/L"sing-box"/L"sing-box.exe",app/L"Modules"/L"tor"/L"tor"/L"tor.exe",app/L"Modules"/L"tor"/L"tor.exe",app/L"Modules"/L"i2p"/L"i2pd.exe",app/L"Modules"/L"modules.json",app/L"Modules"/L"dns-registry.json",app/L"Modules"/L"uce-registry.json"};
         for(const auto& path:protected_files)if(equal_path(file,path))return false;
-        auto parent=file.parent_path();if(local_location(parent,true)!=Location::ok)return false;Handle dir;dir.h=CreateFileW(parent.c_str(),FILE_READ_ATTRIBUTES,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);if(dir.h==INVALID_HANDLE_VALUE||!final_matches(dir.h,parent))return false;
-        auto existing=file;const auto state=local_location(existing);if(state==Location::missing)return true;if(state!=Location::ok)return false;const auto current=component_file_identity(existing);if(!current)return false;
+        // Compare the opened directory with the expanded expected path, and
+        // reject aliases into protected trees before accepting missing files.
+        if(!exact_directory(parent))return false;
+        if(state==Location::missing)return true;const auto current=component_file_identity(file);if(!current)return false;
         for(const auto& p:protected_files)if(auto protected_id=component_file_identity(p);protected_id&&same_object(*current,*protected_id))return false;
         return true;
     }catch(...){return false;}

@@ -769,10 +769,10 @@ struct App {
         auto it=std::find_if(history.begin(),history.end(),[&](const auto& r){return r.id==state().selected;});
         if(it!=history.end())return *it;if(store)return store->report(state().selected);return {};
     }
-    std::filesystem::path file_dialog(bool save,const wchar_t* filter,const wchar_t* extension) {
+    std::filesystem::path file_dialog(bool save,const wchar_t* filter,const wchar_t* extension,const wchar_t* title=nullptr) {
         std::vector<wchar_t> file(32768);OPENFILENAMEW ofn{sizeof(ofn)};ofn.hwndOwner=hwnd;ofn.lpstrFilter=filter;ofn.lpstrFile=file.data();ofn.nMaxFile=static_cast<DWORD>(file.size());
         std::error_code ec;auto initial=directory.wstring();if(!initial.empty()&&std::filesystem::is_directory(directory,ec)&&!ec)ofn.lpstrInitialDir=initial.c_str();
-        ofn.lpstrDefExt=extension;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
+        ofn.lpstrDefExt=extension;ofn.lpstrTitle=title;ofn.Flags=OFN_EXPLORER|OFN_NOCHANGEDIR|OFN_PATHMUSTEXIST|OFN_DONTADDTORECENT|(save?OFN_OVERWRITEPROMPT:OFN_FILEMUSTEXIST);
         if(save?GetSaveFileNameW(&ofn):GetOpenFileNameW(&ofn))return file.data();
         if(auto error=CommDlgExtendedError())throw std::runtime_error("Ошибка системного окна выбора файла · код "+std::to_string(error));
         return {};
@@ -2086,8 +2086,9 @@ struct App {
         auto ranges=dbip_cidrs(row);std::string text;for(const auto& range:ranges){if(!text.empty())text+="\r\n";text+=range;}auto value=wide(text);
         auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!memory)throw std::runtime_error("Буфер обмена недоступен");auto data=GlobalLock(memory);
         if(!data){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
-        if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}EmptyClipboard();
-        if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
+        bool opened=false;for(int attempt=0;attempt<8&&!opened;++attempt){opened=OpenClipboard(hwnd)!=FALSE;if(!opened&&attempt<7)Sleep(20);}
+        if(!opened){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}
+        if(!EmptyClipboard()||!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
     }
     float dbip_view(float w){
         label("База IP · DB-IP",0,8,w,36,22,true);dbip_tabs(w);float y=w<350?139:98;
@@ -5953,7 +5954,7 @@ struct App {
         if(!store)throw std::runtime_error("Локальная база недоступна");
         const auto bytes=store->project_export(id).dump(2);const auto preview=wide("Экспорт содержит только следующие метаданные. Имя проекта и адрес сайта сами могут быть чувствительными. Сохранённые пароли, профили, настройки, история, пути и параметры URL не включаются. Проверьте содержимое перед сохранением.\r\n\r\n"+bytes);
         if(MessageBoxW(hwnd,preview.c_str(),L"Предпросмотр экспорта проекта",MB_YESNO|MB_ICONINFORMATION)!=IDYES)return;
-        auto path=file_dialog(true,L"Project metadata JSON\0*.json\0\0",L"json");if(path.empty())return;
+        auto path=file_dialog(true,L"Project metadata JSON\0*.json\0\0",L"json",L"Сохранение метаданных проекта");if(path.empty())return;
         const auto app_directory=bundled_xray().parent_path().parent_path().parent_path();if(!safe_project_export_destination(path,directory,app_directory))throw std::runtime_error("Выберите отдельный локальный JSON-файл вне файлов базы и модулей приложения.");
         auto temporary=path;temporary+=L".part-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
         HANDLE file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_TEMPORARY,nullptr);if(file==INVALID_HANDLE_VALUE)throw std::runtime_error("Не удалось создать временный экспорт");
