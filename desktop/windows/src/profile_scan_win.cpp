@@ -736,9 +736,10 @@ DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t 
         DWORD disable=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION|WINHTTP_DISABLE_REDIRECTS;
         if(!WinHttpSetOption(request.h,WINHTTP_OPTION_DISABLE_FEATURE,&disable,sizeof(disable)))fail("DoH: параметры");
         const wchar_t header[]=L"Content-Type: application/dns-message\r\n";
-        const auto length=static_cast<DWORD>(packet.size());check();
-        if(!WinHttpSendRequest(request.h,header,static_cast<DWORD>(-1L),packet.data(),length,length,0)){check();fail("DoH: отправка HTTPS");}
-        check();if(!WinHttpReceiveResponse(request.h,nullptr)){check();fail("DoH: ответ HTTPS");}check();
+        const auto length=static_cast<DWORD>(packet.size());check();result.request_attempted=true;
+        auto network_failure=[&](const char* stage,DWORD code){check();result.upstream_nonresponse=result.http_code==0&&(code==ERROR_WINHTTP_TIMEOUT||code==ERROR_WINHTTP_CANNOT_CONNECT);throw std::runtime_error(std::string(stage)+" (Windows "+std::to_string(code)+")");};
+        if(!WinHttpSendRequest(request.h,header,static_cast<DWORD>(-1L),packet.data(),length,length,0))network_failure("DoH: отправка HTTPS",GetLastError());
+        check();if(!WinHttpReceiveResponse(request.h,nullptr))network_failure("DoH: ответ HTTPS",GetLastError());check();
         DWORD status=0,size=sizeof(status);if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,WINHTTP_HEADER_NAME_BY_INDEX,&status,&size,WINHTTP_NO_HEADER_INDEX))fail("DoH: код HTTP");
         result.http_code=static_cast<int>(status);
         // This is the remote socket address of the authenticated DoH HTTPS
@@ -759,7 +760,7 @@ DnsHealth probe_doh(const Url& endpoint,const std::string& domain,std::uint16_t 
         std::string body;std::array<char,4096> chunk{};
         for(;;){check();DWORD got=0;if(!WinHttpReadData(request.h,chunk.data(),static_cast<DWORD>(chunk.size()),&got)){check();fail("DoH: чтение ответа");}
             if(!got)break;if(body.size()+got>body_limit)throw std::runtime_error("Ответ DoH превышает лимит");body.append(chunk.data(),got);}
-        check();auto response=dns_wire_answer(packet,body);result.rcode=response.rcode;result.addresses=response.addresses;result.values=std::move(response.values);
+        check();auto response=dns_wire_answer(packet,body);result.valid_resolver_reply=!response.truncated;result.rcode=response.rcode;result.addresses=response.addresses;result.values=std::move(response.values);
         if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"DNS ответ усечён":"DNS RCODE "+std::to_string(response.rcode);}
         else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
         else {result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}
@@ -789,11 +790,12 @@ DnsHealth probe_secure_dns(const SecureDnsEndpoint& endpoint,const std::string& 
         std::string framed;framed.push_back(static_cast<char>(packet.size()>>8));framed.push_back(static_cast<char>(packet.size()&255));framed+=packet;
         query_start=std::chrono::steady_clock::now();measured=true;
         std::size_t offset=0;while(offset<framed.size()){wait(true);auto n=send(s.h,framed.data()+offset,static_cast<int>(framed.size()-offset),0);if(n==SOCKET_ERROR&&WSAGetLastError()==WSAEWOULDBLOCK)continue;if(n<=0)throw std::runtime_error("Не удалось отправить DNS пакет");offset+=n;}
+        result.request_attempted=true;
         auto receive=[&](std::size_t size){std::string out(size,'\0');std::size_t received=0;while(received<size){wait(false);auto n=recv(s.h,out.data()+received,static_cast<int>(size-received),0);if(n==SOCKET_ERROR&&WSAGetLastError()==WSAEWOULDBLOCK)continue;if(n<=0)throw std::runtime_error("Защищённый DNS не ответил");received+=n;}return out;};
         const auto length=receive(2);auto bytes=(static_cast<unsigned char>(length[0])<<8)|static_cast<unsigned char>(length[1]);
         if(bytes<12)throw std::runtime_error("Неверный размер DNS ответа");auto reply=receive(static_cast<std::size_t>(bytes));check();
         if(gateway.poll()!=GatewayPhase::listening)throw std::runtime_error("Владелец локального DNS шлюза потерян");
-        auto response=dns_wire_answer(packet,reply);result.rcode=response.rcode;result.addresses=response.addresses;result.values=std::move(response.values);
+        auto response=dns_wire_answer(packet,reply);result.valid_resolver_reply=!response.truncated&&response.rcode!=2;result.rcode=response.rcode;result.addresses=response.addresses;result.values=std::move(response.values);
         if(response.truncated||response.rcode){result.state=DnsHealthState::dns_error;result.detail=response.truncated?"Ответ DNS усечён":"DNS RCODE "+std::to_string(response.rcode);if(response.rcode==2)result.detail+=" (сервер или защищённый транспорт не ответил)";}
         else if(!response.addresses){result.state=DnsHealthState::no_address;result.detail="DNS отвечает, адресов этого типа нет";}
         else{result.state=DnsHealthState::answered;result.detail="DNS ответ подтверждён, адресов: "+std::to_string(response.addresses);}

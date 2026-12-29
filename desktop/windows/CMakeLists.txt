@@ -594,7 +594,7 @@ if(WIN32 AND CONTOUR_SINGBOX_DIR)
     target_compile_options(contour-secure-dns-win-tests PRIVATE /W4 /permissive- /utf-8 /EHsc /guard:cf)
   endif()
   add_test(NAME windows-secure-dns-transports COMMAND "${CONTOUR_SECURE_DNS_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_secure_dns.py" $<TARGET_FILE:contour-secure-dns-win-tests>)
-  set_tests_properties(windows-secure-dns-transports PROPERTIES TIMEOUT 480 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "requires-administrator-disposable-ci")
+  set_tests_properties(windows-secure-dns-transports PROPERTIES TIMEOUT 600 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE LABELS "requires-administrator-disposable-ci")
 endif()
 
 add_executable(contour-stream-tests tests/stream_probe_tests.cpp)

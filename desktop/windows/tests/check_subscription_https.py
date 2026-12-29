@@ -45,6 +45,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_error(400);return
         if self.path=="/dns-access":self.server.dns_access_calls+=1
         if self.path=="/dns-matrix":self.server.matrix_dns_calls+=1
+        if self.path in ("/dns-http-403","/dns-http-429"):self.send_error(int(self.path[-3:]));return
         if self.path=="/dns-http-error":
             self.send_error(503);return
         if self.path=="/dns-redirect":
@@ -493,7 +494,11 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             print("PASS real HTTP/2 ALPN native WinHTTP A and AAAA DoH")
         dns("/dns-other","no_address")
         dns("/dns-nx","dns_error")
-        for path in ("/dns-bad-id","/dns-html","/dns-http-error","/dns-redirect"):dns(path,"reject")
+        for path in ("/dns-bad-id","/dns-html","/dns-http-error","/dns-http-403","/dns-http-429","/dns-redirect"):dns(path,"reject")
+        if len(sys.argv)>=5:
+            with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as refused:
+                refused.bind(("127.0.0.1",0)) # reserve but do not listen: exact owned refused endpoint
+                subprocess.run([sys.argv[4],base+"/dns","availability-control",f"https://127.0.0.1:{refused.getsockname()[1]}/dns"],check=True,timeout=90)
         run(base+"/redirect","success")
         run(base+"/cross","reject")
         run(base+"/oversize","reject")

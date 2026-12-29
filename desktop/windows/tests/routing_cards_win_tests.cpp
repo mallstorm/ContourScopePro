@@ -1,4 +1,6 @@
 #include "contour/routing_cards_win.hpp"
+#include "contour/dns_availability.hpp"
+#include "contour/protected_settings.hpp"
 #include <windows.h>
 #include <filesystem>
 #include <iostream>
@@ -45,5 +47,6 @@ int main(){try{
     failed=false;try{make_tunnel_request(store,"block","","google",false);}catch(...){failed=true;}need(failed,"Missing I2P listener accepted");
     request=make_tunnel_request(store,"block","","google",false,0,0,4447);need(request["cards"].back()["mode"]=="i2p"&&request["cards"].back()["domains"][0]=="i2p"&&request["cards"].back()["port"]==4447,"I2P card and zone persist");
     i2p.domains={"wrong.onion"};failed=false;try{save_routing_card(store,i2p);}catch(...){failed=true;}need(failed,"Wrong private suffix allowed");
+    {auto ledger=fresh_dns_ledger();DnsHealth failure;failure.state=DnsHealthState::transport_error;failure.request_attempted=failure.upstream_nonresponse=true;DnsAvailabilityProvider row{"owned",{{"doh","https://owned.example/dns-query",{failure,failure}}}};std::string network(64,'a');record_dns_availability(ledger,network,{row},true,"2026-12-29");write_protected_setting(store,"dns-health-ledger-v1",ledger);need(read_protected_setting(store,"dns-health-ledger-v1")==ledger&&store.get("dns-health-ledger-v1").find("owned.example")==std::string::npos,"Persistent DNS health stored encrypted, no plaintext endpoint");}
     std::cout<<"PASS protected persistent cards, Smart DNS domain planning, unsupported/missing route fail closed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

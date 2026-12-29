@@ -1,4 +1,5 @@
 #include "contour/dns_health.hpp"
+#include "contour/dns_availability.hpp"
 #include <iostream>
 #include <filesystem>
 #include <fstream>
@@ -55,6 +56,24 @@ int main(int argc,char** argv){try{
         auto bridge=secure_dns_route_config(endpoint,{"chatgpt.com","openai.com"},18531);require(bridge["dns"]["servers"].size()==1&&bridge["dns"]["servers"][0]["server"]=="1.1.1.1"&&bridge["dns"]["rules"][0]["domain_suffix"]==Json::array({".chatgpt.com",".openai.com"})&&!bridge["route"].contains("default_domain_resolver"),"Scoped bridge, no bootstrap DNS at runtime");
         endpoint.pinned_peer="127.0.0.1";rejected([&]{secure_dns_probe_config(endpoint,"chatgpt.com",18530);});
     }
+    DnsHealth ok;ok.state=DnsHealthState::answered;ok.request_attempted=ok.valid_resolver_reply=true;ok.latency_ms=40;
+    DnsHealth fail;fail.state=DnsHealthState::transport_error;fail.request_attempted=fail.upstream_nonresponse=true;fail.latency_ms=500;
+    auto ambiguous=fail;ambiguous.upstream_nonresponse=false;ambiguous.state=DnsHealthState::dns_error;ambiguous.rcode=2;auto valid_nx=ambiguous;valid_nx.rcode=3;valid_nx.valid_resolver_reply=true;
+    auto cancelled=fail;cancelled.state=DnsHealthState::cancelled;auto local_failure=fail;local_failure.request_attempted=false;local_failure.upstream_nonresponse=false;auto tls_failure=fail;tls_failure.upstream_nonresponse=false;auto local_crash=tls_failure;auto local_timeout=tls_failure;auto http403=fail;http403.http_code=403;auto http429=fail;http429.http_code=429;auto http503=fail;http503.http_code=503;
+    DnsAvailabilityProvider provider{"fixture",{{"doh","https://fixture.example/dns-query",{fail,fail}},{"dot","fixture.example",{fail,fail}},{"doq","fixture.example",{fail,fail}}}};
+    require(!dns_provider_quarantine(provider,false)&&dns_provider_quarantine(provider,true),"All transports twice, only independent control permits quarantine");
+    for(auto bad:{ambiguous,valid_nx,cancelled,local_failure,tls_failure,local_crash,local_timeout,http403,http429,http503,ok}){auto row=provider;row.transports[1].attempts[1]=bad;require(!dns_provider_quarantine(row,true),"Ambiguity/valid reply/cancelled cannot quarantine provider");}
+    auto dispatch=provider;std::vector<std::string> visited;require(observe_dns_availability(dispatch,[&](const auto& transport,const std::string& domain){visited.push_back(transport.transport+"|"+domain);return transport.transport=="doh"?ok:fail;},[] {return true;})&&visited==std::vector<std::string>{"doh|example.com","dot|example.com","dot|example.net","doq|example.com","doq|example.net"},"Actual dispatcher visits selected transports and repeats failed neutral query only");
+    visited.clear();require(!observe_dns_availability(dispatch,[&](const auto&,const std::string& domain){visited.push_back(domain);return cancelled;},[]{return true;})&&visited.size()==1,"Canceled provider scan stops dispatch");
+    auto ledger=fresh_dns_ledger();const std::string network(64,'a'),other(64,'b');
+    record_dns_availability(ledger,network,{provider},false,"2026-12-29");require(ledger==fresh_dns_ledger(),"Uncontrolled results never mutate ledger");
+    record_dns_availability(ledger,network,{provider},true,"2026-12-29");require(dns_quarantined(ledger,network,"fixture",dns_endpoint_signature(provider))&&!dns_quarantined(ledger,other,"fixture",dns_endpoint_signature(provider)),"Network-bound quarantine");
+    auto changed=provider;changed.transports[0].endpoint="https://changed.example/dns-query";require(!dns_quarantined(ledger,network,"fixture",dns_endpoint_signature(changed)),"Changed registry endpoint invalidates quarantine");
+    provider.transports[0].attempts={ok};provider.transports[1].attempts={valid_nx};provider.transports[2].attempts={ambiguous};record_dns_availability(ledger,network,{provider},true,"2026-12-29");
+    auto rating=dns_measured_rating(ledger,network,"fixture","doh",provider.transports[0].endpoint);require(rating.usable==1&&rating.total==3&&rating.median_ms==40&&!dns_quarantined(ledger,network,"fixture",dns_endpoint_signature(provider)),"Actual observation counts and real response clears quarantine");
+    auto unknown=dns_measured_rating(ledger,other,"fixture","doh",provider.transports[0].endpoint);require(!unknown.total&&unknown.median_ms==-1,"No invented rating");
+    for(int n=0;n<30;++n)record_dns_availability(ledger,network,{provider},true,"2026-12-29");rating=dns_measured_rating(ledger,network,"fixture","doh",provider.transports[0].endpoint);require(rating.total==20&&rating.usable==20,"Bounded accumulated real observations");
+    clear_dns_quarantine(ledger,network,"fixture");require(!dns_quarantined(ledger,network,"fixture",dns_endpoint_signature(provider)),"Explicit re-enable clears scope quarantine");
     if(argc==3&&std::string(argv[1])=="--emit-secure"){auto dir=std::filesystem::path(argv[2]);std::filesystem::create_directories(dir);for(auto transport:{SecureDnsTransport::dot,SecureDnsTransport::doq}){
         auto endpoint=parse_secure_dns_endpoint("127.0.0.1:1853",transport,false);std::ofstream out(dir/(transport==SecureDnsTransport::dot?"dot.json":"doq.json"));out<<secure_dns_probe_config(endpoint,"chatgpt.com",18530).dump();require(bool(out),"Fixture write");}}
     if(argc==3&&std::string(argv[1])=="--registry"){std::ifstream in(argv[2]);Json registry;in>>registry;validate_dns_registry(registry);}

@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
             with answers.lock:answers.mode="gateway"
             subprocess.run([str(test),kind,f"127.0.0.1:{p}","gateway_reject",str(target.server_port)],check=True,timeout=70)
             assert answers.count==0 and target.hits==0,"Untrusted secure gateway leaked request"
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","availability_reject","1"],check=True,timeout=65)
+            assert answers.count==0,"Untrusted availability probe leaked DNS query"
             with answers.lock:answers.mode="answered"
         subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,timeout=15);trusted=True
         def verify_queries(kind,answers,offset):
@@ -102,6 +104,10 @@ with tempfile.TemporaryDirectory(prefix="contour-secure-dns-") as tmp,DotServer(
             with answers.lock:observed=answers.requests[offset:].copy()
             assert set(name for name,_ in observed)=={b"contour-ci.example.com",b"child.contour-ci.example.com"} and all(typ in (1,28) for _,typ in observed),("Unscoped bridge request leaked",kind,observed)
             assert all((name,1) in observed for name in (b"contour-ci.example.com",b"child.contour-ci.example.com")),("Expected exact/subdomain queries missing",kind,observed)
+            with answers.lock:answers.mode="answered";offset=len(answers.requests)
+            subprocess.run([str(test),kind,f"127.0.0.1:{p}","availability","1"],check=True,timeout=40)
+            with answers.lock:observed=answers.requests[offset:].copy()
+            assert observed and all(name==b"contour-owned-dns.test" for name,_ in observed),("Healthy availability repeated or queried a different name",kind,observed)
         print("PASS owned DoT/TLS and DoQ/QUIC A/AAAA, certificate rejection, NXDOMAIN, no fallback")
     finally:
         if trusted:subprocess.run(["certutil","-delstore","Root",thumb],check=True,timeout=15)

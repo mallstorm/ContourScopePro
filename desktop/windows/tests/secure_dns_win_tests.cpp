@@ -2,6 +2,7 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include "contour/dns_health.hpp"
+#include "contour/dns_availability.hpp"
 #include "contour/gateway_win.hpp"
 #include <thread>
 #include <chrono>
@@ -54,16 +55,21 @@ int main(int argc,char** argv){try{
     if(argc!=4&&argc!=5)throw std::runtime_error("transport, endpoint, expectation required");
     const std::string transport=argv[1],expect=argv[3];if(transport!="dot"&&transport!="doq")throw std::runtime_error("unknown transport");
     auto endpoint=parse_secure_dns_endpoint(argv[2],transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq,false);
+    if(argc==5&&(expect=="availability"||expect=="availability_reject")){
+        DnsAvailabilityProvider provider{"owned",{{transport,argv[2],{}}}};need(observe_dns_availability(provider,[&](const auto&,const std::string& domain){return probe_secure_dns(endpoint,domain,1);},[]{return true;},{"contour-owned-dns.test","contour-ci.example.com"}),"Actual owned availability dispatch");
+        const auto& sample=provider.transports.front();if(expect=="availability")need(sample.attempts.size()==1&&dns_health_evidence(sample)==DnsAvailabilityEvidence::usable,"Actual owned healthy transport rating");else need(sample.attempts.size()==2&&std::none_of(sample.attempts.begin(),sample.attempts.end(),[](const auto& r){return r.valid_resolver_reply;}),"Actual invalid TLS did not receive a DNS reply");
+        std::cout<<"PASS actual owned availability "<<transport<<" "<<expect<<"\n";return 0;
+    }
     if(argc==5&&expect=="scope"){bridge_scope_test(endpoint);std::cout<<"PASS native bridge scope "<<transport<<"\n";return 0;}
     if(argc==5){gateway_test(endpoint,static_cast<unsigned short>(std::stoi(argv[4])),expect=="gateway"||expect=="gateway6");std::cout<<"PASS native secure gateway "<<transport<<" "<<expect<<"\n";return 0;}
     for(auto type:{1,28}){
         auto r=probe_secure_dns(endpoint,"contour-owned-dns.test",static_cast<std::uint16_t>(type));
         if(expect=="answered"){
             const auto wanted=type==1?"203.0.113.9":Subnet6::text(Subnet6::parse("2001:db8::42").address);
-            if(r.state!=DnsHealthState::answered||r.addresses!=1||r.values!=std::vector<std::string>{wanted}||r.http_protocol!=(transport=="dot"?"TLS/TCP":"QUIC/TLS"))throw std::runtime_error("Fixture response mismatch: "+r.detail);
+            if(!r.request_attempted||!r.valid_resolver_reply||r.state!=DnsHealthState::answered||r.addresses!=1||r.values!=std::vector<std::string>{wanted}||r.http_protocol!=(transport=="dot"?"TLS/TCP":"QUIC/TLS"))throw std::runtime_error("Fixture response mismatch: "+r.detail);
         }
-        else if(expect=="dns_error"){if(r.state!=DnsHealthState::dns_error||r.rcode!=3)throw std::runtime_error("NXDOMAIN not preserved: "+r.detail);}
-        else if(expect=="reject"){if(r.state==DnsHealthState::answered||r.state==DnsHealthState::no_address)throw std::runtime_error("Untrusted transport returned valid data: "+r.detail);}
+        else if(expect=="dns_error"){if(!r.request_attempted||!r.valid_resolver_reply||r.state!=DnsHealthState::dns_error||r.rcode!=3)throw std::runtime_error("NXDOMAIN not preserved: "+r.detail);}
+        else if(expect=="reject"){if(r.valid_resolver_reply||r.state==DnsHealthState::answered||r.state==DnsHealthState::no_address)throw std::runtime_error("Untrusted transport returned valid data: "+r.detail);}
         else throw std::runtime_error("Unknown expectation");
     }
     std::stop_source stop;stop.request_stop();if(probe_secure_dns(endpoint,"contour-owned-dns.test",1,stop.get_token()).state!=DnsHealthState::cancelled)throw std::runtime_error("Cancellation failed");

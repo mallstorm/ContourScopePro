@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "contour/dns_health.hpp"
+#include "contour/dns_availability.hpp"
 #include "contour/profile_scan_win.hpp"
 #include <iostream>
 #include <stdexcept>
@@ -61,8 +62,26 @@ void test_gateway(const Url& endpoint,bool trusted){
 }
 
 int main(int argc,char** argv){try{
-    if(argc!=3)throw std::runtime_error("endpoint and expectation required");
+    if(argc!=3&&argc!=4)throw std::runtime_error("endpoint and expectation required");
     auto url=Url::parse(argv[1]);std::string expected=argv[2];
+    if(expected=="availability-control"){
+        if(argc!=4||url.host!="127.0.0.1")throw std::runtime_error("Owned control and unreachable loopback endpoint required");
+        auto down=Url::parse(argv[3]);if(!down.secure()||down.host!="127.0.0.1"||down.port==url.port)throw std::runtime_error("Wrong owned failure endpoint");
+        auto base="https://127.0.0.1:"+std::to_string(url.port);
+        auto controls=std::array<Url,3>{Url::parse(base+"/control-204"),Url::parse(base+"/control-204"),Url::parse(base+"/control-204")};
+        auto before=probe_route_connectivity_fixture(controls,7);if(!route_connectivity_healthy(before))throw std::runtime_error("Independent owned HTTPS control failed");
+        std::vector<DnsAvailabilityProvider> rows={{"good",{{"doh",base+"/dns",{}}}},{"down",{{"doh",down.string(),{}}}},{"forbidden",{{"doh",base+"/dns-http-403",{}}}},{"rate",{{"doh",base+"/dns-http-429",{}}}},{"unavailable-http",{{"doh",base+"/dns-http-error",{}}}},{"invalid-mime",{{"doh",base+"/dns-html",{}}}}};
+        for(auto& row:rows)if(!observe_dns_availability(row,[](const auto& t,const std::string& name){return probe_doh(Url::parse(t.endpoint),name,1);},[]{return true;},{"contour-ci.example.com","other.example.com"}))throw std::runtime_error("Owned control dispatcher failed");
+        auto after=probe_route_connectivity_fixture(controls,7);if(!route_connectivity_retained(before,after))throw std::runtime_error("Owned HTTPS control not retained");
+        auto ledger=fresh_dns_ledger();const std::string network(64,'a');record_dns_availability(ledger,network,rows,true,"2026-12-29");
+        for(const auto& row:rows){
+            bool quarantined=dns_quarantined(ledger,network,row.id,dns_endpoint_signature(row));if(quarantined!=(row.id=="down"))throw std::runtime_error("Unexpected owned quarantine "+row.id);
+            auto rating=dns_measured_rating(ledger,network,row.id,"doh",row.transports[0].endpoint);
+            if(row.id=="good"?rating.total!=1||rating.usable!=1:row.id=="down"?rating.total!=2||rating.usable!=0:rating.total!=0)throw std::runtime_error("Incorrect owned rating denominator "+row.id);
+            if(row.id=="forbidden"||row.id=="rate"||row.id=="unavailable-http")for(const auto& h:row.transports[0].attempts)if(h.upstream_nonresponse||h.http_code==0)throw std::runtime_error("HTTP reply mislabeled as upstream failure");
+        }
+        std::cout<<"PASS independent owned HTTPS controls, real refused transport, HTTP 403/429/503 and malformed MIME unknown, valid DNS rating"<<std::endl;return 0;
+    }
     if(expected=="matrix"||expected=="matrix-reject"){
         auto target=[&](const char* path){return Url::parse("https://contour-ci.example.com:"+std::to_string(url.port)+path);};
         std::vector<DnsMatrixTarget> targets{{"First",target("/matrix-200")},{"Second",target("/matrix-403")}};
@@ -103,7 +122,7 @@ int main(int argc,char** argv){try{
     if(expected=="answered"||expected=="answered_h2"){if(a.state!=DnsHealthState::answered||aaaa.state!=DnsHealthState::answered||a.addresses!=1||aaaa.addresses!=1)throw std::runtime_error(a.detail+" / "+aaaa.detail);if(url.host=="127.0.0.1"&&(a.endpoint_peer!="127.0.0.1"||aaaa.endpoint_peer!="127.0.0.1"))throw std::runtime_error("Actual authenticated DoH peer not captured: "+a.endpoint_peer+" / "+aaaa.endpoint_peer);if(expected=="answered_h2"&&(a.http_protocol!="HTTP/2"||aaaa.http_protocol!="HTTP/2"))throw std::runtime_error("HTTP/2 ALPN not negotiated: "+a.http_protocol+" / "+aaaa.http_protocol);}
     else if(expected=="no_address"){if(a.state!=DnsHealthState::no_address||aaaa.state!=DnsHealthState::no_address)throw std::runtime_error("unrelated answer passed");}
     else if(expected=="dns_error"){if(a.state!=DnsHealthState::dns_error||a.rcode!=3||aaaa.state!=DnsHealthState::dns_error)throw std::runtime_error("NXDOMAIN not distinguished");}
-    else if(expected=="reject"){if(a.state!=DnsHealthState::transport_error||aaaa.state!=DnsHealthState::transport_error)throw std::runtime_error("invalid DoH accepted");}
+    else if(expected=="reject"){if(a.upstream_nonresponse||aaaa.upstream_nonresponse||a.state!=DnsHealthState::transport_error||aaaa.state!=DnsHealthState::transport_error)throw std::runtime_error("invalid DoH accepted");}
     else throw std::runtime_error("unknown expected state");
     std::stop_source stop;stop.request_stop();
     if(probe_doh(url,"chatgpt.com",1,stop.get_token()).state!=DnsHealthState::cancelled)throw std::runtime_error("cancellation failed");
