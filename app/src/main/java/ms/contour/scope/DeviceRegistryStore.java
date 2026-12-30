@@ -225,6 +225,19 @@ public final class DeviceRegistryStore {
         List<Card> out=new ArrayList<Card>();try{while(c.moveToNext())out.add(readCard(db,c.getString(0),1));}finally{c.close();}return out;
     }
     public static synchronized int count(Context context) { Cursor c=AppDatabase.get(context).read().rawQuery("SELECT COUNT(*) FROM device_cards",null);try{c.moveToFirst();return c.getInt(0);}finally{c.close();} }
+    /** Exact current observations, never a historical IP-only match. */
+    public static synchronized List<Card> currentCards(Context context,String scope,String host,List<String> ids,long seenAt) {
+        List<Card> out=new ArrayList<Card>();
+        if(scope==null||scope.isEmpty()||host==null||host.isEmpty()||ids==null||ids.isEmpty()||ids.size()>2048||seenAt<=0)return out;
+        SQLiteDatabase db=AppDatabase.get(context).read();Set<String> cards=new LinkedHashSet<String>();
+        for(String id:new LinkedHashSet<String>(ids)){
+            Cursor c=db.query("device_observations",new String[]{"card_id"},"id=? AND scope=? AND host=? AND seen_at=?",
+                new String[]{id,scope,host,Long.toString(seenAt)},null,null,null);
+            try{while(c.moveToNext())cards.add(c.getString(0));}finally{c.close();}
+        }
+        for(String id:cards){Card card=readCard(db,id,1);if(card!=null)out.add(card);}
+        return out;
+    }
     public static synchronized Card get(Context context,String id,int limit) {return readCard(AppDatabase.get(context).read(),id,limit);}
     private static Card readCard(SQLiteDatabase db,String id,int limit) {
         Cursor c=db.query("device_cards",null,"id=?",new String[]{id},null,null,null);Card card=new Card();
