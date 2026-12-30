@@ -94,9 +94,9 @@ fun SecretField(value: String, onValue: (String) -> Unit, label: String, secret:
 /** Карточка входа: логин, пароль, «запомнить». */
 @Composable
 fun LoginCard(ep: ServiceEndpoint, button: String, busy: Boolean, error: String, needUser: Boolean = true, userLabel: String = "Логин", passwordLabel: String = "Пароль",
-              extra: @Composable ColumnScope.() -> Unit = {}, onConnect: (String, String) -> Unit) {
+              extra: @Composable ColumnScope.() -> Unit = {}, allowSavedCredentials:Boolean=true, onConnect: (String, String) -> Unit) {
     val context = LocalContext.current
-    val saved = remember { Vault.load(context, ep) }
+    val saved = remember { if(allowSavedCredentials)Vault.load(context, ep) else Vault.Creds("","",false) }
     var user by remember { mutableStateOf(saved.user) }
     var password by remember { mutableStateOf(saved.password) }
     var keep by remember { mutableStateOf(saved.saved) }
@@ -106,9 +106,9 @@ fun LoginCard(ep: ServiceEndpoint, button: String, busy: Boolean, error: String,
         if (needUser) SecretField(user, { user = it }, userLabel)
         SecretField(password, { password = it }, passwordLabel, secret = true)
         extra()
-        Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = keep, onCheckedChange = { keep = it }); Text("Запомнить на этом телефоне", style = MaterialTheme.typography.bodyMedium) }
+        if(allowSavedCredentials)Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(checked = keep, onCheckedChange = { keep = it }); Text("Запомнить на этом телефоне", style = MaterialTheme.typography.bodyMedium) }
         if (error.isNotEmpty()) Text(error, color = tones.bad, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
-        Button(onClick = { Vault.save(context, ep, user.trim(), password, keep); onConnect(user.trim(), password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+        Button(onClick = { if(allowSavedCredentials)Vault.save(context, ep, user.trim(), password, keep); onConnect(user.trim(), password) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
             if (busy) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.width(8.dp)) }
             Text(if (busy) "Подключаемся…" else button)
         }

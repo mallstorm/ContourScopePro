@@ -276,6 +276,7 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                     },style=MaterialTheme.typography.labelSmall)
                     if(service.uri!=null){
                         Text(service.uri,style=MaterialTheme.typography.bodySmall)
+                        if(service.protocol in setOf("ONVIF","RDP"))Button(onClick={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")},modifier=Modifier.fillMaxWidth()){Text(if(service.protocol=="ONVIF")"Камера · сведения и профили" else "RDP · параметры подключения")}
                         if(service.protocol!="ONVIF")Button(onClick={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")},
                             modifier=Modifier.fillMaxWidth()){Text(when(service.protocol){"RDP"->"Открыть в RDP / Windows App";"HTTP","HTTPS"->"Открыть веб-страницу";else->"Открыть в другом приложении"})}
                         Text("Внешний клиент использует системный маршрут Android. Для встроенного клиента сохраните адрес в «Подключениях»; там выбирается маршрут вручную.",style=MaterialTheme.typography.labelSmall)

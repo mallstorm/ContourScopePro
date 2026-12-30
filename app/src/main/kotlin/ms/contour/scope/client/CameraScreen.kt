@@ -8,6 +8,7 @@ import ms.contour.scope.design.copyText
 import ms.contour.scope.design.open
 import ms.contour.scope.design.toast
 import ms.contour.scope.net.DeviceIdentityDetails
+import ms.contour.scope.net.LiveLaunchPermit
 import android.app.Activity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,7 +34,7 @@ private suspend fun <T> request(client: CameraClient, action: () -> T): T = susp
 }
 
 @Composable
-fun OnvifScreen(ep: ServiceEndpoint) {
+internal fun OnvifScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     val context = LocalContext.current
     val activity = context as? Activity
     val scope = rememberCoroutineScope()
@@ -52,30 +53,34 @@ fun OnvifScreen(ep: ServiceEndpoint) {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer); job?.cancel() }
     }
+    fun allowed()=livePermit==null||livePermit.valid(ep)
     fun run(action: suspend (CameraClient, CameraClient.Progress) -> Unit) {
-        if (busy) return
+        if (busy||!allowed()) return
         busy = true; error = ""; val version = ++generation
-        val network = CameraClient.selectNetwork(context, ep)
+        val network = livePermit?.lan?.network ?: CameraClient.selectNetwork(context, ep)
         if (network == null) { busy = false; error = "Нет доступной сети для подключения к камере"; return }
         val client = CameraClient(network)
+        val resource=java.io.Closeable{client.close()}
+        if(livePermit!=null&&!livePermit.track(resource)){busy=false;return}
         val progress = CameraClient.Progress { label -> scope.launch { if (generation == version) status = label } }
         job = scope.launch {
-            try { action(client, progress) }
+            try { if(allowed())action(client, progress) }
             catch (e: CancellationException) { throw e }
             catch (e: CameraClient.Failure) { if (generation == version) { error = e.message ?: "Ошибка ONVIF"; toast(context, error); status = "ONVIF: запрос не завершён" } }
             catch (e: Exception) { if (generation == version) { error = "Не удалось выполнить запрос камеры"; toast(context, error); status = "ONVIF: запрос не завершён" } }
-            finally { if (generation == version) busy = false }
+            finally { livePermit?.forget(resource);if (generation == version) busy = false }
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { LoginCard(ep, "Получить сведения и профили", busy, error, userLabel = "Пользователь камеры (если нужен)", extra = {
-            OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy,
+        item { LoginCard(ep, "Получить сведения и профили", busy, error, userLabel = "Пользователь камеры (если нужен)", allowSavedCredentials=livePermit==null, extra = {
+            OutlinedTextField(base, { base = it }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy&&livePermit==null,
                 label = { Text("Адрес ONVIF device service") }, singleLine = true)
         }) { user, password ->
             val address = base.trim(); val login = user to password
             device = null
             run { client, progress ->
                 val result = request(client) { client.inspect(CameraClient.deviceAddress(ep.host, address), login.first, login.second, progress) }
+                if(!allowed())return@run
                 credentials = login; device = result
                 status = if (result.profiles.isEmpty()) "ONVIF ответил. Доступных видеопрофилей нет." else "ONVIF ответил · профилей: ${result.profiles.size}. Видеопоток ещё не проверен."
             }
@@ -99,6 +104,7 @@ fun OnvifScreen(ep: ServiceEndpoint) {
                             val login = credentials
                             run { client, progress ->
                                 val uri = request(client) { client.stream(d, profile, login.first, login.second, progress) }
+                                if(!allowed())return@run
                                 copyText(context, uri, "Адрес без добавленного логина и пароля скопирован")
                                 status = "Адрес RTSP получен. Воспроизведение ещё не проверено."
                             }
@@ -107,6 +113,7 @@ fun OnvifScreen(ep: ServiceEndpoint) {
                             val login = credentials
                             run { client, progress ->
                                 val uri = request(client) { client.stream(d, profile, login.first, login.second, progress) }
+                                if(!allowed())return@run
                                 status = "Адрес получен. Подключение к видео проверяет плеер."
                                 CameraPlayback.open(activity!!, d.base, uri, login.first, login.second, profile.name, d.network)
                             }

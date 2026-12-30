@@ -61,3 +61,34 @@ internal object LiveServicePolicy {
         group.firstOrNull { it.evidence == LiveEvidence.CONFIRMED } ?: group.first()
     }.sortedWith(compareBy({it.port},{it.protocol}))
 }
+
+/** Single-use in-process permit; not an external app privilege boundary. */
+internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private val owner:LocalDiscoveryPolicy.Owner,val scope:NetworkScope){
+    fun valid(ep:ServiceEndpoint)=owner.valid()&&lan.onLink(service.host)&&service.host!=lan.ownIp&&ep.host==service.host&&ep.port==service.port&&ep.protocol==service.protocol&&ep.uri==service.uri.orEmpty()&&ep.location==service.location&&ep.scope?.id==scope.id
+    fun current()=owner.valid()
+    fun track(resource:java.io.Closeable)=owner.track(resource)
+    fun forget(resource:java.io.Closeable)=owner.forget(resource)
+    fun tcpCheck(ep:ServiceEndpoint):Boolean{
+        if(!valid(ep))return false
+        val ip=LocalDiscoveryPolicy.ipv4(ep.host)?:return false
+        val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
+        return runCatching{
+            java.net.Socket().use{socket->
+                if(!owner.track(socket))return false
+                try{lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))
+                    if(!valid(ep))return false
+                    socket.connect(java.net.InetSocketAddress(numeric,ep.port),850);valid(ep)
+                }finally{owner.forget(socket)}
+            }
+        }.getOrDefault(false)
+    }
+}
+internal object LiveLaunchRegistry{
+    const val EXTRA="contour_live_service_grant"
+    private var pending:Pair<String,LiveLaunchPermit>?=null
+    @Synchronized fun issue(permit:LiveLaunchPermit):String{val id=java.util.UUID.randomUUID().toString();pending=id to permit;return id}
+    @Synchronized fun discard(id:String){if(pending?.first==id)pending=null}
+    @Synchronized fun take(id:String,ep:ServiceEndpoint):LiveLaunchPermit?{
+        val pair=pending?:return null;if(pair.first!=id)return null;pending=null;return pair.second.takeIf{it.valid(ep)}
+    }
+}

@@ -454,11 +454,20 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         if(service !in selectedLiveServices()||service.uri==null||!owner.valid())return false
         return runCatching{ConnectionProfileStore.save(context,service.endpoint(NetworkScope.capture(context,target.network)));true}.getOrDefault(false)
     }
-    internal fun openLiveService(activity:Activity,service:LiveService):Boolean{
-        updateLan();val ip=liveSelectedIp ?: return false;val (_,owner)=exactLive(ip) ?: return false
+    internal fun openLiveService(activity:Activity,service:LiveService,inContour:Boolean=false):Boolean{
+        updateLan();val ip=liveSelectedIp ?: return false;val (target,owner)=exactLive(ip) ?: return false
         if(service !in selectedLiveServices()||service.uri==null||service.host!=ip||!owner.valid())return false
         return runCatching{
             if(!owner.valid())return@runCatching false
+            if(inContour){
+                if(service.protocol !in setOf("ONVIF","RDP"))return@runCatching false
+                val scope=NetworkScope.capture(context,target.network);val ep=service.endpoint(scope)
+                val permit=LiveLaunchPermit(service,target,owner,scope);if(!permit.valid(ep))return@runCatching false
+                val intent=Intent().setClassName(activity,"ms.contour.scope.client.ClientActivity")
+                ep.put(intent);val token=LiveLaunchRegistry.issue(permit);intent.putExtra(LiveLaunchRegistry.EXTRA,token)
+                try{activity.startActivity(intent)}catch(e:Exception){LiveLaunchRegistry.discard(token);throw e}
+                return@runCatching true
+            }
             val intent=Intent(Intent.ACTION_VIEW,android.net.Uri.parse(service.uri)).addCategory(Intent.CATEGORY_BROWSABLE)
             activity.startActivity(Intent.createChooser(intent,"Открыть ${service.protocol}"));true
         }.getOrDefault(false)

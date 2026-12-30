@@ -54,6 +54,8 @@ import ms.contour.scope.MdnsServiceMapper
 import ms.contour.scope.ProtocolPreferences
 import ms.contour.scope.ProtocolRouter
 import ms.contour.scope.ServiceEndpoint
+import ms.contour.scope.net.LiveLaunchPermit
+import ms.contour.scope.net.LiveLaunchRegistry
 import ms.contour.scope.UpnpDescriptionParser
 import ms.contour.scope.proto.Upnp
 import java.net.InetSocketAddress
@@ -98,9 +100,13 @@ class ClientActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val source = ServiceEndpoint.from(intent)
-        val startPanel = intent.getBooleanExtra("panel", false) || source.protocol !in inApp
+        val token=intent.getStringExtra(LiveLaunchRegistry.EXTRA)
+        val livePermit=token?.let{LiveLaunchRegistry.take(it,source)}
+        if(token!=null&&(livePermit==null||source.protocol !in setOf("ONVIF","RDP"))){finish();return}
+        val startPanel = token==null && (intent.getBooleanExtra("panel", false) || source.protocol !in inApp)
         setContent {
             AppTheme {
+                if(livePermit!=null)LaunchedEffect(livePermit){while(livePermit.current())kotlinx.coroutines.delay(250);finish()}
                 var ep by remember { mutableStateOf(source) }
                 var panel by remember { mutableStateOf(startPanel) }
                 var cameFromPanel by remember { mutableStateOf(false) }
@@ -119,9 +125,9 @@ class ClientActivity : ComponentActivity() {
                             "VNC" -> VncScreen(ep)
                             "SNMP" -> SnmpScreen(ep)
                             "MQTT" -> MqttScreen(ep)
-                            "ONVIF" -> OnvifScreen(ep)
+                            "ONVIF" -> OnvifScreen(ep,livePermit)
                             "DLNA" -> DlnaScreen(ep)
-                            "RDP" -> RdpScreen(ep)
+                            "RDP" -> RdpScreen(ep,livePermit)
                             else -> ConsoleScreen(ep)
                         }
                     }
@@ -249,20 +255,20 @@ private fun ActionLine(icon: ImageVector, title: String, text: String, onClick: 
 // ------------------------------------------------------------------ RDP-менеджер
 
 @Composable
-fun RdpScreen(ep: ServiceEndpoint) {
+internal fun RdpScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("rdp_manager", Context.MODE_PRIVATE) }
     val id = remember { ep.host + ":" + ep.port }
-    var user by remember { mutableStateOf(prefs.getString("user_$id", "") ?: "") }
-    var domain by remember { mutableStateOf(prefs.getString("domain_$id", "") ?: "") }
+    var user by remember { mutableStateOf(if(livePermit==null)prefs.getString("user_$id", "") ?: "" else "") }
+    var domain by remember { mutableStateOf(if(livePermit==null)prefs.getString("domain_$id", "") ?: "" else "") }
     var fullscreen by remember { mutableStateOf(prefs.getBoolean("full_$id", true)) }
     var admin by remember { mutableStateOf(prefs.getBoolean("admin_$id", false)) }
     var clipboard by remember { mutableStateOf(prefs.getBoolean("clip_$id", true)) }
     var check by remember { mutableStateOf("") }
     var launchStatus by remember { mutableStateOf("") }
     val port = if (ep.port > 0) ep.port else 3389
-    fun persist() = prefs.edit().putString("user_$id", user.trim()).putString("domain_$id", domain.trim()).putBoolean("full_$id", fullscreen).putBoolean("admin_$id", admin).putBoolean("clip_$id", clipboard).apply()
+    fun persist() { if(livePermit!=null)return; prefs.edit().putString("user_$id", user.trim()).putString("domain_$id", domain.trim()).putBoolean("full_$id", fullscreen).putBoolean("admin_$id", admin).putBoolean("clip_$id", clipboard).apply() }
     val address = if (ep.host.contains(':') && !ep.host.startsWith("[")) "[${ep.host}]:$port" else "${ep.host}:$port"
     fun singleLine(value: String): String = value.trim().filterNot { it.isISOControl() }
     fun fileText(): String = buildString {
@@ -274,15 +280,17 @@ fun RdpScreen(ep: ServiceEndpoint) {
         append("authentication level:i:2\nprompt for credentials:i:1\n")
     }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-rdp")) { uri: Uri? ->
-        if (uri != null) try { context.contentResolver.openOutputStream(uri)!!.use { it.write(fileText().toByteArray(Charsets.UTF_8)) }; toast(context, "Файл сохранён") } catch (e: Exception) { toast(context, "Не удалось сохранить") }
+        if (uri != null&&(livePermit==null||livePermit.valid(ep))) try { context.contentResolver.openOutputStream(uri)!!.use { it.write(fileText().toByteArray(Charsets.UTF_8)) }; toast(context, "Файл сохранён") } catch (e: Exception) { toast(context, "Не удалось сохранить") }
     }
     fun connect() {
+        if(livePermit!=null&&!livePermit.valid(ep)){launchStatus="Локальное наблюдение устарело";return}
         persist()
         val name = (if (domain.isNotBlank()) singleLine(domain) + "\\" else "") + singleLine(user)
         val query = "full%20address=s:" + Uri.encode(address) + (if (name.isNotBlank()) "&username=s:" + Uri.encode(name) else "") + "&screen%20mode%20id=i:" + (if (fullscreen) 2 else 1)
         var blocked = false
         for (link in listOf("rdp://$query", "ms-rd:$query", "rdp://$address")) {
             try {
+                if(livePermit!=null&&!livePermit.valid(ep))return
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 launchStatus = "Запрос передан внешнему клиенту. «Контур» не проверяет вход в Windows."
                 return
@@ -307,9 +315,9 @@ fun RdpScreen(ep: ServiceEndpoint) {
             SwitchLine("Сеанс администратора", admin) { admin = it }
             Button(onClick = { connect() }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Icon(Icons.Rounded.DesktopWindows, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Открыть RDP-клиент") }
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { persist(); saveFile.launch((ep.displayName.ifEmpty { ep.host }).filter { it.isLetterOrDigit() || it == '.' || it == '-' } + ".rdp") }, modifier = Modifier.weight(1f)) { Text("Файл .rdp") }
+                OutlinedButton(onClick = { if(livePermit==null||livePermit.valid(ep)){persist(); saveFile.launch((ep.displayName.ifEmpty { ep.host }).filter { it.isLetterOrDigit() || it == '.' || it == '-' } + ".rdp") } }, modifier = Modifier.weight(1f)) { Text("Файл .rdp") }
                 OutlinedButton(onClick = { check = "Проверяем…"; scope.launch {
-                    check = withContext(Dispatchers.IO) { val started = System.nanoTime(); try { Socket().use { it.connect(InetSocketAddress(ep.host, port), 3000) }; "TCP-порт доступен · ${(System.nanoTime() - started) / 1_000_000} мс. Вход по RDP не проверялся." } catch (e: Exception) { "TCP-порт $port недоступен с этого устройства" } }
+                    check = withContext(Dispatchers.IO) { val started = System.nanoTime(); try { if(livePermit!=null){if(!livePermit.tcpCheck(ep))throw java.io.IOException()}else Socket().use { it.connect(InetSocketAddress(ep.host, port), 3000) }; "TCP-порт доступен · ${(System.nanoTime() - started) / 1_000_000} мс. Вход по RDP не проверялся." } catch (e: Exception) { "TCP-порт $port недоступен с этого устройства" } }
                 } }, modifier = Modifier.weight(1f)) { Text("Проверить порт") }
             }
             if (check.isNotEmpty()) Text(check, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
