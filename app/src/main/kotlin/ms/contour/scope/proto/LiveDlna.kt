@@ -67,11 +67,11 @@ internal object LiveDlna {
         return Page(entries,available,start)
     }
     private fun parseItems(text:String,host:String,secure:Boolean):List<Entry>{
-        val p=parser(text);val out=ArrayList<Entry>();var id="";var title="";var folder=false;var resource:URI?=null;var entry=false;var tags=0
+        val p=parser(text);val out=ArrayList<Entry>();var id="";var title="";var folder=false;var resource:URI?=null;var entry=false;var tags=0;var root=false
         while(p.eventType!=XmlPullParser.END_DOCUMENT){
             if(p.eventType==XmlPullParser.START_TAG){
                 require(++tags<=2000&&p.depth<=16)
-                if(p.depth==1)require(p.name=="DIDL-Lite"&&p.namespace==DIDL)
+                if(p.depth==1){require(!root&&p.name=="DIDL-Lite"&&p.namespace==DIDL);root=true}
                 if(p.depth==2){
                     require(p.namespace==DIDL&&p.name in setOf("container","item")&&out.size<32)
                     id=p.getAttributeValue(null,"id").orEmpty();require(validId(id)&&out.none{it.id==id});folder=p.name=="container";title="";resource=null;entry=true
@@ -86,6 +86,6 @@ internal object LiveDlna {
             if(p.eventType==XmlPullParser.END_TAG&&p.depth==2&&entry){out.add(Entry(id,title.ifEmpty{id},folder,resource));entry=false}
             p.next()
         }
-        return out
+        require(root&&!entry);return out
     }
 }

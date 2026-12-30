@@ -476,6 +476,18 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrDefault(false)
     }
 
+    internal fun openLiveRtsp(activity:Activity,service:LiveService,path:String,builtIn:Boolean):Boolean{
+        updateLan();val ip=liveSelectedIp?:return false;val (_,owner)=exactLive(ip)?:return false
+        if(service.protocol!="RTSP"||service.host!=ip||service.evidence==LiveEvidence.TCP_ONLY||service !in selectedLiveServices())return false
+        val uri=LiveServicePolicy.rtspPath(ip,service.port,path)?:return false
+        return runCatching{
+            if(!owner.valid())return@runCatching false
+            val intent=if(builtIn)Intent().setClassName(activity,"ms.contour.scope.PlayerActivity").putExtra("url",uri).putExtra("source_url",uri).putExtra("name","RTSP · $ip").putExtra("details","RTSP · системный маршрут")
+                else Intent.createChooser(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE),"Открыть RTSP")
+            activity.startActivity(intent);true
+        }.getOrDefault(false)
+    }
+
     fun aggregates(snapshot: DeviceInventoryStore.Snapshot?): List<DeviceInventoryStore.Aggregate> =
         try { DeviceInventoryStore.aggregate(context, snapshot) } catch (e: Exception) { emptyList() }
 

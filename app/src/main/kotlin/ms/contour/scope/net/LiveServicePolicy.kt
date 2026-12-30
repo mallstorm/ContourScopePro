@@ -28,6 +28,12 @@ internal object LiveServicePolicy {
         "_printer._tcp.local" to "PRINTER", "_snmp._udp.local" to "SNMP", "_webdav._tcp.local" to "WEBDAV", "_webdavs._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT", "_telnet._tcp.local" to "TELNET", "_mqtts._tcp.local" to "MQTT", "_secure-mqtt._tcp.local" to "MQTT", "_vnc._tcp.local" to "VNC")
     private val uriProtocols = mapOf("SSH" to "ssh","SFTP" to "sftp","FTP" to "ftp","FTPS" to "ftps",
         "VNC" to "vnc","RDP" to "rdp","WEBDAV" to "webdav","TELNET" to "telnet","MQTT" to "mqtt","SNMP" to "snmp")
+    fun rtspPath(host:String,port:Int,path:String):String?{
+        if(LocalDiscoveryPolicy.ipv4(host)?.let(LocalDiscoveryPolicy::privateV4)!=true||port !in 1..65535||
+            path.length !in 1..512||!path.startsWith("/")||path.startsWith("//")||path.any{it.code !in 33..126||it in "%?#@\\\""}||
+            path.split('/').any{it=="."||it==".."})return null
+        return runCatching{java.net.URI("rtsp://$host:$port$path")}.getOrNull()?.takeIf{it.host==host&&it.port==port&&it.rawPath==path&&it.rawUserInfo==null&&it.rawQuery==null&&it.rawFragment==null}?.toString()
+    }
     fun safeServiceUri(protocol: String, host: String, port: Int): String? {
         if (LocalDiscoveryPolicy.ipv4(host)?.let(LocalDiscoveryPolicy::privateV4) != true || port !in 1..65535) return null
         if (protocol in setOf("HTTP","HTTPS")) return LocalDiscoveryPolicy.endpoint("${protocol.lowercase()}://$host:$port/",host)?.toString()

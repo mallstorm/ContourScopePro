@@ -310,7 +310,14 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                             TextButton({if(!vm.copyLiveService(context,service))toast(context,"Наблюдение устарело")}){Text("Копировать")}
                             TextButton({toast(context,if(vm.saveLiveService(service))"Сохранено в подключения" else "Наблюдение устарело или не сохранено")}){Text("Сохранить")}
                         }
-                    }else Text(if(service.protocol=="RTSP")"Сервер RTSP; точный путь потока не известен." else "Нет подтверждённого адреса для открытия.",style=MaterialTheme.typography.bodySmall)
+                    }else if(service.protocol=="RTSP"&&service.evidence!=LiveEvidence.TCP_ONLY){
+                        var streamPath by remember(service.id){mutableStateOf("")}
+                        Text("Сервер RTSP; укажите точный путь потока. Подключение только по нажатию; используется системная сеть Android.",style=MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(streamPath,{streamPath=it.take(512)},label={Text("Путь потока (/...)")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                        val valid=LiveServicePolicy.rtspPath(service.host,service.port,streamPath)!=null
+                        OutlinedButton({if(activity==null||!vm.openLiveRtsp(activity,service,streamPath,true))toast(context,"Адрес или наблюдение недействительны")},enabled=valid,modifier=Modifier.fillMaxWidth()){Text("Открыть в «Контуре»")}
+                        OutlinedButton({if(activity==null||!vm.openLiveRtsp(activity,service,streamPath,false))toast(context,"Не удалось открыть текущий адрес")},enabled=valid,modifier=Modifier.fillMaxWidth()){Text("Открыть в другом проигрывателе")}
+                    }else Text("Нет подтверждённого адреса для открытия.",style=MaterialTheme.typography.bodySmall)
                 }
             }
             item{SectionTitle("Имя, сведения и история")}
