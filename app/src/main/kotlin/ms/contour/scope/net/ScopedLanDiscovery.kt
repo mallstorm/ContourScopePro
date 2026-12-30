@@ -22,9 +22,9 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
-internal data class RouterDescription(val vendor: String, val model: String, val name: String, val presentation: String)
+internal data class RouterDescription(val vendor: String, val model: String, val name: String, val presentation: String, val mediaType:String="",val mediaControl:String="")
 internal data class GatewayObservation(val address: String, val igd: Boolean, val description: RouterDescription? = null,
-    val web: URI? = null, val webCode: Int = 0, val announced: Boolean = false)
+    val web: URI? = null, val webCode: Int = 0, val announced: Boolean = false,val media:LiveService?=null)
 internal data class PresenceResult(val responses: Map<String, String>, val attempted: Int, val planned: Int)
 internal data class PresenceProbe(val attempted: Boolean, val response: String? = null)
 internal data class LanHttpResponse(val status: Int, val body: ByteArray, val location: String? = null)
@@ -46,6 +46,7 @@ internal object ScopedLanDiscovery {
         parser.setInput(StringReader(xml))
         val fields = linkedMapOf<String, String>()
         var root = false; var device = false; var rootDevices = 0; var tags = 0
+        var serviceList=false;var service=false;var mediaType="";var mediaControl="";val media=mutableListOf<Pair<String,String>>()
         val namespace = "urn:schemas-upnp-org:device-1-0"
         val allowed = setOf("deviceType", "manufacturer", "modelName", "friendlyName", "presentationURL")
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
@@ -53,6 +54,12 @@ internal object ScopedLanDiscovery {
                 require(++tags <= 1500 && parser.depth <= 32)
                 if (parser.depth == 1) { require(parser.name == "root" && parser.namespace == namespace); root = true }
                 if (root && parser.depth == 2 && parser.name == "device") { require(parser.namespace == namespace && ++rootDevices == 1); device = true }
+                if(device&&parser.depth==3&&parser.namespace==namespace&&parser.name=="serviceList")serviceList=true
+                if(serviceList&&parser.depth==4&&parser.namespace==namespace&&parser.name=="service"){service=true;mediaType="";mediaControl=""}
+                if(service&&parser.depth==5&&parser.namespace==namespace&&parser.name in setOf("serviceType","controlURL")){
+                    val name=parser.name;val value=parser.nextText().trim();require(value.length<=512&&value.none{it.isISOControl()})
+                    if(name=="serviceType"){require(mediaType.isEmpty());mediaType=value}else{require(mediaControl.isEmpty());mediaControl=value}
+                }
                 if (device && parser.depth == 3 && parser.namespace == namespace && parser.name in allowed) {
                     val name = parser.name
                     require(!fields.containsKey(name))
@@ -62,11 +69,18 @@ internal object ScopedLanDiscovery {
                     fields[name] = value
                 }
             }
+            if(parser.eventType==XmlPullParser.END_TAG&&parser.namespace==namespace){
+                if(parser.depth==4&&parser.name=="service"&&service){
+                    if(mediaType in setOf("urn:schemas-upnp-org:service:ContentDirectory:1","urn:schemas-upnp-org:service:ContentDirectory:2")&&mediaControl.isNotEmpty())media.add(mediaType to mediaControl)
+                    service=false
+                }
+                if(parser.depth==3&&parser.name=="serviceList")serviceList=false
+            }
             if (parser.eventType == XmlPullParser.END_TAG && parser.depth == 2 && parser.name == "device") device = false
             parser.next()
         }
         require(rootDevices == 1 && if(requireIgd) LocalDiscoveryPolicy.igd(fields["deviceType"].orEmpty()) else Regex("^urn:schemas-upnp-org:device:[A-Za-z0-9_-]{1,80}:[1-9][0-9]?$").matches(fields["deviceType"].orEmpty()))
-        RouterDescription(fields["manufacturer"].orEmpty(), fields["modelName"].orEmpty(), fields["friendlyName"].orEmpty(), fields["presentationURL"].orEmpty())
+        RouterDescription(fields["manufacturer"].orEmpty(), fields["modelName"].orEmpty(), fields["friendlyName"].orEmpty(), fields["presentationURL"].orEmpty(),media.singleOrNull()?.first.orEmpty(),media.singleOrNull()?.second.orEmpty())
     }.getOrNull()
 
     private fun ensure(owner: LocalDiscoveryPolicy.Owner, deadline: Long) {
@@ -238,7 +252,9 @@ internal object ScopedLanDiscovery {
         val response=request(lan,url,true,owner,host=host)?.takeIf{it.status==200}?:return null
         val desc=parseDescription(response.body,false)?:return null
         val web=LocalDiscoveryPolicy.presentation(desc.presentation,url,host)?.let{probeWeb(lan,it,owner,host)}
-        return if(owner.valid())GatewayObservation(host,false,desc,web?.first,web?.second?:0,web!=null) else null
+        val control=LocalDiscoveryPolicy.presentation(desc.mediaControl,url,host)?.takeIf{desc.mediaType.isNotEmpty()&&(url.scheme!="https"||it.scheme=="https")}
+        val media=control?.let{LiveService(host,if(it.port>0)it.port else if(it.scheme=="https")443 else 80,"DLNA",LiveEvidence.ANNOUNCED,it.toString(),url.toString(),desc.mediaType)}
+        return if(owner.valid())GatewayObservation(host,false,desc,web?.first,web?.second?:0,web!=null,media) else null
     }
     fun gateway(lan: LocalLan, devices: List<Models.DiscoveredDevice>, owner: LocalDiscoveryPolicy.Owner): GatewayObservation? {
         val address = lan.gatewayIp ?: return null

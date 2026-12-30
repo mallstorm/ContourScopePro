@@ -21,6 +21,7 @@ class LiveFileSocketScope internal constructor(
     private val auxiliaryBusy=AtomicBoolean(false)
     private var auxiliary:Socket?=null
     fun valid()=!closed.get()&&owner.valid()
+    internal fun readOwner()=owner
     fun check(){if(!valid())throw IOException("Локальная сеть или файловый сеанс изменились")}
     private fun open(requestHost:String,requestPort:Int,timeout:Int):Socket{
         if(requestHost!=host||peer.hostAddress!=host||requestPort !in 1..65535||timeout !in 1..15000)throw IOException("Адрес файлового сервиса не совпадает")

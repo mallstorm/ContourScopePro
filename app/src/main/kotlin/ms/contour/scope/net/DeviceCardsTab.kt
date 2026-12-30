@@ -280,8 +280,8 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                     },style=MaterialTheme.typography.labelSmall)
                     if(service.uri!=null){
                         Text(service.uri,style=MaterialTheme.typography.bodySmall)
-                        val builtin=service.protocol in setOf("HTTP","HTTPS","ONVIF","RDP","VNC","TELNET","MQTT","SSH","SFTP","FTP","FTPS","WEBDAV","SNMP")
-                        val external=service.protocol!="ONVIF"
+                        val builtin=service.protocol in setOf("HTTP","HTTPS","ONVIF","RDP","VNC","TELNET","MQTT","SSH","SFTP","FTP","FTPS","WEBDAV","SNMP","DLNA")
+                        val external=service.protocol !in setOf("ONVIF","DLNA")
                         val handler=preferredHandlers[service.protocol]?:ProtocolPreferences.handler(context,service.protocol)
                         Text("Предпочтительный способ открытия",style=MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
@@ -292,7 +292,7 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                             }
                         }
                         if(builtin){
-                            val title=when(service.protocol){"ONVIF"->"Камера · сведения и профили";"RDP"->"RDP · параметры подключения";"VNC"->"VNC · удалённый экран";"TELNET"->"Telnet · консоль";"MQTT"->"MQTT · брокер";"SSH"->"SSH · терминал";"SFTP"->"SFTP · файлы";"FTP"->"FTP · файлы";"FTPS"->"FTPS · файлы";"WEBDAV"->"WebDAV · файлы";"SNMP"->"SNMP · сведения";else->"Во встроенном браузере"}
+                            val title=when(service.protocol){"ONVIF"->"Камера · сведения и профили";"RDP"->"RDP · параметры подключения";"VNC"->"VNC · удалённый экран";"TELNET"->"Telnet · консоль";"MQTT"->"MQTT · брокер";"SSH"->"SSH · терминал";"SFTP"->"SFTP · файлы";"FTP"->"FTP · файлы";"FTPS"->"FTPS · файлы";"WEBDAV"->"WebDAV · файлы";"SNMP"->"SNMP · сведения";"DLNA"->"DLNA · медиатека";else->"Во встроенном браузере"}
                             val action:()->Unit={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")}
                             if(handler==ProtocolPreferences.BUILTIN)Button(action,modifier=Modifier.fillMaxWidth()){Text(title)}
                             else OutlinedButton(action,modifier=Modifier.fillMaxWidth()){Text(title)}
@@ -304,9 +304,9 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                             else OutlinedButton(action,modifier=Modifier.fillMaxWidth()){Text(title)}
                         }
                         if(!builtin)Text("Прямой встроенный клиент с точной локальной привязкой пока недоступен. Сохраните адрес в «Подключениях» для отдельного ручного подключения.",style=MaterialTheme.typography.labelSmall)
-                        if(service.protocol in setOf("VNC","TELNET","MQTT","ONVIF","SSH","SFTP","FTP","FTPS","WEBDAV","SNMP"))Text("Встроенный клиент использует выбранную локальную сеть; подключение только отдельной командой.",style=MaterialTheme.typography.labelSmall)
+                        if(service.protocol in setOf("VNC","TELNET","MQTT","ONVIF","SSH","SFTP","FTP","FTPS","WEBDAV","SNMP","DLNA"))Text("Встроенный клиент использует выбранную локальную сеть; подключение только отдельной командой.",style=MaterialTheme.typography.labelSmall)
                         if(external||service.protocol in setOf("RDP","HTTP","HTTPS"))Text("Браузер и внешний клиент используют системный маршрут Android.",style=MaterialTheme.typography.labelSmall)
-                        Row{
+                        if(service.protocol!="DLNA")Row{
                             TextButton({if(!vm.copyLiveService(context,service))toast(context,"Наблюдение устарело")}){Text("Копировать")}
                             TextButton({toast(context,if(vm.saveLiveService(service))"Сохранено в подключения" else "Наблюдение устарело или не сохранено")}){Text("Сохранить")}
                         }

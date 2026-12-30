@@ -6,11 +6,11 @@ import ms.contour.scope.ServiceEndpoint
 
 internal enum class LiveEvidence { ANNOUNCED, CONFIRMED, TCP_ONLY }
 internal data class LiveService(val host: String, val port: Int, val protocol: String, val evidence: LiveEvidence,
-    val uri: String? = null, val location: String = "") {
+    val uri: String? = null, val location: String = "", val serviceType:String="") {
     val id get() = "$host|$port|$protocol"
     fun endpoint(scope: NetworkScope): ServiceEndpoint = ServiceEndpoint().also {
         it.host = host; it.port = port; it.protocol = protocol; it.service = protocol; it.displayName = "$host:$port"
-        it.scope = scope; it.uri = uri.orEmpty(); it.location = location
+        it.scope = scope; it.uri = uri.orEmpty(); it.location = location;it.service=serviceType.ifEmpty{protocol}
         it.confidence = if (evidence == LiveEvidence.CONFIRMED) "high" else "low"
         it.evidence = when (evidence) {
             LiveEvidence.ANNOUNCED -> "Объявление локального сервиса"
@@ -66,7 +66,7 @@ internal object LiveServicePolicy {
 
 /** Single-use in-process permit; not an external app privilege boundary. */
 internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private val owner:LocalDiscoveryPolicy.Owner,val scope:NetworkScope){
-    fun valid(ep:ServiceEndpoint)=owner.valid()&&lan.onLink(service.host)&&service.host!=lan.ownIp&&ep.host==service.host&&ep.port==service.port&&ep.protocol==service.protocol&&ep.uri==service.uri.orEmpty()&&ep.location==service.location&&ep.scope?.id==scope.id
+    fun valid(ep:ServiceEndpoint)=owner.valid()&&lan.onLink(service.host)&&service.host!=lan.ownIp&&ep.host==service.host&&ep.port==service.port&&ep.protocol==service.protocol&&ep.uri==service.uri.orEmpty()&&ep.location==service.location&&(service.serviceType.isEmpty()||ep.service==service.serviceType)&&ep.scope?.id==scope.id
     fun current()=owner.valid()
     fun socketLease(ep:ServiceEndpoint):LiveClientSocket?{
         if(!valid(ep)||service.protocol !in setOf("VNC","TELNET","MQTT","SSH","SFTP"))return null
@@ -79,11 +79,11 @@ internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private
         return lease.takeIf{owner.track(it)}
     }
     fun fileSocketScope(ep:ServiceEndpoint):LiveFileSocketScope?{
-        if(!valid(ep)||service.protocol !in setOf("FTP","FTPS","WEBDAV"))return null
+        if(!valid(ep)||service.protocol !in setOf("FTP","FTPS","WEBDAV","DLNA"))return null
         val ip=LocalDiscoveryPolicy.ipv4(ep.host)?:return null
         val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
         lateinit var scope:LiveFileSocketScope
-        scope=LiveFileSocketScope(ep.host,ep.port,numeric,ep.protocol!="WEBDAV",{valid(ep)},
+        scope=LiveFileSocketScope(ep.host,ep.port,numeric,ep.protocol in setOf("FTP","FTPS"),{valid(ep)},
             {socket->lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))},
             {owner.forget(scope)})
         return scope.takeIf{owner.track(it)}
