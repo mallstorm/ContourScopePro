@@ -105,9 +105,11 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
  subprocess.run([openssl,"ca","-gencrl","-config",str(config),"-out",str(crl_pem)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
  subprocess.run([openssl,"crl","-in",str(crl_pem),"-outform","DER","-out",str(crl_der)],check=True)
  subprocess.run([openssl,"crl","-in",str(crl_pem),"-CAfile",str(ca),"-verify","-noout"],check=True)
- def leaf(number,with_crl=True):
+ def leaf(number,with_crl=True,reuse_key=None):
   cert=root/f"leaf-{number}.pem";key=root/f"leaf-{number}.key";csr=root/f"leaf-{number}.csr";der=root/f"leaf-{number}.der";chain=root/f"leaf-{number}-chain.pem"
-  subprocess.run([openssl,"req","-new","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(csr),"-subj",f"/CN=Contour owned leaf {number}"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  if reuse_key is not None:
+   key=pathlib.Path(reuse_key);subprocess.run([openssl,"req","-new","-key",str(key),"-out",str(csr),"-subj",f"/CN=Contour owned leaf {number}"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+  else:subprocess.run([openssl,"req","-new","-newkey","rsa:2048","-nodes","-keyout",str(key),"-out",str(csr),"-subj",f"/CN=Contour owned leaf {number}"],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
   extensions=ext
   if not with_crl:
    extensions=root/"missing-crl.ext";extensions.write_text("\n".join(line for line in ext.read_text(encoding="ascii").splitlines() if not line.startswith("crlDistributionPoints="))+"\n",encoding="ascii")
@@ -115,12 +117,23 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
   subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
   chain.write_bytes(cert.read_bytes()+ca.read_bytes());context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(chain,key)
   return context,hashlib.sha256(der.read_bytes()).hexdigest()
- first_tls,first_leaf=leaf(1);second_tls,second_leaf=leaf(2);no_crl_tls,_=leaf(3,False)
+ first_tls,first_leaf=leaf(1);second_tls,second_leaf=leaf(2);same_key_tls,same_key_leaf=leaf(3,reuse_key=root/"leaf-1.key");no_crl_tls,_=leaf(4,False)
+ def public_pin(leaf_num):
+  pub=subprocess.check_output([openssl,"x509","-in",str(root/f"leaf-{leaf_num}.pem"),"-pubkey","-noout"])
+  der=subprocess.check_output([openssl,"pkey","-pubin","-outform","DER"],input=pub)
+  return "sha256//"+base64.b64encode(hashlib.sha256(der).digest()).decode()
+ first_pin=public_pin(1);assert first_pin==public_pin(3) and first_pin!=public_pin(2) and same_key_leaf!=first_leaf
+
  assert first_leaf!=second_leaf and first_leaf!=hashlib.sha256(ca_der.read_bytes()).hexdigest()
  class RotatingServer(http.server.ThreadingHTTPServer):
   def get_request(self):
    sock,address=super().get_request();self.connections+=1
-   context=no_crl_tls if self.mode=="missing-crl" else second_tls if self.mode=="leaf-change" and self.connections>=2 else first_tls
+   context=no_crl_tls if self.mode=="missing-crl" else first_tls
+   if self.mode=="leaf-change" and self.connections>=2:context=second_tls
+   if self.mode=="pinned-preflight" and self.connections>=2:context=second_tls
+   if self.mode=="pinned-spki" and self.connections>=3:context=second_tls
+   if self.mode=="pinned-leaf" and self.connections>=3:context=same_key_tls
+   if self.mode=="pinned-openwrt-return" and self.connections==4:context=same_key_tls
    try:return context.wrap_socket(sock,server_side=True),address
    except: sock.close();raise
  crl_thread=threading.Thread(target=crl_server.serve_forever,daemon=True);crl_thread.start()
@@ -133,10 +146,24 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
     result=subprocess.run([sys.argv[1],str(server.server_port),mode,str(ca)],timeout=45,capture_output=True,text=True,encoding="utf-8",errors="replace");print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
     assert server.requests==expected,(mode,server.requests,expected)
     if mode=="custom-chain":assert "VERIFIED-LEAF "+first_leaf in result.stdout,result.stdout
+    if mode.startswith("pinned-"):
+     assert "PREPARED-LEAF "+first_leaf in result.stdout and "PREPARED-SPKI "+first_pin in result.stdout,(mode,result.stdout)
+     if mode in ("pinned-good","pinned-openwrt-good"):assert "VERIFIED-LEAF "+first_leaf in result.stdout and server.connections>=6,(mode,result.stdout,server.connections)
+     if mode in ("pinned-leaf","pinned-spki"):assert server.connections>=3,(mode,server.connections)
+     if mode=="pinned-openwrt-return":assert server.connections==4,(mode,server.connections)
    try:
     chain_run("missing-crl",[])
     chain_run("custom-chain",routes)
     chain_run("leaf-change",routes[:2])
+    chain_run("pinned-good",routes)
+    chain_run("pinned-network",[])
+    chain_run("pinned-identity",[])
+    chain_run("pinned-trust",[])
+    chain_run("pinned-preflight",[])
+    chain_run("pinned-spki",[])
+    chain_run("pinned-leaf",[])
+    chain_run("pinned-openwrt-good",normal+["session.destroy"])
+    chain_run("pinned-openwrt-return",["session.login"])
    finally:
     server.shutdown();thread.join(2)
   assert crl_server.hits>0, 'Strict Schannel fixture did not request its owned signed CRL'
