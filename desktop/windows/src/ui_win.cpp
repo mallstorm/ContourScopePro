@@ -921,7 +921,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
+        if(worker.joinable())worker.join();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false)){clear_camera();std::lock_guard lock(live_mutex);if(live.target=="local://camera"){live.state=TaskState::cancelled;live.result="onvif_cancelled";live.facts={{"ONVIF","error","Результат отозван при закрытии страницы или окна",0}};}}
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();if(router_saved_result_id&&r.id==router_saved_result_id){
             if(r.state==TaskState::cancelled)router_prepare_status="Чтение сохранённого профиля остановлено. См. локальную историю.";
             else if(r.state==TaskState::completed&&r.result=="router_read")router_prepare_status="Снимок сохранённого профиля получен · №"+std::to_string(r.id)+".";
@@ -3612,8 +3612,16 @@ struct App {
     }
     void camera_privacy_leave(){
         camera_video_leave();
+        // Revoke before unrelated shutdown work; discard is checked under
+        // camera_mutex by every ONVIF publication. No wait on this UI path.
         if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}
-        else clear_camera();
+        clear_camera();
+        if(viewport&&rendered_root==1&&rendered_page=="onvif"){
+            for(int id:{4560,4561,4562,4563})if(auto edit=GetDlgItem(viewport,id)){
+                SetWindowTextW(edit,L"");SendMessageW(edit,EM_EMPTYUNDOBUFFER,0,0);
+            }
+            if(auto start=GetDlgItem(viewport,4566))EnableWindow(start,FALSE);
+        }
     }
     void refresh_camera_video(){
         if(!camera_player||(!camera_video_page_visible()&&!camera_onvif_visible())){KillTimer(hwnd,camera_video_timer);return;}
@@ -3637,8 +3645,8 @@ struct App {
         worker=std::jthread([this,initial,op=std::move(op)](std::stop_token stop){
             Report r=initial;
             try{auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr))throw std::runtime_error("COM недоступен");struct Com{~Com(){CoUninitialize();}} com;
-                auto note=op(stop);r.state=TaskState::completed;r.result="onvif_ok";r.facts.push_back({"ONVIF","observed","Прочитаны данные камеры; пароли, профили и URI не сохраняются в журнале",0});std::lock_guard lock(camera_mutex);camera_note=std::move(note);
-            }catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"onvif_cancelled":"onvif_failed";r.facts.push_back({"ONVIF","error",stop.stop_requested()?"Отменено":"Операция не подтверждена",0});std::lock_guard lock(camera_mutex);camera_note=e.what();}
+                auto note=op(stop);std::lock_guard lock(camera_mutex);if(stop.stop_requested()||camera_discard)throw std::runtime_error("Отменено");r.state=TaskState::completed;r.result="onvif_ok";r.facts.push_back({"ONVIF","observed","Прочитаны данные камеры; пароли, профили и URI не сохраняются в журнале",0});camera_note=std::move(note);
+            }catch(const std::exception& e){r.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;r.result=stop.stop_requested()?"onvif_cancelled":"onvif_failed";r.facts.push_back({"ONVIF","error",stop.stop_requested()?"Отменено":"Операция не подтверждена",0});std::lock_guard lock(camera_mutex);if(!camera_discard)camera_note=e.what();}
             r.finished=utc_now();{std::lock_guard lock(live_mutex);live=std::move(r);}done=true;PostMessageW(hwnd,done_message,0,0);
         });tray();build();
     }
@@ -3650,11 +3658,14 @@ struct App {
         if(!url.secure()&&MessageBoxW(hwnd,L"ONVIF по HTTP не шифрует запросы; UsernameToken/Digest не заменяют TLS. Подключить только свою доверенную камеру?",L"ONVIF",MB_YESNO|MB_ICONWARNING)!=IDYES)return;
         if(!camera_onvif_visible()||camera_view_epoch!=view_epoch)throw std::runtime_error("Страница камеры изменилась; подтвердите заново");
         clear_camera();auto client=std::make_shared<OnvifClient>(std::move(url),std::move(user),std::move(pass));
-        launch_camera("Опрос камеры",[this,client](std::stop_token stop){auto device=client->inspect(stop);auto n=device.profiles.size();if(stop.stop_requested()||camera_discard)throw std::runtime_error("Отменено");{std::lock_guard lock(camera_mutex);camera_client=client;camera_device=std::move(device);}return "Подтверждено профилей: "+std::to_string(n);});
+        launch_camera("Опрос камеры",[this,client](std::stop_token stop){auto device=client->inspect(stop);auto n=device.profiles.size();{std::lock_guard lock(camera_mutex);if(stop.stop_requested()||camera_discard)throw std::runtime_error("Отменено");camera_client=client;camera_device=std::move(device);}return "Подтверждено профилей: "+std::to_string(n);});
     }
     void camera_copy(){
-        std::string uri;{std::lock_guard lock(camera_mutex);uri=camera_uri;}if(uri.empty())return;
+        if(!camera_onvif_visible())return;const auto epoch=camera_view_epoch;std::string uri;std::uint64_t selection=0;{std::lock_guard lock(camera_mutex);uri=camera_uri;selection=camera_selection_generation;}if(uri.empty())return;
+        struct Clear{std::string& value;~Clear(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} clear{uri};
         if(MessageBoxW(hwnd,L"Скопировать RTSP адрес без встроенных данных входа? Ссылка может содержать приватный идентификатор.",L"ONVIF",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(!camera_onvif_visible()||camera_view_epoch!=epoch)return;
+        {std::lock_guard lock(camera_mutex);if(camera_selection_generation!=selection||camera_uri!=uri)return;}
         auto value=wide(uri);auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));if(!memory)throw std::runtime_error("Буфер обмена недоступен");
         auto data=GlobalLock(memory);if(!data){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}
         memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
@@ -7172,7 +7183,9 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        if(rendered_root==1&&rendered_page=="onvif"&&(root!=1||state().page!="onvif"))++camera_view_epoch;
+        if(rendered_root==1&&rendered_page=="onvif"&&(root!=1||state().page!="onvif")){
+            if(root==1&&state().page=="camera-video")++camera_view_epoch;else camera_privacy_leave();
+        }
         if(rendered_root==1&&rendered_page=="camera-video"&&(root!=1||state().page!="camera-video"))camera_video_leave();
         else if(camera_player&&!camera_video_page_visible())camera_player->request_stop();
         router_profile_view_guard();if(task_activity_visible())SetTimer(hwnd,task_activity_timer,750,nullptr);else{KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;}if(router_prepare_busy&&(root!=1||state().page!="tool:routers")&&router_prepare_worker.joinable())router_prepare_worker.request_stop();if(!network_scope_visible()){KillTimer(hwnd,network_scope_timer);network_scope_ui={};if(network_scope_worker.joinable())network_scope_worker.request_stop();}else{SetTimer(hwnd,network_scope_timer,1000,nullptr);request_network_scope();}if(root!=1||state().page!="route-app-sockets"){app_socket_monitor.select({});KillTimer(hwnd,app_socket_timer);}creating_caption=false;const bool navigation_changed=rendered_root!=root||rendered_page!=state().page;
@@ -7396,7 +7409,7 @@ struct App {
         if(media_visible){MoveWindow(media_surface,0,px(media_y+offset-state().scroll),px(contentw),px(media_height),TRUE);SetWindowPos(media_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);refresh_media();}
         if(root!=1||state().page!="smb")smb_leave();
         if(root!=1||(state().page!="radio"&&state().page!="tool:radio"))radio_leave();
-        if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}else clear_camera();}
+        if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}clear_camera();}
         if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
         if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
         if(rdp_visible&&rdp_surface&&rdp_client){MoveWindow(rdp_surface,0,px(rdp_y+offset-state().scroll),px(contentw),px(rdp_h),TRUE);SetWindowPos(rdp_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);rdp_client->resize();}else if(root!=1||state().page!="rdp"){if(rdp_client)rdp_stop();else rdp_draft_clear();}
@@ -7475,7 +7488,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);restore_view();
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){tray_restore_maximized=IsZoomed(hwnd);mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();camera_privacy_leave();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){tray_restore_maximized=IsZoomed(hwnd);camera_privacy_leave();mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -7491,9 +7504,9 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
+        camera_privacy_leave();
         KillTimer(hwnd,component_timer);if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);
         if(rdp_client)rdp_stop();
-        camera_privacy_leave();
         clear_survey();radio_leave();smb_leave();
         if(console)console->stop();
         if(mqtt)mqtt->stop();
@@ -7502,7 +7515,7 @@ struct App {
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
         exiting=true;smart_dns_core.request_stop();KillTimer(hwnd,smart_dns_timer);KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);smart_dns_core.stop();reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
         clear_mask_hits(mask_pending);
-        if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();persist(result);}running=false;}
+        if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();if(camera_discard&&result.target=="local://camera"){result.state=TaskState::cancelled;result.result="onvif_cancelled";result.facts={{"ONVIF","error","Результат отозван при закрытии окна",0}};}persist(result);}running=false;}
         if(store&&!store->readonly())try {
             WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);auto f=window_dpi_compatible(hwnd)/96.0;auto r=p.rcNormalPosition;
             store->set("placement-compact-v2",Json({{"x",r.left/f},{"y",r.top/f},{"w",(r.right-r.left)/f},{"h",(r.bottom-r.top)/f}}).dump());store->set("placement-maximized-v1",(IsZoomed(hwnd)||tray_restore_maximized||(p.flags&WPF_RESTORETOMAXIMIZED))?"1":"0");
@@ -7642,7 +7655,7 @@ struct App {
         case WM_ENDSESSION:if(wp)shutdown();else {PostMessageW(hwnd,qr_refresh_message,0,0);PostMessageW(hwnd,camera_video_message,0,0);}return 0;
         case WM_CLOSE:
             invalidate_router_profile_operation();
-            if(tray_registered&&close_to_tray){tray_restore_maximized=IsZoomed(hwnd);mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();camera_privacy_leave();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
+            if(tray_registered&&close_to_tray){tray_restore_maximized=IsZoomed(hwnd);camera_privacy_leave();mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
         case WM_DESTROY:camera_privacy_leave();if(native_dns_images){if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);ImageList_Destroy(native_dns_images);native_dns_images=nullptr;}PostQuitMessage(0);return 0;
         }

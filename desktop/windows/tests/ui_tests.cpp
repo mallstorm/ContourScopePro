@@ -700,15 +700,25 @@ int wmain(int argc,wchar_t** argv) {
         auto camera_idle=[&]{return child(hwnd,4560)&&child(hwnd,4561)&&child(hwnd,4562)&&(GetWindowLongPtrW(child(hwnd,4562),GWL_STYLE)&ES_PASSWORD)&&!child(hwnd,4564)&&!child(hwnd,4565)&&!child(hwnd,4566);};
         if(!camera_idle())throw std::runtime_error("ONVIF idle must not have selected video/start");
         snapshot(hwnd,evidence/L"25-onvif-form.png");
-        ShowWindowAsync(hwnd,SW_HIDE);if(!until([&]{return !IsWindowVisible(hwnd);}))throw std::runtime_error("ONVIF direct hide failed");
-        ShowWindowAsync(hwnd,SW_SHOW);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&camera_idle();}))throw std::runtime_error("ONVIF direct show auto-selected/started video");
-        ShowWindowAsync(hwnd,SW_MINIMIZE);if(!until([&]{return IsIconic(hwnd)||!IsWindowVisible(hwnd);}))throw std::runtime_error("ONVIF minimize failed");
-        PostMessageW(hwnd,WM_COMMAND,9101,0);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&camera_idle();}))throw std::runtime_error("ONVIF restore auto-selected/started video");
+        auto camera_draft_lengths=[&](bool empty){
+            for(int id:{4560,4561,4562}){auto field=child(hwnd,id);DWORD_PTR length=0;if(!field||!SendMessageTimeoutW(field,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG,1000,&length)||(empty?length!=0:length==0))return false;}return true;
+        };
+        auto type_camera_draft=[&]{
+            for(int id:{4560,4561,4562}){auto field=child(hwnd,id);DWORD_PTR written=0;auto draft=id==4560?L"http://127.0.0.1:1/owned-never-submitted":L"owned-never-submitted";if(!field||!SendMessageTimeoutW(field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(draft),SMTO_ABORTIFHUNG,1000,&written)||!written)throw std::runtime_error("ONVIF synthetic draft field write failed");}
+            if(!camera_draft_lengths(false))throw std::runtime_error("ONVIF synthetic draft not actually in native edits");
+        };
+        type_camera_draft();
+        ShowWindowAsync(hwnd,SW_HIDE);if(!until([&]{return !IsWindowVisible(hwnd)&&camera_draft_lengths(true);}))throw std::runtime_error("ONVIF direct hide failed to wipe native draft controls");
+        ShowWindowAsync(hwnd,SW_SHOW);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&camera_idle()&&camera_draft_lengths(true);}))throw std::runtime_error("ONVIF direct show retained draft or auto-selected/started video");
+        type_camera_draft();
+        ShowWindowAsync(hwnd,SW_MINIMIZE);if(!until([&]{return (IsIconic(hwnd)||!IsWindowVisible(hwnd))&&camera_draft_lengths(true);}))throw std::runtime_error("ONVIF minimize failed to wipe native draft controls");
+        PostMessageW(hwnd,WM_COMMAND,9101,0);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&camera_idle()&&camera_draft_lengths(true);}))throw std::runtime_error("ONVIF restore retained draft or auto-selected/started video");
         snapshot(hwnd,evidence/L"25-onvif-idle-restore.png");
+        type_camera_draft();
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4560);}))throw std::runtime_error("Overview did not settle after ONVIF");
-        invoke_id(186);invoke_name(L"ONVIF · камеры");if(!until(camera_idle))throw std::runtime_error("ONVIF navigation reentered selected/active video");
+        invoke_id(186);invoke_name(L"ONVIF · камеры");if(!until([&]{return camera_idle()&&camera_draft_lengths(true);}))throw std::runtime_error("ONVIF navigation retained draft or selected/active video");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4560);}))throw std::runtime_error("Overview did not settle after ONVIF idle lifecycle");
-        std::cout<<"PASS actual idle ONVIF hide/show/minimize/restore/navigation, masked form, no stream or selected video controls\n";
+        std::cout<<"PASS actual idle ONVIF hide/show/minimize/restore/navigation, synthetic native address/login/password drafts cleared, masked form, no stream or selected video controls\n";
         invoke_id(186);invoke_name(L"RDP · удалённый рабочий стол");if(!until([&]{return child(hwnd,4570)&&child(hwnd,4571)&&child(hwnd,4572);}))throw std::runtime_error("RDP form missing");
         if(transport_port(4571)!=L"3389")throw std::runtime_error("RDP port default");snapshot(hwnd,evidence/L"26-rdp-form.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4570);}))throw std::runtime_error("Overview did not settle after RDP");
