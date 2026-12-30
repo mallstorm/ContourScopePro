@@ -339,9 +339,9 @@ class VncView(context: Context) : View(context) {
     private val dst = Rect()
     var client: VncClient? = null
 
-    @Synchronized fun init(w: Int, h: Int) { if (w > 0 && h > 0){bitmap?.recycle();bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)};postInvalidate() }
-    @Synchronized fun clear(){client=null;bitmap?.recycle();bitmap=null;postInvalidate()}
-    @Synchronized fun update(x: Int, y: Int, w: Int, h: Int, pixels: IntArray) { val b = bitmap ?: return; try { b.setPixels(pixels, 0, w, x, y, w, h) } catch (e: Exception) { }; postInvalidate() }
+    @Synchronized fun init(w:Int,h:Int,valid:()->Boolean={true}){if(!valid())return;if(w>0&&h>0){bitmap?.eraseColor(0);bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)};postInvalidate()}
+    @Synchronized fun clear(){client=null;bitmap?.eraseColor(0);bitmap=null;postInvalidate()}
+    @Synchronized fun update(x:Int,y:Int,w:Int,h:Int,pixels:IntArray,valid:()->Boolean={true}){if(!valid())return;val b=bitmap?:return; try { b.setPixels(pixels, 0, w, x, y, w, h) } catch (e: Exception) { }; postInvalidate() }
 
     @Synchronized override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas); val b = bitmap ?: return
@@ -393,11 +393,11 @@ internal fun VncScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
                 if(livePermit!=null&&lease==null){error="Локальное наблюдение устарело";return@LoginCard}
                 val gen=++generation;busy = true; error = ""
                 var created: VncClient? = null
-                fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
+                fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(lease==null||lease.valid()))action()}}
                 created = VncClient(ep.host, ep.port, password, object : VncClient.Listener {
                     override fun onStatus(text:String){deliver{info=text}}
-                    override fun onScreen(width:Int,height:Int,name:String){if(livePermit==null||livePermit.valid(ep)){view.init(width,height);deliver{if(name.isNotEmpty())info="$name · $width×$height";busy=false;view.client=created;client=created}}}
-                    override fun onPixels(x:Int,y:Int,w:Int,h:Int,pixels:IntArray){if(livePermit==null||livePermit.valid(ep))view.update(x,y,w,h,pixels)}
+                    override fun onScreen(width:Int,height:Int,name:String){view.init(width,height){lease==null||lease.valid()};deliver{if(name.isNotEmpty())info="$name · $width×$height";busy=false;view.client=created;client=created}}
+                    override fun onPixels(x:Int,y:Int,w:Int,h:Int,pixels:IntArray){view.update(x,y,w,h,pixels){lease==null||lease.valid()}}
                     override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;view.clear();client=null;pending=null;error=error2.orEmpty()}}}
                 },lease)
                 pending=created;Thread(created).start()
@@ -505,12 +505,13 @@ internal fun MqttScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
             val lease=livePermit?.socketLease(ep)
             if(livePermit!=null&&lease==null){error="Локальная сеть изменилась";return@LoginCard}
             val gen=++generation;busy=true;error=""
-            fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
+            if(livePermit!=null){messages=emptyList();subs=emptyList()}
+            fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(lease==null||lease.valid()))action()}}
             val c = MqttClient(ep.host, ep.port, tls, "contour-" + (System.currentTimeMillis() % 100000), user, password, object : MqttClient.Listener {
                 override fun onConnected(){deliver{busy=false;connected=true}}
                 override fun onMessage(topic:String,payload:String){deliver{messages=(listOf(MqttMessage(topic,payload,true))+messages).take(300)}}
                 override fun onInfo(text:String){}
-                override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;connected=false;client=null;error=error2.orEmpty()}}}
+                override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;connected=false;client=null;error=error2.orEmpty();if(livePermit!=null){messages=emptyList();subs=emptyList()}}}}
             },lease)
             client=c;c.connect()
         }}
@@ -617,7 +618,7 @@ internal fun ConsoleScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null
         val lease=livePermit?.socketLease(ep)
         if(livePermit!=null&&lease==null){output="Локальная сеть изменилась";return}
         val gen=++generation;busy=true
-        fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
+        fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(lease==null||lease.valid()))action()}}
         output = "Подключаемся к ${ep.host}:${ep.port}…\n"
         val c = RawConsole(ep.host, ep.port, tls, object : RawConsole.Listener {
             override fun onOpen(){deliver{open=true;busy=false;output+="Соединение установлено.\n"}}
