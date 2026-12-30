@@ -10,7 +10,15 @@ struct SourceCacheRow {std::string uri,source,source_id;std::string measured_at;
 struct SourceCache {std::string fetched_at;std::vector<SourceCacheRow> rows;Json source_states=Json::object();};
 SourceCache load_source_cache(const Store& store);
 // Write inactive DPAPI chunks first, then publish the manifest; old cache survives an interrupted write.
-void save_source_cache(Store& store,const SourceCache& cache);
+void save_source_cache(Store& store,const SourceCache& cache,std::stop_token stop={});
+// Metadata stays in the already-encrypted per-source state. No raw membership,
+// URI or validator is added to the receipt. Reopen recomputes from actual rows.
+std::optional<IncrementalSourceInventory> source_state_record_membership(Json& state,std::string definition,
+    std::vector<std::string> canonical_ids,bool complete,bool ambiguous,const IncrementalDigest& digest,std::stop_token stop={});
+std::optional<IncrementalSourceInventory> source_state_reopen_membership(const Json& state,std::string_view definition,
+    std::vector<std::string> canonical_ids,const IncrementalDigest& digest,std::stop_token stop={});
+std::optional<IncrementalSourceInventory> source_cache_reopen_membership(const SourceCache& cache,const std::string& id,
+    std::string_view definition,const IncrementalDigest& digest,std::stop_token stop={});
 Json install_dns_registry(const std::filesystem::path& target,const std::string& body,std::stop_token stop={});
 Json refresh_dns_registry(const std::filesystem::path& target,std::stop_token stop={});
 struct SourceFetchValidators {std::string etag,last_modified;};

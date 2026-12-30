@@ -103,6 +103,69 @@ void validate_source_row(const SourceCacheRow& row){
     if(row.uri.empty()||row.uri.size()>4096||row.source.empty()||row.source.size()>256||row.source_id.size()>80||row.measured_at.size()>40||row.previous_state.size()>24||row.previous_https_ms<0||row.previous_https_ms>3600000||row.source_ids.size()>16||std::any_of(row.source_ids.begin(),row.source_ids.end(),[](const auto& id){return id.empty()||id.size()>80;})||GatewayProfile::parse(row.uri).protocol=="direct")throw std::runtime_error("Недопустимая запись источника");
 }
 }
+namespace {
+constexpr auto membership_key="incremental_membership";
+std::optional<std::string> source_state_validator_digest(const Json& state,const IncrementalDigest& digest){
+    try{
+        const auto etag=state.value("etag",std::string{}),modified=state.value("last_modified",std::string{});
+        auto result=incremental_source_validators(etag,modified,digest);
+        if(result.empty()&&(!etag.empty()||!modified.empty()))return {};
+        return result;
+    }catch(...){return {};}
+}
+bool source_state_count_matches(const Json& state,std::size_t count){
+    try{
+        return state.is_object()&&state.contains("complete")&&state.at("complete").is_boolean()&&state.at("complete").get<bool>()&&
+            state.contains("count")&&state.at("count").is_number_integer()&&state.at("count").get<std::int64_t>()==static_cast<std::int64_t>(count);
+    }catch(...){return false;}
+}
+Json encode_membership(const IncrementalSourceMembership& m){
+    return {{"v",1},{"definition",m.definition},{"content",m.content},{"validators",m.validators},{"count",m.count}};
+}
+std::optional<IncrementalSourceMembership> decode_membership(const Json& state){
+    try{
+        const auto& j=state.at(membership_key);if(!j.is_object()||j.size()!=5||!j.at("v").is_number_integer()||j.at("v").get<std::int64_t>()!=1||
+            !j.at("count").is_number_integer())return {};
+        IncrementalSourceMembership m{j.at("definition").get<std::string>(),j.at("content").get<std::string>(),j.at("validators").get<std::string>(),j.at("count").get<std::size_t>()};
+        if(!m.valid())return {};return m;
+    }catch(...){return {};}
+}
+}
+std::optional<IncrementalSourceInventory> source_state_record_membership(Json& state,std::string definition,
+    std::vector<std::string> canonical_ids,bool complete,bool ambiguous,const IncrementalDigest& digest,std::stop_token stop){
+    if(!state.is_object())return {};
+    state.erase(membership_key);
+    if(stop.stop_requested()||!source_state_count_matches(state,canonical_ids.size()))return {};
+    auto validators=source_state_validator_digest(state,digest);if(!validators)return {};
+    auto inventory=IncrementalSourceInventory::build(std::move(definition),std::move(*validators),std::move(canonical_ids),complete,ambiguous,digest,stop);
+    if(!inventory||stop.stop_requested())return {};
+    state[membership_key]=encode_membership(inventory->membership());return inventory;
+}
+std::optional<IncrementalSourceInventory> source_state_reopen_membership(const Json& state,std::string_view definition,
+    std::vector<std::string> canonical_ids,const IncrementalDigest& digest,std::stop_token stop){
+    if(stop.stop_requested()||!source_state_count_matches(state,canonical_ids.size()))return {};
+    auto saved=decode_membership(state);auto validators=source_state_validator_digest(state,digest);
+    if(!saved||!validators||saved->definition!=definition||saved->validators!=*validators)return {};
+    auto actual=IncrementalSourceInventory::build(std::string(definition),std::move(*validators),std::move(canonical_ids),true,false,digest,stop);
+    if(!actual||actual->membership()!=*saved||stop.stop_requested())return {};
+    return actual;
+}
+std::optional<IncrementalSourceInventory> source_cache_reopen_membership(const SourceCache& cache,const std::string& id,
+    std::string_view definition,const IncrementalDigest& digest,std::stop_token stop){
+    try{
+        if(id.empty()||id.size()>80||!cache.source_states.is_object()||!cache.source_states.contains(id)||stop.stop_requested())return {};
+        std::vector<std::string> ids;
+        for(const auto& row:cache.rows){
+            if(stop.stop_requested())return {};
+            const auto links=std::count(row.source_ids.begin(),row.source_ids.end(),id);
+            if(!links&&row.source_id!=id)continue;
+            // A legacy primary ID is not independent proof of a complete source.
+            if(links!=1||row.source_id.empty()||std::count(row.source_ids.begin(),row.source_ids.end(),row.source_id)!=1||ids.size()>=incremental_membership_cap)return {};
+            ids.push_back(profile_id(GatewayProfile::parse(row.uri)));
+        }
+        return source_state_reopen_membership(cache.source_states.at(id),definition,std::move(ids),digest,stop);
+    }catch(...){return {};}
+}
 SourceCache load_source_cache(const Store& store){
     auto m=source_manifest(store);SourceCache c{m.fetched_at,{}};if(m.source_states){c.source_states=read_protected_setting(store,source_state_key(m.slot));if(!c.source_states.is_object()||c.source_states.size()>128)throw std::runtime_error("Метаданные источника повреждены");}c.rows.reserve(m.rows);
     for(std::size_t i=0;i<m.chunks;++i){
@@ -112,18 +175,20 @@ SourceCache load_source_cache(const Store& store){
     if(c.rows.size()!=m.rows)throw std::runtime_error("Кэш источников неполон");
     return c;
 }
-void save_source_cache(Store& store,const SourceCache& cache){
+void save_source_cache(Store& store,const SourceCache& cache,std::stop_token stop){
+    const auto cancelled=[&]{if(stop.stop_requested())throw std::runtime_error("Сохранение списка источников отменено; прежний кэш оставлен");};cancelled();
     if(store.readonly()||cache.rows.size()>source_row_limit||cache.fetched_at.size()>40||cache.fetched_at.empty()||!cache.source_states.is_object()||cache.source_states.size()>128)throw std::runtime_error("Недопустимый кэш источников");
     auto previous=source_manifest(store);const auto slot=previous.slot=="a"?"b":"a";
     Json chunk=Json::array();std::size_t bytes=2,index=0;
     auto flush=[&]{
-        if(chunk.empty())return;if(index>=source_chunk_limit)throw std::runtime_error("Кэш источников превышает лимит");
+        cancelled();if(chunk.empty())return;if(index>=source_chunk_limit)throw std::runtime_error("Кэш источников превышает лимит");
         write_protected_setting(store,source_chunk_key(slot,index++),chunk);chunk=Json::array();bytes=2;
     };
     for(const auto& row:cache.rows){
-        validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};if(!row.source_id.empty())j["source_id"]=row.source_id;if(!row.source_ids.empty())j["source_ids"]=row.source_ids;if(!row.measured_at.empty()){j["measured_at"]=row.measured_at;j["previous_state"]=row.previous_state;j["previous_https_ms"]=row.previous_https_ms;}if(row.scan_receipt)j["scan_receipt"]=encode_scan_receipt(*row.scan_receipt,row.uri);const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
+        cancelled();validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};if(!row.source_id.empty())j["source_id"]=row.source_id;if(!row.source_ids.empty())j["source_ids"]=row.source_ids;if(!row.measured_at.empty()){j["measured_at"]=row.measured_at;j["previous_state"]=row.previous_state;j["previous_https_ms"]=row.previous_https_ms;}if(row.scan_receipt)j["scan_receipt"]=encode_scan_receipt(*row.scan_receipt,row.uri);const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
     }
-    flush();write_protected_setting(store,source_state_key(slot),cache.source_states);store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()},{"source_states",true}}).dump());
+    flush();cancelled();write_protected_setting(store,source_state_key(slot),cache.source_states);cancelled(); // commit linearization: old slot remains until this exact manifest write
+    store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()},{"source_states",true}}).dump());
     // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.
     for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}if(previous.source_states)try{store.set(source_state_key(previous.slot),"");}catch(...){}
 }
