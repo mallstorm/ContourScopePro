@@ -4,6 +4,7 @@
 namespace contour {
 struct MdnsDiscovery;struct WsDiscovery;
 inline constexpr std::uint64_t lan_service_max_age_ms=180000;
+inline bool lan_service_draft_current(std::uint64_t expires,std::uint64_t now)noexcept{return !expires||(expires>1&&now<=expires);}
 inline bool lan_service_receipt_current(std::uint64_t observed,std::uint64_t now,std::uint64_t approved_view,std::uint64_t current_view)noexcept{return observed&&now>=observed&&now-observed<=lan_service_max_age_ms&&approved_view==current_view;}
 // Only bounded numeric responder and fixed protocol metadata. No URI, name, model,
 // credential, history, advertised query/path or implied open-port proof.
