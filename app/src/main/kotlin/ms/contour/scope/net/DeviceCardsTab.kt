@@ -74,7 +74,7 @@ private fun typeIcon(type: String, text: String): androidx.compose.ui.graphics.v
 }
 
 @Composable
-internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {}) {
+internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {},onRouter:(String)->Unit={}) {
     var archive by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     LifecycleResumeEffect(vm) { vm.updateLan(); onPauseOrDispose { vm.leaveDiscovery() } }
@@ -92,7 +92,7 @@ internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {}) {
                 }
             }
         }
-        if (archive) ArchivedDevicesTab(vm, onTab) else CurrentLanTab(vm)
+        if (archive) ArchivedDevicesTab(vm, onTab) else CurrentLanTab(vm,onRouter)
         if(!archive){
             val card=vm.selectedCard
             if(card!=null)DeviceCardSheet(vm,card) else vm.liveSelectedIp?.let{LiveDeviceSheet(vm,it)}
@@ -101,7 +101,7 @@ internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {}) {
 }
 
 @Composable
-private fun CurrentLanTab(vm: NetViewModel) {
+private fun CurrentLanTab(vm: NetViewModel,onRouter:(String)->Unit) {
     val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
     val lan = vm.lan
@@ -169,6 +169,10 @@ private fun CurrentLanTab(vm: NetViewModel) {
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
                     if(gateway?.contains(':')==true)Text("IPv6 · действия недоступны",style=MaterialTheme.typography.labelSmall)
                     if(gateway!=null&&!gateway.contains(':')&&vm.discoveryTime>0&&!vm.discovering) OutlinedButton({if(!vm.openLiveDevice(gateway))toast(context,"Адрес или сеть недоступны")},modifier=Modifier.fillMaxWidth()){Text("Устройство и сервисы")}
+                    if(gateway!=null&&lan?.manageableGateway==gateway){
+                        OutlinedButton({val exact=vm.currentGatewayForRouter(gateway);if(exact==null)toast(context,"Сеть изменилась: повторите поиск")else onRouter(exact)},modifier=Modifier.fillMaxWidth()){Text("Список клиентов через API роутера")}
+                        Text("RouterOS 7 / OpenWrt · с разрешением владельца и учётными данными. Для других роутеров полный список не гарантируется.",style=MaterialTheme.typography.labelSmall)
+                    }
                     if (service != null) {
                         TextButton({ details = !details }) { Text(if (details) "Скрыть подробности" else "Подробности · ${service.services.size} ответов") }
                         if (details) service.services.forEach { item ->

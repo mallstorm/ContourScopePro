@@ -330,6 +330,11 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrDefault(false)
     }
 
+    internal fun currentGatewayForRouter(displayed:String):String?{
+        updateLan()
+        return lan?.manageableGateway?.takeIf{it==displayed}
+    }
+
     private fun exactLive(ip:String): Pair<LocalLan,LocalDiscoveryPolicy.Owner>? {
         val target=lan ?: return null;val owner=discoveryOwner ?: return null
         if(discovering||discoveryTime<=0||discoveryTarget!=target||!owner.valid()||ip==target.ownIp||!target.onLink(ip)||

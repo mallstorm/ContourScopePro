@@ -30,14 +30,19 @@ private suspend fun readRouter(client: RouterApiClient, action: () -> JSONObject
     }, "Router-read").apply { isDaemon = true }.start()
 }
 
+/** Navigation only: no API, credentials, or assertion of the router's type. */
+internal fun gatewayApiDraft(gateway:String?):String=
+    if(gateway==null)"https://192.168.1.1"
+    else gateway.takeIf{LocalDiscoveryPolicy.ipv4(it)?.let(LocalDiscoveryPolicy::privateV4)==true}?.let{"https://$it"}.orEmpty()
+
 @Composable
-internal fun RouterScreen() {
+internal fun RouterScreen(initialGateway:String?=null) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var id by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
-    var base by remember { mutableStateOf("https://192.168.1.1") }
+    var base by remember(initialGateway) { mutableStateOf(gatewayApiDraft(initialGateway)) }
     var kind by remember { mutableStateOf("routeros") }
     var user by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -104,6 +109,7 @@ internal fun RouterScreen() {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item { SoftCard {
             Text("API моего роутера", style = MaterialTheme.typography.titleMedium)
+            if(initialGateway!=null)Text("Адрес шлюза подставлен в форму. Выберите тип API, проверьте сеть и подтвердите чтение; вход автоматически не выполняется.",style=MaterialTheme.typography.bodySmall)
             Text("RouterOS 7 REST и OpenWrt ubus: система, интерфейсы и DHCP. Нужен включённый API и пользователь с правами чтения. Для OpenWrt нужны rpcd/uhttpd-mod-ubus; для DHCP dnsmasq — rpcd-mod-luci и права чтения luci-rpc.getDHCPLeases.", style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(kind == "routeros", { kind = "routeros"; id = ""; owner = false }, enabled = !busy, label = { Text("RouterOS 7") })

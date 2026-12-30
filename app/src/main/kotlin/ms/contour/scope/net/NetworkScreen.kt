@@ -58,6 +58,8 @@ private fun dateText(time: Long): String = if (time <= 0) "" else SimpleDateForm
 fun NetworkScreen(startTab: Int = 0, startTargets: String? = null, vm: NetViewModel = viewModel()) {
     val context = LocalContext.current
     var tab by rememberSaveable(startTab) { mutableIntStateOf(startTab) }
+    var routerGateway by rememberSaveable { mutableStateOf<String?>(null) }
+    fun backFromMore(){tab=if(tab==5&&routerGateway!=null)0 else 6;routerGateway=null}
     var localAllowed by remember { mutableStateOf(LocalNetworkAccess.allowed(context)) }
     val localPermission = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
         localAllowed = LocalNetworkAccess.allowed(context)
@@ -65,11 +67,11 @@ fun NetworkScreen(startTab: Int = 0, startTargets: String? = null, vm: NetViewMo
     LifecycleResumeEffect(vm) { vm.loadProfiles(); localAllowed = LocalNetworkAccess.allowed(context); onPauseOrDispose { } }
     LaunchedEffect(startTargets) { if (!startTargets.isNullOrBlank()) vm.targets = startTargets }
     Column(Modifier.fillMaxSize()) {
-        AppHeader("Моя сеть", "Кто подключён и что открыто", onBack = if (tab in listOf(2, 4, 5)) ({ tab = 6 }) else null) {
-            HeaderChips(listOf("Устройства", "Порты", "Скорость", "Ещё"), when (tab) { 0 -> 0; 1 -> 1; 3 -> 2; else -> 3 }, { i -> tab = when (i) { 0 -> 0; 1 -> 1; 2 -> 3; else -> 6 } },
+        AppHeader("Моя сеть", "Кто подключён и что открыто", onBack = if (tab in listOf(2, 4, 5)) (::backFromMore) else null) {
+            HeaderChips(listOf("Устройства", "Порты", "Скорость", "Ещё"), when (tab) { 0 -> 0; 1 -> 1; 3 -> 2; else -> 3 }, { i -> routerGateway=null;tab = when (i) { 0 -> 0; 1 -> 1; 2 -> 3; else -> 6 } },
                 listOf(Icons.Rounded.Devices, Icons.Rounded.NetworkCheck, Icons.Rounded.Speed, Icons.Rounded.MoreHoriz))
         }
-        androidx.activity.compose.BackHandler(enabled = tab in listOf(2, 4, 5)) { tab = 6 }
+        androidx.activity.compose.BackHandler(enabled = tab in listOf(2, 4, 5),onBack=::backFromMore)
         if (!localAllowed && tab in listOf(0, 1, 2, 5)) {
             SoftCard {
                 Text("Android ограничил доступ к локальной сети.")
@@ -77,17 +79,17 @@ fun NetworkScreen(startTab: Int = 0, startTargets: String? = null, vm: NetViewMo
             }
         }
         when (tab) {
-            0 -> DevicesTab(vm, onTab = { tab = it })
+            0 -> DevicesTab(vm, onTab = { routerGateway=null;tab = it },onRouter={gateway->routerGateway=gateway;tab=5})
             1 -> ScannerTab(vm)
             2 -> ConnectionsTab(vm)
             3 -> SpeedScreen()
             4 -> ExposureScreen()
-            5 -> RouterScreen()
+            5 -> RouterScreen(routerGateway)
             else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
                 ActionRow(Icons.Rounded.SettingsInputAntenna, "Радиомонитор", "Соты, SIM и маршруты покрытия", { runCatching { context.startActivity(ms.contour.scope.core.Screens.tool(context).apply { putExtra("screen", "radio") }) } })
                 ActionRow(Icons.Rounded.Link, "Подключения", "SSH, файлы, экран и камеры устройств", { tab = 2 })
                 ActionRow(Icons.Rounded.Public, "Доступ извне", "Проверки и журнал изменений ваших сервисов", { tab = 4 })
-                ActionRow(Icons.Rounded.Router, "Роутеры", "Состояние и настройки роутера", { tab = 5 })
+                ActionRow(Icons.Rounded.Router, "Роутеры", "Состояние и настройки роутера", { routerGateway=null;tab = 5 })
             }
         }
     }
