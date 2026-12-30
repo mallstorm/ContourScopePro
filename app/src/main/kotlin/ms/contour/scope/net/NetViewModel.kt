@@ -462,7 +462,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
             if(!owner.valid())return@runCatching false
             if(inContour){
                 if(service.protocol in setOf("HTTP","HTTPS")){ProtocolRouter.openBuiltIn(activity,service.endpoint(NetworkScope.capture(context,target.network)));return@runCatching true}
-                if(service.protocol !in setOf("ONVIF","RDP","VNC","TELNET","MQTT","SSH","SFTP","FTP","FTPS","WEBDAV"))return@runCatching false
+                if(service.protocol !in setOf("ONVIF","RDP","VNC","TELNET","MQTT","SSH","SFTP","FTP","FTPS","WEBDAV","SNMP"))return@runCatching false
                 val scope=NetworkScope.capture(context,target.network);val ep=service.endpoint(scope)
                 val permit=LiveLaunchPermit(service,target,owner,scope);if(!permit.valid(ep))return@runCatching false
                 val intent=Intent().setClassName(activity,"ms.contour.scope.client.ClientActivity")
