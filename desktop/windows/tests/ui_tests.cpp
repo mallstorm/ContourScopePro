@@ -900,9 +900,16 @@ int wmain(int argc,wchar_t** argv) {
                 if(id==184&&(!child(hwnd,5340)||!child(hwnd,5344)||!child(hwnd,274)))throw std::runtime_error("Native DPI workspace tabs/status absent");
                 HWND viewport=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);
                 if(!viewport)throw std::runtime_error("Unified design viewport missing");RECT area{};GetClientRect(viewport,&area);check_row_centers(hwnd,id,compact?"reference compact shell":"reference expanded shell",2);check_row_centers(viewport,id,compact?"reference compact":"reference expanded",id==183&&child(hwnd,5410)&&!child(hwnd,25720)?2:id==181&&child(hwnd,5383)&&!child(hwnd,5432)?1:0);if(id==182)verify_native_routes(viewport,compact?"compact":"expanded");
+                // The first actual Claude disable/restore rebuilds the native Routing
+                // workspace twice. Its condensed content can remove the main Win32
+                // scrollbar, changing the viewport width while the table HWND lives.
+                // Re-read settled actual geometry, not the pre-mutation rectangle.
+                const RECT before=area;RECT previous_area{},previous_child{};bool sampled=false;
+                if(!until([&]{DWORD_PTR flushed=0;if(!SendMessageTimeoutW(hwnd,WM_NULL,0,0,SMTO_ABORTIFHUNG,1000,&flushed))return false;auto current=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);RECT current_area{},current_child{};if(!current||current!=viewport||!GetClientRect(current,&current_area))return false;auto first=GetWindow(current,GW_CHILD);if(first&&!GetWindowRect(first,&current_child))return false;const bool stable=sampled&&EqualRect(&previous_area,&current_area)&&EqualRect(&previous_child,&current_child);previous_area=current_area;previous_child=current_child;sampled=true;if(stable)area=current_area;return stable;},5))throw std::runtime_error("Actual unified viewport did not settle after native action: "+std::to_string(id));
+                geometry_receipt<<"Unified actual "<<id<<" viewport before native action "<<before.right<<"x"<<before.bottom<<" settled "<<area.right<<"x"<<area.bottom<<"\n";geometry_receipt.flush();
                 for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)){
                     if(!IsWindowVisible(control))continue;RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);
-                    if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))throw std::runtime_error("Unified screen horizontal overflow: "+std::to_string(id));
+                    if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1)){wchar_t cls[64]{};GetClassNameW(control,cls,64);std::cerr<<"Unified overflow page="<<id<<" child="<<GetDlgCtrlID(control)<<" class="<<contour::utf8(std::wstring(cls))<<" rect="<<r.left<<","<<r.top<<","<<r.right<<","<<r.bottom<<" old="<<before.right<<"x"<<before.bottom<<" current="<<area.right<<"x"<<area.bottom<<"\n";try{snapshot(hwnd,evidence/(L"unified-overflow-"+std::to_wstring(id)+L".png"));}catch(...){}throw std::runtime_error("Unified screen horizontal overflow: "+std::to_string(id));}
                 }
                 // Reference composition, not merely same colors. Actual native HWND landmarks
                 // must exist in the expected side-by-side or top-to-bottom arrangement.

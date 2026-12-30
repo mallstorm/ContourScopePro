@@ -1281,3 +1281,6 @@ Rebased exact on CI180 candidate; retain DPI actual readiness, stale selected-ch
 
 ### Stage 3 native source checkbox actual hit receipt
 Use actual owned native ListView row UIA selection plus LVHITTESTINFO on real state-image at actual row center, then normal mouse down/up messages to that in-process control. No LVM_SETITEMSTATE checkbox injection. Persisted all/none/single/restart gates unchanged. This also proves checkbox geometry at center instead of relying on keyboard focus.
+
+### CI181 actual viewport readback after real native mutations (held test correction)
+2022 #12 failed expanded Routing horizontal overflow after real selected Claude disable/restore changed the condensed workspace. Failure artifact SHA/CRC verified; pre-check screenshot absent and exact offending control not logged. Current test read viewport rect before these two genuine rebuilds, but shorter content can remove/restore native main scrollbar and alter client width. Re-read actual settled same viewport/first-child geometry after real actions (two samples + WM_NULL), log before/current dimensions, preserve unchanged all-child horizontal bounds comparison; on any actual overflow print child ID/class/rect and save raw screenshot. Hypothesis must be proven by actual rerun, never accept actual overflow. No production change or other gate relaxation. Await both CI181 and review.
