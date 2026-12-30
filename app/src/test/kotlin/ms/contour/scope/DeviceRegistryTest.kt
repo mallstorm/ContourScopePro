@@ -222,4 +222,14 @@ class DeviceRegistryTest {
         assertEquals("", DiscoveryIdentity.onvif(xml("<a:MessageID>uuid:$uuid</a:MessageID>")))
         assertEquals("", DiscoveryIdentity.onvif("<!DOCTYPE x [<!ENTITY x SYSTEM 'file:///not-read'>]>" + xml(match)))
     }
+    @Test fun currentCardRequiresExactObservationScopeAddressAndTimestamp(){
+        val old=found("192.168.1.10",time=10)
+        val current=found(old.host,"ssdp:uuid:$uuid",time=20)
+        val foreign=found(old.host,scope=NetworkScope("test:office","Офис",true),time=20)
+        record(old,current,foreign)
+        assertEquals(listOf(cardFor(current.id).id),DeviceRegistryStore.currentCards(app,lan.id,current.host,listOf(current.id),20).map{it.id})
+        assertTrue(DeviceRegistryStore.currentCards(app,lan.id,current.host,listOf(current.id),10).isEmpty())
+        assertTrue(DeviceRegistryStore.currentCards(app,lan.id,current.host,listOf(foreign.id),20).isEmpty())
+        assertTrue(DeviceRegistryStore.currentCards(app,lan.id,"192.168.1.11",listOf(current.id),20).isEmpty())
+    }
 }
