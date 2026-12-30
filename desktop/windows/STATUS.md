@@ -1363,3 +1363,7 @@ Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native i
 - Strict integer version only; owned invalid schema v2 and float1.0 rejected without rewriting, no extra TLS/HTTP. Held correction.
 
 - Exact optional SQLite text read uses explicit sqlite3_column_bytes (including NUL), rejects NULL/non-text and oversized value before CAS; legacy Statement::column untouched. Owned fixture checks raw embedded NUL CAS exactness, corrupt prefix/suffix and BLOB index rejected without mutation, no extra TLS/HTTP. Library requires separate caller/worker connection; UI not yet wired. Held correction.
+
+### Router B2 UI (held; CI192 protected library baseline)
+- Native protected-profile metadata workspace: explicit save/delete/read-only saved read, exact revision/ID and fresh local owner approval; saved credentials released only through verified B1/B2 scope, custom CA must be explicitly reselected. Separate worker Store connections and cancellation on route epoch/page/hide/minimize; no automatic reads, router writes, credential history or PEM persistence.
+- Disposable owned GUI fixture exercises real controls/declines/confirmation, metadata and credential edit wipe, exact protected profile save/read/delete, incompatible locked index and independent actual localhost TLS/HTTP request totals. Copies only whitelisted safe captures; raw Data is private temporary fixture. Python AST checked. Windows runtime verification pending exact branch lease/CI; real owner router and ASUS not contacted.

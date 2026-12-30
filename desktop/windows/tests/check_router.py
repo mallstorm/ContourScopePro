@@ -186,6 +186,17 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
     chain_run("saved-spki-rotate",[])
     chain_run("saved-leaf-rotate",[])
     chain_run("saved-openwrt-return",["session.login"])
+    assert len(sys.argv)==5
+    server.mode="saved-ui";server.requests.clear();server.connections=0
+    ui_evidence=root/"saved-ui"
+    result=subprocess.run([sys.argv[3],sys.argv[2],str(ui_evidence),"--router-profile",str(server.server_port),str(ca)],timeout=120,capture_output=True,text=True,encoding="utf-8",errors="replace")
+    print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
+    assert server.requests==routes and server.connections==7,("saved-ui",server.connections,server.requests)
+    dest=pathlib.Path(sys.argv[4]);dest.mkdir(parents=True,exist_ok=True)
+    for name in ("router-saved-profile-ui.png","router-saved-profile-read.png","router-saved-profile-locked.png","router-saved-profile-ui.txt"):
+     shutil.copy2(ui_evidence/name,dest/name)
+    print("PASS actual owned saved Router UI TLS connections",server.connections,"HTTP requests",len(server.requests),"; declined/save/delete/locked did not issue HTTP")
+
    finally:
     server.shutdown();thread.join(2)
   assert crl_server.hits>0, 'Strict Schannel fixture did not request its owned signed CRL'
