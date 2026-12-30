@@ -3,7 +3,6 @@ two red and two blue solid-color frames, generated with ffmpeg libx264.
 No external camera, no audio, no actual user device.
 """
 import base64,hashlib,pathlib,re,socketserver,struct,subprocess,sys,threading,time
-test=pathlib.Path(sys.argv[1]).resolve();test_mode=sys.argv[2]
 SPS=bytes.fromhex("6742c00adc47b0110000030001000003000a8f122780")
 PPS=bytes.fromhex("68ce0fc8")
 IDRS=[bytes.fromhex(x) for x in (
@@ -96,17 +95,20 @@ class Handler(socketserver.BaseRequestHandler):
         except BaseException as e:self.server.errors.append(repr(e))
         finally:f.close()
 class Server(socketserver.ThreadingTCPServer):daemon_threads=False;allow_reuse_address=True
-for mode in (["wire","reject","wrong"] if test_mode=="wire" else [test_mode]):
-    with Server(("127.0.0.1",0),Handler) as server:
-        server.origin=f"rtsp://127.0.0.1:{server.server_address[1]}";server.mode=mode;server.requests=[];server.authorized=[];server.errors=[]
-        listener=threading.Thread(target=server.serve_forever);listener.start()
-        try:r=subprocess.run([str(test),server.origin+"/live",mode],timeout=35)
-        finally:server.shutdown();listener.join()
-        if r.returncode==77:
-            assert mode in ("decode","player") and not server.requests
-            sys.exit(77)
-        assert r.returncode==0,r.returncode;assert not server.errors,server.errors
-        expected=["OPTIONS","OPTIONS","DESCRIBE","SETUP","PLAY","TEARDOWN"] if mode in ("wire","decode","player") else ["OPTIONS","OPTIONS","DESCRIBE"] if mode=="reject" else ["OPTIONS","OPTIONS"]
-        assert server.requests==expected,server.requests
-        assert server.authorized==(expected[1:] if mode!="wrong" else []),server.authorized
-print("PASS independent owned RTSP "+test_mode+" fixture")
+if __name__=="__main__":
+    test=pathlib.Path(sys.argv[1]).resolve();test_mode=sys.argv[2]
+    for mode in (["wire","reject","wrong"] if test_mode=="wire" else [test_mode]):
+        with Server(("127.0.0.1",0),Handler) as server:
+            server.origin=f"rtsp://127.0.0.1:{server.server_address[1]}";server.mode=mode;server.requests=[];server.authorized=[];server.errors=[]
+            listener=threading.Thread(target=server.serve_forever);listener.start()
+            try:r=subprocess.run([str(test),server.origin+"/live",mode],timeout=35)
+            finally:server.shutdown();listener.join()
+            if r.returncode==77:
+                assert mode in ("decode","player") and not server.requests
+                sys.exit(77)
+            assert r.returncode==0,r.returncode;assert not server.errors,server.errors
+            expected=["OPTIONS","OPTIONS","DESCRIBE","SETUP","PLAY","TEARDOWN"] if mode in ("wire","decode","player") else ["OPTIONS","OPTIONS","DESCRIBE"] if mode=="reject" else ["OPTIONS","OPTIONS"]
+            assert server.requests==expected,server.requests
+            assert server.authorized==(expected[1:] if mode!="wrong" else []),server.authorized
+    print("PASS independent owned RTSP "+test_mode+" fixture")
+    

@@ -9,10 +9,16 @@ class RtspSession {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:
     RtspSession(const rtsp::Uri&,std::string user,std::string password,std::stop_token);
+    // Explicit optional memory-only G.711 mode; never selected by the legacy constructor.
+    // All methods are owner-worker-only; cancellation comes from the exact constructor token.
+    RtspSession(const rtsp::Uri&,std::string user,std::string password,std::stop_token,rtp::G711Law);
     ~RtspSession();
     RtspSession(const RtspSession&)=delete;RtspSession& operator=(const RtspSession&)=delete;
     // Returns a complete Annex-B H.264 access unit; timeout is not an EOF.
     std::optional<rtp::AccessUnit> receive(std::stop_token,std::chrono::milliseconds timeout);
+    // Nonblocking; receive() pumps the shared socket. No audio device/output or callback.
+    // The caller owns each returned memory block and must honor its same stop token.
+    std::optional<rtp::G711Block> take_audio(std::stop_token);
     unsigned lost()const;
     void close()noexcept;
 };
