@@ -1343,3 +1343,7 @@ Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native i
 ### Persistent native header refinement (held)
 - Existing owner-data ListView HWND reads actual column header text and sets it only when different. Native resize changes compact «Этапы»/wide «Прогресс» header without recreating the HWND or altering model/selection. Other themes and page headers share this native path.
 - #12 after actual exact historical task ID selection uses owned remote LVCOLUMNW readback, actual same HWND + selected index + opaque generation + exact detail/replay availability for wide→compact→restore, captures compact selected actual screenshot; existing fresh consent/no request replay and all Data/export/30k cache gates unchanged. Pending root approval.
+
+### CI188 narrow native task locator correction (held)
+- Both CI188 MSVC/native #1–124 completed, only #12 failed before later Data tests because the initial owned diagnostic completion UIA locator still expected old duplicated English state in task row. Actual concise title+№ identity now matches later replay and Data reports. Production UI unchanged.
+- #12 retains exact persisted completed report and redacted owned target, now requires actual native owner-data row selected via UIA, exact same report ID/timestamp in selected detail, and retains later real HTTP/rule facts. Failure logs safe exact fixture identity/detail and raw screenshot. Audit removed no internal completed state check; no remaining old title+English state locators. Full matrix pending.

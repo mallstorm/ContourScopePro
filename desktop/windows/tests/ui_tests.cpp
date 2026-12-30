@@ -876,13 +876,16 @@ int wmain(int argc,wchar_t** argv) {
         std::mutex observed_mutex;std::map<DWORD,ChildProcessObservation> observed_children;std::string observation_error;std::atomic_size_t process_samples{0};
         std::jthread child_watch([&](std::stop_token stop){while(!stop.stop_requested()){try{auto children=active_children(process.dwProcessId,parent_created,&older_pid_entries);{std::lock_guard lock(observed_mutex);for(auto& c:children)observed_children[c.pid]=std::move(c);}++process_samples;}catch(const std::exception& e){std::lock_guard lock(observed_mutex);observation_error=e.what();break;}std::this_thread::sleep_for(std::chrono::milliseconds(25));}});
         invoke_id(110);
+        std::wstring expected_completed_row,expected_completed_detail,actual_completed_detail;
         if(!until([&]{
-            Ptr<IUIAutomationElement> page;automation->ElementFromHandle(hwnd,page.put());if(!page.p)return false;
-            std::wstring actual_name;try{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Проверка сайта"&&r.state==contour::TaskState::completed&&r.target==contour::redact_url(url)){actual_name=contour::wide(r.title+" · completed · №"+std::to_string(r.id));break;}}catch(...){return false;}if(actual_name.empty())return false;
+            auto list=child(hwnd,25750);Ptr<IUIAutomationElement> page;if(!list||!(GetWindowLongPtrW(list,GWL_STYLE)&LVS_OWNERDATA)||FAILED(automation->ElementFromHandle(list,page.put()))||!page.p)return false;
+            std::wstring actual_name,detail;try{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Проверка сайта"&&r.state==contour::TaskState::completed&&r.target==contour::redact_url(url)){actual_name=contour::wide(r.title+" · №"+std::to_string(r.id));detail=contour::wide("№"+std::to_string(r.id)+" · "+r.started);break;}}catch(...){return false;}if(actual_name.empty())return false;expected_completed_row=actual_name;expected_completed_detail=detail;
+            wchar_t observed[512]{};DWORD_PTR got=0;auto field=child(hwnd,25303);if(field)SendMessageTimeoutW(field,WM_GETTEXT,512,reinterpret_cast<LPARAM>(observed),SMTO_ABORTIFHUNG,1000,&got);actual_completed_detail=observed;if(actual_completed_detail!=expected_completed_detail)return false;
             VARIANT v;VariantInit(&v);v.vt=VT_BSTR;v.bstrVal=SysAllocString(actual_name.c_str());Ptr<IUIAutomationCondition> condition;
-            automation->CreatePropertyCondition(UIA_NamePropertyId,v,condition.put());VariantClear(&v);Ptr<IUIAutomationElement> result;
-            page->FindFirst(TreeScope_Descendants,condition.p,result.put());return result.p!=nullptr;
-        },20))throw std::runtime_error("GUI diagnostic did not complete");
+            const auto hr=automation->CreatePropertyCondition(UIA_NamePropertyId,v,condition.put());VariantClear(&v);if(FAILED(hr)||!condition.p)return false;Ptr<IUIAutomationElement> result;
+            if(FAILED(page->FindFirst(TreeScope_Descendants,condition.p,result.put()))||!result.p)return false;Ptr<IUIAutomationSelectionItemPattern> selected;BOOL chosen=FALSE;return SUCCEEDED(result->GetCurrentPatternAs(UIA_SelectionItemPatternId,__uuidof(IUIAutomationSelectionItemPattern),reinterpret_cast<void**>(selected.put())))&&selected.p&&SUCCEEDED(selected->get_CurrentIsSelected(&chosen))&&chosen;
+        },20)){std::cerr<<"Owned completed diagnostic expected row="<<contour::utf8(expected_completed_row)<<" expected detail="<<contour::utf8(expected_completed_detail)<<" actual detail="<<contour::utf8(actual_completed_detail)<<" native list="<<(child(hwnd,25750)!=nullptr)<<"\n";try{snapshot(hwnd,evidence/L"05-completed-failure.png");}catch(...){}throw std::runtime_error("GUI diagnostic did not complete");}
+        std::ofstream(evidence/L"tasks-completed-native.txt")<<"Actual owned completed Store report (exact redacted target) matched selected native UIA unique title/ID and detail timestamp; next report checks require actual HTTP/rule facts.\n";
         snapshot(hwnd,evidence/L"05-completed.png");
         invoke_name(L"Смотреть отчёт");
         if(!until([&]{return child(hwnd,407)!=nullptr;}))throw std::runtime_error("Structured report missing");
