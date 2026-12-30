@@ -473,7 +473,9 @@ int wmain(int argc,wchar_t** argv) {
             if(found){if(!enabled(26010))throw std::runtime_error("Actual available camera list has no explicit row");invoke_id(26010);if(!until([&]{return camera_text(26004)==L"Выбрана камера №1"&&enabled(26001)&&!enabled(26002)&&!child(hwnd,26005);}))throw std::runtime_error("Explicit camera selection did not stay separate from Start");}
             else if(child(hwnd,26010))throw std::runtime_error("Absent/unavailable camera list contained a device row");
             };
-            list_camera();snapshot(hwnd,evidence/L"qr-camera-list-actual.png");
+            list_camera();
+            // Evidence must never export actual runner camera labels/identities.
+            if(!found)snapshot(hwnd,evidence/L"qr-camera-list-actual.png");
             // A direct Win32 hide/show has no active capture timer and must still rebuild the cleared view.
             ShowWindowAsync(hwnd,SW_HIDE);if(!until([&]{return !IsWindowVisible(hwnd);}))throw std::runtime_error("Actual QR direct hide failed");
             ShowWindowAsync(hwnd,SW_SHOW);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&idle_camera()&&camera_text(26004)==L"Камера не выбрана";}))throw std::runtime_error("Direct QR show retained stale native controls or auto-listed");

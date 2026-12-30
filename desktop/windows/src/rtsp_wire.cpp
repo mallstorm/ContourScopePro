@@ -1,4 +1,5 @@
 #include "contour/rtsp_wire.hpp"
+#include "contour/rtp_h265.hpp"
 #include <algorithm>
 #include <charconv>
 #include <stdexcept>
@@ -64,7 +65,8 @@ Uri resolve(const Uri& base,std::string_view ref){
     }
     if(next.host!=base.host||next.port!=base.port)invalid();return next;
 }
-VideoTrack parse_sdp(const Uri& base,std::string_view sdp){
+VideoTrack parse_sdp(const Uri& base,std::string_view sdp){return parse_sdp(base,sdp,VideoCodec::h264);}
+VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec){
     if(sdp.empty()||sdp.size()>max_body)invalid();
     struct Media{bool video=false;std::vector<unsigned> pts;std::map<unsigned,std::string> rtpmap,fmtp;std::string control;};
     std::vector<Media> all;std::size_t lines=0;std::string aggregate;bool version=false;
@@ -84,15 +86,28 @@ VideoTrack parse_sdp(const Uri& base,std::string_view sdp){
         }
     }
     for(auto& m:all)if(m.video)for(auto pt:m.pts){
-        if(pt<96||!m.rtpmap.contains(pt)||lower(m.rtpmap.at(pt))!="h264/90000")continue;
+        if(pt<96||!m.rtpmap.contains(pt)||lower(m.rtpmap.at(pt))!=(codec==VideoCodec::h265?"h265/90000":"h264/90000"))continue;
         if(m.control.empty()||m.control=="*")invalid();
-        VideoTrack result{resolve(base,m.control),aggregate.empty()||aggregate=="*"?base:resolve(base,aggregate),pt,0,{},{}};
+        VideoTrack result{resolve(base,m.control),aggregate.empty()||aggregate=="*"?base:resolve(base,aggregate),pt,0,{},{},codec,{}};
         if(m.fmtp.contains(pt)){
             std::string_view f=m.fmtp.at(pt);std::map<std::string,std::string> params;
             while(!f.empty()){auto item=trim(take(f,';'));if(item.empty())continue;auto equal=item.find('=');if(equal==std::string_view::npos)invalid();auto k=lower(trim(item.substr(0,equal)));if(!params.emplace(k,trim(item.substr(equal+1))).second)invalid();}
+            if(codec==VideoCodec::h265){
+                for(const auto& [k,v]:params){
+                    if(k=="sprop-vps"||k=="sprop-sps"||k=="sprop-pps")continue;
+                    if(k=="sprop-max-don-diff"||k=="sprop-depack-buf-nalus"||k=="sprop-depack-buf-bytes"||k=="profile-space"||k=="tier-flag"){if(number(v,0)!=0)invalid();}
+                    else if(k=="profile-id"){if(number(v,1)!=1)invalid();}
+                    else if(k=="tx-mode"){if(lower(v)!="srst")invalid();}
+                    else if(k=="level-id"){auto n=number(v,153);if(n!=30&&n!=60&&n!=63&&n!=90&&n!=93&&n!=120&&n!=123&&n!=150&&n!=153)invalid();}
+                    else invalid(); // unsupported parameters may require a different wire mode
+                }
+                if(!params.contains("sprop-vps")||!params.contains("sprop-sps")||!params.contains("sprop-pps"))invalid();
+                result.vps=b64(params.at("sprop-vps"));result.sps=b64(params.at("sprop-sps"));result.pps=b64(params.at("sprop-pps"));
+                if(!rtp::hevc_parameters(result.vps,result.sps,result.pps))invalid();return result;
+            }
             if(params.contains("packetization-mode"))result.mode=number(params.at("packetization-mode"),1);
             if(params.contains("sprop-parameter-sets")){std::string_view v=params.at("sprop-parameter-sets");auto s=take(v,',');auto p=take(v,',');if(!v.empty())invalid();result.sps=b64(s);result.pps=b64(p);if(result.sps.empty()||result.pps.empty()||(result.sps.front()&31)!=7||(result.pps.front()&31)!=8||(result.sps.front()&0x80)||(result.pps.front()&0x80))invalid();}
-        }return result;
+        }if(codec==VideoCodec::h265)invalid();return result;
     }invalid();
 }
 std::string session_id(std::string_view v){

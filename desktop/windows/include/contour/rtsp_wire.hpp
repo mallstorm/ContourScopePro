@@ -20,8 +20,11 @@ public:
 struct Uri{std::string host,target;unsigned short port=554;std::string string()const;};
 Uri parse_uri(std::string_view);
 Uri resolve(const Uri&,std::string_view);
-struct VideoTrack{Uri control,aggregate;unsigned payload_type=0;unsigned mode=0;Bytes sps,pps;};
+enum class VideoCodec{h264,h265};
+struct VideoTrack{Uri control,aggregate;unsigned payload_type=0;unsigned mode=0;Bytes sps,pps; VideoCodec codec=VideoCodec::h264; Bytes vps;};
 VideoTrack parse_sdp(const Uri& base,std::string_view sdp);
+// Explicit wire-only HEVC selection. Existing playback calls the H264 overload.
+VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec);
 std::string session_id(std::string_view value);
 bool transport_tcp(std::string_view value);
 }
