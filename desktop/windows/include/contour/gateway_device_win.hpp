@@ -4,7 +4,7 @@
 #include <functional>
 namespace contour {
 // A fresh passive observation must have started after the explicit Open approval.
-inline bool gateway_open_sample_current(std::uint64_t serial,std::uint64_t after_serial,std::uint64_t observed,std::uint64_t requested,std::uint64_t now)noexcept{return serial>after_serial&&requested&&observed>=requested&&now>=observed&&now-observed<=4500;}
+inline bool gateway_open_sample_current(std::uint64_t serial,std::uint64_t after_serial,std::uint64_t observed,std::uint64_t requested,std::uint64_t now,bool route_stable)noexcept{return route_stable&&serial>after_serial&&requested&&observed>=requested&&now>=observed&&now-observed<=4500&&now-requested<=10000;}
 struct GatewayIgd {DeviceUrl descriptor;std::string type;};
 struct GatewayIdentity {std::string type,name,manufacturer,model;};
 struct GatewayWebReceipt {std::string scheme,host;unsigned short port=0;unsigned status=0;bool html=false,login=false;bool openable()const noexcept{return html||login;}};
