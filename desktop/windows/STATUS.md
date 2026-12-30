@@ -1201,3 +1201,27 @@ CI161 both verified 119+2 skips: actual native same-name distinct EXE TCP Establ
 ### CI172 native preset suite timeout (held correction)
 - Actual Server2022 CTest #20 stopped at original 60s aggregate bound after direct supervisor and Xray chain start; #22 trusted/untrusted owned media/late marker and #122/#123 actual passed. Partial output did not identify an individual preset; cannot infer all32 passed.
 - Raise only the aggregate CTest timeout to bounded 240s, retaining each original startup loop/deadline and stop path. Every one of 32 unique native presets now flushes START/PASS name and elapsed milliseconds, verifies actual owned SOCKS binding, exact child path/parent liveness via process handle, exact child signalled after stop, invalid binding, off phase and closed port; explicit individual lifecycle bounds (start <=15s including hash/launch, stop <=3s) and completed count32. Existing direct/chained/constructor/untreated/no-fallback assertions unchanged. No production change. Server2025 result and new full CI pending root approval.
+
+### Native shell migration 1A (held, not standalone acceptance)
+- Standard Windows caption only; no custom titlebar or undocumented DWM attribute. Existing tray and ordinary window frame remain. Approved palette tokens.
+- Reuse exact persistent sidebar, branding and footer HWNDs (including old navigation IDs), update only their geometry/skin; legacy body currently still rebuilds. New native Routing ListView, stable body, approved navigation hierarchy and remaining page migration remain mandatory in subsequent held work; no CI or completion claim.
+- UI fixture now uses actual titlebar rectangle / hit, native double-click maximize and restore, minimize/tray restore and stable shell HWND identity, no duplicate client caption. No production user machine changes.
+
+### Native shell migration 1B (held)
+- Routing card table native SysListView32 report (five columns, native checkbox/full-row keyboard/mouse selection, selected details and real existing edit/toggle/delete/journal). Stable table/selected control HWND across resize/rebuild, row identity by card ID and existing stored state, no network mutation unless explicit existing start/stop path; status is configuration/application only; last check remains unknown without attributable evidence.
+- Stable 10 primary navigation items and explicit three secondary Browser/Tasks/Data; standard frame, approved palette, legacy nav IDs retained. Native routing selection/toggle owned fixture and geometry via actual UIA rows replaces obsolete synthetic-card row property geometry only for Routing. Other pages keep existing geometry tests and remain in subsequent stage.
+- Legacy body widgets outside major Routing/rail/footer still rebuild on structural changes; native table stable for current page. Actual MSVC and GUI tests pending. No physical device claim. Existing protective route/status behavior preserved; no main or release change.
+
+### Native shell migration 1C (held candidate; Windows gate pending)
+- Routing toolbar uses explicit separate Start/Stop with actual availability guard plus real journal/settings. Immediate Russian status/rollback banner before table, previous exact detail available by tooltip and journal; no new probes or fake check-all action. Explicit route settings/default fallback and selected controls preserved; native ListView header customdraw only for theme colors/real text, high contrast defaults to system.
+- UI owned selected action verifies stored Claude state, actual checkbox and label restored with same HWND. Native standard frame test checks actual nonclient title rect and double-click semantics, no fake dark-caption requirement. Remaining pages still legacy body and stage2/3 pending.
+
+### Native shell migration 1D (held)
+- Routing header reduced to approved compact rhythm while retaining real live counters/graph where existing expanded layout exposed them. Native table now shows actual executable basename(s) (not full private path) and domain summary. Standard frame test checks native system menu commands; actual native table test waits for complete controls/5 rows before UIA selection, no relaxed assertion. MSVC and native screenshots still mandatory.
+
+### Native shell migration 1E (held)
+- Reused persistent shell HWND geometry now commits in one DeferWindowPos transaction (all-controls immediate fallback if native allocation/transaction fails), preserving actual handles and focus. Route table temporarily uses stock font before replacing shared GDI input font. Checkbox save error explicitly reports database reread.
+- Selected/all real checks are deferred to stage2: bind selected rule to exact provider/service and explicit probe scope, never treat application-owned diagnostics as Edge per-EXE or playback proof. No decorative check button. All existing diagnostics/journal/route controls retain real paths. No branch advance until DPI gate and root review.
+
+### CI173 verified predecessor
+Both Windows Server 2022/2025 actual full matrix 121 executed + 2 expected skips: #20 90.05s /89.42s, 32 START/PASS exact named native SOCKS child/lease/closed-port receipts each, max start110/116ms and stop2061/2042ms. #22 actual owned HTTPS/late HTML/JPEG/PNG, UI draft #12 and real ordinary DNS/TUN rollback #122/#123 passed. Actual portable ZIP CRC and SHA independently verified both. This shell candidate is held on that exact verified parent; UI/native shell itself not yet CI-verified.
