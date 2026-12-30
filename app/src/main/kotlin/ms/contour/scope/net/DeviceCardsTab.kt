@@ -92,6 +92,10 @@ internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {}) {
             }
         }
         if (archive) ArchivedDevicesTab(vm, onTab) else CurrentLanTab(vm)
+        if(!archive){
+            val card=vm.selectedCard
+            if(card!=null)DeviceCardSheet(vm,card) else vm.liveSelectedIp?.let{LiveDeviceSheet(vm,it)}
+        }
     }
 }
 
@@ -162,6 +166,7 @@ private fun CurrentLanTab(vm: NetViewModel) {
                         Text("Откроется в браузере по системному маршруту.", style = MaterialTheme.typography.labelSmall)
                     } else Text(if (vm.discoveryTime > 0) "Веб-интерфейс не подтверждён." else "Нажмите «Обнаружить» для проверки веб-интерфейса.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                    if(gateway!=null&&vm.discoveryTime>0&&!vm.discovering) OutlinedButton({if(!vm.openLiveDevice(gateway))toast(context,"Адрес или сеть недоступны")},modifier=Modifier.fillMaxWidth()){Text("Устройство и сервисы")}
                     if (service != null) {
                         TextButton({ details = !details }) { Text(if (details) "Скрыть подробности" else "Подробности · ${service.services.size} ответов") }
                         if (details) service.services.forEach { item ->
@@ -200,7 +205,7 @@ private fun CurrentLanTab(vm: NetViewModel) {
             }
             items(shown, key = { "reply:" + it.ip }) { device ->
                 var expanded by rememberSaveable { mutableStateOf(false) }
-                SoftCard(padding = 12.dp, onClick = { expanded = !expanded }) {
+                SoftCard(padding = 12.dp, onClick = { if(!vm.openLiveDevice(device.ip))toast(context,"Текущий адрес недоступен для проверки") }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Devices, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
@@ -211,6 +216,7 @@ private fun CurrentLanTab(vm: NetViewModel) {
                         }
                         Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "Подробности")
                     }
+                    TextButton({expanded=!expanded}){Text(if(expanded)"Скрыть подробности" else "Подробности")}
                     if (expanded) device.services.forEach { service ->
                         Text(listOf(service.protocol, service.name, service.services).filter { !it.isNullOrBlank() }
                             .distinct().joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
@@ -218,13 +224,75 @@ private fun CurrentLanTab(vm: NetViewModel) {
                 }
             }
             items(shownPresence.entries.toList(), key = { "tcp:" + it.key }) { response ->
-                SoftCard(padding = 10.dp) {
+                SoftCard(padding = 10.dp,onClick={if(!vm.openLiveDevice(response.key))toast(context,"Адрес или сеть недоступны")}) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Devices, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Column { Text(response.key, style = MaterialTheme.typography.titleSmall); Text(response.value, style = MaterialTheme.typography.bodySmall)
                             Text("Тип устройства не определён", style = MaterialTheme.typography.labelSmall) }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
+    val context=LocalContext.current;val activity=LocalActivity.current
+    val services=vm.selectedLiveServices()
+    var ports by remember(ip){mutableStateOf(LiveServicePolicy.commonPorts.toSet())}
+    var expanded by remember(ip){mutableStateOf(false)}
+    ContourSheet(onDismissRequest=vm::closeLiveDevice){
+        LazyColumn(Modifier.fillMaxWidth().weight(1f,fill=false),contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            item{
+                Text("Устройство · $ip",style=MaterialTheme.typography.titleLarge)
+                Text("Текущая локальная сеть",style=MaterialTheme.typography.labelSmall)
+                TextButton({shareText(context,ip+"\n"+services.joinToString("\n"){"${it.protocol}:${it.port} · ${it.evidence}"},"Текущее устройство")}){Text("Поделиться")}
+                SectionTitle("Порты одного устройства")
+                Text("TCP и поддерживаемые сигнатуры, не проверка пароля. Другие адреса не сканируются.",style=MaterialTheme.typography.bodySmall)
+                TextButton({expanded=!expanded}){Text(if(expanded)"Скрыть выбор" else "Выбрано портов: ${ports.size} (RDP 3389/3390)")}
+                if(expanded)FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    LiveServicePolicy.commonPorts.forEach{port->FilterChip(selected=port in ports,enabled=!vm.livePortRunning,
+                        onClick={ports=if(port in ports)ports-port else ports+port},label={Text(port.toString())})}
+                }
+                if(vm.livePortRunning)OutlinedButton(vm::stopLivePortCheck,modifier=Modifier.fillMaxWidth()){Text("Остановить")}
+                else Button({vm.checkLivePorts(ports)},enabled=ports.isNotEmpty(),modifier=Modifier.fillMaxWidth()){Text("Проверить выбранные порты")}
+                if(vm.livePortRunning)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(vm.livePortStatus.isNotBlank())Text(vm.livePortStatus,style=MaterialTheme.typography.bodySmall)
+            }
+            item{SectionTitle("Сервисы этого адреса")}
+            if(services.isEmpty())item{Text("Подтверждённых или объявленных сервисов пока нет. Можно проверить порты.")}
+            items(services,key={it.id}){service->
+                SoftCard(padding=10.dp){
+                    Text("${service.protocol} · ${service.port}",style=MaterialTheme.typography.titleSmall)
+                    Text(when(service.evidence){
+                        LiveEvidence.ANNOUNCED->"Объявлен устройством; соединение не проверено"
+                        LiveEvidence.CONFIRMED->"Получен ответ протокола; вход не проверен"
+                        LiveEvidence.TCP_ONLY->"TCP-порт открыт; протокол неизвестен"
+                    },style=MaterialTheme.typography.labelSmall)
+                    if(service.uri!=null){
+                        Text(service.uri,style=MaterialTheme.typography.bodySmall)
+                        if(service.protocol!="ONVIF")Button(onClick={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")},
+                            modifier=Modifier.fillMaxWidth()){Text(when(service.protocol){"RDP"->"Открыть в RDP / Windows App";"HTTP","HTTPS"->"Открыть веб-страницу";else->"Открыть в другом приложении"})}
+                        Text("Внешний клиент использует системный маршрут Android. Для встроенного клиента сохраните адрес в «Подключениях»; там выбирается маршрут вручную.",style=MaterialTheme.typography.labelSmall)
+                        Row{
+                            TextButton({if(!vm.copyLiveService(context,service))toast(context,"Наблюдение устарело")}){Text("Копировать")}
+                            TextButton({toast(context,if(vm.saveLiveService(service))"Сохранено в подключения" else "Наблюдение устарело или не сохранено")}){Text("Сохранить")}
+                        }
+                    }else Text(if(service.protocol=="RTSP")"Сервер RTSP; точный путь потока не известен." else "Нет подтверждённого адреса для открытия.",style=MaterialTheme.typography.bodySmall)
+                }
+            }
+            item{SectionTitle("Имя, сведения и история")}
+            if(vm.liveHistoryCards.isEmpty())item{
+                Text("Связанная текущая запись не сохранена. Старые совпадения по IP не используются.",style=MaterialTheme.typography.bodySmall)
+                OutlinedButton(vm::saveLiveHistory){Text("Сохранить текущее устройство")}
+            }
+            items(vm.liveHistoryCards,key={it.id}){card->
+                SoftCard(padding=10.dp,onClick={vm.showCard(card.id)}){
+                    Text(card.title,style=MaterialTheme.typography.titleMedium)
+                    Text("Имя, история, объединение, разделение и сохранённые сведения",style=MaterialTheme.typography.labelSmall)
                 }
             }
         }
