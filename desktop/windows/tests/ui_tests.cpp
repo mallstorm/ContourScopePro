@@ -466,19 +466,24 @@ int wmain(int argc,wchar_t** argv) {
             auto enabled=[&](int id){auto c=child(hwnd,id);return c&&IsWindowEnabled(c);};
             auto idle_camera=[&]{return camera_text(26003)==L"Камера выключена. Список устройств по запросу."&&enabled(26000)&&!enabled(26001)&&!enabled(26002)&&!child(hwnd,26005)&&!child(hwnd,26010);};
             if(!until(idle_camera))throw std::runtime_error("Opening QR page did not leave camera explicitly idle");snapshot(hwnd,evidence/L"qr-camera-idle.png");
-            invoke_id(26000);std::wstring listed;
+            std::wstring listed;bool found=false;auto list_camera=[&]{invoke_id(26000);
             if(!until([&]{listed=camera_text(26003);return enabled(26000)&&(listed==L"Локальные камеры не найдены."||listed==L"Список камер недоступен: Media Foundation или доступ Windows."||listed.starts_with(L"Найдено камер: "));},22))throw std::runtime_error("Actual explicit read-only camera enumeration not confirmed");
             if(!child(hwnd,26001)||!child(hwnd,26002)||enabled(26001)||enabled(26002)||child(hwnd,26005)||camera_text(26004)!=L"Камера не выбрана"||!enabled(4921))throw std::runtime_error("Camera list auto-selected/activated a device or blocked file QR");
-            snapshot(hwnd,evidence/L"qr-camera-list-actual.png");
-            const bool found=listed.starts_with(L"Найдено камер: ");
+            found=listed.starts_with(L"Найдено камер: ");
             if(found){if(!enabled(26010))throw std::runtime_error("Actual available camera list has no explicit row");invoke_id(26010);if(!until([&]{return camera_text(26004)==L"Выбрана камера №1"&&enabled(26001)&&!enabled(26002)&&!child(hwnd,26005);}))throw std::runtime_error("Explicit camera selection did not stay separate from Start");}
             else if(child(hwnd,26010))throw std::runtime_error("Absent/unavailable camera list contained a device row");
+            };
+            list_camera();snapshot(hwnd,evidence/L"qr-camera-list-actual.png");
+            // A direct Win32 hide/show has no active capture timer and must still rebuild the cleared view.
+            ShowWindowAsync(hwnd,SW_HIDE);if(!until([&]{return !IsWindowVisible(hwnd);}))throw std::runtime_error("Actual QR direct hide failed");
+            ShowWindowAsync(hwnd,SW_SHOW);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&idle_camera()&&camera_text(26004)==L"Камера не выбрана";}))throw std::runtime_error("Direct QR show retained stale native controls or auto-listed");
+            snapshot(hwnd,evidence/L"qr-camera-direct-show-idle.png");list_camera();
             // Never invoke Start on a runner camera, even if Windows lists a device.
             ShowWindowAsync(hwnd,SW_MINIMIZE);if(!until([&]{return IsIconic(hwnd)||!IsWindowVisible(hwnd);}))throw std::runtime_error("Actual QR minimize failed");
             PostMessageW(hwnd,WM_COMMAND,9101,0);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&idle_camera()&&camera_text(26004)==L"Камера не выбрана";}))throw std::runtime_error("QR camera metadata/selection or auto-enumeration survived minimize/restore");
             snapshot(hwnd,evidence/L"qr-camera-restore-idle.png");invoke_name(L"Назад");if(!until([&]{return child(hwnd,4920)&&!child(hwnd,26000);}))throw std::runtime_error("QR camera navigation away failed");
             invoke_id(4920);if(!until(idle_camera))throw std::runtime_error("QR camera navigation reentered active or auto-listed state");
-            std::ofstream(evidence/L"qr-camera-ui-owned.txt")<<"Actual QR file stale consent after hide rejected (clipboard sequence unchanged), explicit file Clear retained; actual private helper read-only enumeration outcome "<<(found?"available, explicit row selected, no Start":listed==L"Локальные камеры не найдены."?"no devices":"unavailable")<<"; Start/Stop disabled before selection, no preview/camera access, actual minimize/restore and navigation clear selection without auto-start. No runner webcam activated.\n";
+            std::ofstream(evidence/L"qr-camera-ui-owned.txt")<<"Actual QR file stale consent after hide rejected (clipboard sequence unchanged), explicit file Clear retained; actual private helper read-only enumeration outcome "<<(found?"available, explicit row selected, no Start":listed==L"Локальные камеры не найдены."?"no devices":"unavailable")<<"; Start/Stop disabled before selection, no preview/camera access, actual direct hide/show, minimize/restore and navigation clear selection without auto-start. No runner webcam activated.\n";
 
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("QR window did not close");
             CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;
