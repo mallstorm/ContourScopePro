@@ -1,6 +1,9 @@
 package ms.contour.scope.net
 
 import android.app.Application
+import android.app.Activity
+import ms.contour.scope.NetworkScope
+import ms.contour.scope.ProtocolRouter
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -100,7 +103,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     fun searchCards(query: String) { cardQuery = query; cardLimit = 100; refreshCards(false) }
     fun moreCards() { cardLimit += 100; refreshCards(false) }
     fun showCard(id: String) { selectedCardId = id; detailLimit = 100; refreshCards(false) }
-    fun closeCard() { selectedCardId = null; selectedCard = null }
+    fun closeCard() { selectedCardId = null; selectedCard = null; refreshLiveHistory() }
     fun moreObservations() { detailLimit += 100; refreshCards(false) }
     private fun changeCard(action: () -> Unit) {
         viewModelScope.launch {
@@ -111,6 +114,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun clearDeviceArchive() {
+        closeLiveDevice()
         if (discovering || scan.active) return
         changeCard { DeviceRegistryStore.clearArchive(context) }
         live.clear()
@@ -138,6 +142,19 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var discoveryTarget: LocalLan? = null
     internal var gatewayObservation by mutableStateOf<GatewayObservation?>(null); private set
     internal var presenceResult by mutableStateOf<PresenceResult?>(null); private set
+
+    internal var liveSelectedIp by mutableStateOf<String?>(null); private set
+    internal var livePortRunning by mutableStateOf(false); private set
+    internal var livePortStatus by mutableStateOf(""); private set
+    internal var livePortServices by mutableStateOf<List<LiveService>>(emptyList()); private set
+    internal var liveHistoryCards by mutableStateOf<List<DeviceRegistryStore.Card>>(emptyList()); private set
+    private var liveHistoryStamp=0L
+    private var liveHistoryJob:Job?=null
+    private val extraLiveHistory=mutableMapOf<String,Triple<String,String,Long>>()
+    private var livePortTask:ScannerEngine.Task?=null
+    private var livePortOwner:LocalDiscoveryPolicy.Owner?=null
+    private var livePortCloseable:java.io.Closeable?=null
+    private var livePortGeneration=0L
 
     fun loadSnapshots() {
         val list = try { DeviceInventoryStore.list(context) } catch (e: Exception) { emptyList() }
@@ -195,6 +212,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun revokeDiscovery(message: String = "") {
         discoveryGeneration++
+        closeLiveDevice();liveHistoryStamp=0;extraLiveHistory.clear()
         discoveryOwner?.cancel(); discoveryOwner = null; discoveryTarget = null
         task?.cancel(); task = null
         discoveryJob?.cancel(); discoveryJob = null
@@ -264,13 +282,14 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
                                 // Only original discovery observations are archived. Never
                                 // archive management URL, current phone, or TCP presence.
                                 try {
-                                    if (owner.valid() && localDevices.isNotEmpty()) DeviceInventoryStore.saveSnapshot(context, localDevices, "LAN Discovery")
-                                    ""
-                                } catch (e: Exception) { "Не удалось сохранить результаты поиска" }
+                                    val stamp=if (owner.valid() && localDevices.isNotEmpty()) DeviceInventoryStore.saveSnapshot(context, localDevices, "LAN Discovery").timestamp else 0L
+                                    stamp to ""
+                                } catch (e: Exception) { 0L to "Не удалось сохранить результаты поиска" }
                             }
                             if (!current()) return@launch
                             discovering = false; task = null; discoveryJob = null
-                            discoveryError = listOf(error.orEmpty(), storageError).filter(String::isNotBlank).joinToString(" · ")
+                            liveHistoryStamp=storageError.first
+                            discoveryError = listOf(error.orEmpty(), storageError.second).filter(String::isNotBlank).joinToString(" · ")
                             live.clear(); live.addAll(localDevices)
                             discoveryTime = finishedAt; discoveryStatus = ""
                             loadSnapshots(); refreshCards()
@@ -291,7 +310,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopDiscovery() { revokeDiscovery(); discoveryStatus = "Поиск остановлен" }
-    internal fun leaveDiscovery() { if (discovering) stopDiscovery() }
+    internal fun leaveDiscovery() { stopLivePortCheck(); if (discovering) stopDiscovery() }
 
     /** Exact same currently selected local network and observed URL, no auto navigation. */
     internal fun openGateway(context: Context): Boolean {
@@ -306,6 +325,108 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
             if (!owner.valid()) return@runCatching false
             context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             true
+        }.getOrDefault(false)
+    }
+
+    private fun exactLive(ip:String): Pair<LocalLan,LocalDiscoveryPolicy.Owner>? {
+        val target=lan ?: return null;val owner=discoveryOwner ?: return null
+        if(discovering||discoveryTime<=0||discoveryTarget!=target||!owner.valid()||ip==target.ownIp||!target.onLink(ip)||
+            LocalDiscoveryPolicy.ipv4(ip)?.let(LocalDiscoveryPolicy::privateV4)!=true)return null
+        if(ip!=gatewayObservation?.address && live.none { it.ip==ip } && ip !in presenceResult?.responses.orEmpty())return null
+        return target to owner
+    }
+    internal fun openLiveDevice(ip:String):Boolean{
+        updateLan();if(exactLive(ip)==null)return false
+        closeLiveDevice();closeCard();liveSelectedIp=ip;refreshLiveHistory();return true
+    }
+    internal fun closeLiveDevice(){
+        stopLivePortCheck();liveSelectedIp=null;livePortServices=emptyList();livePortStatus=""
+        liveHistoryJob?.cancel();liveHistoryJob=null;liveHistoryCards=emptyList()
+    }
+    internal fun selectedLiveServices():List<LiveService>{
+        val ip=liveSelectedIp ?: return emptyList()
+        val services=live.filter{it.ip==ip}.mapNotNull{LiveServicePolicy.discovered(it,ip)}.toMutableList()
+        gatewayObservation?.takeIf{it.address==ip}?.web?.let{uri->
+            val protocol=uri.scheme.uppercase();val port=if(uri.port>0)uri.port else if(protocol=="HTTPS")443 else 80
+            services.add(LiveService(ip,port,protocol,LiveEvidence.CONFIRMED,uri.toString()))
+        }
+        services.addAll(livePortServices);return LiveServicePolicy.merge(services)
+    }
+    internal fun refreshLiveHistory(){
+        val ip=liveSelectedIp ?: return;val (target,owner)=exactLive(ip) ?: return
+        liveHistoryJob?.cancel()
+        val stamp=liveHistoryStamp;val groups=live.filter{it.ip==ip&&it.scope!=null}.groupBy{it.scope.id}
+            .mapValues{(_,rows)->rows.map{d->DeviceRegistryStore.discovery(d,d.scope,stamp).id}}
+        val extra=extraLiveHistory[ip];val generation=discoveryGeneration
+        liveHistoryJob=viewModelScope.launch{
+            val result=withContext(Dispatchers.IO){runCatching{
+                val found=mutableListOf<DeviceRegistryStore.Card>()
+                if(stamp>0)groups.forEach{(scope,ids)->found.addAll(DeviceRegistryStore.currentCards(context,scope,ip,ids,stamp))}
+                extra?.let{found.addAll(DeviceRegistryStore.currentCards(context,it.second,ip,listOf(it.first),it.third))}
+                found.distinctBy{it.id}
+            }.getOrDefault(emptyList())}
+            if(liveSelectedIp==ip&&generation==discoveryGeneration&&discoveryOwner===owner&&owner.valid()&&discoveryTarget==target)liveHistoryCards=result
+        }
+    }
+    internal fun saveLiveHistory(){
+        val ip=liveSelectedIp ?: return;val (target,owner)=exactLive(ip) ?: return
+        if(liveHistoryCards.isNotEmpty()||extraLiveHistory.containsKey(ip))return
+        val scope=NetworkScope.capture(context,target.network);val stamp=System.currentTimeMillis();val generation=discoveryGeneration
+        val d=Models.DiscoveredDevice().apply{this.ip=ip;this.scope=scope;protocol="Current LAN presence";port=0;name="";deviceType="Сетевой адрес";evidence="Текущее локальное наблюдение";confidence="low"}
+        val observation=DeviceRegistryStore.discovery(d,scope,stamp)
+        liveHistoryJob?.cancel();liveHistoryJob=viewModelScope.launch{
+            val saved=withContext(Dispatchers.IO){runCatching{if(!owner.valid())return@runCatching false;DeviceRegistryStore.recordBatch(context,listOf(observation));true}.getOrDefault(false)}
+            if(saved&&liveSelectedIp==ip&&generation==discoveryGeneration&&owner.valid()){extraLiveHistory[ip]=Triple(observation.id,scope.id,stamp);refreshLiveHistory()}
+        }
+    }
+    internal fun stopLivePortCheck(){
+        livePortGeneration++;livePortOwner?.cancel();livePortOwner=null;livePortTask?.cancel();livePortTask=null
+        livePortCloseable?.let{discoveryOwner?.forget(it)};livePortCloseable=null
+        if(livePortRunning)livePortStatus="Проверка остановлена";livePortRunning=false
+    }
+    internal fun checkLivePorts(ports:Set<Int>){
+        val ip=liveSelectedIp ?: return;val (target,parent)=exactLive(ip) ?: return
+        if(livePortRunning||target.prefix !in 1..30||ports.isEmpty()||ports.any{it !in LiveServicePolicy.commonPorts})return
+        stopLivePortCheck();livePortServices=emptyList();livePortRunning=true;livePortStatus="Проверяем выбранные порты"
+        val gen=++livePortGeneration;val owner=LocalDiscoveryPolicy.Owner{parent.valid()};livePortOwner=owner
+        val config=ScannerEngine.Config().apply{boundNetwork=target.network;localSource=target.address;localPrefix=target.prefix;exactOwner=java.util.function.BooleanSupplier{owner.valid()};scopedCommon=true;timeoutMs=650;concurrency=6;detectServices=true}
+        fun current()=liveSelectedIp==ip&&livePortGeneration==gen&&livePortOwner===owner&&owner.valid()&&discoveryOwner===parent
+        try{
+            val task=ScannerEngine.start(listOf(ip),ports.sorted(),config,object:ScannerEngine.Listener{
+                override fun onStarted(hosts:Int,ports:Int,total:Int){}
+                override fun onProgress(completed:Int,total:Int,openCount:Int,currentTarget:String?){main.post{if(current())livePortStatus="Проверено $completed из $total · открыто $openCount"}}
+                override fun onOpen(result:Models.PortResult?){}
+                override fun onComplete(results:MutableList<Models.PortResult>?,cancelled:Boolean,durationMs:Long,error:String?){
+                    main.post{
+                        if(!current())return@post
+                        if(cancelled||!error.isNullOrEmpty()){stopLivePortCheck();livePortStatus=if(cancelled)"Проверка остановлена" else "Не удалось завершить проверку";return@post}
+                        livePortServices=results.orEmpty().filter{it.port in ports}.mapNotNull{LiveServicePolicy.scanned(it,ip)}
+                        livePortRunning=false;livePortStatus="Открытых портов: ${livePortServices.size} · неизвестные протоколы не угаданы"
+                        livePortTask=null;livePortCloseable?.let{parent.forget(it)};livePortCloseable=null
+                    }
+                }
+            })
+            livePortTask=task;val closeable=java.io.Closeable{owner.cancel();task.cancel()};livePortCloseable=closeable
+            if(!parent.track(closeable))stopLivePortCheck()
+        }catch(e:Exception){stopLivePortCheck();livePortStatus="Не удалось запустить проверку"}
+    }
+    internal fun copyLiveService(context:Context,service:LiveService):Boolean{
+        val ip=liveSelectedIp ?: return false;val (_,owner)=exactLive(ip) ?: return false
+        if(service !in selectedLiveServices()||service.uri==null||!owner.valid())return false
+        return runCatching{ProtocolRouter.copy(context,service.uri);true}.getOrDefault(false)
+    }
+    internal fun saveLiveService(service:LiveService):Boolean{
+        val ip=liveSelectedIp ?: return false;val (target,owner)=exactLive(ip) ?: return false
+        if(service !in selectedLiveServices()||service.uri==null||!owner.valid())return false
+        return runCatching{ConnectionProfileStore.save(context,service.endpoint(NetworkScope.capture(context,target.network)));true}.getOrDefault(false)
+    }
+    internal fun openLiveService(activity:Activity,service:LiveService):Boolean{
+        updateLan();val ip=liveSelectedIp ?: return false;val (_,owner)=exactLive(ip) ?: return false
+        if(service !in selectedLiveServices()||service.uri==null||service.host!=ip||!owner.valid())return false
+        return runCatching{
+            if(!owner.valid())return@runCatching false
+            val intent=Intent(Intent.ACTION_VIEW,android.net.Uri.parse(service.uri)).addCategory(Intent.CATEGORY_BROWSABLE)
+            activity.startActivity(Intent.createChooser(intent,"Открыть ${service.protocol}"));true
         }.getOrDefault(false)
     }
 
