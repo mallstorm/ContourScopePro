@@ -17,6 +17,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -131,6 +133,11 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     var snapshotCount by mutableStateOf(0); private set
     var aliasVersion by mutableStateOf(0); private set
     private var task: NetworkDiscoveryEngine.Task? = null
+    private var discoveryJob: Job? = null
+    @Volatile private var discoveryOwner: LocalDiscoveryPolicy.Owner? = null
+    @Volatile private var discoveryTarget: LocalLan? = null
+    internal var gatewayObservation by mutableStateOf<GatewayObservation?>(null); private set
+    internal var presenceResult by mutableStateOf<PresenceResult?>(null); private set
 
     fun loadSnapshots() {
         val list = try { DeviceInventoryStore.list(context) } catch (e: Exception) { emptyList() }
@@ -142,11 +149,25 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     var connectionLabel by mutableStateOf(""); private set
     var discoveryTime by mutableStateOf(0L); private set
     private var discoveryGeneration = 0
+    private fun networkEvent(network: Network, lost: Boolean = false, properties: LinkProperties? = null) {
+        val target = discoveryTarget
+        val owner = discoveryOwner
+        // The callback itself latches an observed transition, even if A returns
+        // before a queued main-thread update. Never authorize A→B→A resurrection.
+        if (owner != null && target != null && target.network == network &&
+            (lost || properties != null && localLinkSignature(properties) != target.linkSignature)) owner.cancel()
+        if (owner != null) owner.valid()
+        main.post {
+            updateLan()
+            if (owner != null && discoveryOwner === owner && !owner.valid())
+                revokeDiscovery("Подключение изменилось. Запустите поиск для новой сети.")
+        }
+    }
     private fun watchNetworks() = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) { main.post { updateLan() } }
-        override fun onLost(network: Network) { main.post { updateLan() } }
-        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { main.post { updateLan() } }
-        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { main.post { updateLan() } }
+        override fun onAvailable(network: Network) { networkEvent(network) }
+        override fun onLost(network: Network) { networkEvent(network, lost = true) }
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) { networkEvent(network) }
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) { networkEvent(network, properties = properties) }
     }
     private val defaultCallback = watchNetworks()
     private val lanCallback = watchNetworks()
@@ -166,20 +187,23 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (lan != next) {
-            val wasSearching = discovering
+            val hadResults = discovering || discoveryOwner != null
             lan = next
-            discoveryGeneration++
-            task?.cancel()
-            task = null
-            discovering = false
-            live.clear()
-            discoveryTime = 0L
-            discoveryStatus = ""
-            discoveryError = if (wasSearching) "Подключение изменилось. Запустите поиск для новой сети." else ""
+            revokeDiscovery(if (hadResults) "Подключение изменилось. Запустите поиск для новой сети." else "")
         }
     }
 
-    fun startDiscovery() {
+    private fun revokeDiscovery(message: String = "") {
+        discoveryGeneration++
+        discoveryOwner?.cancel(); discoveryOwner = null; discoveryTarget = null
+        task?.cancel(); task = null
+        discoveryJob?.cancel(); discoveryJob = null
+        discovering = false; live.clear(); gatewayObservation = null; presenceResult = null
+        discoveryTime = 0L; discoveryStatus = ""; discoveryError = message
+    }
+
+    fun startDiscovery() = startDiscovery(false)
+    fun startDiscovery(extendedPresence: Boolean) {
         updateLan()
         if (discovering) return
         if (!LocalNetworkAccess.allowed(context)) {
@@ -190,47 +214,100 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
             discoveryError = "Для поиска устройств подключитесь к Wi-Fi или Ethernet."
             return
         }
+        if (extendedPresence && !target.extendedSupported) {
+            discoveryError = "Расширенный поиск только для частной локальной IPv4 сети /24–/30."
+            return
+        }
+        revokeDiscovery()
         val generation = ++discoveryGeneration
-        discovering = true
-        discoveryError = ""
-        discoveryStatus = "Ищем устройства"
-        discoveryTime = 0L
-        live.clear()
-        task = NetworkDiscoveryEngine.start(context, target.network, object : NetworkDiscoveryEngine.Listener {
+        val owner = LocalDiscoveryPolicy.Owner {
+            LocalNetworkAccess.allowed(context) &&
+                connectivity?.let { manager -> runCatching { findLocalLan(manager) }.getOrNull() } == target
+        }
+        discoveryTarget = target; discoveryOwner = owner
+        if (!owner.valid()) { revokeDiscovery("Локальная сеть изменилась."); return }
+        discovering = true; discoveryStatus = "Ищем устройства в локальной сети"
+        fun current() = generation == discoveryGeneration && discoveryOwner === owner && owner.valid()
+        task = NetworkDiscoveryEngine.start(context, target.network, java.util.function.BooleanSupplier { owner.valid() }, object : NetworkDiscoveryEngine.Listener {
             override fun onStatus(status: String?) {
-                main.post { if (generation == discoveryGeneration) discoveryStatus = status.orEmpty() }
+                main.post { if (current()) discoveryStatus = status.orEmpty() }
             }
             override fun onDevice(device: Models.DiscoveredDevice?) {
-                if (device != null) main.post { if (generation == discoveryGeneration) live.add(device) }
+                if (device != null && target.onLink(device.ip)) main.post {
+                    if (current() && live.none { it.key() == device.key() }) live.add(device)
+                }
             }
             override fun onComplete(devices: MutableList<Models.DiscoveredDevice>?, cancelled: Boolean, error: String?) {
                 main.post {
                     updateLan()
-                    if (generation != discoveryGeneration) return@post
-                    viewModelScope.launch {
-                        val finishedAt = System.currentTimeMillis()
-                        val storageError = withContext(Dispatchers.IO) {
-                            try {
-                                if (!devices.isNullOrEmpty()) DeviceInventoryStore.saveSnapshot(context, devices, "LAN Discovery")
-                                ""
-                            } catch (e: Exception) { "Не удалось сохранить результаты поиска" }
+                    if (!current() || cancelled) {
+                        if (discoveryOwner === owner) revokeDiscovery("Поиск остановлен или сеть изменилась.")
+                        return@post
+                    }
+                    val localDevices = devices.orEmpty().filter { target.onLink(it.ip) }.distinctBy { it.key() }
+                    discoveryStatus = "Проверяем адрес шлюза и веб-интерфейс"
+                    discoveryJob = viewModelScope.launch {
+                        try {
+                            val gateway = withContext(Dispatchers.IO) { ScopedLanDiscovery.gateway(target, localDevices, owner) }
+                            if (!current()) return@launch
+                            gatewayObservation = gateway
+                            if (extendedPresence) {
+                                discoveryStatus = "Расширенный поиск: один TCP-запрос на адрес"
+                                val result = withContext(Dispatchers.IO) {
+                                    ScopedLanDiscovery.presence(target, localDevices.map { it.ip }.toSet(), owner)
+                                }
+                                if (!current()) return@launch
+                                presenceResult = result
+                            }
+                            val finishedAt = System.currentTimeMillis()
+                            val storageError = withContext(Dispatchers.IO) {
+                                // Only original discovery observations are archived. Never
+                                // archive management URL, current phone, or TCP presence.
+                                try {
+                                    if (owner.valid() && localDevices.isNotEmpty()) DeviceInventoryStore.saveSnapshot(context, localDevices, "LAN Discovery")
+                                    ""
+                                } catch (e: Exception) { "Не удалось сохранить результаты поиска" }
+                            }
+                            if (!current()) return@launch
+                            discovering = false; task = null; discoveryJob = null
+                            discoveryError = listOf(error.orEmpty(), storageError).filter(String::isNotBlank).joinToString(" · ")
+                            live.clear(); live.addAll(localDevices)
+                            discoveryTime = finishedAt; discoveryStatus = ""
+                            loadSnapshots(); refreshCards()
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) {
+                            if (current()) {
+                                discovering = false; task = null; discoveryJob = null
+                                discoveryStatus = ""; discoveryError = "Не удалось завершить локальный поиск"
+                                gatewayObservation = null; presenceResult = null
+                            }
+                        } finally {
+                            if (discoveryOwner === owner && !owner.valid()) revokeDiscovery("Локальная сеть изменилась.")
                         }
-                        if (generation != discoveryGeneration) return@launch
-                        discovering = false
-                        discoveryError = listOf(error.orEmpty(), storageError).filter(String::isNotBlank).joinToString(" · ")
-                        live.clear()
-                        live.addAll(devices.orEmpty())
-                        discoveryTime = if (!cancelled && (error.isNullOrBlank() || live.isNotEmpty())) finishedAt else 0L
-                        loadSnapshots()
-                        refreshCards()
-                        discoveryStatus = if (cancelled) "Поиск остановлен" else ""
                     }
                 }
             }
         })
     }
 
-    fun stopDiscovery() { task?.cancel() }
+    fun stopDiscovery() { revokeDiscovery(); discoveryStatus = "Поиск остановлен" }
+    internal fun leaveDiscovery() { if (discovering) stopDiscovery() }
+
+    /** Exact same currently selected local network and observed URL, no auto navigation. */
+    internal fun openGateway(context: Context): Boolean {
+        updateLan()
+        val target = lan ?: return false
+        val owner = discoveryOwner ?: return false
+        val observation = gatewayObservation ?: return false
+        val url = observation.web ?: return false
+        if (discovering || !owner.valid() || discoveryTarget != target || target.manageableGateway != observation.address ||
+            LocalDiscoveryPolicy.endpoint(url.toString(), observation.address) != url || !LocalDiscoveryPolicy.eligibleWebStatus(observation.webCode)) return false
+        return runCatching {
+            if (!owner.valid()) return@runCatching false
+            context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url.toString())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+    }
 
     fun aggregates(snapshot: DeviceInventoryStore.Snapshot?): List<DeviceInventoryStore.Aggregate> =
         try { DeviceInventoryStore.aggregate(context, snapshot) } catch (e: Exception) { emptyList() }
@@ -253,8 +330,9 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         cleared = true
         discoveryGeneration++
+        discoveryOwner?.cancel(); discoveryOwner = null; discoveryTarget = null
+        task?.cancel(); discoveryJob?.cancel()
         ScanService.unregister(observer)
-        task?.cancel()
         connectivity?.let { manager ->
             runCatching { manager.unregisterNetworkCallback(defaultCallback) }
             runCatching { manager.unregisterNetworkCallback(lanCallback) }

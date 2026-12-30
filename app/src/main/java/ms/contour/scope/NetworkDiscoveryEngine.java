@@ -30,6 +30,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Passive/read-only LAN discovery: SSDP/UPnP, ONVIF WS-Discovery and mDNS/DNS-SD. */
 public final class NetworkDiscoveryEngine {
@@ -44,13 +45,20 @@ public final class NetworkDiscoveryEngine {
     public static final class Task {
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private volatile Thread thread;
+        private volatile DatagramSocket activeSocket;
         private Network lan;
         private NetworkScope scope;
         private boolean wifi;
         private NetworkInterface networkInterface;
         private InetAddress address;
         private boolean hasIpv4, hasIpv6;
-        public void cancel() { cancelled.set(true); if (thread != null) thread.interrupt(); }
+        private BooleanSupplier guard = () -> true;
+        private boolean active() {
+            if (cancelled.get()) return false;
+            try { if (guard.getAsBoolean()) return !cancelled.get(); } catch (RuntimeException ignored) { }
+            cancelled.set(true); return false;
+        }
+        public void cancel() { cancelled.set(true); DatagramSocket s = activeSocket; if (s != null) s.close(); if (thread != null) thread.interrupt(); }
         public boolean isCancelled() { return cancelled.get(); }
     }
 
@@ -59,14 +67,21 @@ public final class NetworkDiscoveryEngine {
     }
 
     public static Task start(final Context context, final Network requestedLan, final Listener listener) {
-        final Task task = new Task();
+        return start(context, requestedLan, () -> true, listener);
+    }
+
+    /** Optional exact owner guard for visible current-LAN discovery. */
+    public static Task start(final Context context, final Network requestedLan, final BooleanSupplier guard, final Listener listener) {
+        final Task task = new Task(); task.guard = guard;
         task.thread = new Thread(new Runnable() {
             @Override public void run() {
                 Map<String, Models.DiscoveredDevice> found = new LinkedHashMap<String, Models.DiscoveredDevice>();
                 WifiManager.MulticastLock multicastLock = null;
                 String error = "";
                 try {
+                    if (!task.active()) return;
                     selectLan(context, task, requestedLan);
+                    if (!task.active()) return;
                     task.scope = NetworkScope.capture(context, task.lan);
                     WifiManager wifi = (WifiManager) context.getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                     if (wifi != null && task.wifi) {
@@ -75,7 +90,7 @@ public final class NetworkDiscoveryEngine {
                         multicastLock.acquire();
                     }
                     List<String> failures = new ArrayList<String>();
-                    for (int probe = 0; probe < 4 && !task.cancelled.get(); probe++) {
+                    for (int probe = 0; probe < 4 && task.active(); probe++) {
                         try {
                             if (probe == 0 && task.hasIpv4) discoverSsdp(task, found, listener);
                             else if (probe == 1 && task.hasIpv4) discoverOnvif(task, found, listener);
@@ -91,7 +106,7 @@ public final class NetworkDiscoveryEngine {
                     error = discoveryFailure(unexpected);
                 } finally {
                     if (multicastLock != null && multicastLock.isHeld()) multicastLock.release();
-                    if (listener != null) listener.onComplete(new ArrayList<Models.DiscoveredDevice>(found.values()), task.cancelled.get(), error);
+                    if (listener != null) listener.onComplete(new ArrayList<Models.DiscoveredDevice>(found.values()), !task.active(), error);
                 }
             }
         }, "ContourScope-LAN-Discovery");
@@ -141,6 +156,7 @@ public final class NetworkDiscoveryEngine {
     }
 
     private static MulticastSocket lanSocket(Task task, int port) throws Exception {
+        if (!task.active()) throw new java.io.InterruptedIOException("Поиск остановлен");
         MulticastSocket socket = new MulticastSocket(null);
         try {
             socket.setReuseAddress(true);
@@ -148,6 +164,8 @@ public final class NetworkDiscoveryEngine {
             task.lan.bindSocket(socket);
             socket.setNetworkInterface(task.networkInterface);
             socket.setTimeToLive(1);
+            task.activeSocket = socket;
+            if (!task.active()) throw new java.io.InterruptedIOException("Поиск остановлен");
             return socket;
         } catch (Exception failure) { socket.close(); throw failure; }
     }
@@ -158,21 +176,25 @@ public final class NetworkDiscoveryEngine {
         DatagramSocket socket = lanSocket(task, 0);
         try {
             socket.setSoTimeout(300);
+            if (!task.active()) return;
             socket.send(new DatagramPacket(request.getBytes("UTF-8"), request.getBytes("UTF-8").length,
                 InetAddress.getByName("239.255.255.250"), 1900));
             long until = System.currentTimeMillis() + 2600L;
             byte[] buffer = new byte[8192];
-            while (!task.cancelled.get() && System.currentTimeMillis() < until) {
+            while (task.active() && System.currentTimeMillis() < until) {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try { socket.receive(packet); }
                 catch (SocketTimeoutException timeout) { continue; }
+                if (!task.active()) break;
                 String text = new String(packet.getData(), packet.getOffset(), packet.getLength(), Charset.forName("ISO-8859-1"));
+                if (!firstLine(text).matches("(?i)HTTP/1\\.[01] 200(?: .*)?")) continue;
                 Models.DiscoveredDevice device = new Models.DiscoveredDevice();
                 device.ip = packet.getAddress().getHostAddress();
                 device.port = packet.getPort();
                 device.protocol = "SSDP/UPnP";
-                device.location = header(text, "location");
-                device.services = header(text, "st");
+                device.location = uniqueHeader(text, "location");
+                device.services = uniqueHeader(text, "st");
+                if (device.services.isEmpty()) continue;
                 String server = header(text, "server");
                 String usn = header(text, "usn");
                 device.name = friendlyFromUsn(usn);
@@ -182,7 +204,7 @@ public final class NetworkDiscoveryEngine {
                 device.deviceType = classifySsdp(device.services + " " + usn + " " + server);
                 device.evidence = firstLine(text) + " · ST=" + value(device.services) + " · SERVER=" + value(server);
                 device.confidence = "high";
-                add(found, device, listener, task.scope);
+                if (task.active()) add(found, device, listener, task.scope);
             }
         } finally { socket.close(); }
     }
@@ -198,13 +220,15 @@ public final class NetworkDiscoveryEngine {
         try {
             socket.setSoTimeout(350);
             byte[] payload = xml.getBytes("UTF-8");
+            if (!task.active()) return;
             socket.send(new DatagramPacket(payload, payload.length, InetAddress.getByName("239.255.255.250"), 3702));
             long until = System.currentTimeMillis() + 2300L;
             byte[] buffer = new byte[16384];
-            while (!task.cancelled.get() && System.currentTimeMillis() < until) {
+            while (task.active() && System.currentTimeMillis() < until) {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try { socket.receive(packet); }
                 catch (SocketTimeoutException timeout) { continue; }
+                if (!task.active()) break;
                 String response = new String(packet.getData(), packet.getOffset(), packet.getLength(), "UTF-8");
                 if (!response.toLowerCase(Locale.US).contains("probematches")) continue;
                 Models.DiscoveredDevice device = new Models.DiscoveredDevice();
@@ -220,7 +244,7 @@ public final class NetworkDiscoveryEngine {
                 device.identity = DeviceFingerprintEngine.fromOnvifScopes(scopeValue(scopes, "hardware"));
                 device.evidence = "WS-Discovery ProbeMatch · XAddrs=" + value(device.location) + " · Scopes=" + truncate(scopes, 240);
                 device.confidence = "high";
-                add(found, device, listener, task.scope);
+                if (task.active()) add(found, device, listener, task.scope);
             }
         } finally { socket.close(); }
     }
@@ -240,34 +264,38 @@ public final class NetworkDiscoveryEngine {
 
             Set<String> serviceTypes = new LinkedHashSet<String>();
             byte[] metaQuery = dnsPtrQuery("_services._dns-sd._udp.local");
+            if (!task.active()) return;
             socket.send(new DatagramPacket(metaQuery, metaQuery.length, group, 5353));
             long metaUntil = System.currentTimeMillis() + 1100L;
             byte[] buffer = new byte[12000];
-            while (!task.cancelled.get() && System.currentTimeMillis() < metaUntil) {
+            while (task.active() && System.currentTimeMillis() < metaUntil) {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try { socket.receive(packet); }
                 catch (SocketTimeoutException timeout) { continue; }
+                if (!task.active()) break;
                 try {
                     MdnsPacketParser.Result parsed = MdnsPacketParser.parse(packet.getData(), packet.getOffset(), packet.getLength());
                     serviceTypes.addAll(parsed.serviceTypes);
-                    addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope, ipv6, network.getName());
+                    if (task.active()) addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope, ipv6, network.getName());
                 } catch (Exception ignored) { }
             }
 
             int sent = 0;
             for (String serviceType : serviceTypes) {
-                if (task.cancelled.get() || sent++ >= 32) break;
+                if (!task.active() || sent++ >= 32) break;
                 byte[] query = dnsPtrQuery(serviceType);
+                if (!task.active()) return;
                 socket.send(new DatagramPacket(query, query.length, group, 5353));
             }
             long until = System.currentTimeMillis() + 2600L;
-            while (!task.cancelled.get() && System.currentTimeMillis() < until) {
+            while (task.active() && System.currentTimeMillis() < until) {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try { socket.receive(packet); }
                 catch (SocketTimeoutException timeout) { continue; }
+                if (!task.active()) break;
                 try {
                     MdnsPacketParser.Result parsed = MdnsPacketParser.parse(packet.getData(), packet.getOffset(), packet.getLength());
-                    addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope, ipv6, network.getName());
+                    if (task.active()) addMdnsRecords(parsed, packet.getAddress().getHostAddress(), found, listener, task.scope, ipv6, network.getName());
                 } catch (Exception ignored) { }
             }
             try {
@@ -360,6 +388,18 @@ public final class NetworkDiscoveryEngine {
             if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(wanted)) return line.substring(colon + 1).trim();
         }
         return "";
+    }
+
+    private static String uniqueHeader(String text, String wanted) {
+        String result = ""; boolean seen = false;
+        for (String line : text.split("[\\r\\n]+")) {
+            int colon = line.indexOf(':');
+            if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase(wanted)) {
+                if (seen) return "";
+                seen = true; result = line.substring(colon + 1).trim();
+            }
+        }
+        return result;
     }
 
     private static String firstLine(String text) {

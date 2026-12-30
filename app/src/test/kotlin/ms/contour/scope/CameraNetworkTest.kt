@@ -52,6 +52,7 @@ class CameraNetworkTest {
     private val app get() = RuntimeEnvironment.getApplication() as Application
     @Test fun currentLanIgnoresMobileAndTunnelAddressesAndUsesActualWifiPrefix() {
         fun link(cidr: String) = LinkProperties().apply {
+            interfaceName = "test-link"
             val address = ReflectionHelpers.callConstructor(LinkAddress::class.java,
                 ClassParameter.from(InetAddress::class.java, InetAddress.getByName(cidr.substringBefore('/'))),
                 ClassParameter.from(Int::class.javaPrimitiveType, cidr.substringAfter('/').toInt()))
@@ -73,6 +74,41 @@ class CameraNetworkTest {
         assertEquals("192.168.3.128/25", findLocalLan(manager)?.subnet)
         Shadow.extract<ShadowNetworkCapabilities>(Choice.caps.getValue(vpn)).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
         assertNull(findLocalLan(manager))
+    }
+
+    @Test fun actualNonstandardGatewayAndStickyScopeTransition() {
+        val wifi = network(120, NetworkCapabilities.TRANSPORT_WIFI)
+        val manager = app.getSystemService(ConnectivityManager::class.java)!!
+        fun link(gateway: String, second: String? = null) = LinkProperties().apply {
+            interfaceName = "test120"
+            val address = ReflectionHelpers.callConstructor(LinkAddress::class.java,
+                ClassParameter.from(InetAddress::class.java, InetAddress.getByName("192.168.188.13")),
+                ClassParameter.from(Int::class.javaPrimitiveType, 24))
+            ReflectionHelpers.callInstanceMethod<Boolean>(this, "addLinkAddress", ClassParameter.from(LinkAddress::class.java, address))
+            for (g in listOfNotNull(gateway, second)) {
+                val route = ReflectionHelpers.callConstructor(RouteInfo::class.java,
+                    ClassParameter.from(IpPrefix::class.java, IpPrefix(InetAddress.getByName("0.0.0.0"), 0)),
+                    ClassParameter.from(InetAddress::class.java, InetAddress.getByName(g)),
+                    ClassParameter.from(String::class.java, "test120"))
+                addRoute(route)
+            }
+        }
+        Choice.active = wifi; Choice.links[wifi] = link("192.168.188.22")
+        val old = findLocalLan(manager)!!
+        assertEquals("192.168.188.13", old.ownIp)
+        assertEquals("192.168.188.22", old.gatewayIp)
+        assertEquals("192.168.188.22", old.manageableGateway)
+        assertTrue(old.onLink("192.168.188.77")); assertFalse(old.onLink("192.168.1.1")); assertFalse(old.onLink("8.8.8.8"))
+        val owner = ms.contour.scope.net.LocalDiscoveryPolicy.Owner { findLocalLan(manager) == old }
+        assertTrue(owner.valid())
+        Choice.links[wifi] = link("192.168.188.33")
+        assertFalse(owner.valid())
+        Choice.links[wifi] = link("192.168.188.22")
+        assertFalse(owner.valid())
+        Choice.links[wifi] = link("192.168.188.22", "192.168.188.33")
+        assertNull(findLocalLan(manager)?.gatewayIp)
+        Choice.links[wifi] = link("192.168.99.1")
+        assertNull(findLocalLan(manager)?.manageableGateway)
     }
 
     @Test fun discoveredLanRemainsSelectedWhenVpnIsDefault() {

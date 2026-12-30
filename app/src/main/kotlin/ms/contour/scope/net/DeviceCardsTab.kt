@@ -75,12 +75,21 @@ private fun typeIcon(type: String, text: String): androidx.compose.ui.graphics.v
 @Composable
 internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {}) {
     var archive by rememberSaveable { mutableStateOf(false) }
-    LifecycleResumeEffect(vm) { vm.updateLan(); onPauseOrDispose { } }
+    var menu by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(vm) { vm.updateLan(); onPauseOrDispose { vm.leaveDiscovery() } }
+    androidx.activity.compose.BackHandler(enabled = archive) { archive = false }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!archive, { archive = false }, { Text("Сейчас") })
-            FilterChip(archive, { archive = true }, { Text("Архив") })
+            verticalAlignment = Alignment.CenterVertically) {
+            if (archive) TextButton({ archive = false }) { Text("‹ Сейчас") }
+            Text(if (archive) "История устройств" else "Локальная сеть", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f))
+            if (!archive) Box {
+                IconButton({ menu = true }) { Icon(Icons.Rounded.MoreVert, "Ещё") }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem(text = { Text("История устройств") }, onClick = { menu = false; vm.leaveDiscovery(); archive = true })
+                }
+            }
         }
         if (archive) ArchivedDevicesTab(vm, onTab) else CurrentLanTab(vm)
     }
@@ -88,62 +97,133 @@ internal fun DevicesTab(vm: NetViewModel, onTab: (Int) -> Unit = {}) {
 
 @Composable
 private fun CurrentLanTab(vm: NetViewModel) {
+    val context = LocalContext.current
     var query by rememberSaveable { mutableStateOf("") }
-    val devices = if (vm.lan != null) vm.liveAggregates() else emptyList()
-    val shown = devices.filter {
-        query.isBlank() || listOf(it.ip, it.title(), it.manufacturer, it.protocols.joinToString(" "))
+    val lan = vm.lan
+    val devices = if (lan != null) vm.liveAggregates() else emptyList()
+    val gateway = lan?.gatewayIp
+    val own = lan?.ownIp
+    val responseIps = (devices.map { it.ip } + vm.presenceResult?.responses.orEmpty().keys).filter { it != own }.toSet()
+    val other = devices.filter { it.ip != gateway && it.ip != own }
+    val presence = vm.presenceResult?.responses.orEmpty().filterKeys { it != own && it != gateway && other.none { d -> d.ip == it } }
+    val shown = other.filter {
+        query.isBlank() || listOf(it.ip, it.primaryName, it.hostname, it.manufacturer, it.protocols.joinToString(" "))
             .any { value -> value.contains(query.trim(), ignoreCase = true) }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val shownPresence = presence.filter { query.isBlank() || it.key.contains(query.trim(), ignoreCase = true) || it.value.contains(query.trim(), ignoreCase = true) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         MetricStrip(listOf(
             Metric(Icons.Rounded.Wifi, "Подключение", vm.connectionLabel),
-            Metric(Icons.Rounded.Devices, "Найдено", devices.size.toString())
+            Metric(Icons.Rounded.Devices, "Наблюдаемые IP", responseIps.size.toString())
         ))
-        if (vm.lan == null) {
-            EmptyState(Icons.Rounded.WifiOff, "Нет локальной сети",
-                "Подключитесь к Wi-Fi или Ethernet. Результаты прошлых проверок доступны в «Архиве».")
+        if (lan == null) {
+            EmptyState(Icons.Rounded.WifiOff, "Нет однозначной локальной сети",
+                "Подключитесь к Wi-Fi или Ethernet. История доступна в меню «Ещё».")
             return@Column
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.discovering) OutlinedButton(vm::stopDiscovery) { Text("Остановить") }
-            else Button(vm::startDiscovery) { Icon(Icons.Rounded.Radar, null); Spacer(Modifier.width(6.dp)); Text("Обновить поиск") }
+            else Button({ vm.startDiscovery() }) { Icon(Icons.Rounded.Radar, null); Spacer(Modifier.width(6.dp)); Text("Обнаружить") }
             if (vm.discoveryTime > 0L) Text("Поиск: ${cardTime(vm.discoveryTime)}", style = MaterialTheme.typography.labelSmall)
         }
+        if (!vm.discovering) OutlinedButton(onClick = { vm.startDiscovery(extendedPresence = true) },
+            enabled = lan.extendedSupported, modifier = Modifier.fillMaxWidth()) { Text("Расширенный поиск устройств") }
         if (vm.discovering) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (vm.discoveryStatus.isNotBlank()) Text(vm.discoveryStatus, style = MaterialTheme.typography.bodySmall)
         if (vm.discoveryError.isNotBlank()) ErrorCard(vm.discoveryError)
-        if (devices.isNotEmpty()) OutlinedTextField(
-            query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Фильтр устройств") }, singleLine = true
-        )
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!vm.discovering && shown.isEmpty()) item {
+        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                val observation = vm.gatewayObservation?.takeIf { it.address == gateway }
+                val service = devices.firstOrNull { it.ip == gateway }
+                var details by rememberSaveable(gateway) { mutableStateOf(false) }
+                SoftCard(padding = 12.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Router, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(32.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(if (observation?.igd == true) "Маршрутизатор · объявлен UPnP IGD" else "Шлюз сети", style = MaterialTheme.typography.titleMedium)
+                            Text(gateway ?: "Адрес не определён", style = MaterialTheme.typography.bodyLarge)
+                            Text(listOfNotNull(observation?.description?.vendor?.takeIf { it.isNotBlank() }, observation?.description?.model?.takeIf { it.isNotBlank() })
+                                 .joinToString(" · ").let { if (it.isEmpty()) "Производитель и модель не подтверждены" else "UPnP: $it" }, style = MaterialTheme.typography.bodySmall)
+                            observation?.description?.name?.takeIf { it.isNotBlank() }?.let { Text("Имя UPnP: $it", style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                    val web = observation?.web
+                    if (web != null && observation != null) {
+                        Text(if (observation.announced) "Объявленный интерфейс · HTTP ${observation.webCode}" else "Ответ веб-сервиса · HTTP ${observation.webCode}; панель управления не подтверждена",
+                            style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 8.dp))
+                        Text(web.toString(), style = MaterialTheme.typography.bodySmall)
+                        if (web.scheme == "http") Text("HTTP: соединение без шифрования", style = MaterialTheme.typography.labelSmall)
+                        Button(onClick = { if (!vm.openGateway(context)) toast(context, "Нет актуального подтверждённого адреса. Повторите поиск.") },
+                            enabled = !vm.discovering, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null); Spacer(Modifier.width(6.dp)); Text("Открыть")
+                        }
+                        Text("Откроется в браузере по системному маршруту.", style = MaterialTheme.typography.labelSmall)
+                    } else Text(if (vm.discoveryTime > 0) "Веб-интерфейс не подтверждён." else "Нажмите «Обнаружить» для проверки веб-интерфейса.",
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                    if (service != null) {
+                        TextButton({ details = !details }) { Text(if (details) "Скрыть подробности" else "Подробности · ${service.services.size} ответов") }
+                        if (details) service.services.forEach { item ->
+                            Text(listOf(item.protocol, item.name, item.services).filter { !it.isNullOrBlank() }.distinct().joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+            item {
+                SoftCard(padding = 10.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Smartphone, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Column { Text("Это устройство", style = MaterialTheme.typography.titleSmall); Text(lan.ownIp, style = MaterialTheme.typography.bodyMedium)
+                            Text("Адрес из настроек Android, не результат проверки", style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
+            item {
+                Text("Устройства в этой локальной сети", style = MaterialTheme.typography.titleMedium)
+                Text("Ответы и объявления сервисов в этой сети, а не полный список клиентов роутера. Устройства могут не отвечать.", style = MaterialTheme.typography.bodySmall)
+                if (!vm.discovering && vm.presenceResult == null) Text(if (lan.extendedSupported) "Расширенный поиск: один TCP-запрос к порту 443 на адрес, до 254 адресов." else "Расширенный поиск доступен только в частной IPv4 сети /24–/30.", style = MaterialTheme.typography.labelSmall)
+                vm.presenceResult?.let {
+                    Text("TCP-запросов: ${it.attempted} из ${it.planned} · ответов: ${it.responses.size} · без подтверждения: ${it.planned - it.responses.size}", style = MaterialTheme.typography.labelSmall)
+                    if (it.planned > 0 && it.attempted == 0) Text("Локальные TCP-сокеты недоступны. Проверьте разрешения сети и VPN.", style = MaterialTheme.typography.labelSmall)
+                }
+                if (other.isNotEmpty() || presence.isNotEmpty()) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Фильтр устройств") }, singleLine = true)
+            }
+            if (!vm.discovering && shown.isEmpty() && shownPresence.isEmpty()) item {
                 Text(when {
                     query.isNotBlank() -> "Совпадений нет"
-                    vm.discoveryTime > 0L -> "Устройства не ответили на локальный поиск."
-                    else -> "Нажмите «Обновить поиск», чтобы проверить локальную сеть."
+                    vm.discoveryTime > 0L -> "Другие устройства не подтвердили присутствие."
+                    else -> "Запустите обнаружение или расширенный поиск."
                 })
             }
-            items(shown, key = { it.ip }) { device ->
+            items(shown, key = { "reply:" + it.ip }) { device ->
                 var expanded by rememberSaveable { mutableStateOf(false) }
                 SoftCard(padding = 12.dp, onClick = { expanded = !expanded }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Devices, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(device.title(), style = MaterialTheme.typography.titleSmall)
+                            Text(device.primaryName.ifEmpty { device.hostname.ifEmpty { device.ip } }, style = MaterialTheme.typography.titleSmall)
                             Text(listOf(device.ip, device.manufacturer, device.model, device.protocols.joinToString(", "))
-                                .filter(String::isNotBlank).distinct().joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall)
+                                .filter(String::isNotBlank).distinct().joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                         }
-                        Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null)
+                        Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "Подробности")
                     }
                     if (expanded) device.services.forEach { service ->
                         Text(listOf(service.protocol, service.name, service.services).filter { !it.isNullOrBlank() }
-                            .distinct().joinToString(" · "), style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 4.dp))
+                            .distinct().joinToString(" · "), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
+            items(shownPresence.entries.toList(), key = { "tcp:" + it.key }) { response ->
+                SoftCard(padding = 10.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Devices, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(10.dp))
+                        Column { Text(response.key, style = MaterialTheme.typography.titleSmall); Text(response.value, style = MaterialTheme.typography.bodySmall)
+                            Text("Тип устройства не определён", style = MaterialTheme.typography.labelSmall) }
                     }
                 }
             }
