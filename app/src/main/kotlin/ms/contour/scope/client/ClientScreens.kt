@@ -127,7 +127,7 @@ private fun displayName(context: Context, uri: Uri): String {
 // ------------------------------------------------------------------ файловый менеджер (SFTP, FTP, FTPS, WebDAV)
 
 @Composable
-fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
+fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier,pickerGate:LiveFilePickerGate?=null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var path by remember(fs) { mutableStateOf("") }
@@ -139,14 +139,27 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
     var rename by remember { mutableStateOf<RemoteItem?>(null) }
     var confirmDelete by remember { mutableStateOf<RemoteItem?>(null) }
     var pendingDownload by remember { mutableStateOf<RemoteItem?>(null) }
+    var pickerTicket by remember(fs,pickerGate){mutableStateOf<LiveFilePickerGate.Ticket?>(null)}
+    var pickerPulse by remember{mutableLongStateOf(0)}
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val visible=remember{java.util.concurrent.atomic.AtomicBoolean(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    var resumed by remember{mutableStateOf(visible.get())}
+    DisposableEffect(lifecycle,fs,pickerGate){
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME||event==Lifecycle.Event.ON_PAUSE||event==Lifecycle.Event.ON_STOP){resumed=event==Lifecycle.Event.ON_RESUME;visible.set(resumed)}}
+        if(pickerGate!=null)lifecycle.addObserver(observer)
+        onDispose{if(pickerGate!=null){lifecycle.removeObserver(observer);visible.set(false);pickerTicket?.let(pickerGate::cancel)}}
+    }
 
-    fun run(label: String, reload: Boolean = true, action: () -> Unit) = scope.launch {
+    fun run(label: String, reload: Boolean = true, action: () -> Unit) {
+        if(pickerGate!=null&&busy)return
+        if(pickerGate!=null)busy=true
+        scope.launch {
         busy = true; note = label
         val error = withContext(Dispatchers.IO) { try { action(); null } catch (e: Exception) { e.message ?: "Не получилось" } }
         if (error != null) { note = error; busy = false; return@launch }
         if (reload) { val list = withContext(Dispatchers.IO) { try { fs.list(path) } catch (e: Exception) { null } }; if (list != null) items = list.sortedWith(compareByDescending<RemoteItem> { it.directory }.thenBy { it.name.lowercase() }) }
         note = ""; busy = false
-    }
+    }}
     fun open(target: String) = scope.launch {
         busy = true; note = ""
         val result = withContext(Dispatchers.IO) { try { fs.list(target) } catch (e: Exception) { note = e.message ?: "Папка не открылась"; null } }
@@ -155,12 +168,54 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
     }
     LaunchedEffect(fs) { val home = withContext(Dispatchers.IO) { try { fs.home() } catch (e: Exception) { "/" } }; open(home) }
 
+    fun liveResult(kind:LiveFilePickerGate.Kind,uri:Uri?){
+        val gate=pickerGate?:return
+        val ticket=pickerTicket?:return
+        if(ticket.kind!=kind)return
+        if(!gate.receive(ticket,uri?.toString())){
+            pickerTicket=null;busy=false;note=if(uri==null)"" else "Выбор файла устарел или недоступен"
+        }
+        pickerPulse++
+    }
     val upload = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) { val name = displayName(context, uri); run("Загружаем $name…") { context.contentResolver.openInputStream(uri)!!.use { fs.upload(joinPath(path, name), it) } } }
+        if(pickerGate!=null)liveResult(LiveFilePickerGate.Kind.UPLOAD,uri)
+        else if (uri != null) { val name = displayName(context, uri); run("Загружаем $name…") { context.contentResolver.openInputStream(uri)!!.use { fs.upload(joinPath(path, name), it) } } }
     }
     val download = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
-        val item = pendingDownload; pendingDownload = null
-        if (uri != null && item != null) run("Скачиваем ${item.name}…", reload = false) { context.contentResolver.openOutputStream(uri)!!.use { fs.download(item.path, it) } }
+        if(pickerGate!=null)liveResult(LiveFilePickerGate.Kind.DOWNLOAD,uri)
+        else{val item = pendingDownload; pendingDownload = null
+            if (uri != null && item != null) run("Скачиваем ${item.name}…", reload = false) { context.contentResolver.openOutputStream(uri)!!.use { fs.download(item.path, it) } }}
+    }
+    LaunchedEffect(pickerTicket,pickerPulse,resumed){
+        val gate=pickerGate?:return@LaunchedEffect
+        val ticket=pickerTicket?:return@LaunchedEffect
+        val receipt=gate.take(ticket,resumed)?:return@LaunchedEffect
+        note=if(ticket.kind==LiveFilePickerGate.Kind.UPLOAD)"Загружаем выбранный файл…" else "Скачиваем выбранный файл…"
+        try{
+            val result=withContext(Dispatchers.IO){
+                runCatching{
+                    fun guard(){check(gate.usable(receipt,visible.get())){"Локальный сеанс или выбор файла устарели"}}
+                    guard();val uri=Uri.parse(receipt.uri)
+                    if(ticket.kind==LiveFilePickerGate.Kind.UPLOAD){
+                        val name=LiveFilePickerGate.safeName(displayName(context,uri))?:error("Недопустимое имя файла")
+                        guard();context.contentResolver.openInputStream(uri)!!.use{input->guard();fs.upload(joinPath(ticket.remoteTarget,name),input)}
+                        if(gate.usable(receipt,visible.get()))fs.list(ticket.remoteTarget)else null
+                    }else{
+                        guard();context.contentResolver.openOutputStream(uri)!!.use{out->guard();fs.download(ticket.remoteTarget,out)}
+                        null
+                    }
+                }
+            }
+            result.onSuccess{list->if(list!=null)items=list.sortedWith(compareByDescending<RemoteItem>{it.directory}.thenBy{it.name.lowercase()});note=""}
+                .onFailure{note=it.message?:"Не удалось передать файл"}
+        }finally{gate.finish(receipt);pickerTicket=null;busy=false}
+    }
+    fun beginLivePicker(kind:LiveFilePickerGate.Kind,target:String,launch:()->Unit){
+        val gate=pickerGate?:return
+        if(busy)return
+        val ticket=gate.begin(kind,target)?:run{note="Закройте терминал и проверьте текущий локальный сеанс";return}
+        pickerTicket=ticket;busy=true;note="Выберите документ"
+        try{launch()}catch(_:Exception){gate.cancel(ticket);pickerTicket=null;busy=false;note="Не удалось открыть выбор документа"}
     }
 
     Column(modifier.fillMaxSize()) {
@@ -168,7 +223,7 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
             IconButton(onClick = { open(parentPath(path)) }, enabled = !busy && path.trimEnd('/').isNotEmpty() && path != "/") { Icon(Icons.Rounded.ArrowUpward, "Вверх") }
             Text(path.ifEmpty { "/" }.let { if (it.length > 34) "…" + it.takeLast(33) else it }, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f), maxLines = 1)
             IconButton(onClick = { newFolder = true }, enabled = !busy) { Icon(Icons.Rounded.CreateNewFolder, "Новая папка") }
-            IconButton(onClick = { upload.launch(arrayOf("*/*")) }, enabled = !busy) { Icon(Icons.Rounded.UploadFile, "Загрузить файл") }
+            IconButton(onClick = { if(pickerGate==null)upload.launch(arrayOf("*/*"))else beginLivePicker(LiveFilePickerGate.Kind.UPLOAD,path.ifEmpty{"/"}){upload.launch(arrayOf("*/*"))} }, enabled = !busy) { Icon(Icons.Rounded.UploadFile, "Загрузить файл") }
             IconButton(onClick = { open(path) }, enabled = !busy) { Icon(Icons.Rounded.Refresh, "Обновить") }
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -183,7 +238,7 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
                         Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         if (!item.directory) Text(sizeText(item.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                     }
-                    IconButton(onClick = { selected = item }) { Icon(Icons.Rounded.MoreVert, "Действия") }
+                    IconButton(onClick = { selected = item },enabled=pickerGate==null||!busy) { Icon(Icons.Rounded.MoreVert, "Действия") }
                 }
             }
         }
@@ -195,7 +250,7 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier) {
                 Text(item.name, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(item.path, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(10.dp))
-                if (!item.directory) Button(onClick = { pendingDownload = item; selected = null; download.launch(item.name) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(6.dp)); Text("Скачать на телефон") }
+                if (!item.directory) Button(onClick = { selected = null;if(pickerGate==null){pendingDownload=item;download.launch(item.name)}else beginLivePicker(LiveFilePickerGate.Kind.DOWNLOAD,item.path){download.launch(item.name)} }, enabled=!busy,modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.Download, null); Spacer(Modifier.width(6.dp)); Text("Скачать на телефон") }
                 OutlinedButton(onClick = { rename = item; selected = null }, modifier = Modifier.fillMaxWidth()) { Text("Переименовать") }
                 OutlinedButton(onClick = { copyText(context, item.path); selected = null }, modifier = Modifier.fillMaxWidth()) { Text("Копировать путь") }
                 TextButton(onClick = { confirmDelete = item; selected = null }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.textButtonColors(contentColor = tones.bad)) { Text("Удалить") }
@@ -361,10 +416,10 @@ class VncView(context: Context) : View(context) {
 }
 
 @Composable
-internal fun LiveClientLifecycle(permit:LiveLaunchPermit?,stop:()->Unit){
-    val lifecycle=LocalLifecycleOwner.current.lifecycle;val latest by rememberUpdatedState(stop)
+internal fun LiveClientLifecycle(permit:LiveLaunchPermit?,stop:()->Unit,maySuspend:()->Boolean={false}){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle;val latest by rememberUpdatedState(stop);val suspendAllowed by rememberUpdatedState(maySuspend)
     DisposableEffect(lifecycle,permit){
-        val observer=LifecycleEventObserver{_,event->if(permit!=null&&event==Lifecycle.Event.ON_STOP)latest()}
+        val observer=LifecycleEventObserver{_,event->if(permit!=null&&event==Lifecycle.Event.ON_STOP&&!suspendAllowed())latest()}
         lifecycle.addObserver(observer)
         onDispose{lifecycle.removeObserver(observer);if(permit!=null)latest()}
     }
