@@ -25,9 +25,9 @@ internal object LiveServicePolicy {
         "_ssh._tcp.local" to "SSH", "_sftp-ssh._tcp.local" to "SFTP", "_ftp._tcp.local" to "FTP",
         "_ftps._tcp.local" to "FTPS", "_rfb._tcp.local" to "VNC", "_rdp._tcp.local" to "RDP",
         "_rtsp._tcp.local" to "RTSP", "_ipp._tcp.local" to "IPP", "_ipps._tcp.local" to "IPPS",
-        "_printer._tcp.local" to "PRINTER", "_webdav._tcp.local" to "WEBDAV", "_webdavs._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT", "_telnet._tcp.local" to "TELNET", "_mqtts._tcp.local" to "MQTT", "_secure-mqtt._tcp.local" to "MQTT", "_vnc._tcp.local" to "VNC")
+        "_printer._tcp.local" to "PRINTER", "_snmp._udp.local" to "SNMP", "_webdav._tcp.local" to "WEBDAV", "_webdavs._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT", "_telnet._tcp.local" to "TELNET", "_mqtts._tcp.local" to "MQTT", "_secure-mqtt._tcp.local" to "MQTT", "_vnc._tcp.local" to "VNC")
     private val uriProtocols = mapOf("SSH" to "ssh","SFTP" to "sftp","FTP" to "ftp","FTPS" to "ftps",
-        "VNC" to "vnc","RDP" to "rdp","WEBDAV" to "webdav","TELNET" to "telnet","MQTT" to "mqtt")
+        "VNC" to "vnc","RDP" to "rdp","WEBDAV" to "webdav","TELNET" to "telnet","MQTT" to "mqtt","SNMP" to "snmp")
     fun safeServiceUri(protocol: String, host: String, port: Int): String? {
         if (LocalDiscoveryPolicy.ipv4(host)?.let(LocalDiscoveryPolicy::privateV4) != true || port !in 1..65535) return null
         if (protocol in setOf("HTTP","HTTPS")) return LocalDiscoveryPolicy.endpoint("${protocol.lowercase()}://$host:$port/",host)?.toString()
@@ -84,6 +84,16 @@ internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private
         val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
         lateinit var scope:LiveFileSocketScope
         scope=LiveFileSocketScope(ep.host,ep.port,numeric,ep.protocol!="WEBDAV",{valid(ep)},
+            {socket->lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))},
+            {owner.forget(scope)})
+        return scope.takeIf{owner.track(it)}
+    }
+    fun udpScope(ep:ServiceEndpoint):LiveUdpScope?{
+        if(!valid(ep)||service.protocol!="SNMP"||service.evidence==LiveEvidence.TCP_ONLY)return null
+        val ip=LocalDiscoveryPolicy.ipv4(ep.host)?:return null
+        val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
+        lateinit var scope:LiveUdpScope
+        scope=LiveUdpScope(ep.host,ep.port,numeric,{valid(ep)},
             {socket->lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))},
             {owner.forget(scope)})
         return scope.takeIf{owner.track(it)}
