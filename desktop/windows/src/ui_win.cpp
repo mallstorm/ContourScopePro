@@ -5420,8 +5420,22 @@ struct App {
     void native_route_edit(){if(!route_busy())if(auto card=selected_native_route())edit_card(*card);}
     void native_route_toggle(){if(route_busy()||!store||store->readonly())return;if(auto card=selected_native_route()){card->enabled=!card->enabled;save_routing_card(*store,*card);card_feedback=card->enabled?"Карточка включена":"Карточка выключена";build();}}
     void native_route_delete(){if(route_busy()||!store||store->readonly())return;if(auto card=selected_native_route())if(MessageBoxW(hwnd,L"Удалить выбранную карточку маршрута?",L"Контур",MB_YESNO|MB_ICONQUESTION)==IDYES&&!route_busy()&&design_route_selected==card->id){delete_routing_card(*store,card->id);card_feedback="Карточка удалена";build();}}
+    LRESULT native_report_item_draw(const NMHDR* header){
+        if(!header||header->code!=NM_CUSTOMDRAW||palette.high_contrast)return CDRF_DODEFAULT;
+        auto* draw=reinterpret_cast<NMLVCUSTOMDRAW*>(const_cast<NMHDR*>(header));
+        if(draw->nmcd.dwDrawStage==CDDS_PREPAINT)return CDRF_NOTIFYITEMDRAW;
+        if(draw->nmcd.dwDrawStage==CDDS_ITEMPREPAINT){
+            auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};
+            const auto selected=(ListView_GetItemState(header->hwndFrom,static_cast<int>(draw->nmcd.dwItemSpec),LVIS_SELECTED)&LVIS_SELECTED)!=0;
+            draw->clrText=rgb(palette.text);draw->clrTextBk=rgb(selected?palette.selected:palette.panel);
+            // Only rendering state changes; LVIS_SELECTED and the native accessible
+            // selection, focus, keyboard and state-image checkboxes are untouched.
+            if(selected)draw->nmcd.uItemState&=~CDIS_SELECTED;
+            return CDRF_NEWFONT;
+        }return CDRF_DODEFAULT;
+    }
     LRESULT native_route_notice(const NMHDR* header){
-        if(!header||header->hwndFrom!=native_route_list)return 0;if(rebuilding)return 0;
+        if(!header||header->hwndFrom!=native_route_list)return 0;if(header->code==NM_CUSTOMDRAW)return native_report_item_draw(header);if(rebuilding)return 0;
         if(header->code==LVN_ITEMCHANGED){auto* change=reinterpret_cast<const NMLISTVIEW*>(header);if(!native_route_check_sync&&(change->uChanged&LVIF_STATE)&&((change->uNewState^change->uOldState)&LVIS_STATEIMAGEMASK)&&change->iItem>=0&&static_cast<std::size_t>(change->iItem)<native_route_ids.size()){const auto id=native_route_ids[change->iItem];try{if(store)for(auto card:routing_cards(*store))if(card.id==id){const bool checked=((change->uNewState&LVIS_STATEIMAGEMASK)>>12)==2;if(!route_busy()&&!store->readonly()&&checked!=card.enabled){card.enabled=checked;save_routing_card(*store,card);card_feedback=checked?"Карточка включена":"Карточка выключена";PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25701,0),0);}else if(checked!=card.enabled){native_route_check_sync=true;ListView_SetCheckState(native_route_list,change->iItem,card.enabled);native_route_check_sync=false;}break;}}catch(...){native_route_check_sync=false;card_feedback="Не удалось сохранить правило. Состояние перечитано из базы.";PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25701,0),0);}}if((change->uChanged&LVIF_STATE)&&(change->uNewState&LVIS_SELECTED)&&change->iItem>=0&&static_cast<std::size_t>(change->iItem)<native_route_ids.size()){design_route_selected=native_route_ids[change->iItem];native_route_details();}}
         else if(header->code==NM_DBLCLK){auto* click=reinterpret_cast<const NMITEMACTIVATE*>(header);if(click->iItem>=0&&static_cast<std::size_t>(click->iItem)<native_route_ids.size()){design_route_selected=native_route_ids[click->iItem];native_route_pending_edit=design_route_selected;PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25702,0),0);}}
         return 0;
@@ -6950,7 +6964,7 @@ struct App {
             {"Диагностика",1,"blocking",185,5},
             {"Моя сеть",1,"devices",186,6},
             {"Инструменты",1,"",101,8},
-            {"Журнал маршрутов",1,"route-monitor",25690,9},
+            {"Журнал",1,"route-monitor",25690,9},
             {"Настройки",1,"settings",190,11},
             {"Браузер",1,"anon",187,7},
             {"Задачи",2,"",102,9},
@@ -6967,8 +6981,8 @@ struct App {
             if(index==10)make_label("Дополнительно",12,nav_start+index*row,side-24,16,11,false,palette.muted,palette.sidebar,25691);
             auto control=button(nav.name,8,nav_start+index*row+(index>=10?18.f:0.f),side-16,navh,[this,tab,tool]{if(tool.empty()){if(tab==1){capture();root=1;state().page.clear();state().back.clear();state().scroll=0;build();}else if(tab==2){capture();root=2;state().page.clear();state().back.clear();state().scroll=0;build();}else navigate(tab);}else if(tool=="route-monitor"){capture();root=1;scanner_context=false;state().page="route-monitor";state().back.clear();state().scroll=0;build();}else if(tool=="settings")settings();else open_section(tool);},selected,hwnd,id);
             DWORD_PTR skin_data=0;if(GetWindowSubclass(control,skin_proc,1,&skin_data)){
-                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?16:w>=970?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=nav.icon;if(reference){style->nav_center=22.f;style->nav_scale=1.2f;style->nav_text_x=46.f;}
-            }full_tooltip(control,nav.name);
+                auto* style=reinterpret_cast<Skin*>(skin_data);style->font=reference?14:w>=970?15:12;style->flat=true;style->palette.bg=palette.sidebar;style->palette.panel=palette.sidebar;style->palette.border=selected?palette.accent:palette.sidebar;style->navigation=true;style->nav_icon=nav.icon;if(reference){style->nav_center=17.f;style->nav_scale=1.1f;style->nav_text_x=34.f;}
+            }full_tooltip(control,nav.id==25690?"Журнал маршрутов":nav.name);
             ++index;
         }
         const auto footer_group=static_cast<UINT_PTR>(next_id);const float footer_text_h=reference?30.f:20.f,footer_y=row_center(h-footer_h,footer_h,footer_text_h);auto center_footer=[&](HWND c){SetPropW(c,L"Contour.RowCenter",reinterpret_cast<HANDLE>(footer_group));return c;};{std::lock_guard lock(connection_mutex);auto footer=center_footer(make_label(connection,12,footer_y,expanded?w*.19f-16:w*.33f-16,footer_text_h,reference?15.f:12.f,false,palette.muted,palette.footer,227));}
