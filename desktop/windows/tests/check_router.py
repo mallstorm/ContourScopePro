@@ -1,5 +1,5 @@
 # Isolated hosted Windows HTTPS fixture. No real router, public traffic, or OS changes outside test cert.
-import base64,hashlib,http.server,json,os,pathlib,shutil,ssl,subprocess,sys,tempfile,threading
+import base64,hashlib,http.server,json,os,pathlib,shutil,ssl,subprocess,sys,tempfile,threading,time
 sys.stdout.reconfigure(encoding="utf-8",errors="backslashreplace");sys.stderr.reconfigure(encoding="utf-8",errors="backslashreplace")
 assert os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
 openssl=shutil.which("openssl")
@@ -138,6 +138,12 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
    if self.mode=="saved-spki-rotate" and self.connections>=4:context=second_tls
    if self.mode=="saved-leaf-rotate" and self.connections>=4:context=same_key_tls
    if self.mode=="saved-openwrt-return" and self.connections==5:context=same_key_tls
+   if self.mode=="saved-ui" and self.connections==8:
+    if self.requests!=routes:self.gate_failed=True
+    (self.cancel_gate/"cancel-preflight-accepted").write_text("actual TCP accepted; TLS not yet started",encoding="ascii")
+    deadline=time.monotonic()+12
+    while not (self.cancel_gate/"cancel-preflight-release").is_file() and time.monotonic()<deadline:time.sleep(.02)
+    if not (self.cancel_gate/"cancel-preflight-release").is_file():self.gate_failed=True;sock.close();raise OSError("Owned cancel gate not released")
    try:return context.wrap_socket(sock,server_side=True),address
    except: sock.close();raise
  crl_thread=threading.Thread(target=crl_server.serve_forever,daemon=True);crl_thread.start()
@@ -156,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
      if mode in ("pinned-leaf","pinned-spki"):assert server.connections>=3,(mode,server.connections)
      if mode=="pinned-openwrt-return":assert server.connections==4,(mode,server.connections)
     if mode.startswith("saved-"):
-     expected_connections={"saved-decline":0,"saved-read-decline":1,"saved-stale":1,"saved-scope":1,"saved-corrupt":2,"saved-duplicate":2,"saved-delete-exact":2,"saved-credential-swap":3,"saved-rotation-before-decrypt":2,"saved-good":7,"saved-openwrt-good":9,"saved-spki-rotate":4,"saved-leaf-rotate":4,"saved-openwrt-return":5}[mode]
+     expected_connections={"saved-decline":0,"saved-read-decline":1,"saved-wrong-trust":1,"saved-stale":1,"saved-scope":1,"saved-corrupt":2,"saved-duplicate":2,"saved-delete-exact":2,"saved-credential-swap":3,"saved-rotation-before-decrypt":2,"saved-good":7,"saved-openwrt-good":9,"saved-spki-rotate":4,"saved-leaf-rotate":4,"saved-openwrt-return":5}[mode]
      assert server.connections==expected_connections,(mode,server.connections,expected_connections)
      print("PASS exact owned saved profile TLS connections",mode,server.connections,"HTTP requests",len(server.requests))
    try:
@@ -174,6 +180,7 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
     chain_run("pinned-openwrt-return",["session.login"])
     chain_run("saved-decline",[])
     chain_run("saved-read-decline",[])
+    chain_run("saved-wrong-trust",[])
     chain_run("saved-stale",[])
     chain_run("saved-duplicate",[])
     chain_run("saved-delete-exact",[])
@@ -188,14 +195,14 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
     chain_run("saved-openwrt-return",["session.login"])
     assert len(sys.argv)==5
     server.mode="saved-ui";server.requests.clear();server.connections=0
-    ui_evidence=root/"saved-ui"
+    ui_evidence=root/"saved-ui";ui_evidence.mkdir();server.cancel_gate=ui_evidence;server.gate_failed=False
     result=subprocess.run([sys.argv[3],sys.argv[2],str(ui_evidence),"--router-profile",str(server.server_port),str(ca)],timeout=120,capture_output=True,text=True,encoding="utf-8",errors="replace")
     print(result.stdout,end="");print(result.stderr,end="");result.check_returncode()
-    assert server.requests==routes and server.connections==7,("saved-ui",server.connections,server.requests)
+    assert not server.gate_failed and server.requests==routes and server.connections==8,("saved-ui",server.connections,server.requests,server.gate_failed)
     dest=pathlib.Path(sys.argv[4]);dest.mkdir(parents=True,exist_ok=True)
-    for name in ("router-saved-profile-ui.png","router-saved-profile-read.png","router-saved-profile-locked.png","router-saved-profile-ui.txt"):
+    for name in ("router-saved-profile-ui.png","router-saved-profile-read.png","router-saved-profile-locked.png","router-saved-profile-ui.txt","router-saved-profile-cancelled.png","router-saved-profile-cancelled.txt"):
      shutil.copy2(ui_evidence/name,dest/name)
-    print("PASS actual owned saved Router UI TLS connections",server.connections,"HTTP requests",len(server.requests),"; declined/save/delete/locked did not issue HTTP")
+    print("PASS actual owned saved Router UI TLS connections",server.connections,"HTTP requests",len(server.requests),"; positive 7 TLS/4 HTTP; actual hidden saved read held 1 TLS/0 HTTP; decline/save/delete/locked issued no HTTP")
 
    finally:
     server.shutdown();thread.join(2)

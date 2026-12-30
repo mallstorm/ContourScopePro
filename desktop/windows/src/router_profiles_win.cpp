@@ -72,6 +72,9 @@ std::unique_ptr<Credentials> decrypt_credential(const RouterProfileMetadata& m,c
 bool approved_now(bool confirmed,const std::function<bool()>& f,std::stop_token stop){return confirmed&&f&&!stop.stop_requested()&&f();}
 Json row_for(const RouterProfileMetadata& m,std::string encrypted){const auto& i=m.identity;return {{"id",m.id},{"kind",i.kind==RouterKind::routeros?"routeros":"openwrt"},{"origin",i.origin},{"trust",i.trust},{"leaf",i.leaf_sha256},{"spki",i.spki_pin},{"scope",i.scope.raw_key},{"network",i.scope.network_digest},{"loopback",i.scope.loopback},{"credential",std::move(encrypted)}};}
 }
+bool router_profile_trust_matches(const RouterProfileMetadata& profile,const std::string& trusted_pem) noexcept{
+    try{return profile.identity.trust==(trusted_pem.empty()?std::string("system"):sha(router_ca_pem(trusted_pem)));}catch(...){return false;}
+}
 RouterProfileIndex saved_router_profiles(const Store& store){return load_index(store).metadata;}
 RouterProfileMetadata save_router_profile(Store& store,const std::string& expected_revision,const RouterEndpoint& endpoint,const RouterScopeEvidence& approved_scope,const std::string& trusted_pem,const std::string& user,const std::string& secret,bool confirmed,std::stop_token stop,std::function<bool()> approval_current){
     if(store.readonly())throw std::runtime_error("Хранилище доступно только для чтения");
@@ -83,7 +86,7 @@ RouterProfileMetadata save_router_profile(Store& store,const std::string& expect
 }
 Report read_saved_router_profile(const Store& store,const std::string& expected_revision,const std::string& id,const RouterScopeEvidence& approved_scope,const std::string& trusted_pem,bool confirmed,std::stop_token stop,std::function<bool()> approval_current){
     if(!approved_now(confirmed,approval_current,stop))denied();auto loaded=load_index(store);revision(loaded,expected_revision);auto index=find(loaded,id);const auto& m=loaded.metadata.profiles[index];
-    if(!same_scope(m.identity.scope,approved_scope))denied();
+    if(!same_scope(m.identity.scope,approved_scope)||!router_profile_trust_matches(m,trusted_pem))denied();
     auto endpoint=router_endpoint(m.identity.kind,m.identity.origin);bool drifted=false;const auto check=[&]{if(drifted)return false;try{if(!approved_now(confirmed,approval_current,stop)||store.setting_value(key)!=loaded.raw){drifted=true;return false;}return true;}catch(...){drifted=true;return false;}};
     if(!check())denied();auto observed=prepare_router_identity(endpoint,trusted_pem,approved_scope,stop,check);if(!same_identity(m.identity,observed)||!check()||!same_scope(approved_scope,observe_router_scope(endpoint))||!check())denied();
     // Only now can the nested current-user secret be decrypted. The same-connection

@@ -2638,7 +2638,8 @@ struct App {
         if(router_prepare_busy||!wifi_idle())return;auto selected=selected_router_profile();if(!selected||selected->identity.trust=="system")return;const auto revision=router_profile_revision;
         auto path=file_dialog(false,L"Публичный сертификат PEM\0*.pem;*.crt\0\0",nullptr);if(path.empty())return;
         auto pem=read_router_ca_file(path);refresh_router_profiles();if(!router_profiles_available||router_profile_revision!=revision||router_profile_selected!=selected->id)throw std::runtime_error("Выбор профиля изменился");
-        router_saved_pem=std::move(pem);router_saved_pem_id=selected->id;router_library_status="PEM выбран. Точное доверие будет проверено до расшифровки данных входа.";build();
+        if(!router_profile_trust_matches(*selected,pem)){router_saved_pem.clear();router_saved_pem_id.clear();router_library_status="PEM не совпадает с сохранённым отпечатком. Сетевого обращения не было.";build();return;}
+        router_saved_pem=std::move(pem);router_saved_pem_id=selected->id;router_library_status="PEM совпадает с сохранённым отпечатком. TLS будет проверен до расшифровки данных входа.";build();
     }
     void remove_saved_router_profile(){
         if(router_prepare_busy||!wifi_idle()||!store||store->readonly())return;auto selected=selected_router_profile();if(!selected)return;auto revision=router_profile_revision;
@@ -2803,7 +2804,7 @@ struct App {
         if(chosen){label(chosen->identity.trust=="system"?"Доверие: системное TLS · выбор проверяется перед чтением":router_saved_pem_id==chosen->id?"PEM выбран · точный отпечаток проверяется до расшифровки":"Требуется заново выбрать исходный PEM",0,y,w,32,12,false,true,palette.muted);y+=34;}
         auto choose_pem=button("Выбрать PEM сохранённого профиля",0,y,w-96,32,[this]{choose_saved_router_pem();},false,nullptr,25617);auto reset_pem=button("Сбросить PEM профиля",w-88,y,88,32,[this]{router_saved_pem.clear();router_saved_pem_id.clear();build();},false,nullptr,25622);EnableWindow(choose_pem,chosen&&chosen->identity.trust!="system"&&!router_prepare_busy&&wifi_idle());EnableWindow(reset_pem,!router_saved_pem.empty()&&!router_prepare_busy&&wifi_idle());y+=36;
         auto read=button("Прочитать сохранённый профиль",0,y,half,38,[this]{start_saved_router();},true,nullptr,25615);auto remove=button("Удалить сохранённый профиль",half+8,y,half,38,[this]{remove_saved_router_profile();},false,nullptr,25616);EnableWindow(read,chosen&&router_profiles_available&&!router_prepare_busy&&wifi_idle()&&(chosen->identity.trust=="system"||router_saved_pem_id==chosen->id));EnableWindow(remove,chosen&&available);y+=42;
-        if(!router_library_status.empty()){label(router_library_status,0,y,w,42,13,false,false,palette.muted);y+=47;}if(router_prepare_busy)router_prepare_feedback(router_prepare_status);
+        if(!router_library_status.empty()){auto status=label(router_library_status,0,y,w,42,13,false,false,palette.muted);SetWindowLongPtrW(status,GWLP_ID,25623);y+=47;}if(router_prepare_busy)router_prepare_feedback(router_prepare_status);
         label("Локальная история снимков",0,y,w,30,16,true);y+=37;unsigned n=0;
         for(const auto& r:history)if((r.title=="Роутер · RouterOS"||r.title=="Роутер · OpenWrt")&&r.state!=TaskState::running){
             tile(r.title+" · "+r.target,task_result_title(r)+" · "+r.started+(router_snapshot_scope(r)?" · сеть подтверждена":" · сеть не подтверждена"),0,y,w,67,[this,id=r.id]{show_report(id);});y+=73;

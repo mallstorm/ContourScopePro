@@ -6,6 +6,8 @@ namespace contour {
 struct RouterProfileMetadata { std::string id; RouterPinnedIdentity identity; };
 struct RouterProfileIndex {std::string revision;std::vector<RouterProfileMetadata> profiles;};
 RouterProfileIndex saved_router_profiles(const Store&);
+// Exact normalized PEM digest or system trust, without TLS or credential release.
+bool router_profile_trust_matches(const RouterProfileMetadata&,const std::string& trusted_pem) noexcept;
 // Store connection is owned by the calling thread/worker; separate connections for
 // independent workers, never share a connection across CAS transaction boundaries.
 // These explicit operations require the caller's owner confirmation and a live

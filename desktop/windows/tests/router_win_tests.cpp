@@ -42,6 +42,10 @@ int saved_test(const std::string& mode,const RouterEndpoint& endpoint,const Rout
     else{auto swapped=decrypt_protected_json(*store.setting_value(profile_key));std::swap(swapped["profiles"][0]["credential"],swapped["profiles"][1]["credential"]);write_protected_setting(store,profile_key,swapped);const auto snap=saved_router_profiles(store);const auto swapped_raw=store.setting_value(profile_key);const auto error=rejected([&]{read(snap.revision,approved,true);});require(error.find("повреждены")!=std::string::npos&&store.setting_value(profile_key)==swapped_raw,"Credential swap was accepted or changed index");}
  }else if(mode=="saved-read-decline"){
     (void)rejected([&]{read(current.revision,approved,false);});require(store.setting_value(profile_key)==raw,"Declined saved read changed index");
+ }else if(mode=="saved-wrong-trust"){
+    require(router_profile_trust_matches(profile,pem)&&!router_profile_trust_matches(profile,{}),"Exact saved PEM comparison failed");
+    doc["profiles"][0]["credential"]="00";write_protected_setting(store,profile_key,doc);const auto wrong=saved_router_profiles(store);const auto corrupted_raw=store.setting_value(profile_key);
+    const auto error=rejected([&]{read_saved_router_profile(store,wrong.revision,profile.id,approved,{},true,{},[]{return true;});});require(error.find("контекст")!=std::string::npos&&store.setting_value(profile_key)==corrupted_raw,"Wrong trust performed nested decrypt or mutated Store");
  }else if(mode=="saved-scope"){
     auto wrong=approved;wrong.network_digest=std::string(64,'a');(void)rejected([&]{read(current.revision,wrong,true);});require(store.setting_value(profile_key)==raw,"Wrong network changed profile");
  }else if(mode=="saved-corrupt"||mode=="saved-rotation-before-decrypt"){
