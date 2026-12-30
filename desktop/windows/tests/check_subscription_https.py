@@ -6,6 +6,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 import sys
 import os
 import base64
@@ -123,6 +124,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=="/native-socks":
             self.server.native_socks_calls+=1
             body=b"owned native socks";self.send_response(200);self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
+        if self.path=="/incremental-gated":
+            self.server.incremental_gate_calls+=1
+            self.server.incremental_seen.write_text("actual request",encoding="utf-8")
+            deadline=time.monotonic()+10
+            while not self.server.incremental_release.exists() and time.monotonic()<deadline: time.sleep(.02)
+            try:self.send_response(204);self.send_header("Content-Length","0");self.end_headers()
+            except (OSError,ConnectionError):pass
+            return
         if self.path.startswith("/pair-"):
             self.server.pair_calls+=1
             status=int(self.path.rsplit("-",1)[1])
@@ -351,7 +360,7 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
     subprocess.run([openssl,"x509","-in",str(cert),"-outform","DER","-out",str(der)],check=True)
     import hashlib
     thumb=hashlib.sha1(der.read_bytes()).hexdigest()
-    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.dpi_content_calls=[];server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0;server.custom_doh_requests=[];server.custom_redirect_calls=0;server.custom_redirect_hits=0;server.custom_gateway_requests=[];server.custom_gateway_hits=0
+    server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);server.dpi_content_calls=[];server.metric_calls=0;server.metric_leaks=0;server.dns_head_calls=0;server.dns_get_calls=0;server.dns_access_calls=0;server.classic_get_calls=0;server.identity_calls=0;server.control_calls=0;server.pair_calls=0;server.incremental_gate_calls=0;server.native_socks_calls=0;server.matrix_dns_calls=0;server.matrix_head_calls=0;server.matrix_switch_calls=0;server.custom_doh_requests=[];server.custom_redirect_calls=0;server.custom_redirect_hits=0;server.custom_gateway_requests=[];server.custom_gateway_hits=0
     context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);context.load_cert_chain(str(cert),str(key));server.socket=context.wrap_socket(server.socket,server_side=True)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
     base=f"https://127.0.0.1:{server.server_port}"
@@ -485,6 +494,10 @@ with tempfile.TemporaryDirectory(prefix="contour-subscription-") as tmp:
             assert server.control_calls==12,"Direct and route control count/mask/redirect/cancellation mismatch"
             source_pair("success","classic");assert server.pair_calls==5,"Classic source pair short-circuit or fallback mismatch"
             source_pair("success","core");assert server.pair_calls==10,"Core source pair short-circuit or fallback mismatch"
+            proxy=proxies.get("http") or classic_server("http")
+            server.incremental_seen=pathlib.Path(tmp)/"source-incremental-seen";server.incremental_release=pathlib.Path(tmp)/"source-incremental-release"
+            subprocess.run([sys.argv[2],"--source-incremental-cancel","must-not-start-xray.exe",f"http://one:two@127.0.0.1:{proxy.server_address[1]}",f"https://contour-ci.example.com:{server.server_port}",str(server.incremental_seen),str(server.incremental_release)],check=True,timeout=25)
+            assert server.incremental_gate_calls==1 and server.pair_calls==10,"Incremental cancellation exact owned request/no fallback mismatch"
             native_socks("success","auth");native_socks("success","noauth");native_socks("reject","wrong")
             assert server.native_socks_calls==2,"Native local relay actual target requests mismatch"
             native_socks("success","http");native_socks("success","http-noauth");native_socks("reject","http-wrong")

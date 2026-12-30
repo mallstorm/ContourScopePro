@@ -1,9 +1,15 @@
 #include "loopback.hpp"
 #include "contour/profile_scan_win.hpp"
 #include "contour/scanner_rating_win.hpp"
+#include "contour/source_incremental_runtime.hpp"
+#include "contour/subscription_win.hpp"
 #include "contour/profiles_win.hpp"
 #include "contour/platform.hpp"
 #include <iostream>
+#include <fstream>
+#include <thread>
+#include <atomic>
+#include <chrono>
 using namespace contour;
 void need(bool x,const char* error){if(!x)throw std::runtime_error(error);}
 int wmain(int argc,wchar_t** argv){try{
@@ -46,7 +52,9 @@ int wmain(int argc,wchar_t** argv){try{
         auto exe=std::filesystem::absolute(argv[2]);auto profile=GatewayProfile::parse(utf8(argv[3]));auto base=utf8(argv[4]);auto mode=std::wstring(argv[5]);
         auto url=[&](const std::string& path){return Url::parse(base+path);};
         auto direct_control_url=Url::parse("https://127.0.0.1:"+std::to_string(url("/pair-204").port)+"/control-204");ScannerRatingScope measured_scope{scanner_observed_network(),scanner_scope_digest(url("/pair-204").string()+"|"+url("/pair-503").string()+"|204")};ScanControl before;if(mode!=L"reject"){before=probe_scan_controls_fixture(direct_control_url,direct_control_url);need(scanner_control_ok(before),"Independent owned control before scanner rating");}
-        auto good=scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-503"));
+        const auto started_utc=incremental_now_utc();const auto started_mono=std::chrono::steady_clock::now();
+        ProfileHealth good;auto actual_dispatch=dispatch_source_lanes({0},{},1,1,{}, {},[&](std::size_t i,bool){need(i==0,"Exact owned plan index");good=scan_source_profile_fixture(exe,profile,url("/pair-204"),url("/pair-503"));});
+        need(actual_dispatch.completed==1,"Actual owned source plan did not dispatch exactly one candidate");
         if(mode==L"reject"){need(good.state!=ProfileHealthState::reachable&&good.stages.target_http.state!=ProfileStageState::confirmed,"Untrusted source pair accepted or invented target HTTP");return 0;}
         need(good.state==ProfileHealthState::reachable&&good.http_code==204,"First source target not confirmed");
         auto fallback=scan_source_profile_fixture(exe,profile,url("/pair-503"),url("/pair-204"));
@@ -60,8 +68,53 @@ int wmain(int argc,wchar_t** argv){try{
         const auto logical=profile_id(profile);auto sample=scanner_rating_observation(good,true);need(sample.has_value(),"Actual successful HTTPS rating missing");{Store rating_store(rating_temp.dir);auto receipt=save_scanner_ratings(rating_store,measured_scope,{{logical,*sample,"2026-12-29T00:00:00Z"}});need(receipt.saved==1&&!receipt.failed,"Actual controlled sample not persisted");}{Store reopened(rating_temp.dir,true);auto observed=load_scanner_ratings(reopened,measured_scope,{logical});need(observed.size()==1&&observed.at(logical).checks==1&&observed.at(logical).successes==1&&observed.at(logical).median_ms==good.latency_ms,"Actual controlled source rating reopen mismatch");}
         need(scanner_rating_observation(good,true).has_value()&&scanner_rating_observation(fallback,true).has_value(),"Actual authenticated HTTPS samples not rated");need(!scanner_rating_observation(failed,true)&&!scanner_rating_observation(good,false),"Rate limit or plaintext incorrectly rated");
         ProfileHealth local_error;local_error.stages.local_gateway=true;local_error.stages.peer_tcp.state=ProfileStageState::failed;need(!scanner_rating_observation(local_error,true),"Local core error rated as inaccessible server");need(scanner_rating_observation(local_error,true,true)==-1,"Actual typed remote refusal rating");
+        const IncrementalDigest digest=[](const std::string& value){return scanner_scope_digest(value);};
+        IncrementalRunBasis basis;basis.registry=digest("owned registry");basis.network=measured_scope.network;basis.criteria=digest("owned exact full criteria");basis.start_utc=started_utc;basis.start_monotonic=started_mono;
+        const auto definition=incremental_source_definition(basis.registry,"owned","https://owned.example/list","http",digest);
+        auto inventory=IncrementalSourceInventory::build(definition,{}, {logical},true,false,digest);need(bool(inventory),"Owned exact source proof");
+        need(build_incremental_candidates(basis,{{"owned",definition}},{{"owned",*inventory}},{{logical,{"owned"},{}}},digest)&&basis.complete,"Owned exact source plan basis");
+        auto fresh=incremental_actual_observation(basis,0,good,false,incremental_now_utc());
+        need(fresh.receipt&&fresh.receipt->measured==IncrementalMeasured::working&&fresh.receipt->profile==logical,"Actual controlled successful source receipt missing");
+        auto ambiguous=incremental_actual_observation(basis,0,failed,false,incremental_now_utc());need(!ambiguous.receipt,"Rate limit/local ambiguous sample received freshness");
+        const auto now=incremental_now_utc();
+        need(incremental_receipts_publishable(basis,{0},{fresh},measured_scope,scanner_observed_network(),before,after,true,true,false,now),"Actual complete independently controlled receipt gate rejected");
+        need(!incremental_receipts_publishable(basis,{0},{fresh},measured_scope,digest("other network"),before,after,true,true,false,now)&&
+            !incremental_receipts_publishable(basis,{0},{fresh},measured_scope,basis.network,before,after,true,true,true,now)&&
+            !incremental_receipts_publishable(basis,{0},{fresh},measured_scope,basis.network,before,after,true,false,false,now),"Changed scope/stop/incomplete receipt accepted");
+        basis.candidates[0].receipt=fresh.receipt;
+        if(profile.protocol!="direct"){SourceCache cache{"2026-12-30T00:00:00Z",{{utf8(argv[3]),"Owned measured","owned"}}};cache.rows[0].source_ids={"owned"};cache.rows[0].scan_receipt=fresh.receipt;
+            auto& state=cache.source_states["owned"];state={{"complete",true},{"count",1}};need(bool(source_state_record_membership(state,definition,{logical},true,false,digest)),"Owned cache proof");
+            {Store w(rating_temp.dir,false,false);save_source_cache(w,cache);}
+            {Store r(rating_temp.dir,true);auto reopened=load_source_cache(r);need(reopened.rows[0].scan_receipt==fresh.receipt&&source_cache_reopen_membership(reopened,"owned",definition,digest),"Actual measured receipt/provenance reopen");basis.candidates[0].receipt=reopened.rows[0].scan_receipt;}}
+        auto plan=build_incremental_plan(basis,incremental_now_utc(),std::chrono::steady_clock::now());need(plan.valid&&plan.fresh_working==1&&plan.indexes.empty(),"Fresh actual receipt not skipped");
+        std::atomic_int zero_probes=0;auto zero=dispatch_source_lanes(plan.indexes,{},1,1,{}, {},[&](std::size_t,bool){++zero_probes;});need(zero.completed==0&&zero_probes==0,"Zero-work plan probed a candidate");
+        basis.criteria=digest("changed exact criteria");plan=build_incremental_plan(basis,incremental_now_utc(),std::chrono::steady_clock::now());need(plan.valid&&plan.untested==1&&plan.indexes==std::vector<std::size_t>{0},"Changed criteria reused actual previous receipt");
+        std::cout<<"PASS actual owned dispatched HTTPS source, exact controlled receipt, DPAPI reopen (classic), zero-work no probes, changed criteria untested\n";
         auto scope=ScannerRatingScope{scanner_scope_digest("owned-current-network"),scanner_saved_criteria(url("/pair-204"),204)},other=scope;other.criteria=scanner_saved_criteria(url("/pair-503"),204);need(scope.valid()&&scope!=other,"Exact URL and status rating criteria");
         std::cout<<"PASS real ordered HTTPS source pair, independent controls and measured rating evidence\n";return 0;
+    }
+    if(argc==7&&std::wstring(argv[1])==L"--source-incremental-cancel"){
+        const auto exe=std::filesystem::absolute(argv[2]);const auto uri=utf8(argv[3]);const auto profile=GatewayProfile::parse(uri);const auto base=utf8(argv[4]);
+        const auto seen=std::filesystem::path(argv[5]),release=std::filesystem::path(argv[6]);auto target=[&](const std::string& suffix){return Url::parse(base+suffix);};
+        const auto control=Url::parse("https://127.0.0.1:"+std::to_string(target("/pair-204").port)+"/control-204");
+        const auto before=probe_scan_controls_fixture(control,control);need(scanner_control_ok(before),"Owned cancellation controls before");
+        const IncrementalDigest digest=[](const std::string& value){return scanner_scope_digest(value);};const auto id=profile_id(profile);
+        IncrementalRunBasis basis;basis.registry=digest("owned cancel registry");basis.network=scanner_observed_network();basis.criteria=digest("owned cancel criteria");basis.start_utc=incremental_now_utc();basis.start_monotonic=std::chrono::steady_clock::now();
+        const auto definition=incremental_source_definition(basis.registry,"owned","https://owned.example/list","http",digest);
+        auto inventory=IncrementalSourceInventory::build(definition,{}, {id},true,false,digest);need(bool(inventory)&&build_incremental_candidates(basis,{{"owned",definition}},{{"owned",*inventory}},{{id,{"owned"},{}}},digest),"Owned cancellation basis");
+        struct Temp{std::filesystem::path dir=std::filesystem::temp_directory_path()/("contour-source-cancel-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));~Temp(){std::error_code e;std::filesystem::remove_all(dir,e);}} temp;
+        Store store(temp.dir);SourceCache original{"2026-12-30T00:00:00Z",{{uri,"Owned original","owned"}}};original.rows[0].source_ids={"owned"};
+        auto& meta=original.source_states["owned"];meta={{"complete",true},{"count",1}};need(bool(source_state_record_membership(meta,definition,{id},true,false,digest)),"Owned previous proof");save_source_cache(store,original);
+        auto manifest=store.setting_value("source-cache-manifest-v1");need(bool(manifest),"Owned previous manifest");
+        const auto slot=Json::parse(*manifest).at("slot").get<std::string>();auto old_chunk=store.setting_value("source-cache-dpapi-v1-"+slot+"-0"),old_meta=store.setting_value("source-cache-meta-dpapi-v2-"+slot);
+        std::stop_source stop;ProfileHealth result;SourceDispatchStats stats;std::exception_ptr failure;
+        std::jthread worker([&]{try{stats=dispatch_source_lanes({0},{},1,1,{}, {},[&](std::size_t,bool){result=scan_source_profile_fixture(exe,profile,target("/incremental-gated"),target("/pair-204"),stop.get_token());},stop.get_token());}catch(...){failure=std::current_exception();}});
+        auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(8);while(!std::filesystem::exists(seen)&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const bool observed=std::filesystem::exists(seen);stop.request_stop();{std::ofstream f(release);f<<"stop";}worker.join();need(observed&&!failure&&stop.stop_requested()&&stats.cancelled&&result.state==ProfileHealthState::cancelled,"Actual gated request cancellation not confirmed");
+        auto outcome=incremental_actual_observation(basis,0,result,false,incremental_now_utc());need(!outcome.receipt,"Cancelled actual receipt published");
+        ScannerRatingScope rating{basis.network,digest("owned rating")};need(!incremental_receipts_publishable(basis,{0},{outcome},rating,basis.network,before,{},true,false,true,incremental_now_utc()),"Cancelled commit authorized");
+        need(store.setting_value("source-cache-manifest-v1")==manifest&&store.setting_value("source-cache-dpapi-v1-"+slot+"-0")==old_chunk&&store.setting_value("source-cache-meta-dpapi-v2-"+slot)==old_meta&&!load_source_cache(store).rows[0].scan_receipt,"Cancelled dispatch changed previous cache");
+        std::cout<<"PASS actual owned gated in-flight source cancellation, zero receipt and exact previous DPAPI manifest/chunk/meta unchanged\n";return 0;
     }
     if(argc==4&&std::wstring(argv[1])==L"--scan-controls"){
         auto base=std::string(utf8(argv[2]));auto mode=std::wstring(argv[3]);

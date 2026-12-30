@@ -10,6 +10,9 @@
 #include <stdexcept>
 #include <thread>
 #include <atomic>
+#include <sqlite3.h>
+#include <future>
+#include <chrono>
 using namespace contour;
 namespace {
 void require(bool yes,const char* error){if(!yes)throw std::runtime_error(error);}
@@ -153,6 +156,36 @@ std::cout<<"PASS 30000 offline source identifiers and synthetic capacity rating 
  chunk[0].erase("scan_receipt");write_protected_setting(writer,key,chunk);
  require(!load_source_cache(writer).rows[0].scan_receipt&&load_source_cache(writer).rows[0].uri==cache.rows[0].uri,"old schema/downgrade row remains readable, freshness gone");
  std::cout<<"PASS incremental 30000 offline selector 10000 untested +150 due, 850 deferred, 10000 fresh, 9000 manual; exact provenance/criteria/time/cancel and DPAPI receipt legacy/malformed/atomic cap; no candidates probed\n";
+}
+
+{Temp cache_gate;Store writer(cache_gate.path);SourceCache original{"2026-12-30T00:00:00Z",{{"http://127.0.0.1:19001","Owned original","owned"}}};
+ original.rows[0].source_ids={"owned"};original.source_states["owned"]={{"complete",true},{"count",1}};save_source_cache(writer,original);
+ const auto manifest=writer.setting_value("source-cache-manifest-v1");require(bool(manifest),"Initial cache manifest missing");
+ const auto active=Json::parse(*manifest).at("slot").get<std::string>();const std::string inactive=active=="a"?"b":"a";
+ const auto chunk_key="source-cache-dpapi-v1-"+active+"-0",metadata_key="source-cache-meta-dpapi-v2-"+active;
+ const auto chunk=writer.setting_value(chunk_key),metadata=writer.setting_value(metadata_key);
+ SourceCache next=original;next.fetched_at="2026-12-30T00:01:00Z";next.rows[0].uri="http://127.0.0.1:19002";next.source_states["owned"]["count"]=1;
+ struct Sql{sqlite3* db=nullptr;~Sql(){if(db)sqlite3_close(db);}} sql;
+ require(sqlite3_open16((cache_gate.path/"contour.sqlite3").c_str(),&sql.db)==SQLITE_OK,"Owned SQLite failure setup");
+ auto command=[&](const char* q){require(sqlite3_exec(sql.db,q,nullptr,nullptr,nullptr)==SQLITE_OK,"Owned SQLite trigger operation");};
+ command("CREATE TRIGGER owned_source_manifest_abort BEFORE UPDATE ON settings WHEN NEW.key='source-cache-manifest-v1' BEGIN SELECT RAISE(ABORT,'owned manifest abort'); END");
+ bool refused=false;try{save_source_cache(writer,next);}catch(...){refused=true;}
+ require(refused&&writer.setting_value("source-cache-manifest-v1")==manifest&&writer.setting_value(chunk_key)==chunk&&writer.setting_value(metadata_key)==metadata,"Actual manifest transaction failure changed prior cache");
+ require(read_protected_setting(writer,"source-cache-dpapi-v1-"+inactive+"-0").at(0).at("uri")==next.rows[0].uri,"Actual inactive write did not precede manifest failure");
+ require(load_source_cache(writer).rows[0].uri==original.rows[0].uri,"Failed manifest made inactive row readable");
+ command("DROP TRIGGER owned_source_manifest_abort");
+ // Real in-flight writer queued behind the exact shared mutex; stop revokes it
+ // before publication. No test callback is installed in source-cache code.
+ struct Mutex{HANDLE h=CreateMutexW(nullptr,FALSE,L"Local\\ContourScopeSourceCacheWriter-v1");bool held=false;~Mutex(){if(held)ReleaseMutex(h);if(h)CloseHandle(h);}} hold;
+ require(hold.h&&WaitForSingleObject(hold.h,1000)==WAIT_OBJECT_0,"Owned source writer mutex");hold.held=true;
+ std::stop_source cancelled;std::promise<void> entered;auto ready=entered.get_future();std::atomic_bool denied=false;
+ std::jthread pending([&]{try{Store other(cache_gate.path,false,false);entered.set_value();save_source_cache(other,next,cancelled.get_token());}catch(...){denied=true;}});
+ require(ready.wait_for(std::chrono::seconds(2))==std::future_status::ready,"Owned queued writer did not enter");
+ std::this_thread::sleep_for(std::chrono::milliseconds(120));cancelled.request_stop();pending.join();
+ require(denied&&writer.setting_value("source-cache-manifest-v1")==manifest&&writer.setting_value(chunk_key)==chunk&&writer.setting_value(metadata_key)==metadata,"Cancelled queued writer changed prior cache");
+ ReleaseMutex(hold.h);hold.held=false;
+ save_source_cache(writer,next);require(load_source_cache(writer).rows[0].uri==next.rows[0].uri&&writer.setting_value("source-cache-manifest-v1")!=manifest&&writer.get(chunk_key).empty(),"Subsequent exact commit failed");
+ std::cout<<"PASS actual SQLite manifest abort after inactive DPAPI write, queued cancellation preserves exact previous values, subsequent commit succeeds\n";
 }
 
 {Temp registry_dir;std::filesystem::create_directories(registry_dir.path);auto target=registry_dir.path/L"dns-registry.json";

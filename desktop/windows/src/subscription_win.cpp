@@ -72,13 +72,34 @@ namespace {
 constexpr auto source_manifest_key="source-cache-manifest-v1";
 constexpr std::size_t source_chunk_budget=400*1024,source_chunk_limit=192,source_row_limit=source_total_entries;
 struct CacheManifest {std::string slot="b",fetched_at;std::size_t chunks=0,rows=0;bool source_states=false;};
-CacheManifest source_manifest(const Store& store){
-    auto raw=store.get(source_manifest_key);if(raw.empty())return {};
-    auto j=Json::parse(raw);if(!j.is_object()||j.value("v",0)!=1)throw std::runtime_error("Кэш источников повреждён");
+CacheManifest source_manifest(const std::optional<std::string>& raw){
+    if(!raw||raw->empty())return {};
+    auto j=Json::parse(*raw);if(!j.is_object()||j.value("v",0)!=1)throw std::runtime_error("Кэш источников повреждён");
     CacheManifest m{j.at("slot").get<std::string>(),j.at("fetched_at").get<std::string>(),j.at("chunks").get<std::size_t>(),j.at("rows").get<std::size_t>(),j.value("source_states",false)};
     if((m.slot!="a"&&m.slot!="b")||m.fetched_at.size()>40||m.chunks>source_chunk_limit||m.rows>source_row_limit||(!m.chunks&&m.rows))throw std::runtime_error("Кэш источников повреждён");
     return m;
 }
+// All source-cache writers in this desktop session serialize, including
+// different store directories. Do not recover abandoned/uncertain ownership.
+class SourceCacheWriter{
+    HANDLE mutex_=nullptr;bool owned_=false;
+public:
+    explicit SourceCacheWriter(std::stop_token stop){
+        if(stop.stop_requested())throw std::runtime_error("Сохранение списка источников отменено");
+        mutex_=CreateMutexW(nullptr,FALSE,L"Local\\ContourScopeSourceCacheWriter-v1");
+        if(!mutex_)throw std::runtime_error("Недоступна блокировка кэша источников");
+        const auto started=GetTickCount64();
+        try{for(;;){
+            if(stop.stop_requested()||GetTickCount64()-started>=5000)throw std::runtime_error("Ожидание кэша источников отменено или истекло");
+            const auto result=WaitForSingleObject(mutex_,50);
+            if(result==WAIT_OBJECT_0){owned_=true;break;}
+            if(result==WAIT_ABANDONED){ReleaseMutex(mutex_);throw std::runtime_error("Предыдущая запись кэша прервана; повторите явно");}
+            if(result!=WAIT_TIMEOUT)throw std::runtime_error("Недоступна блокировка кэша источников");
+        }}catch(...){CloseHandle(mutex_);mutex_=nullptr;throw;}
+    }
+    SourceCacheWriter(const SourceCacheWriter&)=delete;SourceCacheWriter& operator=(const SourceCacheWriter&)=delete;
+    ~SourceCacheWriter(){if(owned_)ReleaseMutex(mutex_);if(mutex_)CloseHandle(mutex_);}
+};
 std::string source_chunk_key(const std::string& slot,std::size_t index){return "source-cache-dpapi-v1-"+slot+"-"+std::to_string(index);}
 std::string source_state_key(const std::string& slot){return "source-cache-meta-dpapi-v2-"+slot;}
 std::optional<SourceScanReceipt> parse_scan_receipt(const Json& row,const std::string& uri){
@@ -160,14 +181,14 @@ std::optional<IncrementalSourceInventory> source_cache_reopen_membership(const S
             const auto links=std::count(row.source_ids.begin(),row.source_ids.end(),id);
             if(!links&&row.source_id!=id)continue;
             // A legacy primary ID is not independent proof of a complete source.
-            if(links!=1||row.source_id.empty()||std::count(row.source_ids.begin(),row.source_ids.end(),row.source_id)!=1||ids.size()>=incremental_membership_cap)return {};
+            if(links!=1||row.source_id.empty()||std::count(row.source_ids.begin(),row.source_ids.end(),row.source_id)!=1||std::set<std::string>(row.source_ids.begin(),row.source_ids.end()).size()!=row.source_ids.size()||ids.size()>=incremental_membership_cap)return {};
             ids.push_back(profile_id(GatewayProfile::parse(row.uri)));
         }
         return source_state_reopen_membership(cache.source_states.at(id),definition,std::move(ids),digest,stop);
     }catch(...){return {};}
 }
 SourceCache load_source_cache(const Store& store){
-    auto m=source_manifest(store);SourceCache c{m.fetched_at,{}};if(m.source_states){c.source_states=read_protected_setting(store,source_state_key(m.slot));if(!c.source_states.is_object()||c.source_states.size()>128)throw std::runtime_error("Метаданные источника повреждены");}c.rows.reserve(m.rows);
+    auto m=source_manifest(store.setting_value(source_manifest_key));SourceCache c{m.fetched_at,{}};if(m.source_states){c.source_states=read_protected_setting(store,source_state_key(m.slot));if(!c.source_states.is_object()||c.source_states.size()>128)throw std::runtime_error("Метаданные источника повреждены");}c.rows.reserve(m.rows);
     for(std::size_t i=0;i<m.chunks;++i){
         auto chunk=read_protected_setting(store,source_chunk_key(m.slot,i));if(!chunk.is_array()||chunk.empty()||chunk.size()>m.rows-c.rows.size())throw std::runtime_error("Фрагмент кэша источников отсутствует или повреждён");
         for(const auto& j:chunk){SourceCacheRow row{j.at("uri").get<std::string>(),j.at("source").get<std::string>(),j.value("source_id",std::string{}),j.value("measured_at",std::string{}),j.value("previous_state",std::string{}),j.value("previous_https_ms",0LL),j.value("source_ids",std::vector<std::string>{})};validate_source_row(row);row.scan_receipt=parse_scan_receipt(j,row.uri);c.rows.push_back(std::move(row));}
@@ -175,10 +196,10 @@ SourceCache load_source_cache(const Store& store){
     if(c.rows.size()!=m.rows)throw std::runtime_error("Кэш источников неполон");
     return c;
 }
-void save_source_cache(Store& store,const SourceCache& cache,std::stop_token stop){
+void save_source_cache(Store& store,const SourceCache& cache,std::stop_token stop,const std::function<bool()>& commit_guard){
     const auto cancelled=[&]{if(stop.stop_requested())throw std::runtime_error("Сохранение списка источников отменено; прежний кэш оставлен");};cancelled();
     if(store.readonly()||cache.rows.size()>source_row_limit||cache.fetched_at.size()>40||cache.fetched_at.empty()||!cache.source_states.is_object()||cache.source_states.size()>128)throw std::runtime_error("Недопустимый кэш источников");
-    auto previous=source_manifest(store);const auto slot=previous.slot=="a"?"b":"a";
+    SourceCacheWriter lock(stop);cancelled();const auto expected=store.setting_value(source_manifest_key);auto previous=source_manifest(expected);const auto slot=previous.slot=="a"?"b":"a";
     Json chunk=Json::array();std::size_t bytes=2,index=0;
     auto flush=[&]{
         cancelled();if(chunk.empty())return;if(index>=source_chunk_limit)throw std::runtime_error("Кэш источников превышает лимит");
@@ -187,8 +208,8 @@ void save_source_cache(Store& store,const SourceCache& cache,std::stop_token sto
     for(const auto& row:cache.rows){
         cancelled();validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};if(!row.source_id.empty())j["source_id"]=row.source_id;if(!row.source_ids.empty())j["source_ids"]=row.source_ids;if(!row.measured_at.empty()){j["measured_at"]=row.measured_at;j["previous_state"]=row.previous_state;j["previous_https_ms"]=row.previous_https_ms;}if(row.scan_receipt)j["scan_receipt"]=encode_scan_receipt(*row.scan_receipt,row.uri);const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
     }
-    flush();cancelled();write_protected_setting(store,source_state_key(slot),cache.source_states);cancelled(); // commit linearization: old slot remains until this exact manifest write
-    store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()},{"source_states",true}}).dump());
+    flush();cancelled();write_protected_setting(store,source_state_key(slot),cache.source_states);cancelled();if(commit_guard&&!commit_guard())throw std::runtime_error("Точный текущий контекст изменился; прежний кэш оставлен");cancelled(); // commit linearization: old slot remains until this exact manifest write
+    if(!store.compare_exchange_setting(source_manifest_key,expected,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()},{"source_states",true}}).dump()))throw std::runtime_error("Кэш источников изменился; публикация отменена");
     // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.
     for(std::size_t i=0;i<previous.chunks;++i){try{store.set(source_chunk_key(previous.slot,i),"");}catch(...){break;}}if(previous.source_states)try{store.set(source_state_key(previous.slot),"");}catch(...){}
 }
