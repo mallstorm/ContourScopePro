@@ -361,7 +361,7 @@ class VncView(context: Context) : View(context) {
 }
 
 @Composable
-private fun LiveClientLifecycle(permit:LiveLaunchPermit?,stop:()->Unit){
+internal fun LiveClientLifecycle(permit:LiveLaunchPermit?,stop:()->Unit){
     val lifecycle=LocalLifecycleOwner.current.lifecycle;val latest by rememberUpdatedState(stop)
     DisposableEffect(lifecycle,permit){
         val observer=LifecycleEventObserver{_,event->if(permit!=null&&event==Lifecycle.Event.ON_STOP)latest()}
@@ -537,7 +537,7 @@ internal fun MqttScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Сообщения: ${messages.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
+                Text(if(livePermit!=null)"Сообщения: ${messages.size} · подписки запрошены" else "Сообщения: ${messages.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                 TextButton(onClick = { messages = emptyList() }) { Text("Очистить") }
                 TextButton(onClick = { if(livePermit!=null)stop()else current.close() }) { Text("Отключиться") }
             }
