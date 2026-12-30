@@ -5279,6 +5279,18 @@ struct App {
         auto index=native_profile_model.index(selected);if(!index){selected.clear();if(const auto* first=native_profile_model.row(0)){selected=first->id;index=0;}}
         if(index&&ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED)!=static_cast<int>(*index)){ListView_SetItemState(native_profile_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);ListView_SetItemState(native_profile_list,static_cast<int>(*index),LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);ListView_EnsureVisible(native_profile_list,static_cast<int>(*index),FALSE);}
     }
+    void reveal_explicit_native_profile_selection(const ProfileListSelection& selection){
+        if(!native_profile_list||!native_profile_model.current(selection)||native_profile_selection()!=selection.id)return;auto index=native_profile_model.index(selection.id);if(!index||ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED)!=static_cast<int>(*index))return;
+        const auto row=static_cast<int>(*index);ListView_EnsureVisible(native_profile_list,row,FALSE);
+        // The child geometry is final now. On owner-data report views the
+        // pre-layout visibility can be invalidated by persistent sizing.
+        RECT area{},bounds{},header{};auto heading=ListView_GetHeader(native_profile_list);if(GetClientRect(native_profile_list,&area)&&ListView_GetItemRect(native_profile_list,row,&bounds,LVIR_BOUNDS)){
+            if(heading&&GetWindowRect(heading,&header))MapWindowPoints(nullptr,native_profile_list,reinterpret_cast<POINT*>(&header),2);else header.bottom=0;
+            const auto delta=bounds.bottom>area.bottom?bounds.bottom-area.bottom:bounds.top<header.bottom?bounds.top-header.bottom:0;
+            if(delta)ListView_Scroll(native_profile_list,0,delta);
+        }
+        if(native_profile_page=="routing-sources")source_result_range_label();
+    }
     std::optional<ProfileListSelection> native_profile_action_selection(const std::string& page){if(native_profile_page!=page||!native_profile_list)return {};auto n=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);if(n<0)return {};auto selection=native_profile_model.select(static_cast<std::size_t>(n));if(!selection||selection->id!=native_profile_selection()||!native_profile_model.current(*selection))return {};return selection;}
     float routing_servers_view(float w){
         label("Сохранённые серверы",0,8,w,36,21,true);
@@ -7270,7 +7282,7 @@ struct App {
         }
         case WM_NOTIFY:if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_route_list)return native_route_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dns_list)return native_dns_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dpi_list)return native_dpi_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_source_list)return native_source_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_profile_list)return native_profile_notice(reinterpret_cast<NMHDR*>(lp));break;
         case WM_COMMAND:
-            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&root==1&&state().page==native_profile_page&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){native_profile_selection()=selection->id;build();}}return 0;}
+            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&root==1&&state().page==native_profile_page&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){native_profile_selection()=selection->id;build();reveal_explicit_native_profile_selection(*selection);}}return 0;}
             if(lp==0&&LOWORD(wp)==25741){if(root==1&&state().page=="routing-sources"&&source_catalog_first)build();return 0;}
             if(lp==0&&LOWORD(wp)==25721){auto id=std::exchange(native_dns_pending_id,std::string{});auto transport=std::exchange(native_dns_pending_transport,std::string{});if(root==1&&state().page=="tool:smartdns"&&dns_section==1&&!dns_running&&transport==dns_transport&&std::find(native_dns_ids.begin(),native_dns_ids.end(),id)!=native_dns_ids.end())choose_dns_matrix_provider(id,transport);return 0;}
             if(lp==0&&(LOWORD(wp)==25701||LOWORD(wp)==25702)){if(root==1&&state().page=="tool:keys"){if(LOWORD(wp)==25701)build();else{auto id=std::exchange(native_route_pending_edit,std::string{});if(id==design_route_selected)native_route_edit();}}return 0;}
