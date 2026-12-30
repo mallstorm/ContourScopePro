@@ -292,13 +292,13 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                         }
                         if(builtin){
                             val title=when(service.protocol){"ONVIF"->"Камера · сведения и профили";"RDP"->"RDP · параметры подключения";"VNC"->"VNC · удалённый экран";"TELNET"->"Telnet · консоль";"MQTT"->"MQTT · брокер";else->"Во встроенном браузере"}
-                            val action={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")}
+                            val action:()->Unit={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")}
                             if(handler==ProtocolPreferences.BUILTIN)Button(action,modifier=Modifier.fillMaxWidth()){Text(title)}
                             else OutlinedButton(action,modifier=Modifier.fillMaxWidth()){Text(title)}
                         }
                         if(external){
                             val title=when(service.protocol){"RDP"->"Открыть в RDP / Windows App";"HTTP","HTTPS"->"Открыть веб-страницу";else->"Открыть в другом приложении"}
-                            val action={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")}
+                            val action:()->Unit={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")}
                             if(handler==ProtocolPreferences.EXTERNAL)Button(action,modifier=Modifier.fillMaxWidth()){Text(title)}
                             else OutlinedButton(action,modifier=Modifier.fillMaxWidth()){Text(title)}
                         }

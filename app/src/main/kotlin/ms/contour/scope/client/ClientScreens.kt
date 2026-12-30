@@ -339,7 +339,8 @@ class VncView(context: Context) : View(context) {
     private val dst = Rect()
     var client: VncClient? = null
 
-    @Synchronized fun init(w: Int, h: Int) { if (w > 0 && h > 0) bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); postInvalidate() }
+    @Synchronized fun init(w: Int, h: Int) { if (w > 0 && h > 0){bitmap?.recycle();bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)};postInvalidate() }
+    @Synchronized fun clear(){client=null;bitmap?.recycle();bitmap=null;postInvalidate()}
     @Synchronized fun update(x: Int, y: Int, w: Int, h: Int, pixels: IntArray) { val b = bitmap ?: return; try { b.setPixels(pixels, 0, w, x, y, w, h) } catch (e: Exception) { }; postInvalidate() }
 
     @Synchronized override fun onDraw(canvas: Canvas) {
@@ -349,7 +350,7 @@ class VncView(context: Context) : View(context) {
         dst.set(l, t, l + w, t + h); canvas.drawBitmap(b, null, dst, paint)
     }
 
-    override fun onTouchEvent(e: MotionEvent): Boolean {
+    @Synchronized override fun onTouchEvent(e: MotionEvent): Boolean {
         val b = bitmap ?: return true; val c = client ?: return true
         val scale = minOf(width.toFloat() / b.width, height.toFloat() / b.height)
         val l = (width - Math.round(b.width * scale)) / 2; val t = (height - Math.round(b.height * scale)) / 2
@@ -380,14 +381,14 @@ internal fun VncScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     var error by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
-    fun stop(){generation++;pending?.close();client?.close();pending=null;client=null;view.client=null;busy=false;text=""}
-    DisposableEffect(Unit) { onDispose { pending?.close();client?.close() } }
+    fun stop(){generation++;pending?.close();client?.close();pending=null;client=null;view.clear();busy=false;text="";info=""}
+    DisposableEffect(Unit) { onDispose { pending?.close();client?.close();view.clear() } }
     LiveClientLifecycle(livePermit,::stop)
 
     val current = client
     if (current == null) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            LoginCard(ep, "Показать экран", busy, error, needUser = false, passwordLabel = "Пароль VNC (если задан)",allowSavedCredentials=livePermit==null) { _, password ->
+            key(if(livePermit!=null)generation else 0L){LoginCard(ep, "Показать экран", busy, error, needUser = false, passwordLabel = "Пароль VNC (если задан)",allowSavedCredentials=livePermit==null) { _, password ->
                 val lease=livePermit?.socketLease(ep)
                 if(livePermit!=null&&lease==null){error="Локальное наблюдение устарело";return@LoginCard}
                 val gen=++generation;busy = true; error = ""
@@ -395,12 +396,12 @@ internal fun VncScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
                 fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
                 created = VncClient(ep.host, ep.port, password, object : VncClient.Listener {
                     override fun onStatus(text:String){deliver{info=text}}
-                    override fun onScreen(width:Int,height:Int,name:String){deliver{view.init(width,height);if(name.isNotEmpty())info="$name · $width×$height";busy=false;view.client=created;client=created}}
-                    override fun onPixels(x:Int,y:Int,w:Int,h:Int,pixels:IntArray){deliver{view.update(x,y,w,h,pixels)}}
-                    override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;view.client=null;client=null;pending=null;error=error2.orEmpty()}}}
+                    override fun onScreen(width:Int,height:Int,name:String){if(livePermit==null||livePermit.valid(ep)){view.init(width,height);deliver{if(name.isNotEmpty())info="$name · $width×$height";busy=false;view.client=created;client=created}}}
+                    override fun onPixels(x:Int,y:Int,w:Int,h:Int,pixels:IntArray){if(livePermit==null||livePermit.valid(ep))view.update(x,y,w,h,pixels)}
+                    override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;view.clear();client=null;pending=null;error=error2.orEmpty()}}}
                 },lease)
                 pending=created;Thread(created).start()
-            }
+            }}
             if(busy&&livePermit!=null)OutlinedButton(::stop){Text("Отменить подключение")}
             if(livePermit!=null)Text("Локальная привязка · экран до 2560×1440 · VNC без TLS",style=MaterialTheme.typography.labelSmall)
             Text("Поддерживается обычный VNC без сжатия. Пароль VNC не шифрует картинку — в чужих сетях используйте VPN или SSH.",
@@ -494,11 +495,11 @@ internal fun MqttScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     fun stop(){generation++;val c=client;client=null;connected=false;busy=false;subs=emptyList();messages=emptyList();payload="";pubTopic="";c?.close()}
     DisposableEffect(Unit) { onDispose { val c = client; if (c != null) Thread { c.close() }.start() } }
     LiveClientLifecycle(livePermit,::stop)
-    fun act(block: () -> Unit) { val gen=generation;Thread { try { block() } catch (e: Exception) { uiScope.launch{if(gen==generation)error=e.message?:"Не отправлено"} } }.start() }
+    fun act(block:()->Unit,after:()->Unit={}){val gen=generation;Thread{try{block();uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))after()}}catch(e:Exception){uiScope.launch{if(gen==generation)error=e.message?:"Не отправлено"}}}.start()}
 
     val current = client
     if (current == null || !connected) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        LoginCard(ep, "Подключиться", busy, error, userLabel = "Логин (если нужен)", allowSavedCredentials=livePermit==null,extra = {
+        key(if(livePermit!=null)generation else 0L){LoginCard(ep, "Подключиться", busy, error, userLabel = "Логин (если нужен)", allowSavedCredentials=livePermit==null,extra = {
             Row(verticalAlignment = Alignment.CenterVertically) { Text("Защищённое соединение (TLS)", Modifier.weight(1f)); Switch(checked=tls,onCheckedChange={tls=it},enabled=!requiredTls&&!busy) }
         }) { user, password ->
             val lease=livePermit?.socketLease(ep)
@@ -512,7 +513,7 @@ internal fun MqttScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
                 override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;connected=false;client=null;error=error2.orEmpty()}}}
             },lease)
             client=c;c.connect()
-        }
+        }}
         if(busy&&livePermit!=null)OutlinedButton(::stop){Text("Отменить подключение")}
         if(livePermit!=null)Text("Только выбранный локальный брокер; подписка и публикация по вашей команде.",style=MaterialTheme.typography.labelSmall)
     } else Column(Modifier.fillMaxSize()) {
@@ -521,17 +522,17 @@ internal fun MqttScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BigField(topic, { topic = it }, "Тема для подписки: home/#", Modifier.weight(1f), leading = Icons.Rounded.Sensors, keyboard = KeyboardType.Ascii, mono = true)
                     Spacer(Modifier.width(8.dp))
-                    Button(onClick = { val t = topic.trim(); if (t.isNotEmpty() && t !in subs) { subs = subs + t; act { current.subscribe(t) } } }) { Text("Слушать") }
+                    Button(onClick = { val t = topic.trim(); if (t.isNotEmpty() && t !in subs) { act({current.subscribe(t)},{subs=(subs+t).distinct()}) } }) { Text("Слушать") }
                 }
                 if (subs.isNotEmpty()) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    subs.forEach { s -> InputChip(selected = true, onClick = { subs = subs - s; act { current.unsubscribe(s) } }, label = { Text(s, fontFamily = FontFamily.Monospace) }, trailingIcon = { Icon(Icons.Rounded.Close, null, Modifier.size(16.dp)) }) }
+                    subs.forEach { s -> InputChip(selected = true, onClick = { act({current.unsubscribe(s)},{subs=subs-s}) }, label = { Text(s, fontFamily = FontFamily.Monospace) }, trailingIcon = { Icon(Icons.Rounded.Close, null, Modifier.size(16.dp)) }) }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 BigField(pubTopic, { pubTopic = it }, "Тема для отправки", leading = Icons.Rounded.Topic, keyboard = KeyboardType.Ascii, mono = true)
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     BigField(payload, { payload = it }, "Сообщение", Modifier.weight(1f), leading = Icons.Rounded.Message, keyboard = KeyboardType.Text)
-                    IconButton(onClick = { val t = pubTopic.trim(); if (t.isEmpty()) toast(context, "Укажите тему") else { val p = payload; act { current.publish(t, p) }; messages = (listOf(MqttMessage(t, p, false)) + messages).take(300) } }) { Icon(Icons.Rounded.Send, "Отправить", tint = MaterialTheme.colorScheme.primary) }
+                    IconButton(onClick = { val t = pubTopic.trim(); if (t.isEmpty()) toast(context, "Укажите тему") else { val p = payload; act({current.publish(t,p)},{messages=(listOf(MqttMessage(t,p,false))+messages).take(300)}) } }) { Icon(Icons.Rounded.Send, "Отправить", tint = MaterialTheme.colorScheme.primary) }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
