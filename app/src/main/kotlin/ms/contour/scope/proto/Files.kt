@@ -164,13 +164,13 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
             if (line.isBlank()) continue
             if(live!=null&&out.size>=10000)throw java.io.IOException("Слишком много записей FTP")
             if (mlsd) {
-                val split = line.split(" ", limit = 2); if (split.size < 2) continue
+                val split = line.split(" ", limit = 2); if (split.size < 2) {if(live!=null)throw java.io.IOException("Неподдерживаемая запись MLSD");continue}
                 val facts = split[0].lowercase(); val name = split[1].trim()
                 if (name == "." || name == ".." || facts.contains("type=cdir") || facts.contains("type=pdir")) continue
                 val size = Regex("size=(\\d+)").find(facts)?.groupValues?.get(1)?.toLongOrNull() ?: 0
                 out.add(RemoteItem(name, joinPath(path, name), facts.contains("type=dir"), size))
             } else {
-                val parts = line.trim().split(Regex("\\s+"), limit = 9); if (parts.size < 9) continue
+                val parts = line.trim().split(Regex("\\s+"), limit = 9); if (parts.size < 9) {if(live!=null&& !line.startsWith("total "))throw java.io.IOException("Неподдерживаемая запись LIST");continue}
                 val name = parts[8].substringBefore(" -> "); if (name == "." || name == "..") continue
                 out.add(RemoteItem(name, joinPath(path, name), line.startsWith("d"), parts[4].toLongOrNull() ?: 0))
             }

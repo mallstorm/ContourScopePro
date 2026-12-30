@@ -112,4 +112,15 @@ class LiveFtpWebDavTest{
             }finally{dav.close();pool.shutdownNow()}
         }
     }
+    @Test fun exactPassiveReceiptAndWebDavTraversalPolicy(){
+        val epsv=LivePassiveEndpoint.fromReply("127.0.0.1",229,"229 Passive (|||34567|)")!!
+        assertEquals(34567,epsv.consume("127.0.0.1"));assertNull(epsv.consume("127.0.0.1"))
+        assertNull(LivePassiveEndpoint.fromReply("127.0.0.1",227,"227 Passive (127,0,0,2,135,7)"))
+        assertNull(LivePassiveEndpoint.fromReply("127.0.0.1",229,"229 Passive (|||80|)"))
+        assertNull(LivePassiveEndpoint.fromReply("127.0.0.1",229,"229 Passive (|||65536|)"))
+        val dav=ms.contour.scope.proto.LiveWebDavListing
+        assertEquals("/base/safe name",dav.href("/base/safe%20name","127.0.0.1",80,false,"/base","/base"))
+        for(bad in listOf("/base/../outside","/base/%2e%2e/outside","/base/%252e%252e","/base/child%2Fother","//127.0.0.2/base/file","http://127.0.0.1:8080/base/file","https://127.0.0.1/base/file","/base/child/other","/base/file?token=x"))
+            assertNull(bad,dav.href(bad,"127.0.0.1",80,false,"/base","/base"))
+    }
 }
