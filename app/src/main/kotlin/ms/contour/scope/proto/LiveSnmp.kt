@@ -29,7 +29,7 @@ internal object LiveSnmp {
             if(timeout<=0)throw IOException("Время чтения SNMP истекло")
             val id=ids.updateAndGet{if(it==Int.MAX_VALUE)6000 else it+1}
             val request=Snmp.message(community,if(walk)0xA1 else 0xA0,id,current.joinToString("."))
-            val socket=lease.open(host,port,timeout)
+            val socket=try{lease.open(host,port,timeout)}catch(e:Exception){request.fill(0);throw e}
             val reply=ByteArray(65535)
             try{
                 lease.check();socket.send(DatagramPacket(request,request.size,socket.inetAddress,socket.port))
@@ -78,7 +78,7 @@ internal object LiveSnmp {
             4->if(value.any{(it.toInt() and 255) in 0..8||(it.toInt() and 255) in 14..31})value.joinToString(":"){"%02x".format(it.toInt() and 255)}else String(value,Charsets.UTF_8)
             6->decodeOid(value)
             2->java.math.BigInteger(value).toString()
-            0x41,0x42,0x43,0x46->java.math.BigInteger(1,value).let{if(tag==0x43)Snmp.uptime(it.longValueExact()) else it.toString()}
+            0x41,0x42,0x43,0x46->java.math.BigInteger(1,value).let{if(tag==0x43)Snmp.uptime(it.also{n->require(n.bitLength()<=63)}.toLong()) else it.toString()}
             0x40->{require(value.size==4);value.joinToString("."){(it.toInt() and 255).toString()}}
             5->{require(value.isEmpty());""}
             else->throw IOException("Неподдерживаемый тип SNMP")

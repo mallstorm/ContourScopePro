@@ -27,7 +27,8 @@ internal fun LiveSnmpScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit) {
     var active by remember{mutableStateOf<ms.contour.scope.net.LiveUdpScope?>(null)}
     var job by remember{mutableStateOf<kotlinx.coroutines.Job?>(null)}
     var capped by remember{mutableStateOf(false)}
-    fun stop(){generation++;active?.close();active=null;job?.cancel();job=null;busy=false;rows=null;capped=false;community=""}
+    var resultOid by remember{mutableStateOf("")}
+    fun stop(){generation++;active?.close();active=null;job?.cancel();job=null;busy=false;rows=null;capped=false;community="";resultOid=""}
     LiveClientLifecycle(livePermit,::stop)
     fun run(walk:Boolean){
         if(busy)return
@@ -40,7 +41,7 @@ internal fun LiveSnmpScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit) {
                 finally{lease.close()}
             }}
             if(gen==generation&&livePermit.valid(ep)){
-                result.onSuccess{rows=it.rows;capped=it.capped}.onFailure{error="Чтение SNMP не завершено: проверьте доступ и ответ устройства"}
+                result.onSuccess{rows=it.rows;capped=it.capped;resultOid=requested}.onFailure{error="Чтение SNMP не завершено: проверьте доступ и ответ устройства"}
                 busy=false;active=null;job=null
             }
         }
@@ -65,8 +66,9 @@ internal fun LiveSnmpScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit) {
         if(capped)Text("Достигнут предел 64 значений; ветка может содержать дополнительные записи.")
         rows?.let { list ->
             SectionTitle("Получено значений: ${list.size}")
+            Text("OID запроса: $resultOid",style=MaterialTheme.typography.labelSmall)
             if (list.isNotEmpty()) SoftCard(padding = 12.dp) {
-                list.forEach { v -> InfoRow(liveSnmpNames[v.oid] ?: v.oid.removePrefix(oid).trimStart('.').ifEmpty { v.oid }, v.value.ifEmpty { "—" }, mono = liveSnmpNames[v.oid] == null) }
+                list.forEach { v -> InfoRow(liveSnmpNames[v.oid] ?: v.oid, v.value.ifEmpty { "—" }, mono = liveSnmpNames[v.oid] == null) }
             }
         }
     }
