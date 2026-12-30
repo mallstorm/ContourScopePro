@@ -35,7 +35,7 @@ class LiveServicePolicyTest {
         d.services="_ipp._tcp.local";d.port=631;assertEquals("IPP",LiveServicePolicy.discovered(d,host)?.protocol);assertNull(LiveServicePolicy.discovered(d,host)?.uri)
     }
     @Test fun tcpPortDoesNotEstablishProtocol(){
-        val r=Models.PortResult().apply{ip=host;port=3389;open=true;service="RDP";confidence="low"}
+        val r=Models.PortResult().apply{ip=this@LiveServicePolicyTest.host;port=3389;open=true;service="RDP";confidence="low"}
         assertEquals(LiveEvidence.TCP_ONLY,LiveServicePolicy.scanned(r,host)?.evidence)
         assertNull(LiveServicePolicy.scanned(r,host)?.uri)
         r.confidence="high";assertEquals("rdp://$host:3389",LiveServicePolicy.scanned(r,host)?.uri)
