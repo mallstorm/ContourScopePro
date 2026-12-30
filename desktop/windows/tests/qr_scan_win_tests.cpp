@@ -1,5 +1,12 @@
 #include <windows.h>
 #include "contour/qr_scan_win.hpp"
+#include "contour/qr_camera_win.hpp"
+#include "../src/qr_camera_callback.hpp"
+#include <mfapi.h>
+#include <mfidl.h>
+#include <chrono>
+#include <utility>
+#include <thread>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -109,6 +116,82 @@ template<size_t N>std::vector<std::uint8_t> bmp(const std::array<std::string_vie
 void scan(Temporary& file,const std::vector<std::uint8_t>& bytes,const std::string& expected){
     file.write(bytes);auto result=scan_qr_image(file.path);require(result.hits.size()==1&&result.hits.front().text==expected&&result.skipped==0,"exact decoded value");clear_qr_result(result);require(result.hits.empty(),"clear");
 }
+struct MfFixture{
+    HMODULE dll=nullptr;HRESULT apartment=E_FAIL;bool started=false;
+    decltype(&MFShutdown) shutdown=nullptr;decltype(&MFCreateSample) sample=nullptr;decltype(&MFCreateMemoryBuffer) buffer=nullptr;decltype(&MFCreate2DMediaBuffer) buffer2d=nullptr;
+    template<class T>T resolve(const char* name){auto p=GetProcAddress(dll,name);require(p!=nullptr,"owned MF API unavailable");return reinterpret_cast<T>(p);}
+    MfFixture(){apartment=CoInitializeEx(nullptr,COINIT_MULTITHREADED);require(SUCCEEDED(apartment),"owned MF apartment");try{dll=LoadLibraryExW(L"mfplat.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);require(dll!=nullptr,"owned MF system runtime");
+        auto startup=resolve<decltype(&MFStartup)>("MFStartup");shutdown=resolve<decltype(shutdown)>("MFShutdown");sample=resolve<decltype(sample)>("MFCreateSample");buffer=resolve<decltype(buffer)>("MFCreateMemoryBuffer");buffer2d=resolve<decltype(buffer2d)>("MFCreate2DMediaBuffer");require(SUCCEEDED(startup(MF_VERSION,MFSTARTUP_FULL)),"owned MF startup");started=true;
+    }catch(...){if(dll)FreeLibrary(dll);CoUninitialize();throw;}}
+    ~MfFixture(){if(started)shutdown();if(dll)FreeLibrary(dll);if(SUCCEEDED(apartment))CoUninitialize();}
+    struct Sample{IMFSample* p=nullptr;Sample()=default;Sample(const Sample&)=delete;Sample(Sample&& o)noexcept:p(std::exchange(o.p,nullptr)){}~Sample(){if(p)p->Release();}};
+    Sample make(const std::vector<std::uint8_t>& bytes){
+        Sample out;require(SUCCEEDED(sample(&out.p))&&out.p,"owned actual MF sample");IMFMediaBuffer* raw=nullptr;require(SUCCEEDED(buffer(static_cast<DWORD>(bytes.size()),&raw))&&raw,"owned actual MF buffer");
+        struct Guard{IMFMediaBuffer* p;~Guard(){p->Release();}} guard{raw};BYTE* p=nullptr;DWORD max=0,current=0;require(SUCCEEDED(raw->Lock(&p,&max,&current))&&p&&max>=bytes.size(),"owned actual MF lock");
+        std::copy(bytes.begin(),bytes.end(),p);require(SUCCEEDED(raw->Unlock()),"owned actual MF unlock");require(SUCCEEDED(raw->SetCurrentLength(static_cast<DWORD>(bytes.size())))&&SUCCEEDED(out.p->AddBuffer(raw)),"owned sample buffer attachment");return out;
+    }
+    Sample make_2d(unsigned w,unsigned h,const std::vector<std::uint8_t>& top_down,bool bottom_up){
+        Sample out;require(SUCCEEDED(sample(&out.p))&&out.p,"owned actual MF 2D sample");IMFMediaBuffer* raw=nullptr;
+        require(SUCCEEDED(buffer2d(w,h,MFVideoFormat_RGB32.Data1,bottom_up?TRUE:FALSE,&raw))&&raw,"owned actual MF 2D buffer");
+        struct Guard{IMFMediaBuffer* p;~Guard(){p->Release();}} guard{raw};
+        IMF2DBuffer2* two=nullptr;require(SUCCEEDED(raw->QueryInterface(IID_PPV_ARGS(&two)))&&two,"owned actual IMF2DBuffer2");
+        struct TwoGuard{IMF2DBuffer2* p;~TwoGuard(){p->Release();}} two_guard{two};
+        BYTE* first=nullptr,*base=nullptr;LONG stride=0;DWORD length=0;require(SUCCEEDED(two->Lock2DSize(MF2DBuffer_LockFlags_Write,&first,&stride,&base,&length)),"owned MF 2D write lock");
+        {
+            struct Unlock{IMF2DBuffer2* p;~Unlock(){p->Unlock2D();}} unlock{two};
+            const auto off=static_cast<size_t>(reinterpret_cast<std::uintptr_t>(first)-reinterpret_cast<std::uintptr_t>(base));
+            const auto pitch=static_cast<size_t>(stride<0?-stride:stride);const auto row=static_cast<size_t>(w)*4;
+            require(first&&base&&pitch>=row&&off<=length&&top_down.size()==(row+8)*h&&((stride<0&&off>=pitch*(h-1)&&row<=length-off)||(stride>0&&pitch*(h-1)<=length-off&&row<=length-off-pitch*(h-1))),"owned MF 2D layout");
+            for(unsigned y=0;y<h;++y)std::copy_n(top_down.data()+y*(row+8),row,base+(stride<0?off-y*pitch:off+y*pitch));
+        }
+        require(SUCCEEDED(out.p->AddBuffer(raw)),"owned 2D sample attachment");return out;
+    }
+};
+template<size_t N>std::vector<std::uint8_t> rgb(const std::array<std::string_view,N>& matrix,bool rotate,bool upside,bool blank=false){
+    constexpr unsigned side=(N+8)*6,pitch=side*4+8;std::vector<std::uint8_t> data(pitch*side,255);
+    for(unsigned y=0;y<side;++y)for(unsigned x=0;x<side;++x){int mx=static_cast<int>(x/6)-4,my=static_cast<int>(y/6)-4;bool dark=false;
+        if(!blank&&mx>=0&&my>=0&&mx<static_cast<int>(N)&&my<static_cast<int>(N))dark=rotate?matrix[N-1-static_cast<size_t>(mx)][static_cast<size_t>(my)]=='1':matrix[static_cast<size_t>(my)][static_cast<size_t>(mx)]=='1';
+        const auto offset=(upside?side-1-y:y)*pitch+x*4;data[offset]=data[offset+1]=data[offset+2]=dark?0:255;data[offset+3]=0;
+    }return data;
+}
+void camera_frames(){
+    using namespace qr_camera_detail;using namespace std::chrono_literals;
+    MfFixture mf;constexpr unsigned side=(qr.size()+8)*6,pitch=side*4+8;
+    auto qr_sample=mf.make(rgb(qr,false,false)),rotated=mf.make(rgb(qr,true,true)),blank=mf.make(rgb(qr,false,false,true));
+    std::stop_source stop;
+    auto analyze=[&](IMFSample* sample,unsigned w,unsigned h,long s){auto frame=rgb32_frame(sample,w,h,s,stop.get_token());return decode_qr_luminance(frame.luminance,w,h,stop.get_token());};
+    auto first=analyze(qr_sample.p,side,side,pitch);require(first.hits.size()==1&&first.hits.front().text=="socks5://127.0.0.1:23456","real MF RGB32 QR");clear_qr_result(first);
+    auto second=analyze(rotated.p,side,side,-static_cast<long>(pitch));require(second.hits.size()==1&&second.hits.front().text=="socks5://127.0.0.1:23456","real MF negative-stride rotated QR");clear_qr_result(second);
+    constexpr unsigned dm_side=(dm.size()+8)*6,dm_pitch=dm_side*4+8;auto dm_sample=mf.make(rgb(dm,false,false));auto matrix=analyze(dm_sample.p,dm_side,dm_side,dm_pitch);require(matrix.hits.size()==1&&matrix.hits.front().text=="contour.invalid/","real MF Data Matrix");clear_qr_result(matrix);
+    require(analyze(blank.p,side,side,pitch).hits.empty(),"real MF blank decoded");
+    for(bool upside:{false,true}){auto surface=mf.make_2d(side,side,rgb(qr,upside,false),upside);auto result=analyze(surface.p,side,side,0);require(result.hits.size()==1&&result.hits.front().text=="socks5://127.0.0.1:23456","real IMF2DBuffer2 actual stride");clear_qr_result(result);}
+    auto short_sample=mf.make(std::vector<std::uint8_t>(8,0));auto refused=[&](IMFSample* sample,unsigned w,unsigned h,long stride){bool failed=false;try{(void)rgb32_frame(sample,w,h,stride,stop.get_token());}catch(const std::exception&){failed=true;}require(failed,"malformed or oversized MF sample accepted");};
+    refused(short_sample.p,side,side,pitch);refused(qr_sample.p,side,side,pitch-12);refused(qr_sample.p,1281,720,pitch);refused(qr_sample.p,side,side,0);refused(nullptr,side,side,pitch);
+    // Exercise the actual production COM callback with owned sample deliveries.
+    auto* callback=new Callback(stop.get_token());struct CallbackGuard{Callback* p;~CallbackGuard(){p->Release();}} guard{callback};
+    callback->arm();bool duplicate_arm=false;try{callback->arm();}catch(const std::exception&){duplicate_arm=true;}require(duplicate_arm,"two concurrent camera reads accepted");
+    std::atomic<bool> received{false};std::jthread producer([&]{received=SUCCEEDED(callback->OnReadSample(S_OK,0,0,0,blank.p))&&SUCCEEDED(callback->OnReadSample(S_OK,0,0,0,qr_sample.p));});producer.join();require(received.load(),"owned independent callback delivery");
+    std::stop_source stale;bool stale_refused=false;try{(void)callback->wait(stale.get_token());}catch(const std::exception&){stale_refused=true;}require(stale_refused,"wrong exact callback token accepted");
+    auto packet=callback->wait(stop.get_token());require(packet.sample.p==blank.p,"duplicate callback replaced first frame");
+    callback->arm();require(SUCCEEDED(callback->OnReadSample(S_OK,0,0,0,qr_sample.p)),"queued callback delivery");stop.request_stop();
+    bool late=false;try{(void)callback->wait(stop.get_token());}catch(const std::exception&){late=true;}require(late,"queued completion accepted after stop");
+    callback->disarm();require(SUCCEEDED(callback->OnReadSample(S_OK,0,0,0,qr_sample.p))&&SUCCEEDED(callback->OnFlush(0)),"late disarmed callback must safely return");callback->wait_flush();
+    bool after_disarm=false;try{callback->arm();}catch(const std::exception&){after_disarm=true;}require(after_disarm,"disarmed camera rearmed");
+    std::stop_source run;int reads=0,previews=0;
+    auto result=scan_frames([&](std::stop_token t)->std::optional<QrCameraFrame>{++reads;return rgb32_frame(reads==1?blank.p:qr_sample.p,side,side,pitch,t);},run.get_token(),[&](const QrCameraFrame& f){++previews;require(f.width==side&&f.height==side&&f.luminance.size()==side*side,"borrowed preview");},3s);
+    require(result.hits.size()==1&&result.hits.front().text=="socks5://127.0.0.1:23456"&&reads==2&&previews==2,"camera first result / no further acquisition");clear_qr_result(result);
+    std::stop_source cancelled;int delivered=0;bool rejected=false;try{(void)scan_frames([&](std::stop_token t)->std::optional<QrCameraFrame>{auto frame=rgb32_frame(qr_sample.p,side,side,pitch,t);cancelled.request_stop();return frame;},cancelled.get_token(),[&](const QrCameraFrame&){++delivered;},3s);}catch(const std::exception&){rejected=true;}
+    require(rejected&&delivered==0,"late frame delivered after stop");
+    std::stop_source during_preview;bool no_result=false;try{(void)scan_frames([&](std::stop_token t)->std::optional<QrCameraFrame>{return rgb32_frame(qr_sample.p,side,side,pitch,t);},during_preview.get_token(),[&](const QrCameraFrame&){during_preview.request_stop();},3s);}catch(const std::exception&){no_result=true;}require(no_result,"result emitted after preview canceled");
+    // These public entry points reject before MF enumeration/activation. Never open a runner camera.
+    std::stop_source never;bool no_selection=false,no_ticket=false,pre_cancel=false;
+    try{(void)scan_qr_camera(L"",never.get_token());}catch(const std::exception&){no_selection=true;}
+    try{(void)scan_qr_camera(L"not-an-authorized-device",{});}catch(const std::exception&){no_ticket=true;}
+    never.request_stop();try{(void)scan_qr_camera(L"not-an-authorized-device",never.get_token());}catch(const std::exception&){pre_cancel=true;}
+    require(no_selection&&no_ticket&&pre_cancel,"camera activation without explicit selection/stop ticket");
+    std::cout<<"PASS owned Media Foundation RGB32 samples: positive/negative stride and real IMF2DBuffer2, QR rotated/Data Matrix/blank/malformed, one outstanding real callback, late stop/flush and exact first valid result; no device activated or network access"<<std::endl;
+}
+
 }
 int main(){try{
     Temporary file;scan(file,bmp(qr),"socks5://127.0.0.1:23456");scan(file,bmp(qr,true),"socks5://127.0.0.1:23456");
@@ -118,5 +201,6 @@ int main(){try{
     expect_refused({1,2,3,4,5,6,7,8,9});expect_refused({137,80,78,71,13,10,26,10});
     auto oversized=bmp(qr);oversized[18]=0;oversized[19]=0;oversized[20]=1;oversized[21]=0;expect_refused(oversized);
     file.write(bmp(qr));std::stop_source stop;stop.request_stop();bool cancelled=false;try{(void)scan_qr_image(file.path,stop.get_token());}catch(const std::exception&){cancelled=true;}require(cancelled,"cancel ignored");
+    camera_frames();
     std::cout<<"PASS real WIC BMP and PNG; independent QR/rotated QR/Data Matrix, Aztec pinned sample, blank/malformed/cancel"<<std::endl;return 0;
 }catch(const std::exception& e){std::cerr<<"QR fixture: "<<e.what()<<std::endl;return 1;}}

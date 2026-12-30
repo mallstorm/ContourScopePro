@@ -14,6 +14,7 @@ template<class T>struct Com {T* p=nullptr;~Com(){if(p)p->Release();}T** put(){re
 struct File {HANDLE handle=INVALID_HANDLE_VALUE;~File(){if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);}};
 struct Apartment {HRESULT status=CoInitializeEx(nullptr,COINIT_MULTITHREADED);~Apartment(){if(SUCCEEDED(status))CoUninitialize();}};
 struct Wipe {std::vector<std::uint8_t>& bytes;~Wipe(){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());}};
+struct WipeText {std::string& text;~WipeText(){if(!text.empty())SecureZeroMemory(text.data(),text.size());}};
 void require(HRESULT hr,const char* note){if(FAILED(hr))throw std::runtime_error(note);}
 void stopped(std::stop_token token){if(token.stop_requested())throw std::runtime_error("Распознавание отменено");}
 bool text_ok(const std::string& value){
@@ -64,16 +65,20 @@ QrScanResult scan_qr_image(const std::filesystem::path& path,std::stop_token sto
     require(convert->CopyPixels(nullptr,width*4,static_cast<UINT>(bgra.size()),bgra.data()),"Не удалось прочитать пиксели изображения");
     std::vector<std::uint8_t> gray(pixels);Wipe wipe_gray{gray};
     for(size_t i=0;i<pixels;++i){if((i&65535)==0)stopped(stop);const auto* p=&bgra[i*4];unsigned a=p[3],g=(306u*p[2]+601u*p[1]+117u*p[0]+512u)>>10;gray[i]=static_cast<std::uint8_t>((g*a+255u*(255u-a)+127u)/255u);}
+    return decode_qr_luminance(gray,width,height,stop);
+}
+QrScanResult decode_qr_luminance(std::span<const std::uint8_t> gray,unsigned width,unsigned height,std::stop_token stop){
     stopped(stop);
+    if(!width||!height||width>8192||height>8192||static_cast<std::uint64_t>(width)*height>16ull*1024*1024||gray.size()!=static_cast<std::uint64_t>(width)*height)throw std::runtime_error("Неверный размер пикселей");
     ZXing::ReaderOptions options;options.setFormats(ZXing::BarcodeFormat::QRCode|ZXing::BarcodeFormat::DataMatrix|ZXing::BarcodeFormat::Aztec).setTextMode(ZXing::TextMode::Plain).setMaxNumberOfSymbols(16).setReturnErrors(false);
     const auto symbols=ZXing::ReadBarcodes(ZXing::ImageView(gray.data(),static_cast<int>(gray.size()),static_cast<int>(width),static_cast<int>(height),ZXing::ImageFormat::Lum),options);
-    stopped(stop);QrScanResult result;
+    stopped(stop);QrScanResult result;struct Pending{QrScanResult& result;bool publish=false;~Pending(){if(!publish)clear_qr_result(result);}} pending{result};
     for(const auto& symbol:symbols){
-        auto value=symbol.text(ZXing::TextMode::Plain);
+        auto value=symbol.text(ZXing::TextMode::Plain);WipeText wipe_value{value};
         if(!symbol.isValid()||symbol.isPartOfSequence()||symbol.contentType()!=ZXing::ContentType::Text||!text_ok(value)){++result.skipped;if(!value.empty())SecureZeroMemory(value.data(),value.size());continue;}
         if(std::none_of(result.hits.begin(),result.hits.end(),[&](const auto& hit){return hit.text==value;}))result.hits.push_back({ZXing::ToString(symbol.format()),std::move(value)});
         if(!value.empty())SecureZeroMemory(value.data(),value.size());
     }
-    return result;
+    stopped(stop);pending.publish=true;return result;
 }
 }

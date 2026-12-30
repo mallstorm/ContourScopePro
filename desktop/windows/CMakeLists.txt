@@ -1161,7 +1161,7 @@ if(WIN32 AND CONTOUR_XRAY_DIR AND CONTOUR_SINGBOX_DIR AND CONTOUR_STREAM_PYTHON)
   endif()
 endif()
 
-# Offline QR/Data Matrix/Aztec scanning, static C++ decoder; no camera/online dependencies.
+# Offline QR/Data Matrix/Aztec scanning with static decoder and optional dynamically loaded local MF capture.
 if(WIN32)
   set(ZXING_READERS ON CACHE BOOL "" FORCE)
   set(ZXING_WRITERS OFF CACHE STRING "" FORCE)
@@ -1184,7 +1184,7 @@ if(WIN32)
   if(MSVC)
     set_property(TARGET ZXing PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   endif()
-  target_sources(contour-platform-win PRIVATE src/qr_scan_win.cpp)
+  target_sources(contour-platform-win PRIVATE src/qr_scan_win.cpp src/qr_camera_win.cpp)
   target_link_libraries(contour-platform-win PUBLIC ZXing::ZXing windowscodecs ole32)
   install(FILES "${contour_zxing_SOURCE_DIR}/LICENSE" DESTINATION Licenses RENAME zxing-cpp-LICENSE.txt)
   install(FILES docs/ZXING-NOTICES.txt DESTINATION Licenses RENAME zxing-cpp-NOTICES.txt)
