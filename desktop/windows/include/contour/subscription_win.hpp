@@ -1,10 +1,12 @@
 #pragma once
 #include "subscription.hpp"
+#include "contour/source_incremental.hpp"
 #include "iptv.hpp"
 #include "store.hpp"
 #include <stop_token>
 namespace contour {
-struct SourceCacheRow {std::string uri,source,source_id;std::string measured_at;std::string previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;};
+static_assert(incremental_source_cap==source_total_entries&&incremental_membership_cap==source_list_entries);
+struct SourceCacheRow {std::string uri,source,source_id;std::string measured_at;std::string previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<SourceScanReceipt> scan_receipt;};
 struct SourceCache {std::string fetched_at;std::vector<SourceCacheRow> rows;Json source_states=Json::object();};
 SourceCache load_source_cache(const Store& store);
 // Write inactive DPAPI chunks first, then publish the manifest; old cache survives an interrupted write.

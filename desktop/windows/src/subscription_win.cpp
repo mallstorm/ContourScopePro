@@ -1,4 +1,5 @@
 #include "contour/subscription_win.hpp"
+#include "contour/profiles_win.hpp"
 #include "contour/platform.hpp"
 #include "contour/protected_settings.hpp"
 #include "contour/dns_health.hpp"
@@ -80,6 +81,24 @@ CacheManifest source_manifest(const Store& store){
 }
 std::string source_chunk_key(const std::string& slot,std::size_t index){return "source-cache-dpapi-v1-"+slot+"-"+std::to_string(index);}
 std::string source_state_key(const std::string& slot){return "source-cache-meta-dpapi-v2-"+slot;}
+std::optional<SourceScanReceipt> parse_scan_receipt(const Json& row,const std::string& uri){
+    try{
+        if(!row.contains("scan_receipt"))return {};const auto& j=row.at("scan_receipt");
+        if(!j.is_object()||j.size()!=7||!j.contains("v")||!j.at("v").is_number_integer()||j.at("v").get<std::int64_t>()!=1||
+           !j.contains("utc")||!j.at("utc").is_number_integer())return {};
+        const auto measured=j.at("result").get<std::string>();
+        if(measured!="working"&&measured!="nonworking")return {};
+        SourceScanReceipt receipt{j.at("profile").get<std::string>(),j.at("provenance").get<std::string>(),j.at("network").get<std::string>(),j.at("criteria").get<std::string>(),
+            j.at("utc").get<std::int64_t>(),measured=="working"?IncrementalMeasured::working:IncrementalMeasured::nonworking};
+        if(!receipt.valid()||receipt.profile!=profile_id(GatewayProfile::parse(uri)))return {};
+        return receipt;
+    }catch(...){return {};} // optional receipt corruption never rejects a valid legacy row or rewrites disk
+}
+Json encode_scan_receipt(const SourceScanReceipt& receipt,const std::string& uri){
+    if(!receipt.valid()||receipt.profile!=profile_id(GatewayProfile::parse(uri)))throw std::runtime_error("Некорректная квитанция проверки источника");
+    return {{"v",1},{"profile",receipt.profile},{"provenance",receipt.provenance},{"network",receipt.network},{"criteria",receipt.criteria},
+            {"utc",receipt.measured_utc},{"result",receipt.measured==IncrementalMeasured::working?"working":"nonworking"}};
+}
 void validate_source_row(const SourceCacheRow& row){
     if(row.uri.empty()||row.uri.size()>4096||row.source.empty()||row.source.size()>256||row.source_id.size()>80||row.measured_at.size()>40||row.previous_state.size()>24||row.previous_https_ms<0||row.previous_https_ms>3600000||row.source_ids.size()>16||std::any_of(row.source_ids.begin(),row.source_ids.end(),[](const auto& id){return id.empty()||id.size()>80;})||GatewayProfile::parse(row.uri).protocol=="direct")throw std::runtime_error("Недопустимая запись источника");
 }
@@ -88,7 +107,7 @@ SourceCache load_source_cache(const Store& store){
     auto m=source_manifest(store);SourceCache c{m.fetched_at,{}};if(m.source_states){c.source_states=read_protected_setting(store,source_state_key(m.slot));if(!c.source_states.is_object()||c.source_states.size()>128)throw std::runtime_error("Метаданные источника повреждены");}c.rows.reserve(m.rows);
     for(std::size_t i=0;i<m.chunks;++i){
         auto chunk=read_protected_setting(store,source_chunk_key(m.slot,i));if(!chunk.is_array()||chunk.empty()||chunk.size()>m.rows-c.rows.size())throw std::runtime_error("Фрагмент кэша источников отсутствует или повреждён");
-        for(const auto& j:chunk){SourceCacheRow row{j.at("uri").get<std::string>(),j.at("source").get<std::string>(),j.value("source_id",std::string{}),j.value("measured_at",std::string{}),j.value("previous_state",std::string{}),j.value("previous_https_ms",0LL),j.value("source_ids",std::vector<std::string>{})};validate_source_row(row);c.rows.push_back(std::move(row));}
+        for(const auto& j:chunk){SourceCacheRow row{j.at("uri").get<std::string>(),j.at("source").get<std::string>(),j.value("source_id",std::string{}),j.value("measured_at",std::string{}),j.value("previous_state",std::string{}),j.value("previous_https_ms",0LL),j.value("source_ids",std::vector<std::string>{})};validate_source_row(row);row.scan_receipt=parse_scan_receipt(j,row.uri);c.rows.push_back(std::move(row));}
     }
     if(c.rows.size()!=m.rows)throw std::runtime_error("Кэш источников неполон");
     return c;
@@ -102,7 +121,7 @@ void save_source_cache(Store& store,const SourceCache& cache){
         write_protected_setting(store,source_chunk_key(slot,index++),chunk);chunk=Json::array();bytes=2;
     };
     for(const auto& row:cache.rows){
-        validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};if(!row.source_id.empty())j["source_id"]=row.source_id;if(!row.source_ids.empty())j["source_ids"]=row.source_ids;if(!row.measured_at.empty()){j["measured_at"]=row.measured_at;j["previous_state"]=row.previous_state;j["previous_https_ms"]=row.previous_https_ms;}const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
+        validate_source_row(row);Json j={{"uri",row.uri},{"source",row.source}};if(!row.source_id.empty())j["source_id"]=row.source_id;if(!row.source_ids.empty())j["source_ids"]=row.source_ids;if(!row.measured_at.empty()){j["measured_at"]=row.measured_at;j["previous_state"]=row.previous_state;j["previous_https_ms"]=row.previous_https_ms;}if(row.scan_receipt)j["scan_receipt"]=encode_scan_receipt(*row.scan_receipt,row.uri);const auto size=j.dump().size()+1;if(bytes+size>source_chunk_budget)flush();bytes+=size;chunk.push_back(std::move(j));
     }
     flush();write_protected_setting(store,source_state_key(slot),cache.source_states);store.set(source_manifest_key,Json({{"v",1},{"slot",slot},{"fetched_at",cache.fetched_at},{"chunks",index},{"rows",cache.rows.size()},{"source_states",true}}).dump());
     // The previous slot no longer participates in recovery. Clear old encrypted values only after commit.

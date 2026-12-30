@@ -89,6 +89,72 @@ capacity.rows[0].measured_at="2026-12-28T18:00:00Z";capacity.rows[0].previous_st
  require(ok&&load_scanner_ratings(rating_store,scope,{updates[0].profile}).at(updates[0].profile).at=="2026-12-29T00:00:02Z"&&load_scanner_ratings(rating_store,alternate_scope,{updates[0].profile}).at(updates[0].profile).median_ms==73,"Concurrent same-bucket differing criteria preserved");
 }
 std::cout<<"PASS 30000 offline source identifiers and synthetic capacity rating observations encrypted/reopened; no candidate was probed\n";}
+
+{Temp receipt_dir;const auto digest=[](const std::string& value){return scanner_scope_digest(value);};
+ auto net=digest("owned-network"),profile=digest("owned-profile"),registry=digest("owned registry edition");
+ auto def=incremental_source_definition(registry,"owned","https://owned.example/source","http",digest),val=incremental_source_validators("\"owned\"","Tue, 29 Dec 2026 12:00:00 GMT",digest);
+ auto scope=incremental_selected_scope(registry,{{"owned",def}},digest);
+ require(incremental_sha(def)&&incremental_sha(val)&&incremental_sha(scope)&&incremental_source_definition(registry,"owned","https://owned.example/other","http",digest)!=def&&
+     incremental_source_definition(registry,"owned","https://owned.example/source","socks5",digest)!=def&&incremental_source_definition(digest("new registry"),"owned","https://owned.example/source","http",digest)!=def&&
+     incremental_source_validators("bad\r\nHeader","",digest).empty(),"definition/edition/path/protocol and exact validated request headers");
+ IncrementalCriteria cp{digest("target URL, expected 204, marker"),digest("independent strict control URLs+codes"),digest("pinned direct source protocol transport"),digest("exact TCP/HTTPS timeout policy"),digest("parser and scanner semantic version")};
+ auto criteria=incremental_criteria(cp,digest);require(incremental_sha(criteria),"exact criteria fingerprint");
+ for(int i=0;i<5;++i){auto changed=cp;std::string* fields[]={&changed.target_policy,&changed.control_policy,&changed.transport_policy,&changed.timeouts,&changed.semantics};*fields[i]=digest("changed");require(incremental_criteria(changed,digest)!=criteria,"each exact criteria dimension invalidates");}
+ auto old=incremental_source_membership(def,val,{profile,digest("other")},true,false,digest);
+ auto same=incremental_source_membership(def,val,{digest("other"),profile},true,false,digest);
+ require(old&&same&&*old==*same&&incremental_source_304(*old,*same,val,true,false),"exact complete independent 304 membership");
+ auto changed=incremental_source_membership(def,val,{digest("other"),digest("replacement")},true,false,digest);
+ require(changed&&!incremental_source_304(*old,*changed,val,true,false)&&!incremental_source_304(*old,*same,digest("wrong"),true,false)
+     &&!incremental_source_304(*old,*same,val,false,false)&&!incremental_source_304(*old,*same,val,true,true),"different membership/validator/unavailable/cancel cannot revalidate");
+ require(!incremental_source_membership(def,val,{profile,profile},true,false,digest)&&!incremental_source_membership(def,val,{profile},true,true,digest)&&!incremental_source_membership(def,val,{profile},false,false,digest),"ambiguous duplicate/truncated source unknown");
+ std::stop_source cancelled;auto cancel_digest=[&](const std::string& v){cancelled.request_stop();return digest(v);};
+ require(!incremental_source_membership(def,val,{profile},true,false,cancel_digest,cancelled.get_token()),"cancelled membership no receipt");
+ auto inventory=IncrementalSourceInventory::build(def,val,{profile,digest("other")},true,false,digest);
+ require(inventory&&inventory->contains(profile)&&!inventory->contains(digest("missing profile")),"exact independent member lookup");
+ const std::map<std::string,IncrementalSourceInventory> inv{{"owned",*inventory}};
+ auto provenance=incremental_row_provenance(profile,scope,{"owned"},inv,digest);
+ require(provenance==incremental_provenance(scope,{{"owned",*old}},digest)&&incremental_row_provenance(digest("foreign"),scope,{"owned"},inv,digest).empty()&&
+     incremental_row_provenance(profile,scope,{"owned","missing"},inv,digest).empty()&&incremental_row_provenance(profile,scope,{"owned","owned"},inv,digest).empty(),"row must belong to every exact provenance source; ambiguity unknown");
+ require(incremental_sha(provenance)&&incremental_provenance(scope,{{"owned",*changed}},digest)!=provenance&&
+     incremental_provenance(digest("different selection"),{{"owned",*old}},digest)!=provenance&&incremental_provenance(scope,{{"owned",{}}},digest).empty(),"exact selection/source membership provenance");
+ constexpr std::int64_t now=1798675200;
+ std::vector<IncrementalCandidate> rows;rows.reserve(30000);
+ const auto id=[](std::size_t i){auto d=std::to_string(i);return std::string(64-d.size(),'0')+d;};
+ for(std::size_t i=0;i<30000;++i){IncrementalCandidate row{id(i),provenance,{}};
+     if(i>=10000)row.receipt=SourceScanReceipt{row.profile,provenance,net,criteria,i<20000?now-419:i<21000?now-420-static_cast<std::int64_t>(i-20000):now-1000,i<21000?IncrementalMeasured::working:IncrementalMeasured::nonworking};
+     rows.push_back(std::move(row));}
+ auto plan=incremental_scan_plan(rows,net,criteria,now,now-1,true);
+ require(plan.valid&&!plan.cancelled&&plan.untested==10000&&plan.due_working==150&&plan.deferred_due==850&&plan.fresh_working==10000&&plan.manual_nonworking==9000&&plan.indexes.size()==10150&&plan.indexes.front()==0&&plan.indexes[9999]==9999&&plan.indexes[10000]==20999&&plan.indexes.back()==20850,"30k exact new/due/negative/fresh plan and oldest first cap");
+ std::vector<IncrementalCandidate> boundary{rows[10000],rows[20000]};auto b=incremental_scan_plan(boundary,net,criteria,now,0,true);
+ require(b.fresh_working==1&&b.due_working==1&&b.indexes==std::vector<std::size_t>{1},"419/420 UTC due boundary");
+ boundary[0].receipt->measured_utc=now+1;b=incremental_scan_plan(boundary,net,criteria,now,0,true);require(b.untested==2&&!b.due_working,"future exact receipt invalidates clock globally");
+ boundary={rows[10000],rows[20000]};require(incremental_scan_plan(boundary,net,criteria,now,now+1,true).untested==2&&incremental_scan_plan(boundary,net,criteria,now,0,false).untested==2,"clock rollback/untrusted now all untested");
+ require(incremental_scan_plan(boundary,digest("other network"),criteria,now,0,true).untested==2&&incremental_scan_plan(boundary,net,digest("other criteria"),now,0,true).untested==2,"foreign scope no skip");
+ boundary[0].provenance=digest("new provenance");boundary[1].profile=digest("wrong profile");require(incremental_scan_plan(boundary,net,criteria,now,0,true).untested==2,"foreign profile/provenance no skip");
+ boundary={rows[10000],rows[10000]};require(incremental_scan_plan(boundary,net,criteria,now,0,true).untested==2,"ambiguous duplicate rows no skip");
+ auto stopped=incremental_scan_plan(rows,net,criteria,now,0,true,cancelled.get_token());require(stopped.cancelled&&!stopped.valid&&stopped.indexes.empty(),"cancelled plan no partial dispatch");
+ Store writer(receipt_dir.path);SourceCache cache{"2026-12-30T00:00:00Z",{{"http://127.0.0.1:19991","Owned fixture","owned"}}};
+ auto actual=profile_id(GatewayProfile::parse(cache.rows[0].uri));save_source_cache(writer,cache);
+ require(!load_source_cache(writer).rows[0].scan_receipt,"legacy row no fabricated receipt");
+ auto actual_inventory=IncrementalSourceInventory::build(def,val,{actual},true,false,digest);require(bool(actual_inventory),"owned cache exact membership");
+ auto actual_provenance=incremental_row_provenance(actual,scope,{"owned"},{{"owned",*actual_inventory}},digest);
+ SourceScanReceipt receipt{actual,actual_provenance,net,criteria,now,IncrementalMeasured::working};cache.rows[0].scan_receipt=receipt;save_source_cache(writer,cache);
+ auto manifest=writer.get("source-cache-manifest-v1");auto m=Json::parse(manifest);auto key="source-cache-dpapi-v1-"+m.at("slot").get<std::string>()+"-0";
+ auto raw=writer.get(key);require(raw.find(actual)==std::string::npos&&raw.find(actual_provenance)==std::string::npos&&load_source_cache(writer).rows[0].scan_receipt==receipt,"actual encrypted scoped receipt round trip");
+ auto invalid=cache;invalid.rows[0].scan_receipt->profile=digest("foreign");bool failed=false;try{save_source_cache(writer,invalid);}catch(...){failed=true;}
+ require(failed&&writer.get("source-cache-manifest-v1")==manifest&&writer.get(key)==raw&&load_source_cache(writer).rows[0].scan_receipt==receipt,"invalid new receipt retains exact prior manifest/chunk");
+ invalid=cache;invalid.rows.resize(source_total_entries+1);failed=false;try{save_source_cache(writer,invalid);}catch(...){failed=true;}
+ require(failed&&writer.get("source-cache-manifest-v1")==manifest&&writer.get(key)==raw,"cache size limit retains prior manifest/chunk");
+ auto chunk=read_protected_setting(writer,key);auto actual_json=chunk[0]["scan_receipt"];
+ for(int kind=0;kind<4;++kind){auto bad=actual_json;if(kind==0)bad["v"]=1.0;else if(kind==1)bad["utc"]="invalid";else if(kind==2)bad["profile"]=digest("foreign");else bad["extra"]=true;
+     chunk[0]["scan_receipt"]=bad;write_protected_setting(writer,key,chunk);auto corrupt=writer.get(key);auto read=load_source_cache(writer);
+     require(read.rows.size()==1&&!read.rows[0].scan_receipt&&writer.get(key)==corrupt&&writer.get("source-cache-manifest-v1")==manifest,"malformed optional receipt ignored without rewriting protected cache");
+ }
+ chunk[0].erase("scan_receipt");write_protected_setting(writer,key,chunk);
+ require(!load_source_cache(writer).rows[0].scan_receipt&&load_source_cache(writer).rows[0].uri==cache.rows[0].uri,"old schema/downgrade row remains readable, freshness gone");
+ std::cout<<"PASS incremental 30000 offline selector 10000 untested +150 due, 850 deferred, 10000 fresh, 9000 manual; exact provenance/criteria/time/cancel and DPAPI receipt legacy/malformed/atomic cap; no candidates probed\n";
+}
+
 {Temp registry_dir;std::filesystem::create_directories(registry_dir.path);auto target=registry_dir.path/L"dns-registry.json";
 Json valid={{"version",1},{"updated","2026-12-25T22:30:50Z"},{"providers",Json::array({Json{{"id","fixture"},{"name","Fixture"},{"enabled",false},{"protocols",{{"doh","https://resolver.example.com/dns-query"}}}}})}};
 {std::ofstream f(target,std::ios::binary);f<<valid.dump();}
