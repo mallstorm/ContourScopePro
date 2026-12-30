@@ -243,6 +243,7 @@ private fun CurrentLanTab(vm: NetViewModel) {
 @Composable
 private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
     val context=LocalContext.current;val activity=LocalActivity.current
+    val preferredHandlers=remember(ip){mutableStateMapOf<String,String>()}
     val services=vm.selectedLiveServices()
     var ports by remember(ip){mutableStateOf(LiveServicePolicy.commonPorts.toSet())}
     var expanded by remember(ip){mutableStateOf(false)}
@@ -281,13 +282,13 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                         Text(service.uri,style=MaterialTheme.typography.bodySmall)
                         val builtin=service.protocol in setOf("HTTP","HTTPS","ONVIF","RDP","VNC","TELNET","MQTT")
                         val external=service.protocol!="ONVIF"
-                        var handler by remember(service.id){mutableStateOf(ProtocolPreferences.handler(context,service.protocol))}
+                        val handler=preferredHandlers[service.protocol]?:ProtocolPreferences.handler(context,service.protocol)
                         Text("Предпочтительный способ открытия",style=MaterialTheme.typography.labelSmall)
                         FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
                             listOf(ProtocolPreferences.ASK to "Выбрать",ProtocolPreferences.BUILTIN to "В «Контуре»",ProtocolPreferences.EXTERNAL to "Внешний").forEach{(id,label)->
                                 val enabled=id==ProtocolPreferences.ASK||id==ProtocolPreferences.BUILTIN&&builtin||id==ProtocolPreferences.EXTERNAL&&external
                                 FilterChip(selected=handler==id||(id==ProtocolPreferences.ASK&&handler==ProtocolPreferences.PANEL),enabled=enabled,
-                                    onClick={handler=id;ProtocolPreferences.setHandler(context,service.protocol,id)},label={Text(label)})
+                                    onClick={preferredHandlers[service.protocol]=id;ProtocolPreferences.setHandler(context,service.protocol,id)},label={Text(label)})
                             }
                         }
                         if(builtin){

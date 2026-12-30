@@ -33,6 +33,8 @@ class LiveServicePolicyTest {
         assertEquals("rdp://$host:3390",LiveServicePolicy.discovered(d,host)?.uri)
         d.services="_rtsp._tcp.local";d.port=554;assertNull(LiveServicePolicy.discovered(d,host)?.uri)
         d.services="_ipp._tcp.local";d.port=631;assertEquals("IPP",LiveServicePolicy.discovered(d,host)?.protocol);assertNull(LiveServicePolicy.discovered(d,host)?.uri)
+        d.services="_mqtts._tcp.local";d.port=8883;assertEquals("mqtts://$host:8883",LiveServicePolicy.discovered(d,host)?.uri)
+        d.services="_telnet._tcp.local";d.port=23;assertEquals("telnet://$host:23",LiveServicePolicy.discovered(d,host)?.uri)
     }
     @Test fun tcpPortDoesNotEstablishProtocol(){
         val r=Models.PortResult().apply{ip=this@LiveServicePolicyTest.host;port=3389;open=true;service="RDP";confidence="low"}
