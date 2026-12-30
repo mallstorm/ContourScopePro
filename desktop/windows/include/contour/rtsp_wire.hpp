@@ -1,5 +1,6 @@
 #pragma once
 #include "contour/device_links.hpp"
+#include "contour/rtp_g711.hpp"
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -25,6 +26,11 @@ struct VideoTrack{Uri control,aggregate;unsigned payload_type=0;unsigned mode=0;
 VideoTrack parse_sdp(const Uri& base,std::string_view sdp);
 // Explicit wire-only HEVC selection. Existing playback calls the H264 overload.
 VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec);
+// Wire-only explicit selection; no production SETUP or device access.
+struct AudioTrack{const Uri control,aggregate;const unsigned payload_type;const rtp::G711Law law;};
+AudioTrack parse_g711_sdp(const Uri& base,std::string_view sdp,rtp::G711Law law,VideoCodec video_codec);
+enum class TrackChannels{video,audio};
 std::string session_id(std::string_view value);
 bool transport_tcp(std::string_view value);
+bool transport_tcp(std::string_view value,TrackChannels channels);
 }

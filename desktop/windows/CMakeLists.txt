@@ -913,11 +913,11 @@ if(MSVC)
 endif()
 
 # Native RTSP TCP/H264 video: protocol and pixel code, dynamically loaded OS MF codec.
-add_library(contour-camera-wire STATIC src/rtsp_wire.cpp src/rtp_h264.cpp src/rtp_h265.cpp src/video_pixels.cpp src/h264_sps.cpp)
+add_library(contour-camera-wire STATIC src/rtsp_wire.cpp src/rtp_h264.cpp src/rtp_h265.cpp src/rtp_g711.cpp src/video_pixels.cpp src/h264_sps.cpp)
 target_include_directories(contour-camera-wire PUBLIC include)
 target_compile_features(contour-camera-wire PUBLIC cxx_std_20)
 target_link_libraries(contour-camera-wire PUBLIC contour-device-links)
-foreach(c rtsp_wire rtp_h264 rtp_h265 video_pixels h264_sps)
+foreach(c rtsp_wire rtp_h264 rtp_h265 rtp_g711 video_pixels h264_sps)
   add_executable(contour-${c}-tests tests/${c}_tests.cpp)
   target_link_libraries(contour-${c}-tests PRIVATE contour-camera-wire)
   add_test(NAME ${c}-regression COMMAND contour-${c}-tests)

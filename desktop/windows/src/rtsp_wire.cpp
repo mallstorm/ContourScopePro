@@ -110,14 +110,75 @@ VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec){
         }if(codec==VideoCodec::h265)invalid();return result;
     }invalid();
 }
+AudioTrack parse_g711_sdp(const Uri& base,std::string_view sdp,rtp::G711Law law,VideoCodec video_codec){
+    if((law!=rtp::G711Law::pcmu&&law!=rtp::G711Law::pcma)||(video_codec!=VideoCodec::h264&&video_codec!=VideoCodec::h265))invalid();
+    // Keep existing video parser/selection unchanged; explicit second track must
+    // share the very same validated RTSP endpoint and aggregate URI.
+    const auto video=parse_sdp(base,sdp,video_codec);
+    struct Media{bool audio=false,supported=false,control_seen=false;std::vector<unsigned> pts;
+        std::map<unsigned,std::string> maps,fmtp;std::string control;};
+    std::vector<Media> all;std::string aggregate;bool aggregate_seen=false;
+    while(!sdp.empty()){
+        auto line=take(sdp,'\n');if(!line.empty()&&line.back()=='\r')line.remove_suffix(1);
+        if(line.empty())continue;
+        if(line.starts_with("m=")){
+            auto x=line.substr(2);auto kind=take(x,' ');auto port=take(x,' ');auto proto=take(x,' ');
+            Media m;m.audio=kind=="audio";
+            if(m.audio){number(port,65535);m.supported=proto=="RTP/AVP"||proto=="RTP/AVP/TCP";
+                while(!x.empty()){auto a=take(x,' ');if(a.empty())continue;auto pt=number(a,127);
+                    if(std::find(m.pts.begin(),m.pts.end(),pt)!=m.pts.end())invalid();m.pts.push_back(pt);}
+                if(m.pts.empty())invalid();}
+            all.push_back(std::move(m));continue;
+        }
+        if(all.empty()){
+            if(line.starts_with("a=control:")){if(aggregate_seen)invalid();aggregate_seen=true;aggregate=trim(line.substr(10));if(aggregate.empty())invalid();}
+            else if(line.starts_with("a=rtpmap:")||line.starts_with("a=fmtp:"))invalid();
+            continue;
+        }
+        auto& m=all.back();if(!m.audio)continue;
+        if(line.starts_with("a=control:")){
+            if(m.control_seen)invalid();m.control_seen=true;m.control=trim(line.substr(10));if(m.control.empty())invalid();
+        }else if(line.starts_with("a=rtpmap:")||line.starts_with("a=fmtp:")){
+            const bool mapping=line.starts_with("a=rtpmap:");auto rest=line.substr(mapping?9:7);
+            auto pt=number(take(rest,' '),127);auto value=lower(trim(rest));
+            if(value.empty()||std::find(m.pts.begin(),m.pts.end(),pt)==m.pts.end())invalid();
+            auto& table=mapping?m.maps:m.fmtp;if(!table.emplace(pt,std::move(value)).second)invalid();
+        }
+    }
+    const auto session=aggregate.empty()||aggregate=="*"?base:resolve(base,aggregate);
+    if(session.string()!=video.aggregate.string())invalid();
+    auto exact=[](const std::string& mapping,rtp::G711Law l){
+        return l==rtp::G711Law::pcma?(mapping=="pcma/8000"||mapping=="pcma/8000/1"):
+            (mapping=="pcmu/8000"||mapping=="pcmu/8000/1");
+    };
+    std::optional<AudioTrack> found;
+    for(const auto& m:all)if(m.audio&&m.supported)for(auto pt:m.pts){
+        auto it=m.maps.find(pt);bool mapped=it!=m.maps.end();
+        auto encoding=mapped?std::string_view(it->second):std::string_view{};
+        bool pcma=encoding=="pcma"||encoding.starts_with("pcma/");
+        bool pcmu=encoding=="pcmu"||encoding.starts_with("pcmu/");
+        // A static assignment cannot be relabelled, even if another candidate exists.
+        if(pt==0||pt==8){if(mapped&&!exact(it->second,pt==8?rtp::G711Law::pcma:rtp::G711Law::pcmu))invalid();}
+        else if(pcma||pcmu){if(pt<96||!exact(it->second,pcma?rtp::G711Law::pcma:rtp::G711Law::pcmu))invalid();}
+        if(!rtp::g711_payload_type(law,pt))continue;
+        if(pt>=96&&(!mapped||!exact(it->second,law)))continue;
+        if(m.fmtp.contains(pt)||m.control.empty()||m.control=="*"||found)invalid();
+        auto control=resolve(base,m.control);
+        if(control.string()==video.control.string()||control.string()==session.string())invalid();
+        found.emplace(AudioTrack{std::move(control),session,pt,law});
+    }
+    if(!found)invalid();return *found;
+}
 std::string session_id(std::string_view v){
     auto id=trim(take(v,';'));if(id.empty()||id.size()>128||std::any_of(id.begin(),id.end(),[](unsigned char c){return !((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.');}))invalid();return std::string(id);
 }
-bool transport_tcp(std::string_view v){
+bool transport_tcp(std::string_view v){return transport_tcp(v,TrackChannels::video);}
+bool transport_tcp(std::string_view v,TrackChannels channels){
+    if(channels!=TrackChannels::video&&channels!=TrackChannels::audio)return false;
     auto protocol=lower(trim(take(v,';')));if(protocol!="rtp/avp/tcp")return false;bool unicast=false,interleaved=false,ssrc=false,mode=false;
     while(!v.empty()){
         auto part=lower(trim(take(v,';')));if(part=="unicast"){if(unicast)return false;unicast=true;}
-        else if(part=="interleaved=0-1"){if(interleaved)return false;interleaved=true;}
+        else if(part==(channels==TrackChannels::audio?"interleaved=2-3":"interleaved=0-1")){if(interleaved)return false;interleaved=true;}
         else if(part.starts_with("ssrc=")){auto value=std::string_view(part).substr(5);if(ssrc||value.size()!=8||std::any_of(value.begin(),value.end(),[](char c){return !(c>='0'&&c<='9')&&!(c>='a'&&c<='f');}))return false;ssrc=true;}
         else if(part=="mode=play"||part=="mode=\"play\""){if(mode)return false;mode=true;}
         else return false; // no UDP, multicast, destination, source override
