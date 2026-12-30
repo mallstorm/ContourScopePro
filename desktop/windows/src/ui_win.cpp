@@ -5261,12 +5261,13 @@ struct App {
         if(MessageBoxW(hwnd,L"Удалить этот сохранённый профиль?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         require_removable();remove_profile_by_id(*store,id);profile_feedback="Сервер удалён";build();
     }
-    HWND native_profile_list=nullptr;ProfileListSnapshot native_profile_model;std::string native_profile_page,library_selected_id,scan_selected_id,source_result_selected_id,task_native_selected_id;std::optional<ProfileListSelection> native_profile_pending;
+    HWND native_profile_list=nullptr;ProfileListSnapshot native_profile_model;std::string native_profile_page,library_selected_id,scan_selected_id,source_result_selected_id,task_native_selected_id,data_project_native_selected_id,data_report_native_selected_id;std::optional<ProfileListSelection> native_profile_pending;
     bool native_profile_context_current(){
         if(root==2)return state().page.empty()&&state().filter!="Расписание"&&native_profile_page=="tasks";
+        if(root==3)return state().page.empty()&&((state().filter=="Проекты"&&native_profile_page=="data-projects")||((state().filter=="История"||state().filter=="Отчёты")&&native_profile_page=="data-reports"));
         return root==1&&state().page==native_profile_page&&(native_profile_page=="route-servers"||native_profile_page=="profile-scan"||(native_profile_page=="routing-sources"&&!source_catalog_first));
     }
-    std::string& native_profile_selection(){return native_profile_page=="tasks"?task_native_selected_id:native_profile_page=="route-servers"?library_selected_id:native_profile_page=="routing-sources"?source_result_selected_id:scan_selected_id;}
+    std::string& native_profile_selection(){return native_profile_page=="data-projects"?data_project_native_selected_id:native_profile_page=="data-reports"?data_report_native_selected_id:native_profile_page=="tasks"?task_native_selected_id:native_profile_page=="route-servers"?library_selected_id:native_profile_page=="routing-sources"?source_result_selected_id:scan_selected_id;}
     LRESULT native_profile_notice(const NMHDR* header){
         if(!header||header->hwndFrom!=native_profile_list)return 0;
         if(header->code==LVN_GETDISPINFOW){auto* info=reinterpret_cast<NMLVDISPINFOW*>(const_cast<NMHDR*>(header));auto& item=info->item;if((item.mask&LVIF_TEXT)&&item.pszText&&item.cchTextMax>0){const auto* row=item.iItem>=0?native_profile_model.row(static_cast<std::size_t>(item.iItem)):nullptr;const wchar_t* text=row&&item.iSubItem>=0&&item.iSubItem<6?row->cells[item.iSubItem].c_str():L"";wcsncpy_s(item.pszText,static_cast<std::size_t>(item.cchTextMax),text,_TRUNCATE);}return 0;}
@@ -6528,7 +6529,7 @@ struct App {
         const auto r=selected_report();
         if(!r){label("Отчёт не найден.",0,8,w,48);return 80;}
         const float action=dashboard::cell(w,3,8);
-        label(r->title,0,6,w,30,22,true);
+        label(r->title,0,6,std::max(40.f,w-90),30,22,true);auto report_id_label=label("№"+std::to_string(r->id),std::max(40.f,w-88),6,std::max(1.f,std::min(88.f,w-40)),30,13,true,true,palette.muted);SetWindowLongPtrW(report_id_label,GWLP_ID,25306);
         panel(0,44,w,95);
         label(task_result_title(*r),15,56,w-30,30,20,true,true,task_has_problem(*r)?palette.text:palette.accent);
         label(r->target,15,91,w-30,36,13,false,true,palette.muted);
@@ -6601,93 +6602,51 @@ struct App {
         for(std::size_t i=0;i<files.size();++i)
             label(std::string(files[i].second)+" · "+(sizes[i]?size_label(*sizes[i]):"—"),x+16,y+113+21*static_cast<float>(i),w-32,22,13,false,true);
     }
-    float data_projects_dashboard(float w){
-        const bool full=reference_body(w);const auto query=values()[target_id];auto rows=store?store->projects(50,state().project_page*50,query):std::vector<std::pair<std::int64_t,std::string>>{};const auto summary=data_summary();const auto found=store?std::optional<std::int64_t>(store->project_count(query)):std::nullopt;
-        const float tabs=dashboard::cell(w,5,6);float y=6;const char* names[]={"Проекты","История","Отчёты","Хранилище"};
-        const int data_icons[]={10,9,7,17};for(int i=0;i<4;++i){auto f=std::string(names[i]);auto ctl=dense_button(f,f,i*(tabs+6),y,tabs,31,[this,f]{state().filter=f;state().scroll=0;build();},i==0);tab_visual(ctl,f,data_icons[i],tabs,full?15.f:13.f);}
-        dense_button("Резервная копия","Резервные копии",4*(tabs+6),y,tabs,31,[&]{backup();});y+=40;
-        if(full){auto project_query=edit(target_id,"Поиск по проектам",0,y,w*.31f,38);SendMessageW(project_query,EM_SETLIMITTEXT,128,0);auto search=dense_button("Поиск проекта","Найти",w*.32f,y,w*.10f-5,38,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);icon_visual(search,7);auto reset=dense_button("Сбросить поиск проекта","×",w*.42f,y,36,38,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);icon_visual(reset,14,true);
-            const float x=w*.42f+44,aw=(w-x-18)/4;auto create=dense_button("Новый проект","Создать проект",x,y,aw,38,[&]{push("newproject");},true);icon_visual(create,19);auto imp=dense_button("Импорт Android v14","Импорт",x+aw+6,y,aw,38,[&]{import_preview();});icon_visual(imp,17);auto exp=dense_button("Экспорт локальной базы","Экспорт копии",x+2*(aw+6),y,aw,38,[&]{backup();});icon_visual(exp,18);dense_button("Каталог данных","Каталог данных",x+3*(aw+6),y,aw,38,[&]{choose_directory();});y+=47;
-        }else{auto field=edit(target_id,"Поиск по проектам",0,y,w*.60f,33);SendMessageW(field,EM_SETLIMITTEXT,128,0);dense_button("Поиск проекта","Найти",w*.61f,y,w*.25f,33,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);dense_button("Сбросить поиск проекта","×",w*.88f,y,w*.12f,33,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);y+=40;dense_button("Новый проект","+ Создать проект",0,y,w*.34f,33,[&]{push("newproject");},true);dense_button("Импорт Android v14","Импорт",w*.34f+8,y,w*.25f-8,33,[&]{import_preview();});dense_button("Каталог данных","Каталог данных",w*.59f+8,y,w*.41f-8,33,[&]{choose_directory();});y+=42;}
-        const float left=w*.20f-4,tx=left+8,tw=w*.51f-8,dx=tx+tw+8,dw=w-dx;const float ph=std::max(reference_body(w)?570.f:310.f,56+static_cast<float>(rows.size())*37);
-        panel(0,y,left,ph);section_heading("Разделы",10,y+8,left-20);
-        dense_button("Проекты",summary?"▣ Проекты · "+std::to_string(summary->projects):"▣ Проекты",8,y+42,left-16,34,[&]{state().filter="Проекты";build();},true);
-        dense_button("История",summary?"История · "+std::to_string(summary->report_rows):"История",8,y+83,left-16,34,[&]{state().filter="История";build();});
-        dense_button("Отчёты",summary?"Отчёты · "+std::to_string(summary->final_reports):"Отчёты",8,y+124,left-16,34,[&]{state().filter="Отчёты";build();});
-        dense_button("Хранилище","Хранилище",8,y+165,left-16,34,[&]{state().filter="Хранилище";build();});
-        if(full){std::size_t servers=0,route_count=0;try{if(store){servers=saved_profiles(*store).size();route_count=routing_cards(*store).size();}}catch(...){}auto srv=dense_button("Серверы данных","Серверы · "+std::to_string(servers),8,y+210,left-16,39,[&]{switch_routing_workspace("route-servers");});icon_visual(srv,10);auto routes=dense_button("Маршруты данных","Маршруты · "+std::to_string(route_count),8,y+256,left-16,39,[&]{open_section("keys");});icon_visual(routes,2);}
-        panel(tx,y,tw,ph);section_heading(found&&summary?"Проекты · "+std::to_string(*found)+" из "+std::to_string(summary->projects):"Проекты",tx+10,y+8,tw-20,5399);
-        label("Название проекта",tx+(full?44.f:10.f),y+36,full?tw*.48f-44:tw-96,22,12,true,true,palette.muted);if(full)label("Источник",tx+tw*.53f,y+36,tw*.27f,22,12,true,true,palette.muted);label("ID",tx+tw-80,y+36,70,22,12,true,true,palette.muted);
-        float ry=y+58;for(const auto& [id,name]:rows){const auto group=static_cast<UINT_PTR>(next_id);auto centered=[&](HWND c){if(c)SetPropW(c,L"Contour.RowCenter",reinterpret_cast<HANDLE>(group));return c;};if(full){auto choose=centered(dense_button("Выбрать проект "+name,state().selected_project==id?"✓":"□",tx+8,row_center(ry,34,31),30,31,[this,id]{state().selected_project=id;if(store&&!store->readonly())store->set("selected-project",std::to_string(id));build();},state().selected_project==id));if(DWORD_PTR d=0;GetWindowSubclass(choose,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->check_button=true;}
-            auto project=centered(dense_button(name,name,tx+(full?43.f:8.f),row_center(ry,34,31),full?tw*.49f-43:tw-92,31,[this,id]{state().selected_project=id;if(store&&!store->readonly())store->set("selected-project",std::to_string(id));push("project");},state().selected_project==id,0,13));if(full){icon_visual(project,10);centered(label(store?store->project_origin(id):"—",tx+tw*.53f,row_center(ry,34,25),tw*.26f-5,25,12,false,true,palette.muted));}fit_text(project,name);centered(label(std::to_string(id),tx+tw-78,row_center(ry,34,25),70,25,12,false,true,palette.muted));line(tx+8,ry+34,tw-16,1,palette.border);ry+=37;}
-        if(rows.empty())SetWindowLongPtrW(label(query.empty()?"Создайте первый проект.":"Проекты по запросу не найдены.",tx+12,ry,tw-24,50,14,false,true,palette.muted),GWLP_ID,25012);
-        panel(dx,y,dw,ph);section_heading("Выбранный проект",dx+10,y+8,dw-20,5400);
-        const auto name=store?store->project_name(state().selected_project):std::optional<std::string>{};label(name.value_or("Не выбран"),dx+10,y+40,dw-20,42,16,true,true,palette.accent);
-        if(name){if(full){const auto pid=state().selected_project;label("Идентификатор: "+std::to_string(pid),dx+10,y+86,dw-20,30,14,false,true);label("Источник: "+store->project_origin(pid),dx+10,y+123,dw-20,30,14,false,true);const auto meta=store->project_metadata(pid);const auto stored=meta?std::to_string(meta->payload_bytes)+" Б":"—";label("JSON метаданных импорта: "+stored,dx+10,y+160,dw-20,30,13,false,true,palette.muted);section_heading("Сведения проекта · без связи с отчётами",dx+10,y+201,dw-20);label(store->project_details(pid),dx+10,y+238,dw-20,std::max(60.f,ph-340),12,false,true,palette.muted);const auto export_w=(dw-26)/2;auto export_ctl=dense_button("Экспорт метаданных проекта","Экспорт проекта",dx+10,y+ph-85,export_w,34,[this,pid]{export_project_metadata(pid);},false,25413);icon_visual(export_ctl,18);auto backup_ctl=dense_button("Резервная копия всех данных","Копия базы",dx+16+export_w,y+ph-85,export_w,34,[&]{backup();});icon_visual(backup_ctl,18);}else{const auto pid=state().selected_project;label(store->project_details(pid),dx+10,y+86,dw-20,ph-180,12,false,true,palette.muted);dense_button("Экспорт метаданных проекта","Экспорт проекта",dx+10,y+ph-85,dw-20,34,[this,pid]{export_project_metadata(pid);},false,25413);}auto open=dense_button("Открыть проект","Открыть",dx+10,y+ph-43,dw-20,34,[&]{push("project");},true);if(full)icon_visual(open,19);}
-        else label("Выберите проект из таблицы.",dx+10,y+88,dw-20,70,13,false,true,palette.muted);
-        y+=ph+10;const bool more=found&&static_cast<std::int64_t>((state().project_page+1)*50)<*found;if(state().project_page||more){const auto half=(w-8)/2;if(state().project_page)dense_button("Предыдущие 50","Предыдущие 50",0,y,half,32,[&]{--state().project_page;state().scroll=0;build();});if(more)dense_button("Следующие 50","Следующие 50",half+8,y,half,32,[&]{++state().project_page;state().scroll=0;build();});y+=40;}
-        storage_panel(0,y,w*.60f);dense_button("Локальный плеер","Локальный плеер",w*.62f,y,w*.38f,34,[&]{push("media");},false,209);
-        dense_button("Резервная копия","Резервная копия",w*.62f,y+43,w*.38f,34,[&]{backup();});
-        y+=208;if(!data_export_feedback.empty()){auto feedback=label(data_export_feedback,0,y,w,40,13,false,false,palette.accent);SetWindowLongPtrW(feedback,GWLP_ID,25415);y+=45;}return data_summary_panel(0,y,w);
-    }
     float data_view(float w) {
         if(state().filter=="Все")state().filter="Проекты";
-        if(w>=730&&state().filter=="Проекты")return data_projects_dashboard(w);
-        chips({"Проекты","История","Отчёты","Хранилище"},w,8,true);
-        float y=56;
-        if(state().filter=="Проекты") {
-            const auto layout=dashboard::split(w,0.63f);auto field=edit(target_id,"Поиск по проектам",0,y,w*.60f,34);SendMessageW(field,EM_SETLIMITTEXT,128,0);dense_button("Поиск проекта","Найти",w*.61f,y,w*.25f,34,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);dense_button("Сбросить поиск проекта","×",w*.88f,y,w*.12f,34,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);y+=43;
-            auto rows=store?store->projects(50,state().project_page*50,values()[target_id]):std::vector<std::pair<std::int64_t,std::string>>{};
-            const auto count=static_cast<int>(rows.size());const auto found=store?std::optional<std::int64_t>(store->project_count(values()[target_id])):std::nullopt;const auto summary=data_summary();
-            const float header=54;
-            const bool more=found&&static_cast<std::int64_t>((state().project_page+1)*50)<*found;const float pg=(state().project_page||more)?45.0f:0.0f;
-            const float body=count?count*62.0f:57.0f;
-            const float project_height=header+body+pg+61;
-            panel(0,y,layout.first,project_height);
-            if(layout.two)storage_panel(layout.second_x,y,layout.second);
-            label(found&&summary?"Мои проекты · "+std::to_string(*found)+" из "+std::to_string(summary->projects):"Мои проекты",16,y+12,layout.first-32,30,19,true,true);
-            float row_y=y+header;
-            if(rows.empty()){SetWindowLongPtrW(label(values()[target_id].empty()?"Создайте первый проект.":"Проекты по запросу не найдены.",16,row_y,layout.first-32,38,14,false,true,palette.muted),GWLP_ID,25012);row_y+=body;}
-            for(const auto& [id,name]:rows){
-                const bool current=state().selected_project==id;
-                tile(name,current?"Выбранный проект · открыть":"Открыть проект",12,row_y,layout.first-24,56,[this,id]{
-                    state().selected_project=id;if(store)store->set("selected-project",std::to_string(id));push("project");
-                },current);
-                row_y+=62;
-            }
-            if(pg>0){
-                const float bw=dashboard::cell(layout.first-24,2,8);
-                if(state().project_page)button("Предыдущие 50",12,row_y,bw,35,[&]{--state().project_page;state().scroll=0;build();});
-                if(more)button("Следующие 50",20+bw,row_y,bw,35,[&]{++state().project_page;state().scroll=0;build();});
-                row_y+=pg;
-            }
-            button("Новый проект",12,row_y+4,178,38,[&]{push("newproject");},true);
-            y+=layout.two?std::max(project_height,194.0f)+14:project_height+14;
-            if(!layout.two){storage_panel(0,y,w);y+=208;}
-        }else if(state().filter=="История"||state().filter=="Отчёты") {
-            const bool final=state().filter=="Отчёты";
-            auto& index=final?state().report_page:state().history_page;
-            const auto summary=data_summary();const auto count=summary?std::optional<std::int64_t>(final?summary->final_reports:summary->report_rows):std::nullopt;label(std::string(final?"Сохранённые отчёты":"История запусков")+(count?" · "+std::to_string(*count):""),0,y,w,28,18,true);y+=36;
-            auto page=store?store->reports(100,index*100,final?ReportList::final_top:ReportList::history):history;
-            if(final&&!store)std::erase_if(page,[](const auto& r){return r.parent_id>0||r.state==TaskState::running||r.state==TaskState::queued;});
-            if(page.empty()){label(final?"Завершённых отчётов пока нет.":"Запусков пока нет.",0,y,w,50);y+=58;}
-            for(const auto& r:page){const auto id=r.id;tile((r.parent_id?"↳ ":"")+r.title,task_result_title(r)+" · "+r.started,0,y,w,60,[this,id]{show_report(id);});y+=68;}
-            if(index){button("Предыдущие 100",0,y,220,40,[this,final]{--(final?state().report_page:state().history_page);state().scroll=0;build();});y+=52;}
-            if(count?static_cast<std::int64_t>((index+1)*100)<*count:page.size()==100){button("Следующие 100",0,y,220,40,[this,final]{++(final?state().report_page:state().history_page);state().scroll=0;build();});y+=52;}
-        }else {
-            storage_panel(0,y,std::min(w,520.0f));y+=207;y=data_summary_panel(0,y,w);
-            label("Каталог данных: "+utf8(directory.wstring()),0,y,w,50,14,false,false,palette.muted);y+=60;
-        }
-        label("Локальные действия",0,y,w,26,16,true);y+=32;
-        const int n=w>=710?4:2;
-        const float cw=dashboard::cell(w,n);
-        button("Локальный плеер",0,y,cw,38,[&]{push("media");},false,nullptr,209);
-        button("Импорт Android v14",cw+12,y,cw,38,[&]{import_preview();});
-        button("Каталог данных",n==4?2*(cw+12):0,y+(n==4?0:46),cw,38,[&]{choose_directory();});
-        if(w<730)button("Резервная копия",n==4?3*(cw+12):cw+12,y+(n==4?0:46),cw,38,[&]{backup();});
-        y+=n==4?52:98;
-        label(storage_error.empty()?"Проекты и история хранятся локально.":("Режим просмотра / сохранение недоступно: "+storage_error),0,y,w,54,13,false,false,palette.muted);
-        return y+60;
+        const bool compact=w<730;const auto summary=data_summary();float y=6;const auto tabs=dashboard::cell(w,4,6);const char* names[]={"Проекты","История","Отчёты","Хранилище"};const int icons[]={10,9,7,17};
+        for(int i=0;i<4;++i){auto n=std::string(names[i]);auto ctl=dense_button(n,n,i*(tabs+6),y,tabs,31,[this,n]{state().filter=n;state().scroll=0;build();},state().filter==n);if(!compact)tab_visual(ctl,n,icons[i],tabs,15.f);fit_text(ctl,n);}y+=38;
+        const auto valid=[this](const std::string& page,const ProfileListSelection& expected){auto actual=native_profile_action_selection(page);return actual&&actual->id==expected.id&&actual->generation==expected.generation;};
+        if(state().filter=="Проекты"){
+            const auto query=values()[target_id];auto rows=store?store->projects(50,state().project_page*50,query):std::vector<std::pair<std::int64_t,std::string>>{};const auto found=store?std::optional<std::int64_t>(store->project_count(query)):std::nullopt;
+            auto field=edit(target_id,"Поиск по проектам",0,y,w*.60f,32);SendMessageW(field,EM_SETLIMITTEXT,128,0);dense_button("Поиск проекта","Найти",w*.61f,y,w*.25f,32,[&]{capture();state().project_page=0;state().scroll=0;build();},false,25010);dense_button("Сбросить поиск проекта","×",w*.88f,y,w*.12f,32,[&]{if(auto field=GetDlgItem(viewport,target_id))SetWindowTextW(field,L"");capture();values()[target_id].clear();state().project_page=0;build();},false,25011);y+=38;
+            const auto aw=dashboard::cell(w,4,6);auto create=dense_button("Новый проект","+ Проект",0,y,aw,31,[&]{push("newproject");},true);EnableWindow(create,store&&!store->readonly());auto imp=dense_button("Импорт Android v14","Импорт",aw+6,y,aw,31,[&]{import_preview();});EnableWindow(imp,store&&!store->readonly());dense_button("Резервная копия","Копия базы",2*(aw+6),y,aw,31,[&]{backup();});dense_button("Каталог данных","Каталог",3*(aw+6),y,aw,31,[&]{choose_directory();});y+=38;
+            const auto tw=compact?w:w*.60f-4,dx=compact?0.f:tw+8,dw=compact?w:w-dx;
+            std::vector<ProfileListRow> model;for(const auto& [id,name]:rows)model.push_back({std::to_string(id),{wide(name+" · №"+std::to_string(id)),wide(store?store->project_origin(id):"—"),wide(std::to_string(id)),L"",L"",L""}});
+            data_project_native_selected_id=std::to_string(state().selected_project);
+            section_heading(found&&summary?"Проекты · "+std::to_string(*found)+" из "+std::to_string(summary->projects):"Проекты",0,y,tw,5399);y+=29;
+            const std::array<const wchar_t*,6> headings={L"Название проекта",L"Источник",L"ID",L"",L"",L""};const auto shares=compact?std::array<float,6>{.75f,.25f,0,0,0,0}:std::array<float,6>{.63f,.25f,.12f,0,0,0};
+            const float lh=compact?108.f:210.f;
+            native_profile_table("data-projects","Локальные проекты",0,y,tw,lh,std::move(model),headings,shares);
+            auto selected=native_profile_action_selection("data-projects");std::optional<std::int64_t> pid;
+            if(selected){auto it=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return std::to_string(row.first)==selected->id;});if(it!=rows.end()){pid=it->first;state().selected_project=*pid;}}
+            const auto dy=compact?y+lh+6:y;const float dh=compact?117.f:210.f;panel(dx,dy,dw,dh);section_heading("Выбранный проект",dx+8,dy+4,dw-16,5400);
+            if(pid&&selected&&store){const auto id=*pid;const auto proof=*selected;const auto name=store->project_name(id).value_or("Проект недоступен");auto identity=label(name+" · №"+std::to_string(id),dx+8,dy+31,dw-16,24,14,true,true,palette.accent);SetWindowLongPtrW(identity,GWLP_ID,25304);fit_text(identity,name+" · №"+std::to_string(id));const auto meta=store->project_metadata(id);const auto text="Источник: "+store->project_origin(id)+" · JSON "+(meta?std::to_string(meta->payload_bytes)+" Б":"—");fit_text(label(text,dx+8,dy+55,dw-16,25,12,false,true,palette.muted),text);
+                if(!compact)label(store->project_details(id),dx+8,dy+82,dw-16,80,12,false,true,palette.muted);
+                const auto action=(dw-24)/2;auto exact=[this,id,proof,valid]{if(!valid("data-projects",proof)||state().selected_project!=id||!store||!store->project_name(id))throw std::runtime_error("Выбор проекта изменился");};
+                dense_button("Открыть проект","Открыть",dx+8,dy+dh-35,action,30,[this,id,exact]{exact();if(!store->readonly())store->set("selected-project",std::to_string(id));push("project");},true);
+                dense_button("Экспорт метаданных проекта","Экспорт",dx+16+action,dy+dh-35,action,30,[this,id,exact]{exact();export_project_metadata(id);},false,25413);
+            }else label(rows.empty()?"Нет проектов по этому запросу.":"Выберите точный проект.",dx+8,dy+33,dw-16,50,13,false,true,palette.muted);
+            y=std::max(y+lh,dy+dh)+7;
+            if(rows.empty()){SetWindowLongPtrW(label(query.empty()?"Создайте первый проект.":"Проекты по запросу не найдены.",0,y,w,25,13,false,true,palette.muted),GWLP_ID,25012);y+=29;}
+            const bool more=found&&static_cast<std::int64_t>((state().project_page+1)*50)<*found;if(state().project_page||more){const auto half=(w-8)/2;if(state().project_page)dense_button("Предыдущие 50","Предыдущие 50",0,y,half,30,[&]{--state().project_page;state().scroll=0;build();});if(more)dense_button("Следующие 50","Следующие 50",half+8,y,half,30,[&]{++state().project_page;state().scroll=0;build();});y+=36;}
+            if(!data_export_feedback.empty()){auto feedback=label(data_export_feedback,0,y,w,30,13,false,false,palette.accent);SetWindowLongPtrW(feedback,GWLP_ID,25415);y+=35;}y=data_summary_panel(0,y,w);
+        }else if(state().filter=="История"||state().filter=="Отчёты"){
+            const bool final=state().filter=="Отчёты";auto& index=final?state().report_page:state().history_page;const auto count=summary?std::optional<std::int64_t>(final?summary->final_reports:summary->report_rows):std::nullopt;
+            section_heading(std::string(final?"Сохранённые отчёты":"История запусков")+(count?" · "+std::to_string(*count):""),0,y,w);y+=29;
+            auto rows=store?store->reports(100,index*100,final?ReportList::final_top:ReportList::history):history;if(final&&!store)std::erase_if(rows,[](const auto& r){return r.parent_id>0||r.state==TaskState::running||r.state==TaskState::queued;});
+            std::vector<ProfileListRow> model;for(const auto& r:rows)model.push_back({std::to_string(r.id),{wide((r.parent_id?"↳ ":"")+task_row_identity(r)),wide(task_result_title(r)),wide(r.started),L"",L"",L""}});
+            data_report_native_selected_id=std::to_string(state().selected);const std::array<const wchar_t*,6> headings={L"Отчёт / ID",L"Состояние",L"Начало",L"",L"",L""};const auto shares=compact?std::array<float,6>{.65f,.35f,0,0,0,0}:std::array<float,6>{.50f,.25f,.25f,0,0,0};
+            const float lh=compact?135.f:230.f;native_profile_table("data-reports","Сохранённые отчёты и история",0,y,w,lh,std::move(model),headings,shares);y+=lh+7;
+            auto selected=native_profile_action_selection("data-reports");if(selected){auto row=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return std::to_string(r.id)==selected->id;});if(row!=rows.end()){const auto id=row->id;const auto proof=*selected;state().selected=id;auto identity=label(task_detail_identity(*row),0,y,w,24,13,false,true,palette.muted);SetWindowLongPtrW(identity,GWLP_ID,25305);y+=28;button("Смотреть отчёт",0,y,w,32,[this,id,proof,valid]{if(!valid("data-reports",proof)||state().selected!=id)throw std::runtime_error("Выбор отчёта изменился");show_report(id);},true);y+=38;}}
+            if(rows.empty()){label(final?"Завершённых отчётов пока нет.":"Запусков пока нет.",0,y,w,30);y+=35;}
+            const auto half=(w-8)/2;if(index)button("Предыдущие 100",0,y,half,32,[this,final]{--(final?state().report_page:state().history_page);state().scroll=0;build();});if(count?static_cast<std::int64_t>((index+1)*100)<*count:rows.size()==100)button("Следующие 100",half+8,y,half,32,[this,final]{++(final?state().report_page:state().history_page);state().scroll=0;build();});y+=38;
+        }else{storage_panel(0,y,std::min(w,520.0f));y+=207;y=data_summary_panel(0,y,w);label("Каталог данных: "+utf8(directory.wstring()),0,y,w,50,14,false,false,palette.muted);y+=56;}
+        label("Локальные действия",0,y,w,26,15,true);y+=31;const auto n=compact?2:4;const auto cw=dashboard::cell(w,n,6);
+        const std::array<std::pair<const char*,std::function<void()>>,4> actions={{{"Локальный плеер",[&]{push("media");}},{"Импорт Android v14",[&]{import_preview();}},{"Каталог данных",[&]{choose_directory();}},{"Резервная копия",[&]{backup();}}}};
+        for(int i=0;i<4;++i){if(state().filter=="Проекты"&&i>0)continue;button(actions[i].first,(i%n)*(cw+6),y+(i/n)*39,cw,32,actions[i].second,false,nullptr,i==0?209:0);}
+        y+=state().filter=="Проекты"?39:compact?78:39;const float half=(w-8)/2;dense_button("Серверы данных","Серверы",0,y,half,31,[&]{switch_routing_workspace("route-servers");});dense_button("Маршруты данных","Маршруты",half+8,y,half,31,[&]{open_section("keys");});y+=38;
+        label(storage_error.empty()?"Проекты и история хранятся локально.":"Режим просмотра / сохранение недоступно: "+storage_error,0,y,w,40,13,false,false,palette.muted);return y+46;
     }
     void persist_visual_settings(){
         if(store&&!store->readonly()){store->set("theme",theme);store->set("zoom",std::to_string(zoom));}
@@ -7238,7 +7197,7 @@ struct App {
         }
         case WM_NOTIFY:if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_route_list)return native_route_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dns_list)return native_dns_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dpi_list)return native_dpi_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_source_list)return native_source_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_profile_list)return native_profile_notice(reinterpret_cast<NMHDR*>(lp));break;
         case WM_COMMAND:
-            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&native_profile_context_current()&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){native_profile_selection()=selection->id;if(native_profile_page=="tasks"){const auto found=std::find_if(history.begin(),history.end(),[&](const auto& r){return std::to_string(r.id)==selection->id;});if(found!=history.end())state().selected=found->id;else if(running){const auto r=snapshot();if(std::to_string(r.id)==selection->id)state().selected=r.id;}}build();reveal_explicit_native_profile_selection(*selection);}}return 0;}
+            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&native_profile_context_current()&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){if(native_profile_page=="data-projects"){try{const auto id=std::stoll(selection->id);if(!store||!store->project_name(id))throw std::runtime_error("Проект больше не найден");if(!store->readonly())store->set("selected-project",std::to_string(id));state().selected_project=id;}catch(...){build();throw;}}else if(native_profile_page=="data-reports"){state().selected=std::stoll(selection->id);}else if(native_profile_page=="tasks"){const auto found=std::find_if(history.begin(),history.end(),[&](const auto& r){return std::to_string(r.id)==selection->id;});if(found!=history.end())state().selected=found->id;else if(running){const auto r=snapshot();if(std::to_string(r.id)==selection->id)state().selected=r.id;}}native_profile_selection()=selection->id;build();reveal_explicit_native_profile_selection(*selection);}}return 0;}
             if(lp==0&&LOWORD(wp)==25741){if(root==1&&state().page=="routing-sources"&&source_catalog_first)build();return 0;}
             if(lp==0&&LOWORD(wp)==25721){auto id=std::exchange(native_dns_pending_id,std::string{});auto transport=std::exchange(native_dns_pending_transport,std::string{});if(root==1&&state().page=="tool:smartdns"&&dns_section==1&&!dns_running&&transport==dns_transport&&std::find(native_dns_ids.begin(),native_dns_ids.end(),id)!=native_dns_ids.end())choose_dns_matrix_provider(id,transport);return 0;}
             if(lp==0&&(LOWORD(wp)==25701||LOWORD(wp)==25702)){if(root==1&&state().page=="tool:keys"){if(LOWORD(wp)==25701)build();else{auto id=std::exchange(native_route_pending_edit,std::string{});if(id==design_route_selected)native_route_edit();}}return 0;}

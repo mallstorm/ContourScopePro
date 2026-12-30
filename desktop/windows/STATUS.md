@@ -1329,3 +1329,9 @@ All-on/all-off/single checkbox use same source_selection_writable + publish_sour
 - Native UI test requires actual table and exact selected report via UIA, prior repeat target/consent/unchanged report assertions unchanged; actual compact/expanded schedule visibility and no horizontal table overflow. Pending MSVC/Windows CI after Stage4 acceptance; no user network or data operation.
 
 Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native inner/outer row/range and cache/route evidence preserved byte-for-byte in test body; locked source structural revision and post-layout explicit reveal retained.
+
+### Stage5B held — native Data workspace
+- Same bounded native ListView infrastructure for 50 SQLite projects/page, 100 actual history/reports/page. Stable exact ID and current generation; selected project metadata/detail, native search/reset, paging, native report open/back/ID. No data modification from browsing; ordinary selected-project preference only on explicit select/open. No automatic export/auth/network. Existing protected metadata export preview/Save, create/import/backup/storage, logical counts and route/server shortcuts remain; duplicate inner navigation removed.
+- #12 retains actual summary and exact exported JSON, additionally native project zero/reset count+UIA exact selection, history/report actual Store list counts and UIA exact selected/opened ID. Both pending CI after Stage4 and separate root approval.
+
+Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native inner/outer row/range and cache/route evidence preserved byte-for-byte in test body; locked source structural revision and post-layout explicit reveal retained.
