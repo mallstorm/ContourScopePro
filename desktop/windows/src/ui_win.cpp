@@ -59,6 +59,8 @@
 #include "contour/route_monitor_win.hpp"
 #include "optional_dpi_win.hpp"
 #include "contour/qr_scan_win.hpp"
+#include "contour/qr_camera_supervisor_win.hpp"
+#include "contour/qr_camera_ui_state.hpp"
 #include "contour/media_mask.hpp"
 #include "contour/dbip_win.hpp"
 #include "contour/tunnel_request.hpp"
@@ -108,7 +110,7 @@
 namespace contour {
 namespace {
 constexpr UINT progress_message=WM_APP+10,done_message=WM_APP+11,tray_message=WM_APP+12,focus_message=WM_APP+13,connection_message=WM_APP+14,media_message=WM_APP+20,subscription_message=WM_APP+21,scan_message=WM_APP+22,source_message=WM_APP+23,dns_message=WM_APP+24,dpi_scan_message=WM_APP+25,browser_message=WM_APP+26,tv_message=WM_APP+27,watch_message=WM_APP+28,wifi_message=WM_APP+29,vnc_message=WM_APP+30,mqtt_message=WM_APP+31,console_message=WM_APP+32,camera_video_message=WM_APP+33,radio_message=WM_APP+35,gateway_health_message=WM_APP+36,qr_message=WM_APP+37,dbip_message=WM_APP+38,recovery_message=WM_APP+39,component_audit_message=WM_APP+40,scanner_rating_message=WM_APP+41,network_scope_message=WM_APP+42,router_prepare_message=WM_APP+43,route_check_message=WM_APP+44;
-constexpr UINT_PTR rdp_timer=49,component_timer=50,dns_observation_timer=51,dns_scope_edit_timer=52,route_restore_wait_timer=53,route_resume_timer=54,app_socket_timer=55,network_scope_timer=56,task_activity_timer=57;
+constexpr UINT_PTR rdp_timer=49,component_timer=50,dns_observation_timer=51,dns_scope_edit_timer=52,route_restore_wait_timer=53,route_resume_timer=54,app_socket_timer=55,network_scope_timer=56,task_activity_timer=57,qr_camera_timer=58;
 constexpr UINT_PTR media_timer=20,progress_timer=21,gateway_timer=22,dpi_timer=23,tor_timer=24,i2p_timer=25,route_timer=26,browser_timer=27,watch_timer=28,restore_timer=29,smart_dns_timer=39;
 constexpr int tray_open=9101,tray_stop=9102,tray_exit=9103,tray_route_stop=9104;
 constexpr int contour_icon=101;
@@ -385,7 +387,8 @@ struct App {
     struct DbipUiResult {std::string note;std::vector<std::pair<DbIpKind,DbIpRow>> rows;};
     bool dbip_busy=false;std::mutex dbip_mutex;std::string dbip_progress,dbip_note,dbip_results_page,dbip_pending_page;DbipUiResult dbip_pending;std::vector<std::pair<DbIpKind,DbIpRow>> dbip_rows;std::optional<DbIpSearch> dbip_last_search;DbIpKind dbip_last_kind=DbIpKind::city;
     std::optional<MediaMaskPlan> mask_plan;MediaMaskResult mask_result,mask_pending;std::string mask_note;bool mask_busy=false,mask_discard=false;
-    QrScanResult qr_result,qr_pending_result;std::string qr_note,qr_pending_note;bool qr_busy=false,qr_discard=false;std::jthread qr_worker;
+    QrScanResult qr_result,qr_pending_result;std::string qr_note,qr_pending_note;bool qr_busy=false,qr_discard=false;std::jthread qr_worker;std::uint64_t qr_result_generation=0;
+    QrUiCaptureGate qr_camera_gate;std::optional<QrHostSession> qr_camera_session;std::uint64_t qr_camera_ticket=0;bool qr_camera_listing=false;std::vector<QrCameraDevice> qr_camera_devices;std::optional<std::size_t> qr_camera_selected;std::size_t qr_camera_page=0;std::optional<QrCameraFrame> qr_camera_preview;std::string qr_camera_note;
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;NativeSmartDnsGateway smart_dns_core;SmartDnsGatewayPhase smart_dns_phase=SmartDnsGatewayPhase::off;std::string smart_dns_provider,smart_dns_provider_id,smart_dns_gateway_feedback;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::optional<DpiOptions> dpi_custom;DpiOptions dpi_running;std::string dpi_apply_feedback;bool dpi_constructor=false;std::string dpi_service="YouTube";int dpi_section=0;std::vector<std::pair<std::string,std::string>> dpi_events;std::string dpi_last_event;
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
@@ -4635,11 +4638,109 @@ struct App {
         }catch(const std::exception& e){subscription_feedback=e.what();}
         if(!raw.empty())SecureZeroMemory(raw.data(),raw.size());build();
     }
-    void qr_leave(){if(qr_busy){qr_discard=true;qr_worker.request_stop();}clear_qr_result(qr_result);qr_note.clear();}
+    bool qr_page_visible()const{return root>=0&&static_cast<std::size_t>(root)<roots.size()&&roots[static_cast<std::size_t>(root)].page=="qr-scan"&&hwnd&&IsWindowVisible(hwnd)&&!IsIconic(hwnd);}
+    void clear_visible_qr_result()noexcept{++qr_result_generation;clear_qr_result(qr_result);}
+    void qr_camera_clear_devices()noexcept{
+        qr_camera_devices.clear();qr_camera_selected.reset();qr_camera_page=0;
+        if(viewport){for(int id=26010;id<=26013;++id)if(auto ctl=GetDlgItem(viewport,id)){SetWindowTextW(ctl,L"");EnableWindow(ctl,FALSE);}
+            if(auto ctl=GetDlgItem(viewport,26004))SetWindowTextW(ctl,L"Камера не выбрана");}
+    }
+    void qr_camera_clear_frame()noexcept{
+        qr_camera_preview.reset();if(viewport)if(auto ctl=GetDlgItem(viewport,26005)){ShowWindow(ctl,SW_HIDE);InvalidateRect(ctl,nullptr,FALSE);}
+    }
+    void qr_camera_cancel(bool leaving){
+        const bool was_scan=qr_camera_session&&!qr_camera_listing;
+        qr_camera_gate.cancel();if(qr_camera_session)qr_camera_session->cancel();
+        qr_camera_clear_frame();qr_camera_clear_devices();if(leaving||was_scan)clear_visible_qr_result();
+        if(qr_camera_gate.blocked())qr_camera_note="Завершение локальной камеры не подтверждено. Новый запуск заблокирован до закрытия приложения.";
+        else if(qr_camera_session)qr_camera_note="Остановка локального модуля…";
+        else if(leaving)qr_camera_note.clear();
+    }
+    void qr_leave(){if(qr_busy){qr_discard=true;qr_worker.request_stop();}qr_camera_cancel(true);qr_note.clear();}
+    void qr_camera_status(std::string text){if(qr_camera_note==text)return;qr_camera_note=std::move(text);if(qr_page_visible())if(auto ctl=GetDlgItem(viewport,26003)){SetWindowTextW(ctl,wide(qr_camera_note).c_str());InvalidateRect(ctl,nullptr,FALSE);}}
+    std::string qr_camera_status_text()const{return qr_camera_note.empty()?"Камера выключена. Список устройств по запросу.":qr_camera_note;}
+    void qr_camera_launch(bool listing){
+        if(!qr_page_visible()||qr_busy||qr_camera_session||qr_camera_gate.blocked())return;
+        if(!listing&&(!qr_camera_selected||*qr_camera_selected>=qr_camera_devices.size()))return;
+        auto ticket=qr_camera_gate.begin(true);if(!ticket)return;
+        qr_camera_ticket=*ticket;qr_camera_listing=listing;qr_camera_clear_frame();
+        if(!SetTimer(hwnd,qr_camera_timer,100,nullptr)){qr_camera_gate.finish(*ticket,false,true);qr_camera_ticket=0;qr_camera_listing=false;qr_camera_note="Локальный QR-модуль не запущен: таймер недоступен.";build();return;}
+        try{
+            if(listing){qr_camera_clear_devices();qr_camera_session.emplace(QrHostSession::enumerate());qr_camera_note="Чтение списка видеоустройств Windows…";}
+            else{
+                // Take only the exact explicitly selected identity, never a name or guessed first device.
+                const auto index=*qr_camera_selected;std::wstring id=qr_camera_devices[index].id;struct Clear{std::wstring& id;~Clear(){wipe_qr_device_text(id);}} clear{id};
+                qr_camera_clear_devices();clear_visible_qr_result();qr_note.clear();
+                qr_camera_session.emplace(QrHostSession::scan(id));qr_camera_note="Запуск выбранной камеры · ожидание кадров…";
+            }
+        }catch(...){qr_camera_gate.finish(*ticket,false,true);qr_camera_ticket=0;qr_camera_listing=false;qr_camera_session.reset();KillTimer(hwnd,qr_camera_timer);qr_camera_note="Локальный QR-модуль не запущен."; }
+        build();
+    }
+    void qr_camera_tick(){
+        if(!qr_camera_session){KillTimer(hwnd,qr_camera_timer);return;}
+        const bool visible=qr_page_visible();
+        if(!visible&&qr_camera_gate.accepts(qr_camera_ticket,true))qr_camera_cancel(true);
+        const auto snapshot=qr_camera_session->snapshot();
+        if(!snapshot.finished){
+            if(qr_camera_gate.accepts(qr_camera_ticket,visible)&&!qr_camera_listing){
+                if(auto frame=qr_camera_session->take_preview()){
+                    if(!qr_camera_gate.accepts(qr_camera_ticket,qr_page_visible()))return;
+                    qr_camera_preview=std::move(*frame);qr_camera_status("Кадры получены · распознавание только в памяти.");
+                    if(auto ctl=GetDlgItem(viewport,26005)){ShowWindow(ctl,SW_SHOW);InvalidateRect(ctl,nullptr,FALSE);}
+                }
+            }return;
+        }
+        const auto ticket=qr_camera_ticket;const bool accepted=qr_camera_gate.finish(ticket,visible,snapshot.cleanup_confirmed);qr_camera_clear_frame();
+        if(!snapshot.cleanup_confirmed){
+            qr_camera_session->cancel();qr_camera_clear_devices();clear_visible_qr_result();
+            qr_camera_note="Завершение локальной камеры не подтверждено. Новый запуск заблокирован до закрытия приложения.";
+            KillTimer(hwnd,qr_camera_timer);if(visible)build();return; // retain blocked owner, never retry
+        }
+        if(accepted){
+            if(qr_camera_listing){
+                qr_camera_clear_devices();
+                if(snapshot.phase==QrHostPhase::completed){qr_camera_devices=qr_camera_session->take_devices();qr_camera_note=qr_camera_devices.empty()?"Локальные камеры не найдены.":"Найдено камер: "+std::to_string(qr_camera_devices.size())+" · ничего не запущено. Выберите камеру.";}
+                else if(snapshot.phase==QrHostPhase::empty)qr_camera_note="Локальные камеры не найдены.";
+                else if(snapshot.phase==QrHostPhase::unavailable)qr_camera_note="Список камер недоступен: Media Foundation или доступ Windows.";
+                else qr_camera_note="Не удалось подтвердить список камер. Камера не запускалась.";
+            }else{
+                qr_camera_clear_devices();clear_visible_qr_result();
+                if(snapshot.phase==QrHostPhase::completed){qr_result=qr_camera_session->take_result();if(!qr_result.hits.empty()){qr_note="Найдено: "+std::to_string(qr_result.hits.size())+" · пропущено: "+std::to_string(qr_result.skipped);qr_camera_note="Код распознан. Локальный сеанс завершён.";}else qr_camera_note="Результат камеры не подтверждён.";}
+                else if(snapshot.phase==QrHostPhase::empty)qr_camera_note="Код не найден. Локальный сеанс завершён.";
+                else if(snapshot.phase==QrHostPhase::unavailable)qr_camera_note="Камера недоступна: разрешение Windows, устройство занято или формат не поддерживается.";
+                else qr_camera_note="Проверка камеры не завершена.";
+            }
+        }else{qr_camera_clear_devices();qr_camera_note=visible?"Локальный модуль остановлен.":"Камера выключена.";}
+        qr_camera_session.reset();qr_camera_ticket=0;qr_camera_listing=false;KillTimer(hwnd,qr_camera_timer);if(visible)build();
+    }
+    static LRESULT CALLBACK qr_camera_preview_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
+        auto* app=reinterpret_cast<App*>(data);if(!app)return DefSubclassProc(surface,msg,wp,lp);
+        if(msg==WM_PAINT){PAINTSTRUCT paint{};auto dc=BeginPaint(surface,&paint);RECT client{};GetClientRect(surface,&client);FillRect(dc,&client,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            try{if(app->qr_page_visible()&&app->qr_camera_gate.accepts(app->qr_camera_ticket,true)&&app->qr_camera_preview){const auto& f=*app->qr_camera_preview;
+                if(f.width&&f.height&&f.width<=1280&&f.height<=720&&f.luminance.size()==static_cast<std::size_t>(f.width)*f.height&&client.right>0&&client.bottom>0){
+                    auto dw=client.right,dh=static_cast<LONG>(std::int64_t(dw)*f.height/f.width);if(dh>client.bottom){dh=client.bottom;dw=static_cast<LONG>(std::int64_t(dh)*f.width/f.height);}
+                    if(dw>0&&dh>0){
+                        struct GrayBitmap{BITMAPINFOHEADER header;RGBQUAD colors[256];} bitmap{};bitmap.header.biSize=sizeof(BITMAPINFOHEADER);bitmap.header.biWidth=static_cast<LONG>(f.width);bitmap.header.biHeight=-static_cast<LONG>(f.height);bitmap.header.biPlanes=1;bitmap.header.biBitCount=8;bitmap.header.biCompression=BI_RGB;bitmap.header.biClrUsed=256;
+                        for(unsigned n=0;n<256;++n)bitmap.colors[n]={static_cast<BYTE>(n),static_cast<BYTE>(n),static_cast<BYTE>(n),0};
+                        const std::size_t stride=(f.width+3u)&~3u;std::vector<std::uint8_t> padded;struct Clear{std::vector<std::uint8_t>& bytes;~Clear(){if(!bytes.empty())SecureZeroMemory(bytes.data(),bytes.size());}} clear{padded};const void* source=f.luminance.data();
+                        if(stride!=f.width){padded.resize(stride*f.height);for(unsigned y=0;y<f.height;++y)std::copy_n(f.luminance.data()+static_cast<std::size_t>(y)*f.width,f.width,padded.data()+y*stride);source=padded.data();}
+                        SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,(client.right-dw)/2,(client.bottom-dh)/2,dw,dh,0,0,f.width,f.height,source,reinterpret_cast<BITMAPINFO*>(&bitmap),DIB_RGB_COLORS,SRCCOPY);
+                    }
+                }
+            }}catch(...){}EndPaint(surface,&paint);return 0;}
+        if(msg==WM_ERASEBKGND)return 1;return DefSubclassProc(surface,msg,wp,lp);
+    }
+    std::string qr_camera_device_caption(std::size_t n)const{
+        const auto generic="Камера "+std::to_string(n+1);if(n>=qr_camera_devices.size())return generic;
+        const auto& device=qr_camera_devices[n];if(device.label.empty()||device.label.find(device.id)!=std::wstring::npos)return generic+" · видеоустройство Windows";
+        std::wstring name;struct Clear{std::wstring& name;~Clear(){wipe_qr_device_text(name);}} clear{name};name.reserve(std::min<std::size_t>(device.label.size(),96));
+        for(wchar_t ch:device.label){if(name.size()>=96)break;if(ch<32||ch==127||(ch>=0x202a&&ch<=0x202e)||(ch>=0x2066&&ch<=0x2069))name+=L' ';else name+=ch;}
+        try{return generic+" · "+utf8(name);}catch(...){return generic+" · видеоустройство Windows";}
+    }
     void start_qr(){
-        if(qr_busy)return;
-        auto path=file_dialog(false,L"Изображения PNG/JPEG/BMP\0*.png;*.jpg;*.jpeg;*.bmp\0\0",nullptr);if(path.empty())return;
-        if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_result);clear_qr_result(qr_pending_result);qr_pending_note.clear();qr_discard=false;qr_busy=true;qr_note="Распознавание изображения…";
+        if(qr_busy||(qr_camera_session&&!qr_camera_gate.blocked())||!qr_page_visible())return;
+        auto path=file_dialog(false,L"Изображения PNG/JPEG/BMP\0*.png;*.jpg;*.jpeg;*.bmp\0\0",nullptr);if(path.empty()||!qr_page_visible())return;
+        if(qr_worker.joinable())qr_worker.join();clear_visible_qr_result();clear_qr_result(qr_pending_result);qr_pending_note.clear();qr_discard=false;qr_busy=true;qr_note="Распознавание изображения…";
         auto window=hwnd;qr_worker=std::jthread([this,window,path=std::move(path)](std::stop_token stop){
             try{qr_pending_result=scan_qr_image(path,stop);}
             catch(const std::exception&){qr_pending_note=stop.stop_requested()?"Распознавание отменено":"Изображение не прочитано: повреждение, формат, размер или недоступность файла";}
@@ -4648,39 +4749,57 @@ struct App {
     }
     void finish_qr(){
         if(qr_worker.joinable())qr_worker.join();qr_busy=false;
-        if(qr_discard||state().page!="qr-scan"||!IsWindowVisible(hwnd)){clear_qr_result(qr_pending_result);qr_note.clear();}
-        else{clear_qr_result(qr_result);qr_result=std::move(qr_pending_result);qr_note=qr_pending_note.empty()?("Найдено: "+std::to_string(qr_result.hits.size())+" · пропущено: "+std::to_string(qr_result.skipped)):qr_pending_note;}
-        qr_discard=false;qr_pending_note.clear();if(state().page=="qr-scan"&&IsWindowVisible(hwnd))build();
+        if(qr_discard||!qr_page_visible()){clear_qr_result(qr_pending_result);qr_note.clear();}
+        else{clear_visible_qr_result();qr_result=std::move(qr_pending_result);qr_note=qr_pending_note.empty()?("Найдено: "+std::to_string(qr_result.hits.size())+" · пропущено: "+std::to_string(qr_result.skipped)):qr_pending_note;}
+        qr_discard=false;qr_pending_note.clear();if(qr_page_visible())build();
     }
+    bool qr_result_current(std::uint64_t generation,std::size_t n)const{return qr_page_visible()&&generation==qr_result_generation&&n<qr_result.hits.size();}
     void copy_qr(std::size_t n){
-        if(n>=qr_result.hits.size())return;
-        if(MessageBoxW(hwnd,L"Код может содержать пароль или ключ. Скопировать в системный буфер обмена?",L"Контур · QR",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        auto value=wide(qr_result.hits[n].text);auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));
-        if(!memory)throw std::runtime_error("Буфер обмена недоступен");auto data=GlobalLock(memory);
-        if(!data){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);if(!value.empty())SecureZeroMemory(value.data(),value.size()*sizeof(wchar_t));
-        if(!OpenClipboard(hwnd)){GlobalFree(memory);throw std::runtime_error("Буфер обмена недоступен");}EmptyClipboard();
-        if(!SetClipboardData(CF_UNICODETEXT,memory)){GlobalFree(memory);CloseClipboard();throw std::runtime_error("Буфер обмена недоступен");}CloseClipboard();
+        const auto generation=qr_result_generation;if(!qr_result_current(generation,n))return;
+        if(MessageBoxW(hwnd,L"Код может содержать пароль или ключ. Скопировать в системный буфер обмена?",L"Контур · QR",MB_YESNO|MB_ICONQUESTION)!=IDYES||!qr_result_current(generation,n))return;
+        auto value=wide(qr_result.hits[n].text);struct Wipe{std::wstring& value;~Wipe(){wipe_qr_device_text(value);}} wipe{value};auto memory=GlobalAlloc(GMEM_MOVEABLE,(value.size()+1)*sizeof(wchar_t));
+        if(!memory)throw std::runtime_error("Буфер обмена недоступен");
+        struct Memory{HGLOBAL h;~Memory(){if(h){if(auto p=GlobalLock(h)){SecureZeroMemory(p,GlobalSize(h));GlobalUnlock(h);}GlobalFree(h);}}} owned{memory};
+        auto data=GlobalLock(memory);if(!data)throw std::runtime_error("Буфер обмена недоступен");memcpy(data,value.c_str(),(value.size()+1)*sizeof(wchar_t));GlobalUnlock(memory);
+        if(!OpenClipboard(hwnd))throw std::runtime_error("Буфер обмена недоступен");struct Clipboard{~Clipboard(){CloseClipboard();}} clipboard;
+        if(!EmptyClipboard()||!SetClipboardData(CF_UNICODETEXT,memory))throw std::runtime_error("Буфер обмена недоступен");owned.h=nullptr;
     }
     void import_qr(std::size_t n){
-        if(n>=qr_result.hits.size())return;
-        auto plan=parse_subscription(qr_result.hits[n].text);
+        const auto generation=qr_result_generation;if(!qr_result_current(generation,n))return;
+        auto plan=parse_subscription(qr_result.hits[n].text);struct Wipe{SubscriptionPlan& plan;~Wipe(){for(auto& uri:plan.uris)if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());}} wipe{plan};
         if(plan.uris.empty()){qr_note="Код не содержит поддерживаемого серверного профиля. Ссылку подписки можно скопировать и импортировать отдельно.";build();return;}
-        if(MessageBoxW(hwnd,L"Добавить распознанные серверные профили в защищённое хранилище? Соединение и внешний запрос не запускаются.",L"Контур · импорт QR",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        apply_subscription(plan);qr_note=subscription_feedback;for(auto& uri:plan.uris)if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());build();
+        if(MessageBoxW(hwnd,L"Добавить распознанные серверные профили в защищённое хранилище? Соединение и внешний запрос не запускаются.",L"Контур · импорт QR",MB_YESNO|MB_ICONQUESTION)!=IDYES||!qr_result_current(generation,n))return;
+        apply_subscription(plan);qr_note=subscription_feedback;build();
     }
     float qr_view(float w){
         label("QR · распознавание",0,8,w,36,22,true);
-        label("QR, Data Matrix, Aztec из локального PNG/JPEG/BMP. Без отправки изображения и автоматического открытия ссылок. Содержимое может быть ключом доступа.",0,52,w,92,14,false,false,palette.muted);
-        if(qr_busy)button("Отменить",0,152,w,38,[&]{qr_discard=true;qr_worker.request_stop();});
-        else button("Выбрать изображение",0,152,w,38,[&]{start_qr();},true,nullptr,4921);
-        auto status=label(qr_note.empty()?"Выберите изображение с кодом.":qr_note,0,198,w,56,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,4922);float y=261;
+        label("QR, Data Matrix, Aztec из локального изображения или камеры. Без записи, отправки и автоматического открытия ссылок. Код может содержать ключ доступа.",0,52,w,82,14,false,false,palette.muted);
+        const float half=(w-8)/2;float y=142;const bool camera_pending=qr_camera_session&&!qr_camera_gate.blocked();
+        if(qr_busy)button("Отменить изображение",0,y,half,38,[&]{qr_discard=true;qr_worker.request_stop();});
+        else{auto file=button("Выбрать изображение",0,y,half,38,[&]{start_qr();},true,nullptr,4921);EnableWindow(file,!camera_pending);}
+        auto list=button("Список камер",half+8,y,half,38,[&]{qr_camera_launch(true);},false,nullptr,26000);EnableWindow(list,!qr_busy&&!qr_camera_session&&!qr_camera_gate.blocked());y+=44;
+        auto status=label(qr_note.empty()?"Выберите изображение с кодом.":qr_note,0,y,w,48,14,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,4922);y+=55;
         for(std::size_t n=0;n<qr_result.hits.size();++n){
-            auto& hit=qr_result.hits[n];label(hit.format+" · "+std::to_string(hit.text.size())+" байт · скрыто",0,y,w,30,15,true);y+=35;
-            button("Копировать",0,y,(w-8)/2,36,[&,n]{copy_qr(n);});
-            button("Импорт сервера",(w+8)/2,y,(w-8)/2,36,[&,n]{import_qr(n);});y+=48;
+            const auto& hit=qr_result.hits[n];label(hit.format+" · "+std::to_string(hit.text.size())+" байт · скрыто",0,y,w,30,15,true);y+=35;
+            button("Копировать",0,y,half,36,[&,n]{copy_qr(n);});
+            button("Импорт сервера",half+8,y,half,36,[&,n]{import_qr(n);});y+=48;
         }
-        if(!qr_result.hits.empty())button("Очистить результат",0,y,w,36,[&]{clear_qr_result(qr_result);qr_note="Результат очищен";build();},false,nullptr,4923);
-        return y+45;
+        if(!qr_result.hits.empty()){button("Очистить результат",0,y,w,36,[&]{clear_visible_qr_result();qr_note="Результат очищен";build();},false,nullptr,4923);y+=44;}
+        section_heading("Локальная камера",0,y,w);y+=32;
+        auto start=button("Начать сканирование",0,y,half,36,[&]{qr_camera_launch(false);},true,nullptr,26001);EnableWindow(start,!qr_busy&&!qr_camera_session&&!qr_camera_gate.blocked()&&qr_camera_selected&&*qr_camera_selected<qr_camera_devices.size());
+        auto stop=button("Стоп камеры",half+8,y,half,36,[&]{qr_camera_cancel(false);build();},false,nullptr,26002);EnableWindow(stop,camera_pending&&qr_camera_gate.accepts(qr_camera_ticket,true));y+=43;
+        auto camera_status=label(qr_camera_status_text(),0,y,w,63,13,false,false,palette.muted);SetWindowLongPtrW(camera_status,GWLP_ID,26003);y+=69;
+        auto selected=label(qr_camera_selected?"Выбрана камера №"+std::to_string(*qr_camera_selected+1):"Камера не выбрана",0,y,w,25,13,true);SetWindowLongPtrW(selected,GWLP_ID,26004);y+=30;
+        if(!qr_camera_devices.empty()){
+            constexpr std::size_t per_page=4;const auto pages=(qr_camera_devices.size()+per_page-1)/per_page;qr_camera_page=std::min(qr_camera_page,pages-1);
+            for(std::size_t i=0;i<per_page&&qr_camera_page*per_page+i<qr_camera_devices.size();++i){const auto n=qr_camera_page*per_page+i;auto caption=qr_camera_device_caption(n);struct Clear{std::string& value;~Clear(){if(!value.empty())SecureZeroMemory(value.data(),value.size());}} clear{caption};
+                auto ctl=button(caption,0,y,w,31,[this,n]{if(!qr_camera_session&&qr_page_visible()&&n<qr_camera_devices.size()){qr_camera_selected=n;build();}},qr_camera_selected&&*qr_camera_selected==n,nullptr,26010+static_cast<int>(i));DWORD_PTR data=0;if(GetWindowSubclass(ctl,skin_proc,1,&data))reinterpret_cast<Skin*>(data)->ellipsize=true;y+=36;}
+            if(pages>1){auto prev=button("Предыдущие камеры",0,y,half,31,[&]{if(qr_camera_page)--qr_camera_page;build();},false,nullptr,26006);EnableWindow(prev,qr_camera_page>0);auto next=button("Следующие камеры",half+8,y,half,31,[&]{++qr_camera_page;build();},false,nullptr,26007);EnableWindow(next,qr_camera_page+1<pages);y+=38;}
+        }
+        if(camera_pending&&!qr_camera_listing&&qr_camera_gate.accepts(qr_camera_ticket,true)){
+            const float height=std::min(240.f,std::max(125.f,w*.42f));auto surface=widget(L"STATIC","Локальный предпросмотр камеры",26005,0,y,w,height,WS_BORDER);if(!SetWindowSubclass(surface,qr_camera_preview_proc,41,reinterpret_cast<DWORD_PTR>(this)))throw std::runtime_error("Предпросмотр камеры недоступен");y+=height+8;
+        }
+        return y+16;
     }
     float subscription_view(float w){
         label("Импорт подписок",0,8,w,32,22,true);
@@ -7337,8 +7456,8 @@ struct App {
         case WM_PRINT:{auto result=DefWindowProcW(hwnd,msg,wp,lp);if(lp&PRF_NONCLIENT)paint_native_scrollbar(reinterpret_cast<HDC>(wp));return result;}
         case WM_NCLBUTTONDOWN:case WM_NCLBUTTONUP:case WM_NCMOUSEMOVE:if(wp==HTVSCROLL){auto result=DefWindowProcW(hwnd,msg,wp,lp);paint_native_scrollbar();return result;}break;
         case WM_ERASEBKGND:return 1;
-        case WM_SHOWWINDOW:if(!wp){invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;}else if(task_activity_page())SetTimer(hwnd,task_activity_timer,750,nullptr);break;
-        case WM_SIZE:if(wp==SIZE_MINIMIZED){invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);tray_restore_maximized=tray_restore_maximized||(p.flags&WPF_RESTORETOMAXIMIZED)!=0;if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(wp==SIZE_MAXIMIZED)tray_restore_maximized=true;else if(wp==SIZE_RESTORED&&IsWindowVisible(hwnd))tray_restore_maximized=false;if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
+        case WM_SHOWWINDOW:if(!wp){qr_leave();invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;}else if(task_activity_page())SetTimer(hwnd,task_activity_timer,750,nullptr);break;
+        case WM_SIZE:if(wp==SIZE_MINIMIZED){qr_leave();invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);tray_restore_maximized=tray_restore_maximized||(p.flags&WPF_RESTORETOMAXIMIZED)!=0;if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(wp==SIZE_MAXIMIZED)tray_restore_maximized=true;else if(wp==SIZE_RESTORED&&IsWindowVisible(hwnd))tray_restore_maximized=false;if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
         case WM_DPICHANGED:{auto* rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER);colors();build();return 0;}
         case WM_SETTINGCHANGE:refresh_caption_capability();colors();SetWindowPos(hwnd,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);build();return 0;
         case WM_GETMINMAXINFO:{DefWindowProcW(hwnd,msg,wp,lp);auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(480)};return 0;}
@@ -7373,11 +7492,12 @@ struct App {
             return 0;
         }
         case WM_POWERBROADCAST:
-            if(wp==PBT_APMSUSPEND){app_socket_monitor.select({});route_power_suspend();return TRUE;}
+            if(wp==PBT_APMSUSPEND){qr_leave();app_socket_monitor.select({});route_power_suspend();return TRUE;}
             if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND){route_power_resume();return TRUE;}
             break;
         case WM_TIMER:
             if(wp==task_activity_timer){refresh_task_activity();return 0;}
+            if(wp==qr_camera_timer){qr_camera_tick();return 0;}
             if(wp==route_restore_wait_timer){tick_route_restore();return 0;}
             if(wp==route_resume_timer){tick_route_resume();return 0;}
             if(wp==dns_scope_edit_timer){KillTimer(hwnd,dns_scope_edit_timer);if(root==1&&state().page=="tool:smartdns"&&dns_section==0){DWORD start=0,end=0;auto field=GetDlgItem(viewport,extra_id);const bool focused=field&&GetFocus()==field;if(focused)SendMessageW(field,EM_GETSEL,reinterpret_cast<WPARAM>(&start),reinterpret_cast<LPARAM>(&end));build();if(focused)if(auto next=GetDlgItem(viewport,extra_id))SendMessageW(next,EM_SETSEL,start,end);}return 0;}

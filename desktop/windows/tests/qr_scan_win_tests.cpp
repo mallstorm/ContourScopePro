@@ -1,6 +1,7 @@
 #include <windows.h>
 #include "contour/qr_scan_win.hpp"
 #include "contour/qr_camera_win.hpp"
+#include "contour/qr_camera_ui_state.hpp"
 #include "../src/qr_camera_callback.hpp"
 #include <mfapi.h>
 #include <mfidl.h>
@@ -202,5 +203,7 @@ int main(){try{
     auto oversized=bmp(qr);oversized[18]=0;oversized[19]=0;oversized[20]=1;oversized[21]=0;expect_refused(oversized);
     file.write(bmp(qr));std::stop_source stop;stop.request_stop();bool cancelled=false;try{(void)scan_qr_image(file.path,stop.get_token());}catch(const std::exception&){cancelled=true;}require(cancelled,"cancel ignored");
     camera_frames();
+    QrUiCaptureGate gate;require(!gate.begin(false),"hidden camera operation started");auto one=gate.begin(true);require(one&&gate.accepts(*one,true)&&!gate.begin(true)&&!gate.accepts(*one,false),"exact visible single camera gate");gate.cancel();require(!gate.accepts(*one,true)&&!gate.begin(true)&&!gate.finish(*one,true,true),"cancelled camera generation emitted or restarted before cleanup");auto two=gate.begin(true);require(two&&*two!=*one&&!gate.finish(*one,true,true)&&gate.accepts(*two,true),"stale completion changed new operation");require(gate.finish(*two,true,true)&&!gate.pending(),"accepted camera completion refused");auto three=gate.begin(true);require(three&&!gate.finish(*three,true,false)&&gate.blocked()&&!gate.begin(true),"unconfirmed cleanup allowed another camera");QrUiCaptureGate hidden;auto four=hidden.begin(true);require(four&&!hidden.finish(*four,false,true)&&!hidden.pending()&&hidden.begin(true).has_value(),"invisible completion not discarded or clean gate not released");
+    std::cout<<"PASS local QR UI generation gate: explicit visible start, one owner, stale/cancel/hide reject, exact cleanup required before restart"<<std::endl;
     std::cout<<"PASS real WIC BMP and PNG; independent QR/rotated QR/Data Matrix, Aztec pinned sample, blank/malformed/cancel"<<std::endl;return 0;
 }catch(const std::exception& e){std::cerr<<"QR fixture: "<<e.what()<<std::endl;return 1;}}

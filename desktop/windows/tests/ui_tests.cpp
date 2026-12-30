@@ -439,17 +439,47 @@ int wmain(int argc,wchar_t** argv) {
             auto image=evidence/L"owned-aztec.png";{std::ofstream f(image,std::ios::binary);f.write(reinterpret_cast<const char*>(png),sizeof(png));}
             std::cout<<"QR: open Overview scanner"<<std::endl;invoke_id(4920);
             if(!until([&]{return child(hwnd,4921);}))throw std::runtime_error("QR native view missing");
-            invoke_id(4921);HWND dialog=nullptr;
-            if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("QR native file dialog missing");
-            HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
-                if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("QR file name field missing");
-            DWORD_PTR msg=0;if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(image.c_str()),SMTO_ABORTIFHUNG,3000,&msg)||!msg)throw std::runtime_error("QR filename write failed");
-            std::wstring actual(32768,0);if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&msg))throw std::runtime_error("QR filename read failed");actual.resize(msg);if(actual!=image.wstring())throw std::runtime_error("QR file name mismatch");
-            PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+            auto select_owned_qr=[&]{
+                invoke_id(4921);HWND dialog=nullptr;
+                if(!until([&]{struct C{DWORD pid;HWND result;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"&&GetWindow(w,GW_OWNER)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));dialog=c.result;return dialog!=nullptr;},30))throw std::runtime_error("QR native file dialog missing");
+                HWND filename=nullptr;if(!until([&]{struct C{HWND result;};C c{nullptr};EnumChildWindows(dialog,[](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);wchar_t cls[64]{};GetClassNameW(w,cls,64);if(std::wstring(cls)!=L"Edit"||!IsWindowVisible(w)||!IsWindowEnabled(w))return TRUE;
+                    if(GetDlgCtrlID(w)==edt1){c->result=w;return FALSE;}for(auto parent=GetParent(w);parent;parent=GetParent(parent)){if(GetDlgCtrlID(parent)==cmb13){c->result=w;return FALSE;}if(GetClassLongPtrW(parent,GCW_ATOM)==32770)break;}return TRUE;},reinterpret_cast<LPARAM>(&c));filename=c.result;return filename!=nullptr;}))throw std::runtime_error("QR file name field missing");
+                DWORD_PTR msg=0;if(!SendMessageTimeoutW(filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(image.c_str()),SMTO_ABORTIFHUNG,3000,&msg)||!msg)throw std::runtime_error("QR filename write failed");
+                std::wstring actual(32768,0);if(!SendMessageTimeoutW(filename,WM_GETTEXT,actual.size(),reinterpret_cast<LPARAM>(actual.data()),SMTO_ABORTIFHUNG,3000,&msg))throw std::runtime_error("QR filename read failed");actual.resize(msg);if(actual!=image.wstring())throw std::runtime_error("QR file name mismatch");
+                PostMessageW(dialog,WM_COMMAND,MAKEWPARAM(IDOK,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(dialog,IDOK)));
+                };
+            select_owned_qr();
             auto note=[&]{auto c=child(hwnd,4922);wchar_t text[256]{};DWORD_PTR got=0;if(!c||!SendMessageTimeoutW(c,WM_GETTEXT,256,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(text);};
             if(!until([&]{return note().find(L"Найдено: 1")!=std::wstring::npos&&child(hwnd,4923);},30))throw std::runtime_error("QR asynchronous recognition not observed");
-            snapshot(hwnd,evidence/L"qr-image-recognition.png");invoke_id(4923);
+            snapshot(hwnd,evidence/L"qr-image-recognition.png");
+            // Actual owned file QR: hiding the UI during the nested consent must invalidate
+            // the result before Yes can copy it. No clipboard write from a stale generation.
+            const DWORD clip_before=GetClipboardSequenceNumber();invoke_name(L"Копировать");HWND qr_consent=nullptr;
+            if(!until([&]{struct C{DWORD pid;HWND owner,result;};C c{process.dwProcessId,hwnd,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t title[128]{};GetWindowTextW(w,title,128);if(pid==c->pid&&GetWindow(w,GW_OWNER)==c->owner&&IsWindowVisible(w)&&std::wstring(title)==L"Контур · QR"&&GetDlgItem(w,IDYES)){c->result=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));qr_consent=c.result;return qr_consent!=nullptr;}))throw std::runtime_error("Actual QR copy consent missing");
+            ShowWindowAsync(hwnd,SW_HIDE);if(!until([&]{return !IsWindowVisible(hwnd);}))throw std::runtime_error("QR owned hide during consent failed");
+            if(!PostMessageW(qr_consent,WM_COMMAND,MAKEWPARAM(IDYES,BN_CLICKED),reinterpret_cast<LPARAM>(GetDlgItem(qr_consent,IDYES)))||!until([&]{return !IsWindow(qr_consent);}))throw std::runtime_error("QR stale consent did not close");
+            PostMessageW(hwnd,WM_COMMAND,9101,0);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&child(hwnd,4921)&&!child(hwnd,4923)&&note()==L"Выберите изображение с кодом.";} )||GetClipboardSequenceNumber()!=clip_before)throw std::runtime_error("QR stale consent retained/copied hidden result");
+            // Retain the original independent explicit Clear action and exact decoded file receipt.
+            select_owned_qr();if(!until([&]{return note().find(L"Найдено: 1")!=std::wstring::npos&&child(hwnd,4923);},30))throw std::runtime_error("Second QR file recognition not observed");invoke_id(4923);
             if(!until([&]{return note()==L"Результат очищен"&&!child(hwnd,4923);}))throw std::runtime_error("QR clear not reflected");
+            auto camera_text=[&](int id){auto c=child(hwnd,id);wchar_t text[512]{};DWORD_PTR got=0;if(!c||!SendMessageTimeoutW(c,WM_GETTEXT,512,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(text);};
+            auto enabled=[&](int id){auto c=child(hwnd,id);return c&&IsWindowEnabled(c);};
+            auto idle_camera=[&]{return camera_text(26003)==L"Камера выключена. Список устройств по запросу."&&enabled(26000)&&!enabled(26001)&&!enabled(26002)&&!child(hwnd,26005)&&!child(hwnd,26010);};
+            if(!until(idle_camera))throw std::runtime_error("Opening QR page did not leave camera explicitly idle");snapshot(hwnd,evidence/L"qr-camera-idle.png");
+            invoke_id(26000);std::wstring listed;
+            if(!until([&]{listed=camera_text(26003);return enabled(26000)&&(listed==L"Локальные камеры не найдены."||listed==L"Список камер недоступен: Media Foundation или доступ Windows."||listed.starts_with(L"Найдено камер: "));},22))throw std::runtime_error("Actual explicit read-only camera enumeration not confirmed");
+            if(!child(hwnd,26001)||!child(hwnd,26002)||enabled(26001)||enabled(26002)||child(hwnd,26005)||camera_text(26004)!=L"Камера не выбрана"||!enabled(4921))throw std::runtime_error("Camera list auto-selected/activated a device or blocked file QR");
+            snapshot(hwnd,evidence/L"qr-camera-list-actual.png");
+            const bool found=listed.starts_with(L"Найдено камер: ");
+            if(found){if(!enabled(26010))throw std::runtime_error("Actual available camera list has no explicit row");invoke_id(26010);if(!until([&]{return camera_text(26004)==L"Выбрана камера №1"&&enabled(26001)&&!enabled(26002)&&!child(hwnd,26005);}))throw std::runtime_error("Explicit camera selection did not stay separate from Start");}
+            else if(child(hwnd,26010))throw std::runtime_error("Absent/unavailable camera list contained a device row");
+            // Never invoke Start on a runner camera, even if Windows lists a device.
+            ShowWindowAsync(hwnd,SW_MINIMIZE);if(!until([&]{return IsIconic(hwnd)||!IsWindowVisible(hwnd);}))throw std::runtime_error("Actual QR minimize failed");
+            PostMessageW(hwnd,WM_COMMAND,9101,0);if(!until([&]{return IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&idle_camera()&&camera_text(26004)==L"Камера не выбрана";}))throw std::runtime_error("QR camera metadata/selection or auto-enumeration survived minimize/restore");
+            snapshot(hwnd,evidence/L"qr-camera-restore-idle.png");invoke_name(L"Назад");if(!until([&]{return child(hwnd,4920)&&!child(hwnd,26000);}))throw std::runtime_error("QR camera navigation away failed");
+            invoke_id(4920);if(!until(idle_camera))throw std::runtime_error("QR camera navigation reentered active or auto-listed state");
+            std::ofstream(evidence/L"qr-camera-ui-owned.txt")<<"Actual QR file stale consent after hide rejected (clipboard sequence unchanged), explicit file Clear retained; actual private helper read-only enumeration outcome "<<(found?"available, explicit row selected, no Start":listed==L"Локальные камеры не найдены."?"no devices":"unavailable")<<"; Start/Stop disabled before selection, no preview/camera access, actual minimize/restore and navigation clear selection without auto-start. No runner webcam activated.\n";
+
             PostMessageW(hwnd,WM_COMMAND,9103,0);if(WaitForSingleObject(process.hProcess,10000)!=WAIT_OBJECT_0)throw std::runtime_error("QR window did not close");
             CloseHandle(process.hProcess);process.hProcess=nullptr;CoUninitialize();return 0;
         }
