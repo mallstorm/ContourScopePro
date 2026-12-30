@@ -1264,3 +1264,6 @@ Rule deletion/edit/toggle cannot run during an active check. After modal consent
 
 ### CI178 compile correction
 Both MSVC builds reported C2181 at native_dns_notice: ListView_SetItemState is a statement macro, so explicit if/else braces are required around both restore-selection branches. No semantic, test, network or UI behavior change. Full matrix must rerun; Stage3 remains held.
+
+### CI179 DPI draft readiness correction (test only)
+2022 native tests including #20 (32 actual starts), #22, #31 and #120–123 passed; #12 aborted at draft before DNS catalog acceptance. Failure archive SHA/CRC verified; last actual constructor capture proves saved custom draft, no screenshot of the failing state in this attempt. Start and Apps both use button 25137 with different actual text; UIA Invoke asynchronously posts tab transition. Require a new Apps HWND and exact `Создать карточку для YouTube` title in actual DPI section before invoking. Keep existing exact Routing section/name/googlevideo/browser-picker and unchanged persisted cards/runtime assertions; add actual readiness and failure screenshot/observed field logs. No production changes or broadening gate. Full matrix pending.

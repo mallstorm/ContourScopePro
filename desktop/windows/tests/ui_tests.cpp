@@ -616,9 +616,15 @@ int wmain(int argc,wchar_t** argv) {
             if(!until([&]{return dpi_status()==L"Выключен";}))throw std::runtime_error("Native DPI UI did not observe stop");
             {contour::Store intent(data,true);if(contour::Json::parse(intent.get("runtime-intent-v1")).at("dpi").get<bool>())throw std::runtime_error("Manual DPI OFF not persisted");}
             std::size_t old_cards=0;std::string old_runtime;{contour::Store saved(data,true);old_cards=contour::routing_cards(saved).size();old_runtime=saved.get("runtime-intent-v1");}
-            invoke_id(5343);if(!until([&]{return child(hwnd,25137)&&IsWindowEnabled(child(hwnd,25137));}))throw std::runtime_error("DPI card draft action absent");invoke_id(25137);
             auto text_of=[&](int id){auto ctl=child(hwnd,id);wchar_t text[4096]{};DWORD_PTR got=0;if(!ctl||!SendMessageTimeoutW(ctl,WM_GETTEXT,4096,reinterpret_cast<LPARAM>(text),SMTO_ABORTIFHUNG,1000,&got))return std::wstring{};return std::wstring(text);};
-            if(!until([&]{return text_of(5370)==L"Маршрутизация"&&text_of(10)==L"YouTube · DPI"&&text_of(12).find(L"googlevideo.com")!=std::wstring::npos&&child(hwnd,5120);}))throw std::runtime_error("Actual DPI routing draft not populated in Routing section");
+            // The Start page also owns 25137 ("Настроить карточку"), and UIA
+            // Invoke returns before the asynchronous Apps tab transition completes.
+            // Require the actual Apps action and a fresh native HWND, not the old
+            // enabled Start action sharing that ID.
+            const auto start_draft=child(hwnd,25137);invoke_id(5343);
+            if(!until([&]{auto fresh=child(hwnd,25137);return fresh&&fresh!=start_draft&&IsWindowEnabled(fresh)&&text_of(25137)==L"Создать карточку для YouTube"&&text_of(5370)==L"Локальный шлюз · ByeDPI";})){std::cerr<<"DPI Apps draft readiness: section "<<contour::utf8(text_of(5370))<<" action "<<contour::utf8(text_of(25137))<<" fresh="<<(child(hwnd,25137)!=start_draft)<<"\n";try{snapshot(hwnd,evidence/L"dpi-routing-draft-readiness-failed.png");}catch(...){}throw std::runtime_error("Actual DPI Apps draft action absent");}
+            snapshot(hwnd,evidence/L"dpi-apps-create-draft-ready.png");invoke_id(25137);
+            if(!until([&]{return text_of(5370)==L"Маршрутизация"&&text_of(10)==L"YouTube · DPI"&&text_of(12).find(L"googlevideo.com")!=std::wstring::npos&&child(hwnd,5120);})) {std::cerr<<"DPI route draft actual section="<<contour::utf8(text_of(5370))<<" name="<<contour::utf8(text_of(10))<<" domains_googlevideo="<<(text_of(12).find(L"googlevideo.com")!=std::wstring::npos)<<" browser_picker="<<bool(child(hwnd,5120))<<" apps_action="<<contour::utf8(text_of(25137))<<"\n";try{snapshot(hwnd,evidence/L"dpi-routing-draft-populate-failed.png");}catch(...){}throw std::runtime_error("Actual DPI routing draft not populated in Routing section");}
             {contour::Store saved(data,true);if(contour::routing_cards(saved).size()!=old_cards||saved.get("runtime-intent-v1")!=old_runtime)throw std::runtime_error("Opening DPI draft modified saved card or runtime");}
             snapshot(hwnd,evidence/L"dpi-routing-draft.png");
         }
