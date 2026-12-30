@@ -178,13 +178,14 @@ Report discover_lan(const LanScope& scope,const std::string& route,std::stop_tok
         r.result=stop.stop_requested()?"Отменено":worker_error?"network_error":done<targets.size()?"partial_scan":"lan_scan";
     }catch(const std::exception& e){failure(r,progress,e);}r.finished=utc_now();return r;
 }
-Report diagnose_ports(const std::string& target,const std::vector<unsigned short>& ports,const std::string& route,std::stop_token stop,Progress progress){
+Report diagnose_ports(const std::string& target,const std::vector<unsigned short>& ports,const std::string& route,std::stop_token stop,Progress progress,const std::optional<LanScope>& approved_scope){
     auto r=initial("Проверка TCP-портов","local://ports/"+target,route);
     try{
         if(stop.stop_requested()){r.state=TaskState::cancelled;r.result="Отменено";r.finished=utc_now();return r;}
         std::set<unsigned short> unique(ports.begin(),ports.end());if(ports.empty()||ports.size()>64||unique.size()!=ports.size()||unique.contains(0))throw std::invalid_argument("Не более 64 разных TCP-портов");
         std::optional<LanScope> scope;
-        if(!is_loopback_literal(target)){
+        if(approved_scope){if(!lan_guided_target(*approved_scope,target)||!exact_scope(*approved_scope)||!onlink(*approved_scope,target))throw std::runtime_error("Выбранная физическая LAN или адрес больше не подтверждены");scope=*approved_scope;}
+        else if(!is_loopback_literal(target)){
             for(const auto& s:local_lan_scopes())if(lan_scope_contains(s,target)&&onlink(s,target)){if(scope)throw std::runtime_error("Несколько подходящих интерфейсов. Уточните локальный маршрут");scope=s;}
             if(!scope)throw std::runtime_error("Проверяются только localhost и адрес выбранной приватной IPv4 LAN");
         }

@@ -87,10 +87,14 @@ NetworkScopeSnapshot observe_network_scope(bool include_route_table) noexcept{
             // routes that can change the actual HTTP peer path. Only hashes leave memory.
             all_routes.insert(Json::array({family,guid,row.InterfaceLuid.Value,destination,row.DestinationPrefix.PrefixLength,next_hop,row.Metric,metric->second,row.Protocol,row.Origin}).dump());
             if(row.DestinationPrefix.PrefixLength)continue;
+            if(family==AF_INET)for(const auto& scope:out.scopes)if(scope.hardware&&scope.interface_index==row.InterfaceIndex&&scope.guid==guid){
+                auto key=lan_scope_receipt_key(scope);if(!key.empty())out.gateway_routes.push_back({std::move(key),next_hop,static_cast<std::uint64_t>(row.Metric)+metric->second});
+            }
             MIB_IPINTERFACE_ROW iface{};InitializeIpInterfaceEntry(&iface);iface.Family=row.DestinationPrefix.Prefix.si_family;iface.InterfaceLuid=row.InterfaceLuid;if(GetIpInterfaceEntry(&iface)!=NO_ERROR)return out;
             auto hop=numeric(reinterpret_cast<const sockaddr*>(&row.NextHop));auto a=std::find_if(out.adapters.begin(),out.adapters.end(),[&](const auto& q){return q.index==row.InterfaceIndex||q.ipv6_index==row.InterfaceIndex;});if(a==out.adapters.end()||!a->up)continue;
             auto known=signatures.find(row.InterfaceIndex);if(known!=signatures.end()){MIB_IF_ROW2 physical{};physical.InterfaceIndex=row.InterfaceIndex;if(GetIfEntry2(&physical)==NO_ERROR&&physical.InterfaceAndOperStatusFlags.HardwareInterface&&(a->type==IF_TYPE_ETHERNET_CSMACD||a->type==IF_TYPE_IEEE80211||a->type==243||a->type==244))physical_default_profile=true;}rows.insert(Json::array({guid,row.DestinationPrefix.Prefix.si_family,row.Metric,iface.Metric,hop,a->addresses,a->dns,a->gateway,known==signatures.end()?"":known->second.second}).dump());
         }
+        std::sort(out.gateway_routes.begin(),out.gateway_routes.end(),[](const auto& a,const auto& b){if(a.key!=b.key)return a.key<b.key;if(a.metric!=b.metric)return a.metric<b.metric;return a.address<b.address;});out.gateway_routes.erase(std::unique(out.gateway_routes.begin(),out.gateway_routes.end()),out.gateway_routes.end());out.gateway_inventory_complete=true;
         for(auto family:{AF_INET,AF_INET6}){SOCKADDR_INET dest{},source{};dest.si_family=static_cast<ADDRESS_FAMILY>(family);if(family==AF_INET)InetPtonA(AF_INET,"203.0.113.9",&dest.Ipv4.sin_addr);else InetPtonA(AF_INET6,"2001:db8::1234",&dest.Ipv6.sin6_addr);MIB_IPFORWARD_ROW2 route{};
             if(GetBestRoute2(nullptr,0,nullptr,&dest,0,&route,&source)==NO_ERROR){auto guid=network_interface_guid(route.InterfaceIndex);auto local=numeric(reinterpret_cast<const sockaddr*>(&source));if(guid.empty()||local.empty())return out;selected.insert(Json::array({family,guid,local,route.DestinationPrefix.PrefixLength}).dump());
                 auto a=std::find_if(out.adapters.begin(),out.adapters.end(),[&](const auto& q){return q.index==route.InterfaceIndex||q.ipv6_index==route.InterfaceIndex;});if(a!=out.adapters.end())out.default_interfaces.push_back(std::string(family==AF_INET?"IPv4: ":"IPv6: ")+a->name+" · "+local);
@@ -100,6 +104,6 @@ NetworkScopeSnapshot observe_network_scope(bool include_route_table) noexcept{
         // not sufficient for a current proof. The passive adapter data remains displayable.
         if(out.profile_available&&physical_default_profile&&!rows.empty()&&!selected.empty()){Json j={{"all_routes",all_routes},{"defaults",rows},{"effective",selected},{"lan",Json::array()}};for(const auto& row:out.lan)j["lan"].push_back(row.digest);out.route_digest=digest(j.dump());}
         out.observed_ms=GetTickCount64();out.observed_when=utc_now();return out;
-    }catch(...){out.route_digest.clear();out.lan.clear();out.observed_ms=GetTickCount64();return out;}
+    }catch(...){out.route_digest.clear();out.lan.clear();out.gateway_routes.clear();out.gateway_inventory_complete=false;out.observed_ms=GetTickCount64();return out;}
 }
 }

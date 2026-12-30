@@ -6,6 +6,12 @@ struct LanScope {std::string name,source;int prefix=0;unsigned interface_index=0
 // Prefer the physical interface used by the effective/default route, while retaining all explicitly selectable private scopes.
 // Opaque network receipt. The key binds exact interface GUID/source/prefix; the
 // digest additionally binds observed NLM network, adapter addresses/DNS/gateway.
+struct LanGatewayRoute {std::string key,address;std::uint64_t metric=UINT64_MAX;bool operator==(const LanGatewayRoute&)const=default;};
+// Passive route-table next hop for this exact physical IPv4 scope. Equal best
+// metrics with different hops, invalid/virtual scopes and off-link hops are unknown.
+std::optional<std::string> lan_gateway_address(const LanScope&,const std::vector<LanGatewayRoute>&);
+// The explicit bounded action is narrower than passive display of the original prefix.
+bool lan_guided_target(const LanScope&,std::string_view target) noexcept;
 struct LanScopeReceipt {std::string key,digest;bool operator==(const LanScopeReceipt&)const=default;};
 std::string lan_scope_receipt_key(const LanScope&);
 std::string network_receipt_material(std::string_view digest,std::string_view session,std::uint64_t epoch,std::uint64_t generation);

@@ -76,6 +76,12 @@ int main() {
     auto port_result=diagnose_ports("127.0.0.1",{fixture.port,ntohs(local.sin_port)},"owned loopback");
     bool open_port=false,closed_port=false;for(const auto& f:port_result.facts){std::cout<<"TCP fixture "<<f.stage<<" "<<f.state<<" "<<f.detail<<" ("<<f.elapsed_ms<<" ms)\n";if(f.stage=="Port"){if(f.state=="open"&&f.detail.starts_with("TCP "+std::to_string(fixture.port)+" "))open_port=true;if(f.state=="closed"&&f.detail.starts_with("TCP "+std::to_string(ntohs(local.sin_port))+" "))closed_port=true;}}
     require(port_result.state==TaskState::completed&&port_result.units_done==2&&open_port&&closed_port,"Actual owned TCP open/refused checks");
+    SOCKET guided_listener=socket(AF_INET,SOCK_STREAM,IPPROTO_TCP);require(guided_listener!=INVALID_SOCKET,"Owned guided denial socket");CloseReserved guided_owner{guided_listener};
+    sockaddr_in guided_addr{};guided_addr.sin_family=AF_INET;guided_addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);require(bind(guided_listener,reinterpret_cast<sockaddr*>(&guided_addr),sizeof(guided_addr))==0&&listen(guided_listener,1)==0,"Owned guided denial listener");int guided_size=sizeof(guided_addr);require(getsockname(guided_listener,reinterpret_cast<sockaddr*>(&guided_addr),&guided_size)==0,"Owned guided denial address");
+    LanScope denied_scope{"owned stale","192.168.188.13",24,1};denied_scope.guid="{owned-fixture-not-a-real-interface}";denied_scope.hardware=true;
+    auto denied_guided=diagnose_ports("127.0.0.1",{ntohs(guided_addr.sin_port)},"owned loopback rejection",{}, {},denied_scope);
+    fd_set no_connect;FD_ZERO(&no_connect);FD_SET(guided_listener,&no_connect);timeval wait{0,200000};require(denied_guided.state==TaskState::failed&&denied_guided.units_done==0&&select(0,&no_connect,nullptr,nullptr,&wait)==0,"Guided stale/foreign scope made a TCP connection");
+    std::cout<<"PASS actual owned listener received no TCP when guided scope/target mismatch\n";
     auto no_public=diagnose_ports("8.8.8.8",{443},"fixture");require(no_public.state==TaskState::failed&&no_public.units_done==0,"Public range rejected before connect");
     auto stopped_ports=diagnose_ports("127.0.0.1",{fixture.port},"fixture",cancelled.get_token());require(stopped_ports.state==TaskState::cancelled&&stopped_ports.units_done==0,"Port pre-cancel");
     auto exposure=diagnose_exposure(parse_exposure_target("127.0.0.1"),{fixture.port,ntohs(local.sin_port)},"owned loopback");

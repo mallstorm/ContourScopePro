@@ -1447,3 +1447,5 @@ Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native i
 
 - B2 concurrency hardening: source-cache readers/writers share bounded Global mutex across RDP sessions; explicit incremental independently reopens actual protected rows/metadata and captures exact manifest revision before fetching, refuses stale revision before inactive writes and again at CAS. Owned competing writer and exact prior/new inactive-slot proof; no stale overwrite.
  - Unique random opaque revision on each v1 manifest prevents same-slot/same-time/same-count ABA; legacy absent revision readable, invalid present rejected.
+
+- LAN parity A native held: passive exact selected physical IPv4 route-table gateway, unique best metric, ambiguity/virtual/off-link denied, original prefix passive vs bounded /24 active checks. Optional exact owned LAN scope for TCP scan with per-attempt on-link check; ordinary manual/loopback behavior retained. Pure nonstandard gateway/ambiguity and actual owned listener negative guided-scope fixture. No network engine mutation or physical user device access.

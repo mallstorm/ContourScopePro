@@ -39,6 +39,21 @@ std::vector<std::string> lan_scan_targets(const LanScope& scope){
 bool lan_scope_contains(const LanScope& scope,const std::string& ipv4){
     try{auto net=lan_scan_subnet(scope);auto n=canonical_ip(ipv4);return net.contains(n)&&n!=net.network()&&n!=net.broadcast()&&n!=net.address;}catch(...){return false;}
 }
+std::optional<std::string> lan_gateway_address(const LanScope& scope,const std::vector<LanGatewayRoute>& routes){
+    try{
+        const auto key=lan_scope_receipt_key(scope);if(!scope.hardware||key.empty()||scope.prefix<1||scope.prefix>30)return {};
+        const auto own=canonical_ip(scope.source);if(!private_lan_ipv4(own))return {};
+        Subnet4 actual{own,scope.prefix};if(own==actual.network()||own==actual.broadcast())return {};
+        std::uint64_t best=UINT64_MAX;std::set<std::string> hops;
+        for(const auto& route:routes)if(route.key==key){if(route.metric<best){best=route.metric;hops.clear();}if(route.metric==best)hops.insert(route.address);}
+        if(best==UINT64_MAX||hops.size()!=1)return {};
+        const auto ip=canonical_ip(*hops.begin());if(!private_lan_ipv4(ip)||!actual.contains(ip)||ip==own||ip==actual.network()||ip==actual.broadcast())return {};
+        return *hops.begin();
+    }catch(...){return {};}
+}
+bool lan_guided_target(const LanScope& scope,std::string_view target) noexcept{
+    try{return scope.hardware&&!lan_scope_receipt_key(scope).empty()&&lan_scope_contains(scope,std::string(target));}catch(...){return false;}
+}
 std::vector<unsigned short> parse_port_list(const std::string& input){
     if(input.empty()||input.size()>512)throw std::invalid_argument("Укажите список портов или диапазон (до 64)");
     std::set<unsigned short> values;std::size_t start=0;
