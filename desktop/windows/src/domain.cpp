@@ -280,6 +280,9 @@ bool stop_matching_job(const TaskRunIdentity& live,const TaskRunIdentity& reques
 bool stop_matching_operation(std::stop_token expected,std::stop_source live) noexcept{
     return expected.stop_possible()&&live.stop_possible()&&expected==live.get_token()&&live.request_stop();
 }
+bool operation_completion_current(std::stop_token expected,std::stop_token live) noexcept{
+    return expected.stop_possible()&&live.stop_possible()&&expected==live&&!live.stop_requested();
+}
 TaskReplay task_replay(const Report& report){
     if(report.id<=0||report.parent_id||report.state==TaskState::running||report.state==TaskState::queued||report.result=="imported_history")return {};
     if(report.title=="Локальная диагностика"&&report.target=="local://adapters")return {TaskReplayKind::local,{}};

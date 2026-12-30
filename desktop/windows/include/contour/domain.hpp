@@ -82,6 +82,8 @@ struct TaskRunIdentity {TaskWorkKind kind=TaskWorkKind::report;std::string key;s
 bool stop_matching_job(const TaskRunIdentity& live,const TaskRunIdentity& requested,std::stop_source source) noexcept;
 // A jthread stop-state is an opaque generation, independent of its visible title.
 bool stop_matching_operation(std::stop_token expected,std::stop_source live) noexcept;
+// UI completion is a separate commit boundary: an exact stopped or replaced ticket never publishes queued success.
+bool operation_completion_current(std::stop_token expected,std::stop_token live) noexcept;
 enum class TaskReplayKind {unsupported,local,site,blocking};
 struct TaskReplay {TaskReplayKind kind=TaskReplayKind::unsupported;std::string origin;};
 TaskReplay task_replay(const Report& report);

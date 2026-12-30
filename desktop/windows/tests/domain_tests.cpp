@@ -106,6 +106,20 @@ int main() {
         require(!stop_matching_operation(old_first,first.get_stop_source())&&!first.get_stop_token().stop_requested(),"Stale operation ticket cancelled replacement generation");
         require(stop_matching_operation(replacement_ticket,first.get_stop_source())&&stop_matching_operation(other_ticket,other.get_stop_source()),"Exact replacement/concurrent operation tickets did not stop");
         first.join();other.join();require(replacement_stopped.load()&&other_stopped.load(),"Actual replacement/concurrent workers did not finish");std::cout<<"PASS actual separate jthreads exact stop-state identity, unrelated and stale generation rejected, independent workers complete\n";
+        // A worker has already produced its result but UI publication has not
+        // happened. Stopping the exact queued operation must prevent commit.
+        std::atomic_bool queued=false,independent_queued=false;
+        s.set("owned-queued-strategy","7");s.set("owned-queued-rating","13");s.set("owned-queued-unrelated","prior");
+        std::jthread completed([&](std::stop_token){queued=true;}),independent([&](std::stop_token){independent_queued=true;});
+        const auto completed_ticket=completed.get_stop_token(),independent_ticket=independent.get_stop_token();completed.join();independent.join();
+        require(queued.load()&&independent_queued.load()&&operation_completion_current(completed_ticket,completed.get_stop_token()),"Uncancelled queued result gate failed");
+        require(stop_matching_operation(completed_ticket,completed.get_stop_source()),"Exact late queued stop was not accepted");
+        if(operation_completion_current(completed_ticket,completed.get_stop_token())){s.set("owned-queued-strategy","11");s.set("owned-queued-rating","99");}
+        require(s.get("owned-queued-strategy")=="7"&&s.get("owned-queued-rating")=="13"&&s.get("owned-queued-unrelated")=="prior"&&!operation_completion_current(completed_ticket,independent.get_stop_token())&&operation_completion_current(independent_ticket,independent.get_stop_token()),"Late stopped result published or affected independent queued result");
+        if(operation_completion_current(independent_ticket,independent.get_stop_token()))s.set("owned-queued-independent","accepted");require(s.get("owned-queued-independent")=="accepted"&&s.get("owned-queued-unrelated")=="prior","Independent completion was not eligible for actual Store commit");
+        std::jthread replacement([&](std::stop_token){});const auto new_ticket=replacement.get_stop_token();replacement.join();
+        require(!operation_completion_current(completed_ticket,new_ticket)&&!operation_completion_current({},new_ticket)&&operation_completion_current(new_ticket,replacement.get_stop_token()),"Stale/missing completion ticket accepted or current ticket rejected");
+        std::cout<<"PASS actual queued worker completion rejects late exact stop and stale generation, owned Store values unchanged and independent commit retained\n";
         Report replay;replay.id=7;replay.state=TaskState::completed;replay.title="Диагностика блокировок";replay.target=redact_url("https://example.com/private?token=abc");require(task_replay(replay).kind==TaskReplayKind::blocking&&task_replay(replay).origin=="https://example.com","Report replay reconstructed hidden path");replay.target="http://private.onion/[path redacted]";require(task_replay(replay).kind==TaskReplayKind::unsupported,"Private report replay accepted");replay.title="Локальная диагностика";replay.target="local://adapters";require(task_replay(replay).kind==TaskReplayKind::local,"Local replay unavailable");replay.result="imported_history";require(task_replay(replay).kind==TaskReplayKind::unsupported,"Imported report replay accepted");
         diagnosis.facts.push_back({"DNS Reference","answered","fixture",1});require(blocking_conclusion(diagnosis).find("расхождение")!=std::string::npos,"reference DNS comparison without attribution");
         diagnosis.facts={{"DNS","ok","fixture",1},{"TLS/HTTP","error","certificate validation failed",2}};

@@ -389,6 +389,7 @@ struct App {
     NativeDpi dpi_core;GatewayPhase dpi_phase=GatewayPhase::off;NativeSmartDnsGateway smart_dns_core;SmartDnsGatewayPhase smart_dns_phase=SmartDnsGatewayPhase::off;std::string smart_dns_provider,smart_dns_provider_id,smart_dns_gateway_feedback;RuntimeIntent intent;
     DpiStrategy dpi_strategy=DpiStrategy::split1;std::optional<DpiOptions> dpi_custom;DpiOptions dpi_running;std::string dpi_apply_feedback;bool dpi_constructor=false;std::string dpi_service="YouTube";int dpi_section=0;std::vector<std::pair<std::string,std::string>> dpi_events;std::string dpi_last_event;
     std::jthread dpi_worker;std::mutex dpi_mutex;std::atomic_bool dpi_done{false};bool dpi_scanning=false;
+    enum class DpiJobKind {none,draft,search,active};DpiJobKind dpi_job=DpiJobKind::none;std::stop_token dpi_job_ticket;std::string dpi_job_service;
     struct DpiResult {DpiStrategy strategy;bool passed=false;std::int64_t latency=0;std::string description;bool full=false,control_ok=false;unsigned target_ok=0,target_total=0,content_ok=0,content_total=0,transport_ok=0,transport_total=0,rounds_total=1,rounds_passed=0;ProfileServiceReceipt receipt;};
     struct DpiActiveObservation {DpiResult result;std::shared_ptr<GatewayProbeBinding> binding; // observation handle only; supervisor retains sole process/job ownership
         std::string network,when;std::uint64_t route=0;};
@@ -409,6 +410,7 @@ struct App {
     std::string route_fallback="direct",route_default_profile,route_dns="auto",route_feedback,route_recovery_note;std::jthread route_recovery_worker;std::mutex route_recovery_mutex;Json route_recovery_result=Json::object();std::string route_recovery_error;bool route_recovery_busy=false,legacy_accept_requested=false;std::string legacy_accept_digest;
     bool route_dns_via_default=true;
     std::jthread dns_worker;std::mutex dns_mutex;std::atomic_bool dns_done{false};bool dns_running=false,dns_registry_running=false,dns_access_running=false;
+    enum class DnsJobKind {none,registry,availability,single,gateway,matrix,custom};DnsJobKind dns_job=DnsJobKind::none;std::stop_token dns_job_ticket;std::set<std::string> dns_job_region_keys;
     struct DnsAvailabilityRun{std::string network;std::uint64_t epoch=0;std::vector<DnsAvailabilityProvider> providers;bool controlled=false;};std::optional<DnsAvailabilityRun> dns_availability_pending;
     struct DnsPeerRegion{std::string endpoint,network;std::uint64_t route=0,generation=0;DnsRegion region;};std::map<std::string,DnsPeerRegion> dns_peer_regions;
     std::mutex dns_observation_mutex;DnsObservationClock dns_observation_clock;std::uint64_t dns_ui_observed_generation=0;
@@ -4174,12 +4176,20 @@ struct App {
         auto command=trim(utf8(dpi_arguments(options)));values()[25132]=command;if(auto control=GetDlgItem(viewport,25132))SetWindowTextW(control,wide(command).c_str());
     }
     void open_dpi_constructor(){if(!dpi_constructor)load_dpi_draft(dpi_selected_options());dpi_constructor=true;state().scroll=0;build();}
+    template<class Work>void launch_dpi_job(Work&& work){
+        dpi_job_ticket={};try{dpi_worker=std::jthread(std::forward<Work>(work));dpi_job_ticket=dpi_worker.get_stop_token();}
+        catch(...){dpi_scanning=false;dpi_job=DpiJobKind::none;dpi_job_service.clear();throw;}
+    }
+    template<class Work>void launch_dns_job(Work&& work){
+        dns_job_ticket={};try{dns_worker=std::jthread(std::forward<Work>(work));dns_job_ticket=dns_worker.get_stop_token();}
+        catch(...){dns_running=dns_registry_running=dns_access_running=custom_dns_running=false;dns_job=DnsJobKind::none;dns_job_region_keys.clear();throw;}
+    }
     void test_dpi_draft(){
         if(dpi_scanning)return;
         auto options=dpi_draft_options();(void)dpi_arguments(options);
-        if(dpi_worker.joinable())dpi_worker.join();dpi_scanning=true;dpi_done=false;
-        {std::lock_guard lock(dpi_mutex);dpi_feedback="Изолированная проверка запуска и SOCKS5…";}
-        dpi_worker=std::jthread([this,options,module=bundled_dpi(),window=hwnd](std::stop_token stop){
+        if(dpi_worker.joinable())dpi_worker.join();dpi_scanning=true;dpi_done=false;dpi_job=DpiJobKind::draft;dpi_job_service.clear();
+        {std::lock_guard lock(dpi_mutex);dpi_auto_candidate.reset();dpi_feedback="Изолированная проверка запуска и SOCKS5…";}
+        launch_dpi_job([this,options,module=bundled_dpi(),window=hwnd](std::stop_token stop){
             std::string feedback;try{NativeDpi instance;instance.start(module,options);
             while(!stop.stop_requested()&&instance.poll()==GatewayPhase::starting)std::this_thread::sleep_for(std::chrono::milliseconds(60));
             feedback=stop.stop_requested()?"Проверка отменена":instance.poll()==GatewayPhase::listening&&instance.probe_binding()?"Изолированный SOCKS5 подтверждён; доступ к внешним сервисам не проверялся.":"Запуск конструктора не подтверждён: "+instance.error();instance.stop();
@@ -4200,8 +4210,13 @@ struct App {
         return a.target_ok&&b.target_ok&&a.latency<b.latency;
     }
     void finish_dpi_scan(){
-        if(dpi_done&&dpi_scanning){if(dpi_worker.joinable())dpi_worker.join();dpi_scanning=false;std::optional<DpiStrategy> candidate;std::string feedback;{std::lock_guard lock(dpi_mutex);candidate=dpi_auto_candidate;dpi_auto_candidate.reset();feedback=dpi_feedback;}record_dpi_event(feedback);
-            if(candidate&&dpi_auto_select&&!route_busy()&&dpi_scan_epoch==route_epoch.load()&&!dpi_scan_network.empty()&&dpi_scan_network==dpi_network_identity())try{save_dpi_selection(*candidate,{});dpi_apply_feedback="Автовыбор подтверждён полной проверкой на той же сети. "+dpi_apply_feedback;}catch(const std::exception& e){dpi_apply_feedback=e.what();}
+        if(dpi_done&&dpi_scanning){if(dpi_worker.joinable())dpi_worker.join();const bool publish=operation_completion_current(dpi_job_ticket,dpi_worker.get_stop_token());const auto job=dpi_job;const auto scoped_service=dpi_job_service;dpi_scanning=false;std::optional<DpiStrategy> candidate;std::string feedback;{
+            std::lock_guard lock(dpi_mutex);candidate=dpi_auto_candidate;dpi_auto_candidate.reset();
+            if(!publish){candidate.reset();if(job==DpiJobKind::search){dpi_results.clear();dpi_baseline_note="Подбор остановлен; текущий результат не подтверждён";}else if(job==DpiJobKind::active&&!scoped_service.empty())dpi_active_observations.erase(scoped_service);
+                dpi_feedback="Проверка остановлена; текущий результат не подтверждён.";}
+            feedback=dpi_feedback;
+        }dpi_job=DpiJobKind::none;dpi_job_ticket={};dpi_job_service.clear();record_dpi_event(feedback);
+            if(publish&&candidate&&dpi_auto_select&&!route_busy()&&dpi_scan_epoch==route_epoch.load()&&!dpi_scan_network.empty()&&dpi_scan_network==dpi_network_identity())try{save_dpi_selection(*candidate,{});dpi_apply_feedback="Автовыбор подтверждён полной проверкой на той же сети. "+dpi_apply_feedback;}catch(const std::exception& e){dpi_apply_feedback=e.what();}
         }
         if(root==1&&state().page=="tool:dpi"&&IsWindowVisible(hwnd))build();
     }
@@ -4237,8 +4252,8 @@ struct App {
         if(dpi_worker.joinable())dpi_worker.join();
         auto service=dpi_service;auto strategy=dpi_strategy;auto window=hwnd;dpi_auto_candidate.reset();const auto network=dpi_network_identity();const auto route=route_epoch.load();auto owned=std::make_shared<GatewayProbeBinding>(std::move(*binding));
         {std::lock_guard lock(dpi_mutex);dpi_active_observations.erase(service);dpi_feedback="Проверка действующего локального шлюза…";}
-        dpi_scanning=true;dpi_done=false;
-        try{dpi_worker=std::jthread([this,service,strategy,window,owned,network,route](std::stop_token stop){
+        dpi_scanning=true;dpi_done=false;dpi_job=DpiJobKind::active;dpi_job_service=service;
+        try{launch_dpi_job([this,service,strategy,window,owned,network,route](std::stop_token stop){
             try{
                 auto current=[&]{return owned->valid()&&route_epoch.load()==route&&(network.empty()||dpi_network_identity()==network);};auto first=measure_dpi(*owned,service,strategy,stop,true,current);auto second=measure_dpi(*owned,service,strategy,stop,true,current);auto result=combine_dpi_rounds(std::move(first),std::move(second));
                 const auto fresh=service_receipt_current(owned->valid(),network,dpi_network_identity(),route,route_epoch.load());const auto measured_at=utc_now();
@@ -4255,8 +4270,8 @@ struct App {
         if(dpi_worker.joinable())dpi_worker.join();
         auto service=dpi_service;auto module=bundled_dpi();dpi_scan_network=dpi_network_identity();dpi_auto_candidate.reset();const auto network=dpi_scan_network;const auto epoch=route_epoch.load();dpi_scan_epoch=epoch;const bool routed=route_busy();
         {std::lock_guard lock(dpi_mutex);dpi_results.clear();dpi_baseline_note.clear();dpi_feedback="Контроль без изменений пакетов перед быстрым прогоном…";}
-        dpi_scanning=true;dpi_done=false;
-        dpi_worker=std::jthread([this,service,module,network,epoch,routed,window=hwnd](std::stop_token stop){
+        dpi_scanning=true;dpi_done=false;dpi_job=DpiJobKind::search;dpi_job_service.clear();
+        launch_dpi_job([this,service,module,network,epoch,routed,window=hwnd](std::stop_token stop){
             try{
                 auto changed=[&]{return route_epoch.load()!=epoch||(!network.empty()&&dpi_network_identity()!=network);};
                 auto require_network=[&]{if(changed())throw std::runtime_error("Сеть изменилась; подбор аннулирован");};
@@ -4295,7 +4310,7 @@ struct App {
         return changed;
     }
     void dpi_service_rows(float x,float y,float w){
-        dpi_expire_receipts();std::map<std::string,DpiActiveObservation> copies;{std::lock_guard lock(dpi_mutex);copies=dpi_active_observations;}
+        dpi_expire_receipts();std::map<std::string,DpiActiveObservation> copies;{std::lock_guard lock(dpi_mutex);copies=dpi_active_observations;}if(dpi_scanning&&dpi_job==DpiJobKind::active)copies.erase(dpi_job_service);
         const auto network=copies.empty()?std::string{}:dpi_network_identity();const auto route=route_epoch.load();
         label("Сервис / подтверждённые стадии HTTPS",x,y,w,22,12,true,true,palette.muted);
         int n=0;for(const std::string service:{"YouTube","Telegram","Discord"}){
@@ -4389,7 +4404,7 @@ struct App {
                 edit(25132,"-s1+s -r1+s",0,y,w,40);y+=46;
                 button("Разобрать строку в конструктор",0,y,w,36,[&]{auto options=parse_dpi_arguments(trim(value(25132)));load_dpi_draft(options);dpi_apply_feedback="Параметры разобраны; проверьте нормализованную команду перед сохранением.";build();},false,nullptr,25133);y+=44;
                 
-                std::string feedback;{std::lock_guard lock(dpi_mutex);feedback=dpi_feedback;}if(!feedback.empty()){label(feedback,0,y,w,64,13,false,false,palette.muted);y+=70;}
+                std::string feedback;{std::lock_guard lock(dpi_mutex);feedback=dpi_feedback;}if(!feedback.empty()){auto receipt=label(feedback,0,y,w,64,13,false,false,palette.muted);SetWindowLongPtrW(receipt,GWLP_ID,25890);y+=70;}
                 if(store)try{auto raw=store->get("dpi-options-history-v1");if(!raw.empty()){auto history=Json::parse(raw);if(history.is_array()){
                     label("Последние сохранённые варианты",0,y,w,32,16,true);y+=38;std::size_t count=0;
                     for(const auto& item:history){if(++count>8)break;if(!item.is_object()||!item.value("custom",false))continue;DpiOptions options=dpi_options_from_json(item);auto args=utf8(dpi_arguments(options));button("Загрузить"+args,0,y,w,36,[&,options]{load_dpi_draft(options);build();});y+=44;}
@@ -5709,7 +5724,7 @@ struct App {
         try{auto registry=read_registry(L"dns-registry.json");for(const auto& p:registry.at("providers"))if(p.value("id","")==id)return p.at("protocols").value(transport,"");}catch(...){}return {};
     }
     bool dns_single_current(const std::string& id,const std::string& transport,const std::string& domain,const std::string& endpoint,const DnsObservationStamp& now){
-        auto it=dns_single_endpoints.find(id+"|"+transport);return dns_single_domain==domain&&it!=dns_single_endpoints.end()&&!endpoint.empty()&&it->second==endpoint&&dns_observation_current(dns_single_stamp,now,dns_single_complete);
+        auto it=dns_single_endpoints.find(id+"|"+transport);return !(dns_running&&dns_job==DnsJobKind::single)&&dns_single_domain==domain&&it!=dns_single_endpoints.end()&&!endpoint.empty()&&it->second==endpoint&&dns_observation_current(dns_single_stamp,now,dns_single_complete);
     }
     std::string dns_network_fingerprint()const{
         auto raw=dpi_network_identity();if(raw.empty())return {};std::array<unsigned char,32> digest{};if(!sha256_bytes_win(raw,digest))return {};std::string id;for(auto x:digest){id+="0123456789abcdef"[x>>4];id+="0123456789abcdef"[x&15];}return id;
@@ -5731,9 +5746,9 @@ struct App {
         if(dns_running)return;
         if(route_busy()){dns_feedback="Отключите системную маршрутизацию перед обновлением реестра";build();return;}
         if(dns_worker.joinable())dns_worker.join();
-        dns_done=false;dns_running=true;dns_registry_running=true;{std::lock_guard lock(dns_mutex);dns_feedback="Загрузка реестра GitHub…";}
+        dns_done=false;dns_running=true;dns_registry_running=true;dns_job=DnsJobKind::registry;dns_job_region_keys.clear();{std::lock_guard lock(dns_mutex);dns_feedback="Загрузка реестра GitHub…";}
         auto target=bundled_xray().parent_path().parent_path()/L"dns-registry.json";
-        dns_worker=std::jthread([this,target,window=hwnd](std::stop_token stop){
+        launch_dns_job([this,target,window=hwnd](std::stop_token stop){
             try{auto registry=contour::refresh_dns_registry(target,stop);std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_matrix_rows.clear();dns_peer_regions.clear();dns_single_complete=false;dns_matrix_complete=false;dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_feedback="Обновлён: "+registry.at("updated").get<std::string>()+" · "+std::to_string(registry.at("providers").size())+" провайдеров";}
             catch(const std::exception& e){std::lock_guard lock(dns_mutex);dns_feedback=e.what();}
             dns_done=true;PostMessageW(window,dns_message,0,0);
@@ -5749,9 +5764,18 @@ struct App {
         }return {};
     }
     void finish_dns_check(){
-        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();dns_running=false;dns_registry_running=false;dns_access_running=false;custom_dns_running=false;
-            std::optional<DnsAvailabilityRun> completed;{std::lock_guard lock(dns_mutex);completed=std::move(dns_availability_pending);dns_availability_pending.reset();}
-            if(completed)try{if(!completed->controlled||route_busy()||route_recovery_required||completed->epoch!=route_epoch.load()||completed->network!=dns_health_network()||!store||store->readonly()){dns_feedback="Контроль сети не подтверждён / проверка неполная. Рейтинг и отметки не изменены.";}else{auto registry=read_registry(L"dns-registry.json");for(const auto& provider:completed->providers){bool same=false;for(const auto& row:registry.at("providers"))if(row.value("id","")==provider.id&&dns_signature(row)==dns_endpoint_signature(provider))same=true;if(!same)throw std::runtime_error("Реестр изменился: рейтинг и отметки не обновлены");}auto ledger=dns_health_ledger();record_dns_availability(ledger,completed->network,completed->providers,true,utc_now());write_protected_setting(*store,"dns-health-ledger-v1",ledger);const auto count=std::count_if(completed->providers.begin(),completed->providers.end(),[](const auto& row){return dns_provider_quarantine(row,true);});dns_feedback="Контроль завершён: "+std::to_string(completed->providers.size())+" провайдеров · автоисключено "+std::to_string(count)+" · только текущая сеть. Карточки не изменены.";}}catch(const std::exception& e){dns_feedback=e.what();}
+        if(dns_done&&dns_running){if(dns_worker.joinable())dns_worker.join();const bool publish=operation_completion_current(dns_job_ticket,dns_worker.get_stop_token());const auto job=dns_job;dns_running=false;dns_registry_running=false;dns_access_running=false;custom_dns_running=false;
+            std::optional<DnsAvailabilityRun> completed;{
+                std::lock_guard lock(dns_mutex);completed=std::move(dns_availability_pending);dns_availability_pending.reset();
+                if(!publish){completed.reset();
+                    if(job==DnsJobKind::single||job==DnsJobKind::matrix){if(job==DnsJobKind::single)dns_single_complete=false;else dns_matrix_complete=false;for(const auto& key:dns_job_region_keys)dns_peer_regions.erase(key);dns_feedback="Проверка остановлена; текущий результат не подтверждён.";}
+                    else if(job==DnsJobKind::custom){custom_dns_test_complete=false;custom_dns_test_text="Проверка остановлена; текущий результат не подтверждён.";}
+                    else if(job==DnsJobKind::gateway){smart_dns_gateway_rows.clear();smart_dns_gateway_feedback="Проверка шлюза остановлена; текущий результат не подтверждён.";}
+                    else if(job==DnsJobKind::availability)dns_feedback="Контроль остановлен. Рейтинг и отметки не изменены.";
+                    // Registry refresh may already be atomically committed; retain its actual receipt.
+                }
+            }dns_job=DnsJobKind::none;dns_job_ticket={};dns_job_region_keys.clear();
+            if(publish&&completed)try{if(!completed->controlled||route_busy()||route_recovery_required||completed->epoch!=route_epoch.load()||completed->network!=dns_health_network()||!store||store->readonly()){dns_feedback="Контроль сети не подтверждён / проверка неполная. Рейтинг и отметки не изменены.";}else{auto registry=read_registry(L"dns-registry.json");for(const auto& provider:completed->providers){bool same=false;for(const auto& row:registry.at("providers"))if(row.value("id","")==provider.id&&dns_signature(row)==dns_endpoint_signature(provider))same=true;if(!same)throw std::runtime_error("Реестр изменился: рейтинг и отметки не обновлены");}auto ledger=dns_health_ledger();record_dns_availability(ledger,completed->network,completed->providers,true,utc_now());write_protected_setting(*store,"dns-health-ledger-v1",ledger);const auto count=std::count_if(completed->providers.begin(),completed->providers.end(),[](const auto& row){return dns_provider_quarantine(row,true);});dns_feedback="Контроль завершён: "+std::to_string(completed->providers.size())+" провайдеров · автоисключено "+std::to_string(count)+" · только текущая сеть. Карточки не изменены.";}}catch(const std::exception& e){dns_feedback=e.what();}
         }
         if(root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom")&&IsWindowVisible(hwnd))build();
     }
@@ -5774,8 +5798,8 @@ struct App {
             for(const std::string transport:{"doh","dot","doq"}){auto endpoint=row.at("protocols").value(transport,"");if(!endpoint.empty())provider.transports.push_back({transport,endpoint,{}});}if(!provider.transports.empty())providers.push_back(std::move(provider));}
         if(providers.empty()){dns_feedback="Нет отмеченных провайдеров для контроля";build();return;}
         if(MessageBoxW(hwnd,L"Проверить объявленные DNS-транспорты на двух нейтральных именах (второе при отказе), до и после проверить обычную сеть? При двух подтверждённых отказах всех транспортов провайдер будет исключён из массовых проверок только в этой сети до успешной повторной проверки или ручного включения. Карточки и активные подключения не изменяются.",L"Smart DNS · контроль доступности",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        if(dns_worker.joinable())dns_worker.join();dns_done=false;dns_running=true;dns_access_running=true;const auto epoch=route_epoch.load();{std::lock_guard lock(dns_mutex);dns_availability_pending.reset();dns_feedback="Контроль обычной сети…";}
-        dns_worker=std::jthread([this,providers=std::move(providers),network,epoch,window=hwnd](std::stop_token stop)mutable{
+        if(dns_worker.joinable())dns_worker.join();dns_done=false;dns_running=true;dns_access_running=true;dns_job=DnsJobKind::availability;dns_job_region_keys.clear();const auto epoch=route_epoch.load();{std::lock_guard lock(dns_mutex);dns_availability_pending.reset();dns_feedback="Контроль обычной сети…";}
+        launch_dns_job([this,providers=std::move(providers),network,epoch,window=hwnd](std::stop_token stop)mutable{
             bool controlled=false;try{
                 auto unchanged=[&]{return !stop.stop_requested()&&route_epoch.load()==epoch&&dns_network_fingerprint()==network;};
                 auto before=probe_route_connectivity(7,stop);if(!unchanged()||!route_connectivity_healthy(before))throw std::runtime_error("Независимый контроль до проверки не пройден");std::atomic_size_t next{0},finished{0};std::atomic_bool all{true};std::vector<std::jthread> workers;
@@ -5810,8 +5834,8 @@ struct App {
         if(checks.empty()){dns_feedback="Нет отмеченных провайдеров с выбранным транспортом";build();return;}
         if(dns_worker.joinable())dns_worker.join();const auto initial=dns_current_observation();if(initial.network.empty()){dns_feedback="Исходная сеть не определена";build();return;}dns_ui_observed_generation=initial.generation;SetTimer(hwnd,dns_observation_timer,1500,nullptr);const auto region_network=initial.network;const auto region_epoch=initial.route;const auto region_dir=directory;
         {std::lock_guard lock(dns_mutex);dns_single_stamp=initial;dns_single_complete=false;dns_single_domain=domain;dns_single_endpoints.clear();dns_results.clear();dns_access_results.clear();for(const auto& entry:checks)dns_single_endpoints[entry.first+"|"+transport]=entry.second;for(const auto& entry:checks)dns_peer_regions.erase(entry.first+"|"+transport);if(only.empty()){if(transport=="doh")dns_access_results.clear();for(auto it=dns_results.begin();it!=dns_results.end();){if(it->first.ends_with("|"+transport))it=dns_results.erase(it);else ++it;}}else {dns_results.erase(only+"|"+transport);if(transport=="doh")dns_access_results.erase(only);}dns_feedback=(https_check?"Проверка DNS и HTTPS HEAD: ":"Проверка A и AAAA: ")+domain;}
-        dns_done=false;dns_running=true;dns_access_running=https_check;
-        dns_worker=std::jthread([this,checks=std::move(checks),domain,transport,https_check,initial,region_network,region_epoch,region_dir,window=hwnd](std::stop_token stop){
+        dns_done=false;dns_running=true;dns_access_running=https_check;dns_job=DnsJobKind::single;dns_job_region_keys.clear();for(const auto& entry:checks)dns_job_region_keys.insert(entry.first+"|"+transport);
+        launch_dns_job([this,checks=std::move(checks),domain,transport,https_check,initial,region_network,region_epoch,region_dir,window=hwnd](std::stop_token stop){
             std::size_t finished=0;for(const auto& [id,endpoint]:checks){
                 if(!dns_worker_fresh(initial,stop))break;DnsHealth a,aaaa;
                 try{if(custom_dns_id(id)){a=probe_custom_dns(endpoint,transport,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_custom_dns(endpoint,transport,domain,28,stop);}else if(transport=="doh"){auto url=Url::parse(endpoint);a=probe_doh(url,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_doh(url,domain,28,stop);}else{auto secure=parse_secure_dns_endpoint(endpoint,transport=="dot"?SecureDnsTransport::dot:SecureDnsTransport::doq);a=probe_secure_dns(secure,domain,1,stop);if(!dns_worker_fresh(initial,stop))break;aaaa=probe_secure_dns(secure,domain,28,stop);}}
@@ -5889,8 +5913,8 @@ struct App {
         capture();auto targets=selected_dns_matrix_targets();
         if(dns_worker.joinable())dns_worker.join();
         {std::lock_guard lock(dns_mutex);smart_dns_gateway_rows.clear();smart_dns_gateway_feedback="Проверка "+std::to_string(targets.size())+" доменов через активный шлюз…";}
-        dns_done=false;dns_running=true;dns_access_running=true;
-        dns_worker=std::jthread([this,binding=std::move(*bound),targets=std::move(targets),window=hwnd](std::stop_token stop){
+        dns_done=false;dns_running=true;dns_access_running=true;dns_job=DnsJobKind::gateway;dns_job_region_keys.clear();
+        launch_dns_job([this,binding=std::move(*bound),targets=std::move(targets),window=hwnd](std::stop_token stop){
             std::size_t received=0,ok=0,done=0;
             for(const auto& target:targets){
                 if(stop.stop_requested()||!binding.valid())break;
@@ -5961,8 +5985,8 @@ struct App {
         if(dns_worker.joinable())dns_worker.join();const auto initial=dns_current_observation();if(initial.network.empty()){dns_feedback="Исходная сеть не определена";build();return;}dns_ui_observed_generation=initial.generation;SetTimer(hwnd,dns_observation_timer,1500,nullptr);const auto region_network=initial.network;const auto region_epoch=initial.route;const auto region_dir=directory;
         std::string scope;for(const auto& target:targets){if(!scope.empty())scope+=", ";scope+=target.target.host;}
         {std::lock_guard lock(dns_mutex);dns_matrix_stamp=initial;dns_matrix_complete=false;for(const auto& attempt:attempts)dns_peer_regions.erase(attempt.id+"|"+attempt.transport);dns_matrix_rows.clear();dns_matrix_open.clear();dns_matrix_scope=std::move(scope);dns_matrix_total=attempts.size();dns_matrix_finished=0;dns_feedback="Подбор: DNS A/AAAA и HTTPS к полученным адресам";}
-        dns_done=false;dns_running=true;dns_access_running=true;
-        dns_worker=std::jthread([this,attempts=std::move(attempts),targets=std::move(targets),initial,region_network,region_epoch,region_dir,window=hwnd](std::stop_token stop){
+        dns_done=false;dns_running=true;dns_access_running=true;dns_job=DnsJobKind::matrix;dns_job_region_keys.clear();for(const auto& attempt:attempts)dns_job_region_keys.insert(attempt.id+"|"+attempt.transport);
+        launch_dns_job([this,attempts=std::move(attempts),targets=std::move(targets),initial,region_network,region_epoch,region_dir,window=hwnd](std::stop_token stop){
             const auto fresh=[&]{return dns_worker_fresh(initial,stop);};std::atomic_size_t next{0};
             auto work=[&]{
                 while(fresh()){
@@ -6140,7 +6164,7 @@ struct App {
     }
     float dns_reference_catalog(float w){
         load_dns_selection();float y=6;const bool broad=w>=730;
-        std::vector<DnsMatrixRow> measured;std::map<std::string,DnsPeerRegion> observed;std::string feedback;{std::lock_guard lock(dns_mutex);measured=dns_matrix_rows;observed=dns_peer_regions;feedback=dns_feedback;}const bool prior_matrix=!measured.empty();measured=current_dns_rows(std::move(measured),true);if(prior_matrix&&measured.empty())feedback="Прошлая проверка · текущая матрица не измерена. См. журнал.";
+        std::vector<DnsMatrixRow> measured;std::map<std::string,DnsPeerRegion> observed;std::string feedback;{std::lock_guard lock(dns_mutex);measured=dns_matrix_rows;observed=dns_peer_regions;feedback=dns_feedback;}if(dns_running&&(dns_job==DnsJobKind::single||dns_job==DnsJobKind::matrix))for(const auto& key:dns_job_region_keys)observed.erase(key);const bool prior_matrix=!measured.empty();measured=current_dns_rows(std::move(measured),true);if(prior_matrix&&measured.empty())feedback="Прошлая проверка · текущая матрица не измерена. См. журнал.";
         const auto health_network=dns_health_network();Json ledger;try{ledger=dns_health_ledger();}catch(...){}const auto network=dns_current_observation().network;auto options=dns_region_options(network,observed);
         auto compatibility=[](const DnsMatrixRow* result,const std::string& service){if(!result||!result->complete)return std::string("—");unsigned tested=0,passed=0;auto pass=[](const std::optional<ProfileHealth>& p){return p&&p->state==ProfileHealthState::reachable&&p->http_code>=200&&p->http_code<400;};for(const auto& host:result->hosts)if(host.target.service==service){++tested;if(pass(host.ipv4)||pass(host.ipv6))++passed;}if(!tested)return std::string("—");return passed==tested?std::string("✓"):passed?std::string("!"):std::string("×");};
         const float gap=6,h=34,search_width=broad?w*.28f:w-78;
@@ -6199,7 +6223,7 @@ struct App {
             auto initial=dns_current_observation();if(initial.network.empty())throw std::runtime_error("Исходная сеть не определена");
             if(dns_worker.joinable())dns_worker.join();dns_ui_observed_generation=initial.generation;SetTimer(hwnd,dns_observation_timer,1500,nullptr);
             {std::lock_guard lock(dns_mutex);custom_dns_test_endpoint=draft.endpoint;custom_dns_test_transport=draft.transport;custom_dns_test_stamp=initial;custom_dns_test_complete=false;custom_dns_test_text="Проверка DNS…";}
-            dns_done=false;dns_running=true;dns_access_running=true;custom_dns_running=true;dns_worker=std::jthread([this,draft,initial,window=hwnd](std::stop_token stop){
+            dns_done=false;dns_running=true;dns_access_running=true;custom_dns_running=true;dns_job=DnsJobKind::custom;dns_job_region_keys.clear();launch_dns_job([this,draft,initial,window=hwnd](std::stop_token stop){
                 DnsHealth a,aaaa;bool complete=false;try{if(dns_worker_fresh(initial,stop)){a=probe_custom_dns(draft.endpoint,draft.transport,"example.com",1,stop);if(dns_worker_fresh(initial,stop)){aaaa=probe_custom_dns(draft.endpoint,draft.transport,"example.com",28,stop);complete=dns_worker_fresh(initial,stop);}}}catch(...){}
                 {std::lock_guard lock(dns_mutex);custom_dns_test_complete=complete;custom_dns_test_text=complete?"DNS A: "+dns_result_text(a)+" · AAAA: "+dns_result_text(aaaa):"Проверка не завершена или сеть изменилась";}
                 dns_done=true;PostMessageW(window,dns_message,0,0);
@@ -6217,7 +6241,7 @@ struct App {
         auto test=dense_button(custom_dns_running?"Остановить проверку":"Проверить свой DNS",custom_dns_running?"Остановить":"Проверить DNS",half+8,y,half,37,[&]{if(custom_dns_running)dns_worker.request_stop();else start_custom_dns_test();},false,25463);EnableWindow(test,editable||custom_dns_running);y+=44;
         auto feedback_ctl=label(custom_dns_feedback.empty()?"URL без пароля, параметров и фрагмента. TLS и публичный IP обязательны.":custom_dns_feedback,0,y,w,55,13,false,false,palette.muted);SetWindowLongPtrW(feedback_ctl,GWLP_ID,25465);y+=62;
         std::string result;{const auto observed=dns_current_observation();std::lock_guard lock(dns_mutex);bool exact=false;try{exact=custom_dns_test_endpoint==canonical_custom_dns_endpoint(parse_custom_dns_endpoint(values()[code_id],custom_dns_transport))&&custom_dns_test_transport==custom_dns_transport;}catch(...){}
-            if(!custom_dns_test_text.empty())result=(exact&&dns_observation_current(custom_dns_test_stamp,observed,custom_dns_test_complete)?std::string("Текущая проверка · "):std::string("Прошлая/неполная проверка · "))+custom_dns_test_text;}
+            if(!custom_dns_test_text.empty())result=(exact&&!(dns_running&&dns_job==DnsJobKind::custom)&&dns_observation_current(custom_dns_test_stamp,observed,custom_dns_test_complete)?std::string("Текущая проверка · "):std::string("Прошлая/неполная проверка · "))+custom_dns_test_text;}
         auto result_ctl=label(result.empty()?"Не проверено":result,0,y,w,63,13,false,false,palette.muted);SetWindowLongPtrW(result_ctl,GWLP_ID,25466);y+=70;
         auto assign=dense_button("Назначить выбранный свой DNS","Назначить выбранный карточке",0,y,w,35,[&]{push("dns-catalog-assign");},true,25470);EnableWindow(assign,editable&&custom_dns_id(dns_selected_id)&&dns_provider_supports(dns_selected_id,dns_selected_transport));y+=44;
         label("Сохранённые профили DNS",0,y,w,30,16,true);y+=37;
@@ -6588,23 +6612,24 @@ struct App {
     bool task_activity_page()const{return root==2&&roots[2].page.empty()&&roots[2].filter!="Расписание";}
     bool task_activity_visible()const{return task_activity_page()&&IsWindowVisible(hwnd)&&!IsIconic(hwnd);}
     // Only workers with an existing safe individual cancellation path are
-    // exposed. DPI/DNS completion may publish independently queued decisions;
-    // their owning module remains the only stop path until that is separately gated.
+    // exposed. DPI/DNS checks use the exact queued-result completion gate;
+    // atomic registry installation remains owning-module only.
     std::jthread App::* task_operation_worker(LiveActivityKind kind)const noexcept{
         using K=LiveActivityKind;switch(kind){
         case K::source:return &App::source_worker;case K::scan:return &App::scan_worker;
+        case K::dpi_job:return dpi_job!=DpiJobKind::none?&App::dpi_worker:nullptr;case K::dns_job:return dns_job!=DnsJobKind::none&&dns_job!=DnsJobKind::registry?&App::dns_worker:nullptr;
         case K::route_check:return &App::route_check_worker;case K::watch:return &App::watch_worker;
         case K::subscription:return &App::subscription_worker;case K::tv:return &App::tv_worker;
         default:return nullptr;
         }
     }
     bool task_operation_finished(LiveActivityKind kind)const noexcept{
-        using K=LiveActivityKind;switch(kind){case K::source:return source_done.load();case K::scan:return scan_done.load();case K::route_check:return route_check_done.load();default:return false;}
+        using K=LiveActivityKind;switch(kind){case K::source:return source_done.load();case K::scan:return scan_done.load();case K::route_check:return route_check_done.load();case K::dpi_job:return dpi_done.load();case K::dns_job:return dns_done.load();default:return false;}
     }
     std::vector<LiveActivityRow> task_activity_snapshot()const{
         using K=LiveActivityKind;std::vector<LiveActivityRow> rows;
         auto add=[&](K kind,const char* title,std::string status,bool service=false){std::stop_token ticket;
-            if(auto member=task_operation_worker(kind);member&&!service){const auto& worker=this->*member;if(task_operation_finished(kind))status="Завершение операции";else if(worker.joinable())ticket=worker.get_stop_token();}
+            if(auto member=task_operation_worker(kind);member&&!service){const auto& worker=this->*member;if(task_operation_finished(kind))status="Завершение операции";else if(worker.joinable())ticket=worker.get_stop_token();if((kind==K::dpi_job&&ticket!=dpi_job_ticket)||(kind==K::dns_job&&ticket!=dns_job_ticket))ticket={};}
             rows.push_back({kind,title,std::move(status),service,std::move(ticket)});};
         const auto local=[](GatewayPhase phase)->std::string{return phase==GatewayPhase::listening?"Локальный слушатель подтверждён":phase==GatewayPhase::starting?"Запуск локального модуля":"";};
         if(route_busy()||route_restore_wait.pending()||route_resume_wait.pending()){
