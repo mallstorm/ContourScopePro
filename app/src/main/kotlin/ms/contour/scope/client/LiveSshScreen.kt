@@ -154,7 +154,7 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
         if(filesMode){
             val f=fs
             if(filesBusy)CircularProgressIndicator()
-            else if(f!=null)FileBrowser(f,Modifier.weight(1f),pickerGate)
+            else if(f!=null)androidx.compose.runtime.key(f){FileBrowser(f,Modifier.weight(1f),pickerGate)}
             else OutlinedButton({openFiles(c,lease,generation)}){Text("Открыть канал SFTP")}
         }else{
             Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp).verticalScroll(scroll)){
