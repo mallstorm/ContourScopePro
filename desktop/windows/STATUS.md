@@ -1335,3 +1335,7 @@ Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native i
 - #12 retains actual summary and exact exported JSON, additionally native project zero/reset count+UIA exact selection, history/report actual Store list counts and UIA exact selected/opened ID. Both pending CI after Stage4 and separate root approval.
 
 Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native inner/outer row/range and cache/route evidence preserved byte-for-byte in test body; locked source structural revision and post-layout explicit reveal retained.
+
+### Stage5B final readability and compact evidence
+- CI187 Tasks independently passed both formal matrices and actual schedule/replay/visible native table evidence. Remove duplicate internal English state from visible task/report first column; title+unique report № remains exact UIA identity, readable Russian result stays in own state column and tooltip; compact progress heading shortened to «Этапы».
+- Existing exact replay/selected report IDs untouched; tests match concise unique actual row names and require Data project count/search/reset, selected identity/export controls within real compact/expanded viewport. All #124 actual inner/outer visible row and encrypted-cache gates unchanged. Pending root review.

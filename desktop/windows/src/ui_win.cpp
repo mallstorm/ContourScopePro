@@ -6490,9 +6490,9 @@ struct App {
         }}else{label(candidates.empty()?"Нет кандидатов по выбранным фильтрам.":"Точная идентичность выбранного кандидата не подтверждена; действие недоступно.",0,y,w,30,12,false,true,palette.muted);y+=34;}
         return y+12;
     }
-    std::string task_row_identity(const Report& r)const{return r.title+" · "+task_state_name(r.state)+" · №"+std::to_string(r.id);}
+    std::string task_row_identity(const Report& r)const{return r.title+" · №"+std::to_string(r.id);}
     std::string task_detail_identity(const Report& r)const{return "№"+std::to_string(r.id)+" · "+r.started;}
-    std::string task_identity_tooltip(const Report& r)const{auto out=task_row_identity(r)+"\n"+r.started;if(r.target.starts_with("http://")||r.target.starts_with("https://")){try{out+="\n"+redact_url(r.target);}catch(...){}}return out;}
+    std::string task_identity_tooltip(const Report& r)const{auto out=task_row_identity(r)+"\n"+task_result_title(r)+"\n"+r.started;if(r.target.starts_with("http://")||r.target.starts_with("https://")){try{out+="\n"+redact_url(r.target);}catch(...){}}return out;}
     float task_list(float w) {
         if(state().filter=="Расписание")return tasks_schedule_view(w);
         const bool compact=w<730;auto display=history;
@@ -6506,7 +6506,7 @@ struct App {
         task_native_selected_id=std::to_string(state().selected);
         const auto table=compact?w:w*.60f-4,dx=compact?0.f:table+8,dw=compact?w:w-dx;
         SetWindowLongPtrW(label("Задачи и история запусков · "+std::to_string(rows.size()),0,y,table,25,15,true,true),GWLP_ID,5397);y+=29;
-        const std::array<const wchar_t*,6> headings={L"Задача / ID",L"Состояние",L"Прогресс",L"Начало",L"",L""};
+        const std::array<const wchar_t*,6> headings={L"Задача / ID",L"Состояние",compact?L"Этапы":L"Прогресс",L"Начало",L"",L""};
         const std::array<float,6> shares=compact?std::array<float,6>{.58f,.25f,.17f,0,0,0}:std::array<float,6>{.45f,.21f,.12f,.22f,0,0};
         const float list_h=compact?112.f:230.f;
         native_profile_table("tasks","Журнал задач",0,y,table,list_h,std::move(model),headings,shares);const float detail_y=compact?y+list_h+7:y;
