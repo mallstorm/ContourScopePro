@@ -276,6 +276,7 @@ class SshClient(private val knownHosts: File, private val host: String, private 
 
     fun connect() {
         val jsch = JSch()
+        try {
         lease?.check()
         if(lease==null){if(!knownHosts.exists())knownHosts.createNewFile();jsch.setKnownHosts(knownHosts.absolutePath)}
         else jsch.setKnownHosts(java.io.ByteArrayInputStream(ByteArray(0)))
@@ -300,25 +301,27 @@ class SshClient(private val knownHosts: File, private val host: String, private 
                 }
             });session=s
         }
-        s.setConfig(Properties().apply { put("StrictHostKeyChecking", "ask"); put("PreferredAuthentications", "publickey,password,keyboard-interactive") })
+        s.setConfig(Properties().apply { put("StrictHostKeyChecking", "ask"); put("PreferredAuthentications",if(lease!=null&&privateKey!=null)"publickey" else "publickey,password,keyboard-interactive") })
+        val hostPromptUsed=java.util.concurrent.atomic.AtomicBoolean(false)
         s.userInfo = object : UserInfo {
             override fun getPassphrase(): String? = null
-            override fun getPassword(): String = password
-            override fun promptPassword(message: String?): Boolean = password.isNotEmpty()
+            override fun getPassword(): String = if(lease!=null&&privateKey!=null)"" else password
+            override fun promptPassword(message: String?): Boolean = (lease==null||privateKey==null)&&password.isNotEmpty()
             override fun promptPassphrase(message: String?): Boolean = false
             override fun promptYesNo(message:String?):Boolean {
-                if(lease!=null&&!lease.valid())return false
+                if(lease!=null&&(!lease.valid()||!hostPromptUsed.compareAndSet(false,true)))return false
                 val accepted=confirmHost(message.orEmpty());return accepted&&(lease==null||lease.valid())
             }
             override fun showMessage(message: String?) { }
         }
         try { lease?.check();s.connect(12000);lease?.check() } catch (e: Exception) {
-            if(lease!=null){lease.close();runCatching{s.disconnect()};session=null}
             val text = e.message ?: ""
             throw Exception(when { text.contains("Auth fail", true) || text.contains("Auth cancel", true) -> "Неверный логин, пароль или ключ"; text.contains("reject HostKey", true) -> "Вы не подтвердили ключ сервера"
                 text.contains("HostKey has been changed", true) -> "Ключ сервера изменился! Это может быть подмена сервера."; text.contains("timeout", true) -> "Сервер не отвечает"; else -> text.ifEmpty { "Не удалось подключиться" } })
-        } finally { if(lease!=null){runCatching{jsch.removeAllIdentity()};privateKey?.fill(0)} }
+        }
         session = s; connected = true
+        }catch(e:Exception){if(lease!=null){lease.close();runCatching{session?.disconnect()};session=null};throw e}
+        finally{if(lease!=null){runCatching{jsch.removeAllIdentity()};privateKey?.fill(0)}}
     }
 
     /** Открывает терминал; [onOutput] получает уже очищенный текст. Метод возвращается, когда терминал закрыт. */

@@ -22,7 +22,6 @@ import ms.contour.scope.net.LiveClientSocket
 import ms.contour.scope.proto.SshClient
 import ms.contour.scope.proto.RemoteFs
 import java.io.File
-import java.io.ByteArrayOutputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -49,26 +48,27 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     var prompt by remember{mutableStateOf<Pair<Long,String>?>(null)}
     var answers by remember{mutableStateOf<ArrayBlockingQueue<Boolean>?>(null)}
     val scroll=rememberScrollState()
+    val terminalBuffer=remember{StringBuilder()}
     fun current(gen:Long,lease:LiveClientSocket)=epoch.get()==gen&&permit.valid(ep)&&lease.valid()
     fun wipeKey(){keyBytes?.fill(0);keyBytes=null;keySelected=false}
     fun stop(){
         generation=epoch.incrementAndGet();answers?.offer(false);answers=null;prompt=null
         transport?.close();transport=null;pending?.revokeTransport();client?.revokeTransport()
         val oldPending=pending;val oldClient=client;val oldFs=fs
-        pending=null;client=null;fs=null;busy=false;filesBusy=false;shellStarted=false;output="";command="";wipeKey()
+        pending=null;client=null;fs=null;busy=false;filesBusy=false;shellStarted=false;output="";command="";wipeKey();synchronized(terminalBuffer){terminalBuffer.setLength(0)}
         Thread{runCatching{oldFs?.close()};runCatching{oldPending?.close()};if(oldClient!==oldPending)runCatching{oldClient?.close()}}.start()
     }
     LiveClientLifecycle(permit,::stop)
     LaunchedEffect(output.length){scroll.scrollTo(scroll.maxValue)}
+    LaunchedEffect(shellStarted,generation){while(shellStarted){output=synchronized(terminalBuffer){terminalBuffer.toString()};kotlinx.coroutines.delay(100)}}
     val pickKey=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri:Uri?->
         if(uri!=null&&permit.valid(ep)&&!busy){
             val gen=epoch.get()
             scope.launch{
                 val data=withContext(Dispatchers.IO){runCatching{
                     context.contentResolver.openInputStream(uri)?.use{input->
-                        val out=ByteArrayOutputStream();val buffer=ByteArray(4096)
-                        while(true){val count=input.read(buffer);if(count<0)break;if(count==0)continue;require(out.size()+count<=1048576);out.write(buffer,0,count)}
-                        buffer.fill(0);out.toByteArray()
+                        val buffer=ByteArray(1048577);var used=0
+                        try{while(used<buffer.size){val count=input.read(buffer,used,buffer.size-used);if(count<0)break;if(count>0)used+=count};require(used<=1048576);buffer.copyOf(used)}finally{buffer.fill(0)}
                     }
                 }.getOrNull()}
                 if(data!=null&&data.isNotEmpty()&&gen==epoch.get()&&permit.valid(ep)&&!busy){wipeKey();keyBytes=data;keySelected=true}
@@ -89,8 +89,8 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
         if(!current(gen,lease)||shellStarted)return
         shellStarted=true
         Thread{
-            val result=runCatching{c.runShell{chunk->scope.launch{if(current(gen,lease))output=(output+chunk).takeLast(60000)}}}
-            scope.launch{if(current(gen,lease)){shellStarted=false;output+="\n[терминал закрыт]\n";if(result.isFailure)error="Не удалось открыть терминал"}}
+            val result=runCatching{c.runShell{chunk->synchronized(terminalBuffer){if(current(gen,lease)){terminalBuffer.append(chunk);if(terminalBuffer.length>60000)terminalBuffer.delete(0,terminalBuffer.length-60000)}}}}
+            scope.launch{if(current(gen,lease)){shellStarted=false;output=synchronized(terminalBuffer){terminalBuffer.toString()}+"\n[терминал закрыт]\n";if(result.isFailure)error="Не удалось открыть терминал"}}
         }.start()
     }
     val c=client;val lease=transport
