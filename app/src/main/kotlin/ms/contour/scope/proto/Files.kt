@@ -254,9 +254,11 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
             live?.check();if (source == null) out.write(body) else writeChunked(source, out)
             live?.check();out.flush()
             val input = BufferedInputStream(s.getInputStream())
-            var code: Int; var chunked: Boolean; var length: Long?
+            var code: Int; var chunked: Boolean; var length: Long?;var responses=0
             do {
+                if(live!=null){live.check();require(++responses<=8)}
                 val status = readLine(input) ?: throw java.io.IOException("Сервер не ответил")
+                if(live!=null)require(Regex("^HTTP/1\\.[01] [1-5][0-9]{2}(?: .*)?$").matches(status))
                 code = status.split(" ").getOrNull(1)?.toIntOrNull() ?: throw java.io.IOException("Непонятный ответ сервера")
                 chunked = false; length = null
                 var headerBytes = 0
@@ -266,13 +268,19 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
                     if (headerBytes > 65536) throw java.io.IOException("Слишком большие заголовки ответа")
                     if (line.isEmpty()) break
                     if (line.startsWith("content-length:", true)) {
+                        if(live!=null)require(length==null)
                         length = line.substringAfter(':').trim().toLongOrNull()?.takeIf { it >= 0 }
                             ?: throw java.io.IOException("Неверная длина ответа")
                     }
-                    if (line.startsWith("transfer-encoding:", true) && line.contains("chunked", true)) chunked = true
+                    if(line.startsWith("transfer-encoding:",true)){
+                        if(live!=null){require(!chunked&&line.substringAfter(':').trim().equals("chunked",true));chunked=true}
+                        else if(line.contains("chunked",true))chunked=true
+                    }
+                    if(live!=null&&line.startsWith("content-encoding:",true))require(line.substringAfter(':').trim().equals("identity",true))
                 }
+                if(live!=null)require(!(chunked&&length!=null))
             } while (code in 100..199 && code != 101)
-            val captured = ByteArrayOutputStream()
+            live?.check();val captured = ByteArrayOutputStream()
             val destination = if (code in 200..299 && target != null) target else captured
             val limit = if (destination === captured) 8L * 1024 * 1024 else Long.MAX_VALUE
             if (code != 204 && code != 304) {
