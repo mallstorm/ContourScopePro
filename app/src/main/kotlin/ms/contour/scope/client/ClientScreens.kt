@@ -61,6 +61,10 @@ import ms.contour.scope.ProtocolRouter
 import ms.contour.scope.storage.SecureStore
 import ms.contour.scope.ServiceEndpoint
 import ms.contour.scope.proto.*
+import ms.contour.scope.net.LiveLaunchPermit
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 
@@ -356,37 +360,56 @@ class VncView(context: Context) : View(context) {
 }
 
 @Composable
-fun VncScreen(ep: ServiceEndpoint) {
+private fun LiveClientLifecycle(permit:LiveLaunchPermit?,stop:()->Unit){
+    val lifecycle=LocalLifecycleOwner.current.lifecycle;val latest by rememberUpdatedState(stop)
+    DisposableEffect(lifecycle,permit){
+        val observer=LifecycleEventObserver{_,event->if(permit!=null&&event==Lifecycle.Event.ON_STOP)latest()}
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer);if(permit!=null)latest()}
+    }
+}
+@Composable
+internal fun VncScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     val context = LocalContext.current
     val view = remember { VncView(context) }
+    val uiScope=rememberCoroutineScope()
+    var generation by remember{mutableLongStateOf(0)}
+    var pending by remember{mutableStateOf<VncClient?>(null)}
     var client by remember { mutableStateOf<VncClient?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var info by remember { mutableStateOf("") }
     var text by remember { mutableStateOf("") }
-    DisposableEffect(Unit) { onDispose { client?.close() } }
+    fun stop(){generation++;pending?.close();client?.close();pending=null;client=null;view.client=null;busy=false;text=""}
+    DisposableEffect(Unit) { onDispose { pending?.close();client?.close() } }
+    LiveClientLifecycle(livePermit,::stop)
 
     val current = client
     if (current == null) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-            LoginCard(ep, "Показать экран", busy, error, needUser = false, passwordLabel = "Пароль VNC (если задан)") { _, password ->
-                busy = true; error = ""
+            LoginCard(ep, "Показать экран", busy, error, needUser = false, passwordLabel = "Пароль VNC (если задан)",allowSavedCredentials=livePermit==null) { _, password ->
+                val lease=livePermit?.socketLease(ep)
+                if(livePermit!=null&&lease==null){error="Локальное наблюдение устарело";return@LoginCard}
+                val gen=++generation;busy = true; error = ""
                 var created: VncClient? = null
+                fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
                 created = VncClient(ep.host, ep.port, password, object : VncClient.Listener {
-                    override fun onStatus(text: String) { info = text }
-                    override fun onScreen(width: Int, height: Int, name: String) { view.init(width, height); if (name.isNotEmpty()) info = "$name · $width×$height"; busy = false; view.client = created; client = created }
-                    override fun onPixels(x: Int, y: Int, w: Int, h: Int, pixels: IntArray) = view.update(x, y, w, h, pixels)
-                    override fun onClosed(error2: String?) { busy = false; view.client = null; client = null; error = error2 ?: "" }
-                })
-                Thread(created).start()
+                    override fun onStatus(text:String){deliver{info=text}}
+                    override fun onScreen(width:Int,height:Int,name:String){deliver{view.init(width,height);if(name.isNotEmpty())info="$name · $width×$height";busy=false;view.client=created;client=created}}
+                    override fun onPixels(x:Int,y:Int,w:Int,h:Int,pixels:IntArray){deliver{view.update(x,y,w,h,pixels)}}
+                    override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;view.client=null;client=null;pending=null;error=error2.orEmpty()}}}
+                },lease)
+                pending=created;Thread(created).start()
             }
+            if(busy&&livePermit!=null)OutlinedButton(::stop){Text("Отменить подключение")}
+            if(livePermit!=null)Text("Локальная привязка · экран до 2560×1440 · VNC без TLS",style=MaterialTheme.typography.labelSmall)
             Text("Поддерживается обычный VNC без сжатия. Пароль VNC не шифрует картинку — в чужих сетях используйте VPN или SSH.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
         }
     } else Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(info, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            TextButton(onClick = { current.close() }) { Text("Отключиться") }
+            TextButton(onClick = { if(livePermit!=null)stop()else current.close() }) { Text("Отключиться") }
         }
         AndroidView(factory = { view }, modifier = Modifier.weight(1f).fillMaxWidth().background(Color.Black))
         FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
