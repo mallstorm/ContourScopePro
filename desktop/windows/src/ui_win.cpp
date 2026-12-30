@@ -5261,8 +5261,12 @@ struct App {
         if(MessageBoxW(hwnd,L"Удалить этот сохранённый профиль?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         require_removable();remove_profile_by_id(*store,id);profile_feedback="Сервер удалён";build();
     }
-    HWND native_profile_list=nullptr;ProfileListSnapshot native_profile_model;std::string native_profile_page,library_selected_id,scan_selected_id,source_result_selected_id;std::optional<ProfileListSelection> native_profile_pending;
-    std::string& native_profile_selection(){return native_profile_page=="route-servers"?library_selected_id:native_profile_page=="routing-sources"?source_result_selected_id:scan_selected_id;}
+    HWND native_profile_list=nullptr;ProfileListSnapshot native_profile_model;std::string native_profile_page,library_selected_id,scan_selected_id,source_result_selected_id,task_native_selected_id;std::optional<ProfileListSelection> native_profile_pending;
+    bool native_profile_context_current(){
+        if(root==2)return state().page.empty()&&state().filter!="Расписание"&&native_profile_page=="tasks";
+        return root==1&&state().page==native_profile_page&&(native_profile_page=="route-servers"||native_profile_page=="profile-scan"||(native_profile_page=="routing-sources"&&!source_catalog_first));
+    }
+    std::string& native_profile_selection(){return native_profile_page=="tasks"?task_native_selected_id:native_profile_page=="route-servers"?library_selected_id:native_profile_page=="routing-sources"?source_result_selected_id:scan_selected_id;}
     LRESULT native_profile_notice(const NMHDR* header){
         if(!header||header->hwndFrom!=native_profile_list)return 0;
         if(header->code==LVN_GETDISPINFOW){auto* info=reinterpret_cast<NMLVDISPINFOW*>(const_cast<NMHDR*>(header));auto& item=info->item;if((item.mask&LVIF_TEXT)&&item.pszText&&item.cchTextMax>0){const auto* row=item.iItem>=0?native_profile_model.row(static_cast<std::size_t>(item.iItem)):nullptr;const wchar_t* text=row&&item.iSubItem>=0&&item.iSubItem<6?row->cells[item.iSubItem].c_str():L"";wcsncpy_s(item.pszText,static_cast<std::size_t>(item.cchTextMax),text,_TRUNCATE);}return 0;}
@@ -5291,7 +5295,7 @@ struct App {
         }
         if(native_profile_page=="routing-sources")source_result_range_label();
     }
-    std::optional<ProfileListSelection> native_profile_action_selection(const std::string& page){if(native_profile_page!=page||!native_profile_list)return {};auto n=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);if(n<0)return {};auto selection=native_profile_model.select(static_cast<std::size_t>(n));if(!selection||selection->id!=native_profile_selection()||!native_profile_model.current(*selection))return {};return selection;}
+    std::optional<ProfileListSelection> native_profile_action_selection(const std::string& page){if(native_profile_page!=page||!native_profile_list||!native_profile_context_current())return {};auto n=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);if(n<0)return {};auto selection=native_profile_model.select(static_cast<std::size_t>(n));if(!selection||selection->id!=native_profile_selection()||!native_profile_model.current(*selection))return {};return selection;}
     float routing_servers_view(float w){
         label("Сохранённые серверы",0,8,w,36,21,true);
         const auto half=(w-8)/2;
@@ -6488,85 +6492,37 @@ struct App {
     std::string task_row_identity(const Report& r)const{return r.title+" · "+task_state_name(r.state)+" · №"+std::to_string(r.id);}
     std::string task_detail_identity(const Report& r)const{return "№"+std::to_string(r.id)+" · "+r.started;}
     std::string task_identity_tooltip(const Report& r)const{auto out=task_row_identity(r)+"\n"+r.started;if(r.target.starts_with("http://")||r.target.starts_with("https://")){try{out+="\n"+redact_url(r.target);}catch(...){}}return out;}
-    float tasks_dashboard(float w){
-        if(state().filter=="Расписание")return tasks_schedule_view(w);
-        auto display=history;if(running){auto r=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& p){return p.id==r.id;});if(same==display.end())display.insert(display.begin(),r);else *same=r;}
-        std::array<unsigned,3> counts{};for(const auto& r:display)if(r.parent_id==0&&r.result!="imported_history"){if(r.state==TaskState::running)++counts[0];else if(task_has_problem(r))++counts[2];else if(r.state==TaskState::completed)++counts[1];}
-        const float tw=w*.64f-4,dx=tw+8,dw=w-dx;float y=6;const float tab=dashboard::cell(tw,5,6);
-        const char* filters[]={"Все","В работе","Завершены","С ошибкой","Расписание"};const int task_icons[]={9,5,21,23,9};for(int i=0;i<5;++i){auto f=std::string(filters[i]);auto ctl=dense_button(f,f,i*(tab+6),y,tab,30,[this,f]{state().filter=f;state().scroll=0;build();},state().filter==f,i==4?25290:0,12);tab_visual(ctl,f,task_icons[i],tab,reference_body(w)?14.f:12.f);}
-        const float base=y+40,cw=dashboard::cell(tw,3,8);const char* names[]={"В работе","Завершено","Ошибки"};for(int i=0;i<3;++i){float x=i*(cw+8);panel(x,base,cw,67);const bool glyph_on=cw>=130;const float inset=glyph_on?46.f:9.f;if(glyph_on){auto glyph=label(" ",x+8,base+13,35,40,12,false,true,palette.accent);icon_visual(glyph,i==0?5:i==1?21:23,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=17.5f;st->nav_scale=1.7f;st->accent_icon=true;}}label(names[i],x+inset,base+7,cw-inset-9,25,readable_font(names[i],cw-inset-9,13.f),true,true,palette.muted);label(std::to_string(counts[i]),x+inset,base+32,cw-inset-9,30,21,true,true,palette.accent);}
-        auto permitted=[&](const Report& r){if(r.parent_id>0||r.result=="imported_history")return false;if(state().filter=="В работе")return r.state==TaskState::running;if(state().filter=="Завершены")return r.state==TaskState::completed;if(state().filter=="С ошибкой")return task_has_problem(r);return true;};
-        std::vector<Report> rows;for(const auto& r:display)if(permitted(r))rows.push_back(r);
-        auto selected=selected_report();if(selected&&!permitted(*selected))selected.reset();if(!selected&&!rows.empty())selected=rows.front();
-        y=base+76;const float ph=std::max(reference_body(w)?550.f:320.f,55+static_cast<float>(rows.size())*43);
-        panel(0,y,tw,ph);SetWindowLongPtrW(label("Задача",11,y+8,tw*.47f-12,26,13,true,true),GWLP_ID,5397);label("Состояние",tw*.48f,y+8,tw*.25f,26,12,true,true,palette.muted);label("Прогресс",tw*.75f,y+8,tw*.23f,26,12,true,true,palette.muted);
-        if(rows.empty())label("Задач пока нет.",12,y+49,tw-24,60,14,false,true,palette.muted);
-        float ry=y+37;for(const auto& r:rows){const auto id=r.id;const auto group=static_cast<UINT_PTR>(next_id);auto centered=[&](HWND c){if(c)SetPropW(c,L"Contour.RowCenter",reinterpret_cast<HANDLE>(group));return c;};auto row=centered(dense_button(task_row_identity(r),r.title+" · №"+std::to_string(r.id),8,row_center(ry,40,36),tw*.47f-15,36,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id,0,12));full_tooltip(row,task_identity_tooltip(r));centered(label(task_result_title(r),tw*.48f,row_center(ry,40,33),tw*.25f-6,33,12,false,true,palette.muted));const float progress_y=r.units_total?row_stack(ry,40,25,3,3):row_center(ry,40,25);auto progress=label(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):r.state==TaskState::completed?std::to_string(r.facts.size())+" этапов":"—",tw*.75f,progress_y,tw*.23f-4,25,12,true,true,palette.accent);if(r.units_total){line(tw*.75f,progress_y+28,tw*.23f-4,3,palette.border);line(tw*.75f,progress_y+28,(tw*.23f-4)*dashboard::progress(r.units_done,r.units_total),3,palette.accent);}else centered(progress);line(8,ry+40,tw-16,1,palette.border);ry+=43;}
-        const float dh=std::max(410.f,ph+76);panel(dx,base,dw,dh);section_heading(selected?selected->title:"Детали задачи",dx+12,base+9,dw-24,5398);
-        if(selected){const auto& r=*selected;label("Состояние: "+task_result_title(r),dx+12,base+41,dw-24,38,13,true,true,palette.accent);auto identity=label(task_detail_identity(r),dx+12,base+82,dw-24,40,12,false,true,palette.muted);SetWindowLongPtrW(identity,GWLP_ID,25303);full_tooltip(identity,task_identity_tooltip(r));
-            label("Результаты: "+(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):std::to_string(r.facts.size())+" этапов"),dx+12,base+126,dw-24,40,13,false,true);
-            section_heading("Журнал выполнения",dx+12,base+172,dw-24);std::string log;for(const auto& f:r.facts)log+=f.stage+" · "+f.detail+"\r\n";report_box(log.empty()?"Показаний пока нет.":log,dx+12,base+202,dw-24,dh-255);
-            const bool repeat=task_replay(r).kind!=TaskReplayKind::unsupported;const float action=repeat?(dw-30)/2:dw-24;
-            dense_button("Смотреть отчёт","Отчёт",dx+12,base+dh-43,action,34,[this,id=r.id]{show_report(id);},true);if(repeat){auto replay=dense_button("Повторить задачу (с новой целью при необходимости)","Повторить",dx+18+action,base+dh-43,action,34,replay_task_action(r),false,25293);EnableWindow(replay,!running);}}
-        else label("Выберите задачу в списке.",dx+12,base+45,dw-24,50,14,false,true,palette.muted);
-        y+=ph+9;if(running){dense_button("Остановить текущую задачу","■ Остановить текущую",0,y,tw,32,report_cancel_action());y+=39;}
-        return std::max(y,base+dh)+9;
-    }
     float task_list(float w) {
         if(state().filter=="Расписание")return tasks_schedule_view(w);
-        if(w>=730)return tasks_dashboard(w);
-        auto display=history;
-        if(running){auto status=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& r){return r.id==status.id;});if(same==display.end())display.insert(display.begin(),status);else *same=status;}
-        std::array<unsigned,3> counts{};for(const auto& r:display)if(r.parent_id==0&&r.result!="imported_history"){
-            if(r.state==TaskState::running)++counts[0];else if(task_has_problem(r))++counts[2];else if(r.state==TaskState::completed)++counts[1];
-        }
-        const char* names[]={"В работе","Завершено","С ошибкой"};const float cell=(w-20)/3;
-        for(int i=0;i<3;++i){auto x=i*(cell+10);panel(x,8,cell,60);label(names[i],x+10,15,cell-20,20,12,true,true,palette.muted);label(std::to_string(counts[i]),x+10,37,cell-20,27,21,true,true,i==2&&counts[i]?palette.text:palette.accent);}
-        chips({"Все","В работе","Завершены","С ошибкой"},w,79);
-        dense_button("Расписание","Расписание сайтов",0,117,w,32,[&]{state().filter="Расписание";state().scroll=0;build();},false,25290);
-        const auto layout=dashboard::split(w,0.56f);
-        auto permitted=[&](const Report& r) {
-            if(r.parent_id>0||r.result=="imported_history")return false;
-            if(state().filter=="В работе")return r.state==TaskState::running;
-            if(state().filter=="Завершены")return r.state==TaskState::completed;
-            if(state().filter=="С ошибкой")return task_has_problem(r);
-            return true;
-        };
-        auto selected=selected_report();
-        if(selected&&!permitted(*selected))selected.reset();
-        float y=192;const float box_y=164,box_h=224;
-        if(layout.two||selected) {
-            const float dx=layout.second_x,dw=layout.second;
-            panel(dx,box_y,dw,box_h);
-            label(selected?selected->title:"Детали задачи",dx+16,box_y+12,dw-32,30,19,true,true);
-            if(selected) {
-                const auto& r=*selected;
-                const auto count=r.units_total?std::to_string(r.units_done)+" / "+std::to_string(r.units_total):std::to_string(r.facts.size())+" этапов";
-                label(count,dx+16,box_y+46,dw-32,32,24,true,true,palette.accent);
-                if(r.units_total) {
-                    line(dx+16,box_y+76,dw-32,3,palette.border);
-                    line(dx+16,box_y+76,(dw-32)*dashboard::progress(r.units_done,r.units_total),3,palette.accent);
-                }
-                label((r.route=="direct"?"Напрямую":r.route)+" · "+task_result_title(r),dx+16,box_y+83,dw-32,24,14,false,true,palette.muted);
-                auto identity=label(task_detail_identity(r),dx+16,box_y+109,dw-32,24,13,false,true,palette.muted);SetWindowLongPtrW(identity,GWLP_ID,25303);full_tooltip(identity,task_identity_tooltip(r));
-                auto id=r.id;
-                button("Смотреть отчёт",dx+16,box_y+142,dw-32,36,[this,id]{show_report(id);},true);
-                if(running&&r.state==TaskState::running)button("Остановить",dx+16,box_y+183,dw-32,30,report_cancel_action(r.id));else if(task_replay(r).kind!=TaskReplayKind::unsupported){auto replay=button("Повторить задачу",dx+16,box_y+183,dw-32,30,replay_task_action(r),false,nullptr,25293);EnableWindow(replay,!running);}
-            } else label("Выберите задачу в списке.",dx+16,box_y+55,dw-32,52,15,false,true,palette.muted);
-            if(!layout.two)y=box_y+box_h+40;
-        }
-        label("Задачи и история запусков",0,y-27,layout.first,24,16,true);
-        bool any=false;
-        for(const auto& r:display) {
-            if(!permitted(r))continue;
-            any=true;const auto id=r.id;
-            const auto detail=r.units_total?std::to_string(r.units_done)+" / "+std::to_string(r.units_total)+" проверено":task_result_title(r);
-            auto row=tile(task_row_identity(r),detail,0,y,layout.first,63,[this,id]{state().selected=id;state().scroll=0;build();},selected&&selected->id==id);full_tooltip(row,task_identity_tooltip(r));
-            y+=72;
-        }
-        if(!any){label("Задач пока нет. Начните локальную диагностику или проверку своего сайта.",0,y,layout.first,58);y+=64;}
-        if(running&&(!selected||selected->state!=TaskState::running)){button("Остановить текущую задачу",0,y,246,36,report_cancel_action());y+=45;}
-        return layout.two?std::max(y,box_y+box_h+16):y+8;
+        const bool compact=w<730;auto display=history;
+        if(running){auto r=snapshot();auto same=std::find_if(display.begin(),display.end(),[&](const auto& p){return p.id==r.id;});if(same==display.end())display.insert(display.begin(),r);else *same=r;}
+        std::array<unsigned,3> counts{};for(const auto& r:display)if(r.parent_id==0&&r.result!="imported_history"){if(r.state==TaskState::running)++counts[0];else if(task_has_problem(r))++counts[2];else if(r.state==TaskState::completed)++counts[1];}
+        float y=6;const auto tab=dashboard::cell(w,5,6);const char* filters[]={"Все","В работе","Завершены","С ошибкой","Расписание"};const int task_icons[]={9,5,21,23,9};
+        for(int i=0;i<5;++i){auto f=std::string(filters[i]);auto ctl=dense_button(f,f,i*(tab+6),y,tab,32,[this,f]{state().filter=f;state().scroll=0;build();},state().filter==f,i==4?25290:0,12);if(!compact)tab_visual(ctl,f,task_icons[i],tab,14.f);fit_text(ctl,f);}y+=38;
+        const float cw=dashboard::cell(w,3,8);const char* names[]={"В работе","Завершено","Ошибки"};for(int i=0;i<3;++i){const float x=i*(cw+8);panel(x,y,cw,40);auto summary=std::string(names[i])+" · "+std::to_string(counts[i]);fit_text(label(summary,x+8,y+4,cw-16,32,14,true,true,i==2&&counts[i]?palette.text:palette.accent),summary);}y+=47;
+        auto permitted=[&](const Report& r){if(r.parent_id>0||r.result=="imported_history")return false;if(state().filter=="В работе")return r.state==TaskState::running;if(state().filter=="Завершены")return r.state==TaskState::completed;if(state().filter=="С ошибкой")return task_has_problem(r);return true;};
+        std::vector<Report> rows;std::vector<ProfileListRow> model;for(const auto& r:display)if(permitted(r)){rows.push_back(r);const auto progress=r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):r.state==TaskState::completed?std::to_string(r.facts.size())+" этапов":"—";model.push_back({std::to_string(r.id),{wide(task_row_identity(r)),wide(task_result_title(r)),wide(progress),wide(r.started),L"",L""}});}
+        task_native_selected_id=std::to_string(state().selected);
+        const auto table=compact?w:w*.60f-4,dx=compact?0.f:table+8,dw=compact?w:w-dx;
+        SetWindowLongPtrW(label("Задачи и история запусков · "+std::to_string(rows.size()),0,y,table,25,15,true,true),GWLP_ID,5397);y+=29;
+        const std::array<const wchar_t*,6> headings={L"Задача / ID",L"Состояние",L"Прогресс",L"Начало",L"",L""};
+        const std::array<float,6> shares=compact?std::array<float,6>{.58f,.25f,.17f,0,0,0}:std::array<float,6>{.45f,.21f,.12f,.22f,0,0};
+        const float list_h=compact?112.f:230.f;
+        native_profile_table("tasks","Журнал задач",0,y,table,list_h,std::move(model),headings,shares);const float detail_y=compact?y+list_h+7:y;
+        auto proof=native_profile_action_selection("tasks");std::optional<Report> selected;
+        if(proof){auto found=std::find_if(rows.begin(),rows.end(),[&](const auto& r){return std::to_string(r.id)==proof->id;});if(found!=rows.end()){selected=*found;state().selected=found->id;}}
+        const auto identity_current=[this](const ProfileListSelection& expected){const auto actual=native_profile_action_selection("tasks");return actual&&actual->id==expected.id&&actual->generation==expected.generation&&std::to_string(state().selected)==expected.id;};
+        const float detail_h=compact?166.f:230.f;panel(dx,detail_y,dw,detail_h);section_heading(selected?selected->title:"Детали задачи",dx+8,detail_y+5,dw-16,5398);
+        if(selected&&proof){const auto& r=*selected;const auto expected=*proof;auto identity=label(task_detail_identity(r),dx+8,detail_y+33,dw-16,26,12,false,true,palette.muted);SetWindowLongPtrW(identity,GWLP_ID,25303);full_tooltip(identity,task_identity_tooltip(r));
+            const auto summary=task_result_title(r)+" · "+(r.units_total?std::to_string(r.units_done)+"/"+std::to_string(r.units_total):std::to_string(r.facts.size())+" этапов");fit_text(label(summary,dx+8,detail_y+60,dw-16,25,13,true,true,palette.accent),summary);
+            if(!compact){std::string log;for(const auto& f:r.facts)log+=f.stage+" · "+f.detail+"\r\n";report_box(log.empty()?"Показаний пока нет.":log,dx+8,detail_y+91,dw-16,94);}
+            const float action=(dw-24)/2;dense_button("Смотреть отчёт","Отчёт",dx+8,detail_y+detail_h-39,action,31,[this,id=r.id,expected,identity_current]{if(!identity_current(expected))throw std::runtime_error("Выбор задачи изменился");show_report(id);},true);
+            if(running&&r.state==TaskState::running){auto cancel=report_cancel_action(r.id);dense_button("Остановить выбранную задачу","Остановить",dx+16+action,detail_y+detail_h-39,action,31,[expected,identity_current,cancel]{if(!identity_current(expected))throw std::runtime_error("Выбор задачи изменился");cancel();});}
+            else if(task_replay(r).kind!=TaskReplayKind::unsupported){auto action_fn=replay_task_action(r);auto replay=dense_button("Повторить задачу (с новой целью при необходимости)","Повторить",dx+16+action,detail_y+detail_h-39,action,31,[expected,identity_current,action_fn]{if(!identity_current(expected))throw std::runtime_error("Выбор задачи изменился");action_fn();},false,25293);EnableWindow(replay,!running);}
+        }else label(rows.empty()?"Нет задач по этому фильтру.":"Выберите точную задачу в таблице.",dx+8,detail_y+42,dw-16,50,13,false,true,palette.muted);
+        y=std::max(y+list_h,detail_y+detail_h)+8;
+        if(running&&(!selected||selected->state!=TaskState::running)){dense_button("Остановить текущую задачу","■ Остановить текущую",0,y,std::min(w,260.f),32,report_cancel_action());y+=39;}
+        return y+10;
     }
     float report_view(float w,float available) {
         const auto r=selected_report();
@@ -6864,7 +6820,7 @@ struct App {
     void build() {
         if(!hwnd||!viewport||rebuilding)return;if(router_prepare_busy&&(root!=1||state().page!="tool:routers")&&router_prepare_worker.joinable())router_prepare_worker.request_stop();if(!network_scope_visible()){KillTimer(hwnd,network_scope_timer);network_scope_ui={};if(network_scope_worker.joinable())network_scope_worker.request_stop();}else{SetTimer(hwnd,network_scope_timer,1000,nullptr);request_network_scope();}if(root!=1||state().page!="route-app-sockets"){app_socket_monitor.select({});KillTimer(hwnd,app_socket_timer);}creating_caption=false;const bool navigation_changed=rendered_root!=root||rendered_page!=state().page;
         capture();dns_comparison_measurements.clear();if(rendered_page=="qr-scan"&&(rendered_root!=root||state().page!="qr-scan"))qr_leave();if(rendered_page=="media-mask"&&(rendered_root!=root||state().page!="media-mask"))mask_leave();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
-        if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();if(root!=1||(state().page!="route-servers"&&state().page!="profile-scan"&&(state().page!="routing-sources"||source_catalog_first))||state().page!=native_profile_page){persistent_shell.erase(25750);native_profile_list=nullptr;native_profile_page.clear();native_profile_pending.reset();native_profile_model.replace({});}if(root!=1||state().page!="routing-sources"||!source_catalog_first){persistent_shell.erase(25740);native_source_list=nullptr;native_source_ids.clear();native_source_rows.clear();} /* Catalog HWND cleanup does not mutate candidate identities or their locked structural revision. */ if(root!=1||state().page!="tool:dpi"||(dpi_section!=0&&dpi_section!=1)){persistent_shell.erase(25730);native_dpi_list=nullptr;native_dpi_draft.reset();native_dpi_ids.clear();native_dpi_rows.clear();}if(root!=1||state().page!="tool:smartdns"||dns_section!=1){persistent_shell.erase(25720);if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);if(native_dns_images)ImageList_Destroy(native_dns_images);native_dns_images=nullptr;native_dns_icon_px=0;native_dns_list=nullptr;native_dns_ids.clear();native_dns_rows.clear();native_dns_row_transport.clear();native_dns_pending_id.clear();native_dns_pending_transport.clear();}if(root!=1||state().page!="tool:keys"){for(int id=25694;id<=25710;++id)persistent_shell.erase(id);persistent_shell.erase(5382);native_route_pending_edit.clear();native_route_list=nullptr;native_route_ids.clear();native_route_rows.clear();}for(auto c:widgets){const auto id=GetDlgCtrlID(c);auto keep=persistent_shell.find(id);if(keep==persistent_shell.end()||keep->second!=c)DestroyWindow(c);}widgets.clear();backdrops.clear();actions.clear();persistent_shell_geometry.clear();next_id=500;
+        if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();if(!native_profile_context_current()){persistent_shell.erase(25750);native_profile_list=nullptr;native_profile_page.clear();native_profile_pending.reset();native_profile_model.replace({});}if(root!=1||state().page!="routing-sources"||!source_catalog_first){persistent_shell.erase(25740);native_source_list=nullptr;native_source_ids.clear();native_source_rows.clear();} /* Catalog HWND cleanup does not mutate candidate identities or their locked structural revision. */ if(root!=1||state().page!="tool:dpi"||(dpi_section!=0&&dpi_section!=1)){persistent_shell.erase(25730);native_dpi_list=nullptr;native_dpi_draft.reset();native_dpi_ids.clear();native_dpi_rows.clear();}if(root!=1||state().page!="tool:smartdns"||dns_section!=1){persistent_shell.erase(25720);if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);if(native_dns_images)ImageList_Destroy(native_dns_images);native_dns_images=nullptr;native_dns_icon_px=0;native_dns_list=nullptr;native_dns_ids.clear();native_dns_rows.clear();native_dns_row_transport.clear();native_dns_pending_id.clear();native_dns_pending_transport.clear();}if(root!=1||state().page!="tool:keys"){for(int id=25694;id<=25710;++id)persistent_shell.erase(id);persistent_shell.erase(5382);native_route_pending_edit.clear();native_route_list=nullptr;native_route_ids.clear();native_route_rows.clear();}for(auto c:widgets){const auto id=GetDlgCtrlID(c);auto keep=persistent_shell.find(id);if(keep==persistent_shell.end()||keep->second!=c)DestroyWindow(c);}widgets.clear();backdrops.clear();actions.clear();persistent_shell_geometry.clear();next_id=500;
         if(native_route_list)SendMessageW(native_route_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_dns_list)SendMessageW(native_dns_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_dpi_list)SendMessageW(native_dpi_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_source_list)SendMessageW(native_source_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_profile_list)SendMessageW(native_profile_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);
         if(input_font)DeleteObject(input_font);
         RECT rc;GetClientRect(hwnd,&rc);const float caption=caption_logical();float w=rc.right/factor(),h=std::max(1.f,rc.bottom/factor()-caption);
@@ -7282,7 +7238,7 @@ struct App {
         }
         case WM_NOTIFY:if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_route_list)return native_route_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dns_list)return native_dns_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dpi_list)return native_dpi_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_source_list)return native_source_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_profile_list)return native_profile_notice(reinterpret_cast<NMHDR*>(lp));break;
         case WM_COMMAND:
-            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&root==1&&state().page==native_profile_page&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){native_profile_selection()=selection->id;build();reveal_explicit_native_profile_selection(*selection);}}return 0;}
+            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&native_profile_context_current()&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){native_profile_selection()=selection->id;if(native_profile_page=="tasks"){const auto found=std::find_if(history.begin(),history.end(),[&](const auto& r){return std::to_string(r.id)==selection->id;});if(found!=history.end())state().selected=found->id;else if(running){const auto r=snapshot();if(std::to_string(r.id)==selection->id)state().selected=r.id;}}build();reveal_explicit_native_profile_selection(*selection);}}return 0;}
             if(lp==0&&LOWORD(wp)==25741){if(root==1&&state().page=="routing-sources"&&source_catalog_first)build();return 0;}
             if(lp==0&&LOWORD(wp)==25721){auto id=std::exchange(native_dns_pending_id,std::string{});auto transport=std::exchange(native_dns_pending_transport,std::string{});if(root==1&&state().page=="tool:smartdns"&&dns_section==1&&!dns_running&&transport==dns_transport&&std::find(native_dns_ids.begin(),native_dns_ids.end(),id)!=native_dns_ids.end())choose_dns_matrix_provider(id,transport);return 0;}
             if(lp==0&&(LOWORD(wp)==25701||LOWORD(wp)==25702)){if(root==1&&state().page=="tool:keys"){if(LOWORD(wp)==25701)build();else{auto id=std::exchange(native_route_pending_edit,std::string{});if(id==design_route_selected)native_route_edit();}}return 0;}
