@@ -6,6 +6,8 @@ import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.SocketFactory
 import ms.contour.scope.net.LiveClientSocket
+import ms.contour.scope.net.LiveFileSocketScope
+import ms.contour.scope.net.LivePassiveEndpoint
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import org.xmlpull.v1.XmlPullParser
@@ -52,7 +54,7 @@ private fun readLine(input: InputStream): String? {
 
 // ------------------------------------------------------------------ FTP и FTPS
 
-class FtpFs(private val host: String, private val port: Int, private val tls: Boolean, user: String, pass: String) : RemoteFs {
+class FtpFs(private val host: String, private val port: Int, private val tls: Boolean, user: String, pass: String,private val live:LiveFileSocketScope?=null) : RemoteFs {
     private val user = user.ifEmpty { "anonymous" }
     private val pass = pass.ifEmpty { "contour@localhost" }
     private var control: Socket? = null
@@ -62,6 +64,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
     override val title = if (tls) "FTPS" else "FTP"
 
     @Synchronized fun connect() {
+        if(live!=null){connectLive();return}
         val p = if (port > 0) port else 21
         val implicit = tls && p == 990
         var s: Socket
@@ -79,13 +82,27 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
         if (tls) { send("PBSZ 0"); expect(200); send("PROT P"); expect(200) }
     }
 
+    private fun connectLive(){
+        val scope=requireNotNull(live);val p=port;val implicit=tls&&p==990
+        try{
+            require(user.length<=1024&&pass.length<=4096&&user.none{it.isISOControl()}&&pass.none{it.isISOControl()})
+            val plain=scope.control(host,p);control=plain
+            var socket=if(implicit)TlsSockets.upgrade(plain,host,p)else plain
+            control=socket;socket.soTimeout=15000;streams(socket);expect(220)
+            if(tls&&!implicit){send("AUTH TLS");expect(234);socket=TlsSockets.upgrade(socket,host,p);control=socket;streams(socket)}
+            scope.check();send("USER $user")
+            when(reply()){331->{send("PASS $pass");expect(230)};230->{};else->throw java.io.IOException("Сервер отклонил логин")}
+            send("TYPE I");expect(200)
+            if(tls){send("PBSZ 0");expect(200);send("PROT P");expect(200)}
+        }catch(e:Exception){scope.close();throw e}
+    }
     private fun streams(s: Socket) { input = BufferedInputStream(s.getInputStream()); out = BufferedOutputStream(s.getOutputStream()) }
-    private fun send(line: String) { out.write((line + "\r\n").toByteArray(Charsets.UTF_8)); out.flush() }
+    private fun send(line: String) { if(live!=null){live.check();require(line.length<=8192&&line.none{it.isISOControl()})};out.write((line + "\r\n").toByteArray(Charsets.UTF_8)); out.flush() }
     private fun expect(wanted: Int) { val c = reply(); if (c != wanted) throw Exception("Сервер ответил $c: " + last.lineSequence().lastOrNull().orEmpty()) }
     private fun reply(): Int {
         val first = readLine(input) ?: throw Exception("Соединение закрыто")
         val all = StringBuilder(first); val code = first.take(3).toIntOrNull() ?: throw Exception("Непонятный ответ сервера")
-        if (first.length > 3 && first[3] == '-') { val end = first.take(3) + " "; while (true) { val line = readLine(input) ?: break; all.append('\n').append(line); if (line.startsWith(end)) break } }
+        if (first.length > 3 && first[3] == '-') { val end = first.take(3) + " ";var lines=0;while (true) { val line = readLine(input) ?: if(live!=null)throw java.io.EOFException("Неполный FTP-ответ")else break; all.append('\n').append(line);if(live!=null){live.check();require(++lines<=80&&all.length<=65536)}; if (line.startsWith(end)) break } }
         last = all.toString(); return code
     }
 
@@ -98,14 +115,50 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
         return data
     }
 
+    private class UnsupportedList:java.io.IOException()
+    private fun livePath(path:String):String{require(path.startsWith("/")&&path.length<=4096&&path.none{it.isISOControl()||it=='\\\\'}&&path.split('/').none{it=="."||it==".."});return path}
+    private fun livePassive():Socket{
+        val scope=requireNotNull(live);send("EPSV");var code=reply()
+        if(code!=229){if(code !in setOf(500,501,502,504,522))throw java.io.IOException("Пассивный режим недоступен");send("PASV");code=reply()}
+        val receipt=LivePassiveEndpoint.fromReply(host,code,last.lineSequence().last())?:throw java.io.IOException("Чужой или неверный пассивный адрес")
+        return scope.passive(receipt).apply{soTimeout=20000}
+    }
+    private fun <T> liveData(command:String,allowUnsupported:Boolean=false,action:(Socket)->T):T{
+        val scope=requireNotNull(live);var raw:Socket?=null;var data:Socket?=null
+        try{
+            val plain=livePassive();raw=plain;send(command);val code=reply()
+            if(allowUnsupported&&code in setOf(500,501,502,504))throw UnsupportedList()
+            started(code,"Передача");scope.check()
+            data=if(tls)TlsSockets.upgrade(plain,host,plain.port,20000)else plain
+            val result=action(data);scope.check();data.close();scope.release(plain);raw=null;data=null
+            if(reply() !in setOf(226,250))throw java.io.IOException("Сервер не подтвердил завершение передачи")
+            return result
+        }catch(e:UnsupportedList){throw e}catch(e:Exception){scope.close();throw e}
+        finally{runCatching{data?.close()};raw?.let{scope.release(it)}}
+    }
+    private fun liveCopy(input:InputStream,out:OutputStream,cap:Long=Long.MAX_VALUE){
+        val scope=requireNotNull(live);val buffer=ByteArray(32768);var count=0L
+        try{while(true){scope.check();val n=input.read(buffer);if(n<0)break;if(n==0)continue;require(count<=cap-n);scope.check();out.write(buffer,0,n);count+=n};scope.check();out.flush()}
+        finally{buffer.fill(0)}
+    }
+    private fun liveList(path:String):List<RemoteItem>{
+        val target=livePath(path);var mlsd=true
+        val raw=try{liveData("MLSD $target",true){data->ByteArrayOutputStream().also{liveCopy(data.getInputStream(),it,2097152)}.toByteArray()}}
+        catch(_:UnsupportedList){mlsd=false;liveData("LIST $target"){data->ByteArrayOutputStream().also{liveCopy(data.getInputStream(),it,2097152)}.toByteArray()}}
+        return parseListing(raw,mlsd,target).filter{it.name.length in 1..255&&it.name.none{c->c.isISOControl()||c=='/'||c=='\\\\'}}.take(10000)
+    }
     private fun started(code: Int, what: String) { if (code != 150 && code != 125) throw Exception("$what: сервер ответил $code") }
 
-    override fun home(): String = try { synchronized(this) { send("PWD"); if (reply() == 257) last.substringAfter('"').substringBefore('"').ifEmpty { "/" } else "/" } } catch (e: Exception) { "/" }
+    override fun home(): String = try { synchronized(this) { send("PWD"); if (reply() == 257) last.substringAfter('"').substringBefore('"').ifEmpty { "/" }.let{if(live!=null)livePath(it)else it} else "/" } } catch (e: Exception) { "/" }
 
     @Synchronized override fun list(path: String): List<RemoteItem> {
+        if(live!=null)return liveList(path)
         var data = passive(); send("MLSD $path"); var code = reply(); val mlsd = code == 150 || code == 125
         if (!mlsd) { data.close(); data = passive(); send("LIST $path"); code = reply(); started(code, "Список файлов") }
         val raw = data.getInputStream().readBytes(); data.close(); reply()
+        return parseListing(raw,mlsd,path)
+    }
+    private fun parseListing(raw:ByteArray,mlsd:Boolean,path:String):List<RemoteItem>{
         val out = ArrayList<RemoteItem>()
         for (line in String(raw, Charsets.UTF_8).split(Regex("\\r?\\n"))) {
             if (line.isBlank()) continue
@@ -124,12 +177,12 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
         return out
     }
 
-    @Synchronized override fun download(path: String, target: OutputStream) { val data = passive(); send("RETR $path"); started(reply(), "Скачивание"); data.getInputStream().copyTo(target); data.close(); reply() }
-    @Synchronized override fun upload(path: String, source: InputStream) { val data = passive(); send("STOR $path"); started(reply(), "Загрузка"); source.copyTo(data.getOutputStream()); data.getOutputStream().flush(); data.close(); reply() }
-    @Synchronized override fun mkdir(path: String) { send("MKD $path"); if (reply() != 257) throw Exception("Не удалось создать папку") }
-    @Synchronized override fun delete(item: RemoteItem) { send((if (item.directory) "RMD " else "DELE ") + item.path); if (reply() != 250) throw Exception(if (item.directory) "Папка не пуста или нет прав" else "Не удалось удалить файл") }
-    @Synchronized override fun rename(from: String, to: String) { send("RNFR $from"); if (reply() != 350) throw Exception("Не удалось переименовать"); send("RNTO $to"); if (reply() != 250) throw Exception("Не удалось переименовать") }
-    override fun close() { try { send("QUIT") } catch (e: Exception) { }; try { control?.close() } catch (e: Exception) { } }
+    @Synchronized override fun download(path: String, target: OutputStream) { if(live!=null){liveData("RETR ${livePath(path)}"){liveCopy(it.getInputStream(),target)};return};val data = passive(); send("RETR $path"); started(reply(), "Скачивание"); data.getInputStream().copyTo(target); data.close(); reply() }
+    @Synchronized override fun upload(path: String, source: InputStream) { if(live!=null){liveData("STOR ${livePath(path)}"){liveCopy(source,it.getOutputStream())};return};val data = passive(); send("STOR $path"); started(reply(), "Загрузка"); source.copyTo(data.getOutputStream()); data.getOutputStream().flush(); data.close(); reply() }
+    @Synchronized override fun mkdir(path: String) { send("MKD ${if(live!=null)livePath(path)else path}"); if (reply() != 257) throw Exception("Не удалось создать папку") }
+    @Synchronized override fun delete(item: RemoteItem) { send((if (item.directory) "RMD " else "DELE ") + (if(live!=null)livePath(item.path)else item.path)); if (reply() != 250) throw Exception(if (item.directory) "Папка не пуста или нет прав" else "Не удалось удалить файл") }
+    @Synchronized override fun rename(from: String, to: String) { send("RNFR ${if(live!=null)livePath(from)else from}"); if (reply() != 350) throw Exception("Не удалось переименовать"); send("RNTO ${if(live!=null)livePath(to)else to}"); if (reply() != 250) throw Exception("Не удалось переименовать") }
+    override fun close() { if(live!=null)live.close()else try { send("QUIT") } catch (e: Exception) { };try { control?.close() } catch (e: Exception) { } }
 }
 
 // ------------------------------------------------------------------ WebDAV
