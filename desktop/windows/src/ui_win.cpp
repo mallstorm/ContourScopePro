@@ -2,6 +2,7 @@
 #include "contour/dns_provider_mark.hpp"
 #include "contour/route_check_scope.hpp"
 #include "contour/profile_list_view.hpp"
+#include "contour/source_selection.hpp"
 #include "contour/dns_region.hpp"
 #include "contour/runtime_intent.hpp"
 #include "contour/platform.hpp"
@@ -6271,7 +6272,8 @@ struct App {
             source_done=true;PostMessageW(window,source_message,0,0);
         });build();
     }
-    void save_source_selection(){if(store&&!store->readonly())store->set("source-selection-v1",Json(source_selected).dump());}
+    bool source_selection_editable()const noexcept{return source_selection_writable(source_running,store!=nullptr,store&&store->readonly());}
+    bool save_source_selection(std::set<std::string> desired){return publish_source_selection(source_selected,std::move(desired),source_selection_editable(),[&](const auto& value){store->set("source-selection-v1",Json(value).dump());});}
     void check_source(std::vector<std::size_t> indexes){
         if(source_running||indexes.empty())return;
         if(source_worker.joinable())source_worker.join();
@@ -6369,7 +6371,7 @@ struct App {
     LRESULT native_source_notice(const NMHDR* header){
         if(!header||header->hwndFrom!=native_source_list)return 0;if(header->code==NM_CUSTOMDRAW)return native_report_item_draw(header);if(rebuilding||native_source_sync)return 0;
         if(header->code==LVN_ITEMCHANGED){auto* change=reinterpret_cast<const NMLISTVIEW*>(header);if(change->iItem<0||static_cast<std::size_t>(change->iItem)>=native_source_ids.size()||!(change->uChanged&LVIF_STATE))return 0;const auto id=native_source_ids[change->iItem];
-            if((change->uNewState^change->uOldState)&LVIS_STATEIMAGEMASK){const bool before=source_selected.contains(id),checked=((change->uNewState&LVIS_STATEIMAGEMASK)>>12)==2;if(checked!=before){bool saved=false;if(!source_running&&store&&!store->readonly()){try{if(checked)source_selected.insert(id);else source_selected.erase(id);save_source_selection();saved=true;}catch(...){if(before)source_selected.insert(id);else source_selected.erase(id);{std::lock_guard lock(source_mutex);source_feedback="Не удалось сохранить выбор источника";}PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25741,0),0);}}if(!saved){native_source_sync=true;ListView_SetCheckState(native_source_list,change->iItem,before);native_source_sync=false;}else PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25741,0),0);}}
+            if((change->uNewState^change->uOldState)&LVIS_STATEIMAGEMASK){const bool before=source_selected.contains(id),checked=((change->uNewState&LVIS_STATEIMAGEMASK)>>12)==2;if(checked!=before){bool saved=false;if(source_selection_editable()){try{auto desired=source_selected;if(checked)desired.insert(id);else desired.erase(id);saved=save_source_selection(std::move(desired));}catch(...){ {std::lock_guard lock(source_mutex);source_feedback="Не удалось сохранить выбор источника";}PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25741,0),0);}}if(!saved){native_source_sync=true;ListView_SetCheckState(native_source_list,change->iItem,before);native_source_sync=false;}else PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25741,0),0);}}
             if(change->uNewState&LVIS_SELECTED){native_source_selected=id;native_source_details();}
         }return 0;
     }
@@ -6437,8 +6439,8 @@ struct App {
         if(compact_source)top+=28;const float totals_x=compact_source?0.f:info_w+6,totals_w=w-totals_x;label(totals,totals_x,top,totals_w,26,readable_font(totals,totals_w,13.f),true,true);float y=top+30;
         if(source_catalog_first){
             const bool same_row=w>=730;const float sw=same_row?std::min(150.f,w*.19f):half;
-            auto all=button("Выбрать все",0,y,sw,28,[&]{if(source_running||!store||store->readonly())return;auto reg=read_registry(L"uce-registry.json");auto previous=source_selected;try{for(const auto& r:reg.at("sources"))source_selected.insert(r.at("id").get<std::string>());save_source_selection();}catch(...){source_selected=std::move(previous);throw;}build();},false,nullptr,25088);EnableWindow(all,!source_running&&store&&!store->readonly());tab_visual(all,"Выбрать все",-1,sw,13.f);
-            auto none=button("Снять все",sw+6,y,same_row?sw:w-sw-6,28,[&]{if(source_running||!store||store->readonly())return;auto previous=source_selected;try{source_selected.clear();save_source_selection();}catch(...){source_selected=std::move(previous);throw;}build();},false,nullptr,25089);EnableWindow(none,!source_running&&store&&!store->readonly());tab_visual(none,"Снять все",-1,sw,13.f);
+            auto all=button("Выбрать все",0,y,sw,28,[&]{if(!source_selection_editable())return;auto reg=read_registry(L"uce-registry.json");auto desired=source_selected;for(const auto& r:reg.at("sources"))desired.insert(r.at("id").get<std::string>());if(save_source_selection(std::move(desired)))build();},false,nullptr,25088);EnableWindow(all,source_selection_editable());tab_visual(all,"Выбрать все",-1,sw,13.f);
+            auto none=button("Снять все",sw+6,y,same_row?sw:w-sw-6,28,[&]{if(save_source_selection({}))build();},false,nullptr,25089);EnableWindow(none,source_selection_editable());tab_visual(none,"Снять все",-1,sw,13.f);
             try{auto registry=read_registry(L"uce-registry.json");const auto& items=registry.at("sources");constexpr std::size_t per_page=10;
                 if(sources_catalog_page*per_page>=items.size())sources_catalog_page=0;
                 auto begin=sources_catalog_page*per_page,until=std::min(items.size(),begin+per_page);

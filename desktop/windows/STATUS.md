@@ -1311,3 +1311,6 @@ Held exact rebase on CI183 candidate with 35m aggregate job margin retained; all
 
 ### Source selection persistence consistency (held)
 Apply the same readonly/active rejection and rollback-on-failed SQLite write to catalog all-on/all-off as the actual native individual checkbox. Failed individual write restores prior state and reports explicit error. Public selected registry IDs remain ordinary SQLite, no format change. Old all/none/single/restart tests unchanged; no scanner/route/network change. Pending prior CI gate.
+
+### Shared actual source selection save-before-publish guard (held)
+All-on/all-off/single checkbox use same source_selection_writable + publish_source_selection used by focused real owned Store test: active/no-store/readonly rejection, zero writes, injected failed save leaves actual view/SQLite unchanged, exact all-on/all-off actual write and reread. Production writes exact requested public IDs before publishing in-memory set; exceptions propagate to existing user-visible command handling for bulk, native single checkbox restores state and reports failure. No network/storage-format changes. Pending CI183/Stage4 review.
