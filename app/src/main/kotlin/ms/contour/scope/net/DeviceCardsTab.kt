@@ -46,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.DeviceRegistryStore
 import ms.contour.scope.ProtocolRouter
+import ms.contour.scope.ProtocolPreferences
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -166,7 +167,8 @@ private fun CurrentLanTab(vm: NetViewModel) {
                         Text("Откроется в браузере по системному маршруту.", style = MaterialTheme.typography.labelSmall)
                     } else Text(if (vm.discoveryTime > 0) "Веб-интерфейс не подтверждён." else "Нажмите «Обнаружить» для проверки веб-интерфейса.",
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                    if(gateway!=null&&vm.discoveryTime>0&&!vm.discovering) OutlinedButton({if(!vm.openLiveDevice(gateway))toast(context,"Адрес или сеть недоступны")},modifier=Modifier.fillMaxWidth()){Text("Устройство и сервисы")}
+                    if(gateway?.contains(':')==true)Text("IPv6 · действия недоступны",style=MaterialTheme.typography.labelSmall)
+                    if(gateway!=null&&!gateway.contains(':')&&vm.discoveryTime>0&&!vm.discovering) OutlinedButton({if(!vm.openLiveDevice(gateway))toast(context,"Адрес или сеть недоступны")},modifier=Modifier.fillMaxWidth()){Text("Устройство и сервисы")}
                     if (service != null) {
                         TextButton({ details = !details }) { Text(if (details) "Скрыть подробности" else "Подробности · ${service.services.size} ответов") }
                         if (details) service.services.forEach { item ->
@@ -205,7 +207,7 @@ private fun CurrentLanTab(vm: NetViewModel) {
             }
             items(shown, key = { "reply:" + it.ip }) { device ->
                 var expanded by rememberSaveable { mutableStateOf(false) }
-                SoftCard(padding = 12.dp, onClick = { if(!vm.openLiveDevice(device.ip))toast(context,"Текущий адрес недоступен для проверки") }) {
+                SoftCard(padding = 12.dp, onClick = { if(!vm.openLiveDevice(device.ip))toast(context,if(device.ip.contains(':'))"Действия для IPv6 пока недоступны" else "Текущий адрес недоступен для проверки") }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Rounded.Devices, null, tint = MaterialTheme.colorScheme.primary)
                         Spacer(Modifier.width(10.dp))
@@ -213,6 +215,7 @@ private fun CurrentLanTab(vm: NetViewModel) {
                             Text(device.primaryName.ifEmpty { device.hostname.ifEmpty { device.ip } }, style = MaterialTheme.typography.titleSmall)
                             Text(listOf(device.ip, device.manufacturer, device.model, device.protocols.joinToString(", "))
                                 .filter(String::isNotBlank).distinct().joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                            if(device.ip.contains(':'))Text("IPv6 · действия недоступны",style=MaterialTheme.typography.labelSmall)
                         }
                         Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "Подробности")
                     }
@@ -276,11 +279,32 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                     },style=MaterialTheme.typography.labelSmall)
                     if(service.uri!=null){
                         Text(service.uri,style=MaterialTheme.typography.bodySmall)
-                        if(service.protocol in setOf("ONVIF","RDP"))Button(onClick={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")},modifier=Modifier.fillMaxWidth()){Text(if(service.protocol=="ONVIF")"Камера · сведения и профили" else "RDP · параметры подключения")}
-                        if(service.protocol in setOf("HTTP","HTTPS"))OutlinedButton(onClick={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")},modifier=Modifier.fillMaxWidth()){Text("Во встроенном браузере")}
-                        if(service.protocol!="ONVIF")Button(onClick={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")},
-                            modifier=Modifier.fillMaxWidth()){Text(when(service.protocol){"RDP"->"Открыть в RDP / Windows App";"HTTP","HTTPS"->"Открыть веб-страницу";else->"Открыть в другом приложении"})}
-                        Text("Внешний клиент использует системный маршрут Android. Для встроенного клиента сохраните адрес в «Подключениях»; там выбирается маршрут вручную.",style=MaterialTheme.typography.labelSmall)
+                        val builtin=service.protocol in setOf("HTTP","HTTPS","ONVIF","RDP","VNC","TELNET","MQTT")
+                        val external=service.protocol!="ONVIF"
+                        var handler by remember(service.id){mutableStateOf(ProtocolPreferences.handler(context,service.protocol))}
+                        Text("Предпочтительный способ открытия",style=MaterialTheme.typography.labelSmall)
+                        FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                            listOf(ProtocolPreferences.ASK to "Выбрать",ProtocolPreferences.BUILTIN to "В «Контуре»",ProtocolPreferences.EXTERNAL to "Внешний").forEach{(id,label)->
+                                val enabled=id==ProtocolPreferences.ASK||id==ProtocolPreferences.BUILTIN&&builtin||id==ProtocolPreferences.EXTERNAL&&external
+                                FilterChip(selected=handler==id||(id==ProtocolPreferences.ASK&&handler==ProtocolPreferences.PANEL),enabled=enabled,
+                                    onClick={handler=id;ProtocolPreferences.setHandler(context,service.protocol,id)},label={Text(label)})
+                            }
+                        }
+                        if(builtin){
+                            val title=when(service.protocol){"ONVIF"->"Камера · сведения и профили";"RDP"->"RDP · параметры подключения";"VNC"->"VNC · удалённый экран";"TELNET"->"Telnet · консоль";"MQTT"->"MQTT · брокер";else->"Во встроенном браузере"}
+                            val action={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")}
+                            if(handler==ProtocolPreferences.BUILTIN)Button(action,modifier=Modifier.fillMaxWidth()){Text(title)}
+                            else OutlinedButton(action,modifier=Modifier.fillMaxWidth()){Text(title)}
+                        }
+                        if(external){
+                            val title=when(service.protocol){"RDP"->"Открыть в RDP / Windows App";"HTTP","HTTPS"->"Открыть веб-страницу";else->"Открыть в другом приложении"}
+                            val action={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")}
+                            if(handler==ProtocolPreferences.EXTERNAL)Button(action,modifier=Modifier.fillMaxWidth()){Text(title)}
+                            else OutlinedButton(action,modifier=Modifier.fillMaxWidth()){Text(title)}
+                        }
+                        if(!builtin)Text("Прямой встроенный клиент с точной локальной привязкой пока недоступен. Сохраните адрес в «Подключениях» для отдельного ручного подключения.",style=MaterialTheme.typography.labelSmall)
+                        if(service.protocol in setOf("VNC","TELNET","MQTT","ONVIF"))Text("Встроенный клиент использует выбранную локальную сеть; подключение только отдельной командой.",style=MaterialTheme.typography.labelSmall)
+                        if(external||service.protocol in setOf("RDP","HTTP","HTTPS"))Text("Браузер и внешний клиент используют системный маршрут Android.",style=MaterialTheme.typography.labelSmall)
                         Row{
                             TextButton({if(!vm.copyLiveService(context,service))toast(context,"Наблюдение устарело")}){Text("Копировать")}
                             TextButton({toast(context,if(vm.saveLiveService(service))"Сохранено в подключения" else "Наблюдение устарело или не сохранено")}){Text("Сохранить")}
