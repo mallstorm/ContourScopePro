@@ -1339,3 +1339,7 @@ Rebased exactly on verified CI186 a18651cd or its held Task child; #124 native i
 ### Stage5B final readability and compact evidence
 - CI187 Tasks independently passed both formal matrices and actual schedule/replay/visible native table evidence. Remove duplicate internal English state from visible task/report first column; title+unique report № remains exact UIA identity, readable Russian result stays in own state column and tooltip; compact progress heading shortened to «Этапы».
 - Existing exact replay/selected report IDs untouched; tests match concise unique actual row names and require Data project count/search/reset, selected identity/export controls within real compact/expanded viewport. All #124 actual inner/outer visible row and encrypted-cache gates unchanged. Pending root review.
+
+### Persistent native header refinement (held)
+- Existing owner-data ListView HWND reads actual column header text and sets it only when different. Native resize changes compact «Этапы»/wide «Прогресс» header without recreating the HWND or altering model/selection. Other themes and page headers share this native path.
+- #12 after actual exact historical task ID selection uses owned remote LVCOLUMNW readback, actual same HWND + selected index + opaque generation + exact detail/replay availability for wide→compact→restore, captures compact selected actual screenshot; existing fresh consent/no request replay and all Data/export/30k cache gates unchanged. Pending root approval.
