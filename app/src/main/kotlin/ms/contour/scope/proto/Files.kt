@@ -270,8 +270,10 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
 class SshClient(private val knownHosts: File, private val host: String, private val port: Int, private val user: String, private val password: String,
                 private val privateKey: ByteArray?, private val lease:LiveClientSocket?=null, private val confirmHost: (String) -> Boolean) {
     @Volatile private var session: Session? = null
-    private var shell: ChannelShell? = null
-    private var shellInput: OutputStream? = null
+    @Volatile private var shell: ChannelShell? = null
+    @Volatile private var shellInput: OutputStream? = null
+    private val shellVersion=java.util.concurrent.atomic.AtomicLong(0)
+    private val shellLock=Any()
     @Volatile var connected = false; private set
 
     fun connect() {
@@ -325,16 +327,30 @@ class SshClient(private val knownHosts: File, private val host: String, private 
     }
 
     /** Открывает терминал; [onOutput] получает уже очищенный текст. Метод возвращается, когда терминал закрыт. */
-    fun runShell(onOutput: (String) -> Unit) {
+    fun reserveShell():Long { lease?.check();return shellVersion.incrementAndGet() }
+    fun runShell(onOutput:(String)->Unit)=runShell(null,onOutput)
+    fun runShell(ticket:Long?,onOutput:(String)->Unit){
         lease?.check()
-        val s = session ?: throw Exception("Нет подключения")
+        fun exact(){if(lease!=null&&(ticket==null||shellVersion.get()!=ticket))throw java.io.IOException("Терминал отменён");lease?.check()}
+        exact()
+        val s=session?:throw Exception("Нет подключения")
         if(lease!=null&&shell?.isConnected==true)throw java.io.IOException("Терминал уже открыт")
-        val ch = s.openChannel("shell") as ChannelShell
-        ch.setPtyType("dumb", 100, 40, 0, 0)
-        val output = ch.inputStream; shellInput = ch.outputStream
-        ch.connect(8000);lease?.check();shell = ch
-        val buffer = ByteArray(4096)
-        while (ch.isConnected) { val n = output.read(buffer); if (n < 0) break;lease?.check(); if (n > 0) onOutput(Terminal.clean(String(buffer, 0, n, Charsets.UTF_8))) }
+        val ch=s.openChannel("shell") as ChannelShell
+        try{
+            ch.setPtyType("dumb",100,40,0,0)
+            val output=ch.inputStream
+            synchronized(shellLock){exact();shell=ch;shellInput=ch.outputStream}
+            exact();ch.connect(8000);exact()
+            val buffer=ByteArray(4096)
+            while(ch.isConnected){val n=output.read(buffer);if(n<0)break;exact();if(n>0)onOutput(Terminal.clean(String(buffer,0,n,Charsets.UTF_8)))}
+        }finally{
+            synchronized(shellLock){if(shell===ch){shell=null;shellInput=null}}
+            if(lease!=null)runCatching{ch.disconnect()}
+        }
+    }
+    fun closeShell(){
+        val old=synchronized(shellLock){shellVersion.incrementAndGet();val ch=shell;shell=null;shellInput=null;ch}
+        runCatching{old?.disconnect()}
     }
 
     fun send(text: String) { Thread { try { lease?.check();shellInput?.let { it.write(text.toByteArray(Charsets.UTF_8)); it.flush() } } catch (e: Exception) { } }.start() }
@@ -347,7 +363,7 @@ class SshClient(private val knownHosts: File, private val host: String, private 
     }
 
     fun revokeTransport(){lease?.close()}
-    fun close() { connected = false;lease?.close();try { shell?.disconnect() } catch (e: Exception) { }; try { session?.disconnect() } catch (e: Exception) { } }
+    fun close() { connected=false;lease?.close();closeShell();try { session?.disconnect() } catch (e: Exception) { } }
 }
 
 class SftpFs(private val sftp: ChannelSftp,private val lease:LiveClientSocket?=null) : RemoteFs {

@@ -45,6 +45,10 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     var command by remember{mutableStateOf("")}
     var keyBytes by remember{mutableStateOf<ByteArray?>(null)}
     var keySelected by remember{mutableStateOf(false)}
+    var pickerPending by remember{mutableStateOf(false)}
+    val pickerGate=remember{LiveFilePickerGate({android.os.SystemClock.elapsedRealtime()},{epoch.get()},
+        {client!=null&&transport?.valid()==true&&permit.valid(ep)},
+        {filesMode&&!shellStarted&&!busy&&!filesBusy&&fs!=null},{pickerPending=it})}
     var prompt by remember{mutableStateOf<Pair<Long,String>?>(null)}
     var answers by remember{mutableStateOf<ArrayBlockingQueue<Boolean>?>(null)}
     val scroll=rememberScrollState()
@@ -52,13 +56,17 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     fun current(gen:Long,lease:LiveClientSocket)=epoch.get()==gen&&permit.valid(ep)&&lease.valid()
     fun wipeKey(){keyBytes?.fill(0);keyBytes=null;keySelected=false}
     fun stop(){
-        generation=epoch.incrementAndGet();answers?.offer(false);answers=null;prompt=null
+        generation=epoch.incrementAndGet();pickerGate.cancelAll();answers?.offer(false);answers=null;prompt=null
         transport?.close();transport=null;pending?.revokeTransport();client?.revokeTransport()
         val oldPending=pending;val oldClient=client;val oldFs=fs
         pending=null;client=null;fs=null;busy=false;filesBusy=false;shellStarted=false;output="";command="";wipeKey();synchronized(terminalBuffer){terminalBuffer.setLength(0)}
         Thread{runCatching{oldFs?.close()};runCatching{oldPending?.close()};if(oldClient!==oldPending)runCatching{oldClient?.close()}}.start()
     }
-    LiveClientLifecycle(permit,::stop)
+    LiveClientLifecycle(permit,::stop,pickerGate::suspendOnce)
+    LaunchedEffect(transport,generation){
+        val owned=transport?:return@LaunchedEffect
+        while(transport===owned){if(pickerGate.expired()||!owned.valid()||!permit.valid(ep)){stop();error="Локальный сеанс или срок выбора документа истёк";break};kotlinx.coroutines.delay(200)}
+    }
     LaunchedEffect(output.length){scroll.scrollTo(scroll.maxValue)}
     LaunchedEffect(shellStarted,generation){while(shellStarted){output=synchronized(terminalBuffer){terminalBuffer.toString()};kotlinx.coroutines.delay(100)}}
     val pickKey=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri:Uri?->
@@ -87,11 +95,18 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     }
     fun openShell(c:SshClient,lease:LiveClientSocket,gen:Long){
         if(!current(gen,lease)||shellStarted)return
+        val ticket=runCatching{c.reserveShell()}.getOrElse{error="Терминал недоступен";return}
         shellStarted=true
         Thread{
-            val result=runCatching{c.runShell{chunk->synchronized(terminalBuffer){if(current(gen,lease)){terminalBuffer.append(chunk);if(terminalBuffer.length>60000)terminalBuffer.delete(0,terminalBuffer.length-60000)}}}}
+            val result=runCatching{c.runShell(ticket){chunk->synchronized(terminalBuffer){if(current(gen,lease)){terminalBuffer.append(chunk);if(terminalBuffer.length>60000)terminalBuffer.delete(0,terminalBuffer.length-60000)}}}}
             scope.launch{if(current(gen,lease)){shellStarted=false;output=synchronized(terminalBuffer){terminalBuffer.toString()}+"\n[терминал закрыт]\n";if(result.isFailure)error="Не удалось открыть терминал"}}
         }.start()
+    }
+    fun switchFiles(c:SshClient,lease:LiveClientSocket,gen:Long){
+        if(pickerPending||!current(gen,lease))return
+        filesMode=true
+        if(shellStarted){filesBusy=true;scope.launch{withContext(Dispatchers.IO){c.closeShell()};if(current(gen,lease)){shellStarted=false;filesBusy=false;openFiles(c,lease,gen)}}}
+        else openFiles(c,lease,gen)
     }
     val c=client;val lease=transport
     if(c==null||lease==null)Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -130,15 +145,16 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
         if(busy)OutlinedButton(::stop){Text("Отменить подключение")}
     }else Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalAlignment=Alignment.CenterVertically){
-            FilterChip(selected=!filesMode,onClick={filesMode=false;openShell(c,lease,generation)},label={Text("Терминал")})
-            FilterChip(selected=filesMode,onClick={filesMode=true;openFiles(c,lease,generation)},label={Text("Файлы")})
+            FilterChip(selected=!filesMode,onClick={filesMode=false;openShell(c,lease,generation)},enabled=!pickerPending&&!filesBusy,label={Text("Терминал")})
+            FilterChip(selected=filesMode,onClick={switchFiles(c,lease,generation)},enabled=!pickerPending&&!filesBusy,label={Text("Файлы")})
             TextButton(::stop){Text("Отключиться")}
         }
         if(error.isNotBlank())Text(error,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
         if(filesMode){
             val f=fs
-            if(f!=null)FileBrowser(f,Modifier.weight(1f))
-            else if(filesBusy)CircularProgressIndicator()else OutlinedButton({openFiles(c,lease,generation)}){Text("Открыть канал SFTP")}
+            if(filesBusy)CircularProgressIndicator()
+            else if(f!=null)FileBrowser(f,Modifier.weight(1f),pickerGate)
+            else OutlinedButton({openFiles(c,lease,generation)}){Text("Открыть канал SFTP")}
         }else{
             Box(Modifier.weight(1f).fillMaxWidth().padding(8.dp).verticalScroll(scroll)){
                 Text(output.ifEmpty{"Ждём ответ сервера…"},fontFamily=FontFamily.Monospace,style=MaterialTheme.typography.bodySmall)

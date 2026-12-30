@@ -117,7 +117,8 @@ class LiveSshClientTest{
             val text=StringBuilder()
             try{
                 c.connect();assertEquals(0,f.shells.get());assertNull(f.command.get())
-                val worker=Thread{runCatching{c.runShell{chunk->synchronized(text){text.append(chunk);if(text.contains("owned-ready"))ready.countDown();if(text.contains("owned-reply:fixture"))reply.countDown()}}}}.apply{isDaemon=true;start()}
+                val ticket=c.reserveShell()
+                val worker=Thread{runCatching{c.runShell(ticket){chunk->synchronized(text){text.append(chunk);if(text.contains("owned-ready"))ready.countDown();if(text.contains("owned-reply:fixture"))reply.countDown()}}}}.apply{isDaemon=true;start()}
                 assertTrue(ready.await(5,TimeUnit.SECONDS));assertEquals(1,f.shells.get());assertNull(f.command.get())
                 c.send("fixture\n");assertTrue(reply.await(5,TimeUnit.SECONDS));assertEquals("fixture",f.command.get())
                 owner.close();worker.join(3000);assertFalse(worker.isAlive)
