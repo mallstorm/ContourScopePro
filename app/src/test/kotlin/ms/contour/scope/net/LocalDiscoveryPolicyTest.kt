@@ -46,6 +46,11 @@ class LocalDiscoveryPolicyTest {
         assertNull(ScopedLanDiscovery.parseDescription(xml(type="urn:schemas-upnp-org:device:MediaServer:1").toByteArray()))
         assertNull(ScopedLanDiscovery.parseDescription(("<!DOCTYPE root [<!ENTITY e SYSTEM 'file:///not-read'>]>"+xml()).toByteArray()))
         assertNull(ScopedLanDiscovery.parseDescription(xml().replace("</modelName>","</modelName><modelName>duplicate</modelName>").toByteArray()))
+        val foreignModel = xml().replace("<modelName>Model 22</modelName>", "<x:modelName xmlns:x=\"urn:foreign\">not the device model</x:modelName>")
+        assertEquals("", ScopedLanDiscovery.parseDescription(foreignModel.toByteArray())?.model)
+        val foreignDeviceType = xml().replace("<deviceType>", "<x:deviceType xmlns:x=\"urn:foreign\">").replace("</deviceType>", "</x:deviceType>")
+        assertNull(ScopedLanDiscovery.parseDescription(foreignDeviceType.toByteArray()))
+        assertNull(ScopedLanDiscovery.parseDescription(xml().replace("<device>", "<device xmlns=\"urn:foreign\">").toByteArray()))
         assertNull(ScopedLanDiscovery.parseDescription(ByteArray(65537)))
         assertFalse(LocalDiscoveryPolicy.eligibleWebStatus(302)); assertTrue(LocalDiscoveryPolicy.eligibleWebStatus(401))
         assertEquals("http://$gateway:8080/login", LocalDiscoveryPolicy.webRedirect(uri,302,"/login",gateway).toString())
@@ -90,6 +95,24 @@ class LocalDiscoveryPolicyTest {
         assertTrue(runCatching { parse("HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n") }.isFailure)
         owner.cancel()
         assertTrue(runCatching { parse("HTTP/1.1 200 OK\r\n\r\n") }.isFailure)
+    }
+
+    @Test fun boundedHeaderParserDoesNotSampleAndroidScopePerByte() {
+        val queries = java.util.concurrent.atomic.AtomicInteger()
+        val owner = LocalDiscoveryPolicy.Owner { queries.incrementAndGet(); true }
+        val response = "HTTP/1.1 200 OK\r\n" + (1..4).joinToString("") { "X-Owned-$it: " + "x".repeat(3000) + "\r\n" } +
+            "Content-Length: 32768\r\n\r\n" + "q".repeat(32768)
+        val result = ScopedLanDiscovery.readHttp(ByteArrayInputStream(response.toByteArray()), true, owner, System.nanoTime()+3_000_000_000L)
+        assertEquals(32768,result.body.size)
+        assertTrue("Expected bounded whole-scope checks, actual ${queries.get()}", queries.get() in 3..32)
+        // Revoke at a read boundary, before the already-received bytes may publish.
+        val revoked = LocalDiscoveryPolicy.Owner { true }
+        val input = object: ByteArrayInputStream(response.toByteArray()) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val n = super.read(b,off,len); revoked.cancel(); return n
+            }
+        }
+        assertTrue(runCatching { ScopedLanDiscovery.readHttp(input,true,revoked,System.nanoTime()+3_000_000_000L) }.isFailure)
     }
 
     @Test fun actualOwnedPresenceDispatchBoundAndCancellation() {

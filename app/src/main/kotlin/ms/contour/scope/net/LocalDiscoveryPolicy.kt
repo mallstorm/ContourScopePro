@@ -64,8 +64,10 @@ internal object LocalDiscoveryPolicy {
     class Owner(private val current: () -> Boolean) {
         private val revoked = java.util.concurrent.atomic.AtomicBoolean(false)
         private val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<java.io.Closeable>()
+        /** Cheap latch only: no ConnectivityManager work in byte-at-a-time parsing. */
+        fun alive(): Boolean = !revoked.get()
         fun valid(): Boolean {
-            if (revoked.get()) return false
+            if (!alive()) return false
             if (!runCatching(current).getOrDefault(false)) cancel()
             return !revoked.get()
         }

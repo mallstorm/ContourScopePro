@@ -46,13 +46,14 @@ internal object ScopedLanDiscovery {
         parser.setInput(StringReader(xml))
         val fields = linkedMapOf<String, String>()
         var root = false; var device = false; var rootDevices = 0; var tags = 0
+        val namespace = "urn:schemas-upnp-org:device-1-0"
         val allowed = setOf("deviceType", "manufacturer", "modelName", "friendlyName", "presentationURL")
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
             if (parser.eventType == XmlPullParser.START_TAG) {
                 require(++tags <= 1500 && parser.depth <= 32)
-                if (parser.depth == 1) { require(parser.name == "root" && parser.namespace == "urn:schemas-upnp-org:device-1-0"); root = true }
-                if (root && parser.depth == 2 && parser.name == "device") { require(++rootDevices == 1); device = true }
-                if (device && parser.depth == 3 && parser.name in allowed) {
+                if (parser.depth == 1) { require(parser.name == "root" && parser.namespace == namespace); root = true }
+                if (root && parser.depth == 2 && parser.name == "device") { require(parser.namespace == namespace && ++rootDevices == 1); device = true }
+                if (device && parser.depth == 3 && parser.namespace == namespace && parser.name in allowed) {
                     val name = parser.name
                     require(!fields.containsKey(name))
                     val value = parser.nextText().trim()
@@ -69,16 +70,31 @@ internal object ScopedLanDiscovery {
     }.getOrNull()
 
     private fun ensure(owner: LocalDiscoveryPolicy.Owner, deadline: Long) {
-        if (!owner.valid() || System.nanoTime() > deadline || Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException("Локальный поиск остановлен")
+        if (!owner.alive() || System.nanoTime() > deadline || Thread.currentThread().isInterrupted ||
+            !owner.valid() || System.nanoTime() > deadline) throw java.io.InterruptedIOException("Локальный поиск остановлен")
+    }
+    // Full physical Network snapshot checks are expensive and never run per byte.
+    // The sticky event latch, monotonic deadline and interrupt are checked every
+    // byte/chunk; also recheck the live scope periodically and at response boundaries.
+    private class ReadGuard(private val owner: LocalDiscoveryPolicy.Owner, private val deadline: Long) {
+        private var nextScope = 0L
+        fun check(force: Boolean = false) {
+            val now = System.nanoTime()
+            if (!owner.alive() || now > deadline || Thread.currentThread().isInterrupted)
+                throw java.io.InterruptedIOException("Локальный поиск остановлен")
+            if (force || nextScope == 0L || now >= nextScope) {
+                ensure(owner, deadline); nextScope = System.nanoTime() + 200_000_000L
+            }
+        }
     }
     private fun numeric(ip: String): InetAddress {
         val n = requireNotNull(LocalDiscoveryPolicy.ipv4(ip))
         return InetAddress.getByAddress(ByteArray(4) { i -> (n ushr (24 - i * 8)).toByte() })
     }
-    private fun line(input: InputStream, owner: LocalDiscoveryPolicy.Owner, deadline: Long, max: Int = 4096): String {
+    private fun line(input: InputStream, guard: ReadGuard, max: Int = 4096): String {
         val out = ByteArrayOutputStream()
         while (out.size() <= max) {
-            ensure(owner, deadline)
+            guard.check()
             val b = input.read()
             if (b < 0) throw EOFException()
             if (b == 13) { require(input.read() == 10); return out.toString("ISO-8859-1") }
@@ -87,11 +103,11 @@ internal object ScopedLanDiscovery {
         }
         throw java.io.IOException("Слишком длинный заголовок")
     }
-    private fun readBytes(input: InputStream, length: Int, out: ByteArrayOutputStream, owner: LocalDiscoveryPolicy.Owner, deadline: Long) {
+    private fun readBytes(input: InputStream, length: Int, out: ByteArrayOutputStream, guard: ReadGuard) {
         require(length in 0..(XML_LIMIT - out.size()))
         var left = length; val buffer = ByteArray(2048)
         while (left > 0) {
-            ensure(owner, deadline)
+            guard.check()
             val n = input.read(buffer, 0, minOf(buffer.size, left))
             if (n < 0) throw EOFException()
             require(n > 0); out.write(buffer, 0, n); left -= n
@@ -100,11 +116,12 @@ internal object ScopedLanDiscovery {
     /** Bounded HTTP-only parser, no global CookieManager, Authenticator, proxy, auto redirect or decompression. */
     fun readHttp(inputRaw: InputStream, get: Boolean, owner: LocalDiscoveryPolicy.Owner, deadline: Long): LanHttpResponse {
         val input = BufferedInputStream(inputRaw)
-        val status = Regex("^HTTP/1\\.[01] ([1-5][0-9]{2})(?: .*)?$").matchEntire(line(input, owner, deadline))
+        val guard = ReadGuard(owner, deadline); guard.check(force = true)
+        val status = Regex("^HTTP/1\\.[01] ([1-5][0-9]{2})(?: .*)?$").matchEntire(line(input, guard))
             ?.groupValues?.get(1)?.toInt() ?: throw java.io.IOException("Нет HTTP-ответа")
         var headers = 0; var bytes = 0; val framing = mutableMapOf<String, String>()
         while (true) {
-            val value = line(input, owner, deadline); if (value.isEmpty()) break
+            val value = line(input, guard); if (value.isEmpty()) break
             bytes += value.length; require(++headers <= 80 && bytes <= 16384)
             val split = value.indexOf(':'); require(split > 0)
             val key = value.substring(0, split).lowercase()
@@ -112,6 +129,7 @@ internal object ScopedLanDiscovery {
                 require(framing.put(key, value.substring(split + 1).trim()) == null)
             }
         }
+        guard.check(force = true)
         if (!get || status != 200) return LanHttpResponse(status, ByteArray(0), framing["location"])
         require(framing["content-encoding"].let { it == null || it.equals("identity", true) })
         val transfer = framing["transfer-encoding"]
@@ -124,26 +142,27 @@ internal object ScopedLanDiscovery {
                 var chunks = 0
                 while (true) {
                     require(++chunks <= 1024)
-                    val sizeLine = line(input, owner, deadline, 80)
+                    val sizeLine = line(input, guard, 80)
                     require(sizeLine.length in 1..8 && sizeLine.all { it in '0'..'9' || it.lowercaseChar() in 'a'..'f' })
                     val n = sizeLine.toLong(16); require(n <= XML_LIMIT - out.size())
-                    if (n == 0L) { require(line(input, owner, deadline).isEmpty()); break }
-                    readBytes(input, n.toInt(), out, owner, deadline); require(line(input, owner, deadline, 2).isEmpty())
+                    if (n == 0L) { require(line(input, guard).isEmpty()); break }
+                    readBytes(input, n.toInt(), out, guard); require(line(input, guard, 2).isEmpty())
                 }
             }
             length != null -> {
                 require(length.isNotEmpty() && length.length <= 8 && length.all { it in '0'..'9' })
-                readBytes(input, length.toInt(), out, owner, deadline)
+                readBytes(input, length.toInt(), out, guard)
             }
             else -> {
                 val buffer = ByteArray(2048)
                 while (true) {
-                    ensure(owner, deadline); val n = input.read(buffer)
+                    guard.check(); val n = input.read(buffer)
                     if (n < 0) break
                     require(n > 0 && n <= XML_LIMIT - out.size()); out.write(buffer, 0, n)
                 }
             }
         }
+        guard.check(force = true)
         return LanHttpResponse(status, out.toByteArray(), framing["location"])
     }
     // Shared request/receipt parser; production calls only after exact bound socket/TLS validation.
