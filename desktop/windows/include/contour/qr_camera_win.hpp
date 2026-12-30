@@ -5,12 +5,23 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 struct IMFSample;
 namespace contour {
 // Device identity is session-only and comes from MF video capture enumeration.
 // Enumeration does not activate devices. No URL/path input, audio or automatic start.
-struct QrCameraDevice { std::wstring id,label; };
+void wipe_qr_device_text(std::wstring&)noexcept;
+struct QrCameraDevice {
+    std::wstring id,label;
+    QrCameraDevice()=default;
+    QrCameraDevice(std::wstring_view id,std::wstring_view label);
+    QrCameraDevice(const QrCameraDevice&);
+    QrCameraDevice& operator=(const QrCameraDevice&);
+    QrCameraDevice(QrCameraDevice&&)noexcept=default;
+    QrCameraDevice& operator=(QrCameraDevice&&)noexcept;
+    ~QrCameraDevice();
+};
 struct QrCameraFrame {
     unsigned width=0,height=0;
     std::vector<std::uint8_t> luminance;

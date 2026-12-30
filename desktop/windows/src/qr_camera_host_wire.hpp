@@ -1,5 +1,8 @@
 #pragma once
 // Internal private-handle QR protocol; never written to a file or log.
+// Nonce correlates one connected session; not caller authentication or a privilege
+// boundary against arbitrary code running as the same user. The actual UI must
+// require an explicit selected device and Start; Windows camera policy still applies.
 #include <windows.h>
 #include "contour/qr_camera_win.hpp"
 #include <array>
@@ -43,15 +46,15 @@ inline void put_wide(std::vector<Byte>& b,std::wstring_view s){
     for(wchar_t c:s){b.push_back(static_cast<Byte>(c));b.push_back(static_cast<Byte>(static_cast<unsigned>(c)>>8));}
 }
 inline std::wstring take_wide(std::span<const Byte> b,std::size_t& at){
-    auto n=get32(b,at);at+=4;require(n<=max_device_chars&&at<=b.size()&&n<=(b.size()-at)/2);std::wstring s;s.reserve(n);
-    for(std::uint32_t i=0;i<n;++i){auto c=static_cast<wchar_t>(static_cast<unsigned>(b[at])|(static_cast<unsigned>(b[at+1])<<8));at+=2;require(c!=0);s.push_back(c);}return s;
+    auto n=get32(b,at);at+=4;require(n<=max_device_chars&&at<=b.size()&&n<=(b.size()-at)/2);std::wstring s;struct Clear{std::wstring& s;bool release=false;~Clear(){if(!release)wipe_qr_device_text(s);}} clear{s};s.reserve(n);
+    for(std::uint32_t i=0;i<n;++i){auto c=static_cast<wchar_t>(static_cast<unsigned>(b[at])|(static_cast<unsigned>(b[at+1])<<8));at+=2;require(c!=0);s.push_back(c);}clear.release=true;return s;
 }
 inline Bytes request(Kind kind,std::wstring_view id){Bytes p;require(kind==Kind::list?id.empty():kind==Kind::scan&&!id.empty());if(kind==Kind::scan)put_wide(p.v,id);return p;}
-inline std::wstring request_id(Kind kind,std::span<const Byte> b){if(kind==Kind::list){require(b.empty());return {};}require(kind==Kind::scan);std::size_t at=0;auto id=take_wide(b,at);require(!id.empty()&&at==b.size());return id;}
+inline std::wstring request_id(Kind kind,std::span<const Byte> b){if(kind==Kind::list){require(b.empty());return {};}require(kind==Kind::scan);std::size_t at=0;auto id=take_wide(b,at);if(id.empty()||at!=b.size()){wipe_qr_device_text(id);require(false);}return id;}
 inline Bytes devices_payload(const std::vector<QrCameraDevice>& devices){Bytes p;require(devices.size()<=max_devices);put32(p.v,static_cast<std::uint32_t>(devices.size()));for(const auto& d:devices){require(!d.id.empty()&&!d.label.empty());put_wide(p.v,d.id);put_wide(p.v,d.label);}return p;}
 inline std::vector<QrCameraDevice> parse_devices(std::span<const Byte> b){
     auto n=get32(b,0);require(n<=max_devices);std::size_t at=4;std::vector<QrCameraDevice> out;out.reserve(n);
-    for(std::uint32_t i=0;i<n;++i){auto id=take_wide(b,at),label=take_wide(b,at);require(!id.empty()&&!label.empty()&&std::none_of(out.begin(),out.end(),[&](const auto& d){return d.id==id;}));out.push_back({std::move(id),std::move(label)});}require(at==b.size());return out;
+    for(std::uint32_t i=0;i<n;++i){auto id=take_wide(b,at);struct Clear{std::wstring& s;~Clear(){wipe_qr_device_text(s);}} clear_id{id};auto label=take_wide(b,at);Clear clear_label{label};require(!id.empty()&&!label.empty()&&std::none_of(out.begin(),out.end(),[&](const auto& d){return d.id==id;}));out.emplace_back(id,label);}require(at==b.size());return out;
 }
 inline Bytes frame_payload(const QrCameraFrame& frame){Bytes p;require(frame.width&&frame.height&&frame.width<=1280&&frame.height<=720&&frame.luminance.size()==static_cast<size_t>(frame.width)*frame.height);p.v.reserve(8+frame.luminance.size());put32(p.v,frame.width);put32(p.v,frame.height);p.v.insert(p.v.end(),frame.luminance.begin(),frame.luminance.end());return p;}
 inline QrCameraFrame parse_frame(std::span<const Byte> b){
@@ -71,7 +74,7 @@ inline Done parse_done(std::span<const Byte> b){require(b.size()==4);auto n=get3
 inline bool sync_write(HANDLE pipe,std::span<const Byte> b){for(size_t at=0;at<b.size();){DWORD n=0;if(!WriteFile(pipe,b.data()+at,static_cast<DWORD>(std::min<size_t>(b.size()-at,65536)),&n,nullptr)||!n)return false;at+=n;}return true;}
 inline bool sync_read(HANDLE pipe,std::span<Byte> b){for(size_t at=0;at<b.size();){DWORD n=0;if(!ReadFile(pipe,b.data()+at,static_cast<DWORD>(std::min<size_t>(b.size()-at,65536)),&n,nullptr)||!n)return false;at+=n;}return true;}
 inline bool send(HANDLE pipe,Kind kind,std::uint32_t sequence,const Nonce& nonce,std::span<const Byte> p){auto h=header(kind,p.size(),sequence,nonce);return sync_write(pipe,h)&&sync_write(pipe,p);}
-struct Request{Kind kind;Nonce nonce;std::wstring id;};
+struct Request{Kind kind;Nonce nonce;std::wstring id;~Request(){wipe_qr_device_text(id);}};
 inline Request read_request(HANDLE pipe){std::array<Byte,header_size> h{};require(sync_read(pipe,h));auto parsed=parse_header(h);require(parsed.sequence==1&&std::any_of(parsed.nonce.begin(),parsed.nonce.end(),[](Byte b){return b!=0;})&&(parsed.kind==Kind::list||parsed.kind==Kind::scan)&&parsed.size<=4+max_device_chars*2);Bytes p;p.v.resize(parsed.size);require(sync_read(pipe,p.v));return {parsed.kind,parsed.nonce,request_id(parsed.kind,p.v)};}
 inline HANDLE handle_arg(const wchar_t* raw){if(!raw||!*raw)return nullptr;std::uintptr_t n=0;for(auto p=raw;*p;++p){if(*p<L'0'||*p>L'9'||n>((std::numeric_limits<std::uintptr_t>::max)()-static_cast<unsigned>(*p-L'0'))/10)return nullptr;n=n*10+static_cast<unsigned>(*p-L'0');}return reinterpret_cast<HANDLE>(n);}
 struct ChildHandles{HANDLE input{},output{},stop{};};

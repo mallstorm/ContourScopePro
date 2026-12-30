@@ -64,10 +64,10 @@ struct Activations{
 std::wstring value(IMFAttributes* attributes,REFGUID key){
     WCHAR* raw=nullptr;UINT32 size=0;
     const auto hr=attributes->GetAllocatedString(key,&raw,&size);
-    struct Free{WCHAR* p;~Free(){CoTaskMemFree(p);}} free{raw};
+    struct Free{WCHAR* p;UINT32 size;~Free(){if(p&&size&&size<=4096)SecureZeroMemory(p,static_cast<size_t>(size)*sizeof(wchar_t));CoTaskMemFree(p);}} free{raw,size};
     if(FAILED(hr)||!raw||!size||size>4096)return {};
     std::wstring out(raw,size);
-    if(out.find(L'\0')!=std::wstring::npos)return {};
+    if(out.find(L'\0')!=std::wstring::npos){wipe_qr_device_text(out);return {};}
     return out;
 }
 void enumerate(Mf& mf,Activations& entries,std::stop_token stop){
@@ -138,6 +138,12 @@ void negotiate(Mf& mf,IMFSourceReader* reader,std::stop_token stop){
     require(reader->SetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM,nullptr,output.p),"Локальная камера: преобразование RGB32 недоступно");
 }
 }
+void wipe_qr_device_text(std::wstring& value)noexcept{if(!value.empty())SecureZeroMemory(value.data(),value.size()*sizeof(wchar_t));value.clear();}
+QrCameraDevice::QrCameraDevice(std::wstring_view device,std::wstring_view title){try{id.assign(device);label.assign(title);}catch(...){wipe_qr_device_text(id);wipe_qr_device_text(label);throw;}}
+QrCameraDevice::~QrCameraDevice(){wipe_qr_device_text(id);wipe_qr_device_text(label);}
+QrCameraDevice::QrCameraDevice(const QrCameraDevice& other):QrCameraDevice(other.id,other.label){}
+QrCameraDevice& QrCameraDevice::operator=(const QrCameraDevice& other){if(this!=&other){QrCameraDevice copy(other);*this=std::move(copy);}return *this;}
+QrCameraDevice& QrCameraDevice::operator=(QrCameraDevice&& other)noexcept{if(this!=&other){wipe_qr_device_text(id);wipe_qr_device_text(label);id=std::move(other.id);label=std::move(other.label);}return *this;}
 QrCameraFrame::~QrCameraFrame(){wipe(luminance);}
 QrCameraFrame& QrCameraFrame::operator=(QrCameraFrame&& other)noexcept{if(this!=&other){wipe(luminance);width=other.width;height=other.height;luminance=std::move(other.luminance);}return *this;}
 QrCameraFrame qr_camera_detail::rgb32_frame(IMFSample* sample,unsigned w,unsigned h,long stride,std::stop_token stop){
@@ -177,8 +183,9 @@ QrScanResult qr_camera_detail::scan_frames(const NextFrame& next,std::stop_token
 std::vector<QrCameraDevice> list_qr_cameras(std::stop_token stop){
     stopped(stop);Mf mf;Activations entries;enumerate(mf,entries,stop);std::vector<QrCameraDevice> devices;
     for(UINT32 n=0;n<entries.count;++n){stopped(stop);if(!entries.items[n])continue;auto id=value(entries.items[n],MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);auto name=value(entries.items[n],MF_DEVSOURCE_ATTRIBUTE_FRIENDLY_NAME);
+        struct Clear{std::wstring& id;std::wstring& name;~Clear(){wipe_qr_device_text(id);wipe_qr_device_text(name);}} clear{id,name};
         if(id.empty())continue;if(std::any_of(devices.begin(),devices.end(),[&](const auto& d){return d.id==id;}))throw std::runtime_error("Локальная камера: неоднозначное устройство");
-        devices.push_back({std::move(id),name.empty()?L"Видеоустройство Windows":std::move(name)});
+        devices.emplace_back(id,name.empty()?std::wstring_view(L"Видеоустройство Windows"):std::wstring_view(name));
     }
     stopped(stop);return devices;
 }
@@ -187,7 +194,7 @@ QrScanResult scan_qr_camera(const std::wstring& selected,std::stop_token stop,co
     QrScanResult result;ResultGuard guard{result};
     {
         Mf mf;Activations entries;enumerate(mf,entries,stop);IMFActivate* chosen=nullptr;
-        for(UINT32 n=0;n<entries.count;++n){stopped(stop);if(entries.items[n]&&value(entries.items[n],MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK)==selected){if(chosen)throw std::runtime_error("Локальная камера: неоднозначное устройство");chosen=entries.items[n];}}
+        for(UINT32 n=0;n<entries.count;++n){stopped(stop);if(!entries.items[n])continue;auto id=value(entries.items[n],MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_SYMBOLIC_LINK);struct Clear{std::wstring& id;~Clear(){wipe_qr_device_text(id);}} clear{id};if(id==selected){if(chosen)throw std::runtime_error("Локальная камера: неоднозначное устройство");chosen=entries.items[n];}}
         if(!chosen)throw std::runtime_error("Выбранная локальная камера отсутствует");
         stopped(stop);SourceSession session;session.activation=chosen;
         require(chosen->ActivateObject(IID_PPV_ARGS(session.source.put())),"Локальная камера: доступ запрещён, занята или недоступна");

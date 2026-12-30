@@ -19,7 +19,7 @@ void direct_no_handles(const std::filesystem::path& exe){
 }
 }
 int wmain(int argc,wchar_t** argv){try{
-    require(argc==3,"owned fixture and production host paths required");std::filesystem::path fixture(argv[1]),prod(argv[2]);direct_no_handles(prod);
+    require(argc==3,"owned fixture and production host paths required");std::wstring transient=L"owned-only-device";wipe_qr_device_text(transient);require(transient.empty(),"transient device identity not cleared");QrCameraDevice copy{L"owned-device",L"Owned label"};QrCameraDevice assigned;assigned=copy;QrCameraDevice moved=std::move(assigned);require(moved.id==copy.id&&moved.label==copy.label,"device metadata move/copy changed identity");std::filesystem::path fixture(argv[1]),prod(argv[2]);direct_no_handles(prod);
     bool empty_refused=false;try{(void)QrHostSession::scan(L"");}catch(const std::exception&){empty_refused=true;}require(empty_refused,"production empty device not refused before launch");
     auto native_list=QrHostSession::enumerate();require(until([&]{return native_list.snapshot().finished;},18s),"production pinned enumeration timeout");auto native=native_list.snapshot();require(native.owned_pid&&native.cleanup_confirmed&&!native.forced&&(native.phase==QrHostPhase::completed||native.phase==QrHostPhase::empty||native.phase==QrHostPhase::unavailable),"production pinned read-only enumeration failed transport/ownership");(void)native_list.take_devices();
     auto launch=[&](const std::wstring& id){return QrHostLauncher::start(fixture,CONTOUR_QR_CAMERA_FIXTURE_SHA,false,id);};

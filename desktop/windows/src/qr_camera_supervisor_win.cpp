@@ -122,6 +122,7 @@ struct Child{
     }
 };
 struct PendingResult{QrScanResult value;~PendingResult(){clear_qr_result(value);}};
+struct DeviceId{std::wstring text;explicit DeviceId(std::wstring_view value):text(value){}DeviceId(const DeviceId&)=delete;DeviceId(DeviceId&&)noexcept=default;~DeviceId(){wipe_qr_device_text(text);}};
 }
 struct QrHostSession::State{
     mutable std::mutex mutex;std::stop_source stop;QrHostSnapshot status;
@@ -130,10 +131,10 @@ struct QrHostSession::State{
     void clear()noexcept{preview.reset();devices.clear();clear_qr_result(result);}
 };
 namespace {
-void run(const std::shared_ptr<QrHostSession::State>& state,std::filesystem::path host,std::string expected,bool listing,std::wstring id)noexcept{
+void run(const std::shared_ptr<QrHostSession::State>& state,std::filesystem::path host,std::string expected,bool listing,DeviceId id)noexcept{
     const auto token=state->stop.get_token();Child child;PendingResult pending;std::vector<QrCameraDevice> devices;QrHostPhase terminal=QrHostPhase::failed;bool clean_protocol=false;
     try{
-        current(token);auto request=qr_host_wire::request(listing?Kind::list:Kind::scan,id);PipePair input,output;
+        current(token);auto request=qr_host_wire::request(listing?Kind::list:Kind::scan,id.text);wipe_qr_device_text(id.text);PipePair input,output;
         {Pinned pin(host,expected,token);input=pipe_pair(true);output=pipe_pair(false);child.launch(pin,input,output,token);}
         {std::lock_guard lock(state->mutex);current(token);state->status.phase=listing?QrHostPhase::listing:QrHostPhase::capturing;state->status.owned_pid=child.pid;state->status.owned_birth=child.birth;}
         const auto deadline=Clock::now()+(listing?15s:75s);auto nonce=random_nonce();auto h=header(listing?Kind::list:Kind::scan,request.v.size(),1,nonce);
@@ -169,7 +170,7 @@ void run(const std::shared_ptr<QrHostSession::State>& state,std::filesystem::pat
 }
 QrHostSession QrHostLauncher::start(const std::filesystem::path& host,const std::string& expected,bool list,const std::wstring& id){
     (void)qr_host_wire::request(list?Kind::list:Kind::scan,id);auto state=std::make_shared<QrHostSession::State>();
-    std::thread([state,host,expected,list,id]()mutable{run(state,std::move(host),std::move(expected),list,std::move(id));}).detach();return QrHostSession(std::move(state));
+    std::thread([state,host,expected,list,id=DeviceId(id)]()mutable{run(state,std::move(host),std::move(expected),list,std::move(id));}).detach();return QrHostSession(std::move(state));
 }
 QrHostSession QrHostSession::enumerate(){return QrHostLauncher::start(bundled_host(),CONTOUR_QR_CAMERA_HOST_SHA,true,{});}
 QrHostSession QrHostSession::scan(const std::wstring& id){return QrHostLauncher::start(bundled_host(),CONTOUR_QR_CAMERA_HOST_SHA,false,id);}
