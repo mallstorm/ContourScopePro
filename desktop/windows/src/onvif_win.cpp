@@ -129,9 +129,9 @@ std::string OnvifClient::stream_uri(const OnvifDevice& d,std::string_view token,
     if(uri.empty())throw std::runtime_error("ONVIF: камера не вернула адрес потока");
     check(stop,deadline);if(d.network!=route(base_))throw std::runtime_error("ONVIF: маршрут изменился, повторите опрос");return camera_rtsp_uri(base_,uri);
 }
-void OnvifClient::play(NativeCameraPlayer& player,const OnvifDevice& dev,std::string_view uri,std::function<void()> notify)const{
+void OnvifClient::play(NativeCameraPlayer& player,const OnvifDevice& dev,std::string_view uri)const{
     if(dev.base.string()!=base_.string()||dev.network!=route(base_))throw std::runtime_error("ONVIF: маршрут изменился, повторите опрос камеры");
     auto validated=camera_rtsp_uri(base_,uri);auto parsed=rtsp::parse_uri(validated);
-    player.start(std::move(parsed),user_,password_,std::move(notify));
+    player.start(std::move(parsed),user_,password_);
 }
 }

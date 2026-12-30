@@ -21,6 +21,6 @@ public:
     OnvifClient(const OnvifClient&)=delete;
     OnvifDevice inspect(std::stop_token={})const;
     std::string stream_uri(const OnvifDevice&,std::string_view token,std::stop_token={})const;
-    void play(NativeCameraPlayer&,const OnvifDevice&,std::string_view uri,std::function<void()> notify)const;
+    void play(NativeCameraPlayer&,const OnvifDevice&,std::string_view uri)const;
 };
 }

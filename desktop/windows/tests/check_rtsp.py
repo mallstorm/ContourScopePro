@@ -52,6 +52,7 @@ def packets(repeat=1):
         yield frame(b"\x7c\x45"+idr[mid:],ts,True)
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
+        with self.server.guard:self.server.connections+=1
         self.request.settimeout(15);f=self.request.makefile("rb");expected_seq=0;nc=0
         try:
             while True:
@@ -85,30 +86,42 @@ class Handler(socketserver.BaseRequestHandler):
                 elif method=="PLAY":
                     assert uri==origin+"/live/" and h.get("session")=="owned-session"
                     response(self.request,expected_seq,extra={"Session":"owned-session"})
-                    for b in packets(2 if self.server.mode=="player" else 1):
-                        # Deliberate split of TCP interleaved header and payload.
-                        self.request.sendall(b[:3]);self.request.sendall(b[3:]);time.sleep(0.008)
+                    if self.server.mode=="player-lifecycle":
+                        # A bounded real four-picture burst is already in the
+                        # socket before cancellation; then await original TEARDOWN.
+                        self.request.sendall(b"".join(packets()))
+                    else:
+                        for i,b in enumerate(packets(2 if self.server.mode=="player" else 1)):
+                            # Deliberate split of TCP interleaved header and payload.
+                            self.request.sendall(b[:3]);self.request.sendall(b[3:]);time.sleep(0.008)
+                            # UI-facing state is polled; pace complete actual pictures.
+                            if i%3==2 and self.server.mode=="player":time.sleep(0.035)
                 elif method=="TEARDOWN":
                     assert uri==origin+"/live/" and h.get("session")=="owned-session";return
                 else:raise AssertionError("unexpected method "+method)
         except (ConnectionResetError,BrokenPipeError):pass
         except BaseException as e:self.server.errors.append(repr(e))
-        finally:f.close()
+        finally:
+            f.close()
+            with self.server.guard:self.server.closed_connections+=1
 class Server(socketserver.ThreadingTCPServer):daemon_threads=False;allow_reuse_address=True
 if __name__=="__main__":
     test=pathlib.Path(sys.argv[1]).resolve();test_mode=sys.argv[2]
     for mode in (["wire","reject","wrong"] if test_mode=="wire" else [test_mode]):
         with Server(("127.0.0.1",0),Handler) as server:
-            server.origin=f"rtsp://127.0.0.1:{server.server_address[1]}";server.mode=mode;server.requests=[];server.authorized=[];server.errors=[]
+            server.origin=f"rtsp://127.0.0.1:{server.server_address[1]}";server.mode=mode;server.requests=[];server.authorized=[];server.errors=[];server.connections=0;server.closed_connections=0;server.guard=threading.Lock()
             listener=threading.Thread(target=server.serve_forever);listener.start()
             try:r=subprocess.run([str(test),server.origin+"/live",mode],timeout=35)
             finally:server.shutdown();listener.join()
             if r.returncode==77:
-                assert mode in ("decode","player") and not server.requests
+                assert mode in ("decode","player","player-lifecycle") and not server.requests and server.connections==0
                 sys.exit(77)
             assert r.returncode==0,r.returncode;assert not server.errors,server.errors
-            expected=["OPTIONS","OPTIONS","DESCRIBE","SETUP","PLAY","TEARDOWN"] if mode in ("wire","decode","player") else ["OPTIONS","OPTIONS","DESCRIBE"] if mode=="reject" else ["OPTIONS","OPTIONS"]
-            assert server.requests==expected,server.requests
-            assert server.authorized==(expected[1:] if mode!="wrong" else []),server.authorized
+            expected=["OPTIONS","OPTIONS","DESCRIBE","SETUP","PLAY","TEARDOWN"] if mode in ("wire","decode","player","player-lifecycle") else ["OPTIONS","OPTIONS","DESCRIBE"] if mode=="reject" else ["OPTIONS","OPTIONS"]
+            repeat=2 if mode=="player-lifecycle" else 1
+            limit=time.monotonic()+5
+            while server.closed_connections!=repeat and time.monotonic()<limit:time.sleep(0.01)
+            assert server.connections==repeat and server.closed_connections==repeat and server.requests==expected*repeat,(server.connections,server.closed_connections,server.requests)
+            assert server.authorized==(expected[1:]*repeat if mode!="wrong" else []),server.authorized
     print("PASS independent owned RTSP "+test_mode+" fixture")
     

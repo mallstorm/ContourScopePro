@@ -98,11 +98,53 @@ int main(int argc,char** argv){
     try{
         if(argc!=3)return 2;auto uri=rtsp::parse_uri(argv[1]);std::string mode=argv[2];std::unique_ptr<H264Decoder> decode;
         if(mode.starts_with("audio-")){audio_test(uri,mode);return 0;}
-        if(mode=="player"){
-            NativeCameraPlayer player;std::atomic<bool> red=false,blue=false;std::atomic<unsigned> observed=0;
-            player.start(uri,"fixture-user","fixture-pass",[&]{auto s=player.state();if(auto f=s.frame){if(f->width==64&&f->height==48&&f->bgra.size()==64*48*4){auto i=(std::size_t(f->height/2)*f->width+f->width/2)*4;if(f->bgra[i+2]>180&&f->bgra[i]<85)red=true;if(f->bgra[i]>180&&f->bgra[i+2]<85)blue=true;observed=s.decoded;}}});
-            auto until=std::chrono::steady_clock::now()+25s;while(std::chrono::steady_clock::now()<until){auto s=player.state();if(s.phase==CameraPlayPhase::failed){player.stop();if(s.unavailable){std::cout<<"SKIP independently missing native H264 decoder: "<<s.note<<"\n";return 77;}throw std::runtime_error(s.note);}if(red&&blue&&observed>=4)break;std::this_thread::sleep_for(20ms);}
-            require(red&&blue&&observed>=4,"live player did not publish independent red and blue pixels");std::this_thread::sleep_for(300ms);player.stop();auto stopped=player.state();require(stopped.phase==CameraPlayPhase::off&&!stopped.frame,"stop must clear frame");std::cout<<"PASS native camera worker live pixels and cleared stop\n";return 0;
+        if(mode=="player"||mode=="player-lifecycle"){
+            NativeCameraPlayer player;
+            auto unavailable=[&](const CameraPlayState& s){if(s.phase!=CameraPlayPhase::failed)return false;if(s.unavailable){std::cout<<"SKIP independently missing native H264 decoder: "<<s.note<<"\n";return true;}throw std::runtime_error(s.note);};
+            auto pixels=[](const CameraPlayState& s){int color=0;if(auto f=s.frame){if(f->width==64&&f->height==48&&f->bgra.size()==64*48*4){auto i=(std::size_t(f->height/2)*f->width+f->width/2)*4;if(f->bgra[i+2]>180&&f->bgra[i]<85)color=1;if(f->bgra[i]>180&&f->bgra[i+2]<85)color=2;}}return color;};
+            player.request_stop();require(player.poll_cleanup()&&player.state().phase==CameraPlayPhase::off&&!player.state().frame,"idle revoke no worker");
+            player.start(uri,"fixture-user","fixture-pass");
+            if(mode=="player"){
+                bool red=false,blue=false;unsigned observed=0;
+                auto until=std::chrono::steady_clock::now()+25s;while(std::chrono::steady_clock::now()<until){
+                    auto s=player.state();if(unavailable(s)){player.stop();return 77;}
+                    const auto color=pixels(s);red|=color==1;blue|=color==2;if(color)observed=s.decoded;
+                    if(red&&blue&&observed>=4)break;std::this_thread::sleep_for(2ms);
+                }
+                require(red&&blue&&observed>=4,"live player did not publish independent red and blue pixels");
+                std::this_thread::sleep_for(300ms);player.stop();auto stopped=player.state();
+                require(stopped.phase==CameraPlayPhase::off&&!stopped.frame&&!stopped.cleanup_pending,"stop must clear frame");
+                std::cout<<"PASS native camera worker live pixels and cleared stop\n";return 0;
+            }
+            auto wait_pixels=[&](std::uint64_t generation,bool allow_skip){
+                auto limit=std::chrono::steady_clock::now()+20s;while(std::chrono::steady_clock::now()<limit){
+                    auto s=player.state();if(unavailable(s)){if(allow_skip)return false;throw std::runtime_error("second actual decoder unavailable");}
+                    require(s.generation==generation,"stale generation cannot overwrite current");
+                    if(pixels(s)&&s.phase==CameraPlayPhase::playing)return true;std::this_thread::sleep_for(2ms);
+                }throw std::runtime_error("actual lifecycle video pixels timeout");
+            };
+            auto first=player.state().generation;require(first!=0,"first generation");
+            if(!wait_pixels(first,true)){player.stop();return 77;}
+            bool refused=false;try{player.start(uri,"fixture-user","fixture-pass");}catch(const std::runtime_error&){refused=true;}
+            require(refused&&player.state().generation==first,"active exact worker prevents overlapping launch");
+            auto revoke_and_reap=[&](std::uint64_t generation){
+                auto started=std::chrono::steady_clock::now();player.request_stop();
+                auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
+                auto off=player.state();require(off.phase==CameraPlayPhase::off&&!off.frame&&off.generation==generation&&off.cleanup_pending,"immediate frame access revoked, cleanup pending");
+                require(elapsed<500,"UI stop request unexpectedly blocked");
+                auto limit=std::chrono::steady_clock::now()+10s;
+                while(!player.poll_cleanup()){
+                    auto s=player.state();require(s.phase==CameraPlayPhase::off&&!s.frame&&s.generation==generation,"no late old frame while draining");
+                    require(std::chrono::steady_clock::now()<limit,"owned worker shutdown timeout");std::this_thread::sleep_for(2ms);
+                }
+                auto s=player.state();require(s.phase==CameraPlayPhase::off&&!s.frame&&!s.cleanup_pending&&s.generation==generation,"native handle signalled and reaped");
+                std::cout<<"PASS camera generation="<<generation<<" request_stop_ms="<<elapsed<<" actual worker signalled/reaped no late frame\n";
+            };
+            revoke_and_reap(first);
+            player.start(uri,"fixture-user","fixture-pass");const auto second=player.state().generation;
+            require(second>first&&wait_pixels(second,false),"explicit fresh generation only after cleanup");
+            revoke_and_reap(second);
+            std::cout<<"PASS actual native camera lifecycle active overlap denied, two explicit generations with real pixels and nonblocking revoke\n";return 0;
         }
         if(mode=="decode"){try{decode=std::make_unique<H264Decoder>();}catch(const DecoderUnavailable& e){std::cout<<"SKIP independently missing native H264 decoder: "<<e.what()<<"\n";return 77;}}
         std::stop_source stop;
