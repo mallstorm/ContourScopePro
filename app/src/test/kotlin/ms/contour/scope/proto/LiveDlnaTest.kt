@@ -3,9 +3,15 @@ import ms.contour.scope.net.LiveFileSocketScope
 import ms.contour.scope.net.ScopedLanDiscovery
 import org.junit.Assert.*
 import org.junit.Test
+import android.app.Application
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.net.*
 import java.util.concurrent.*
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28,35],application=Application::class)
 class LiveDlnaTest{
     private val type="urn:schemas-upnp-org:service:ContentDirectory:1"
     private val loop=InetAddress.getByAddress(byteArrayOf(127,0,0,1))
