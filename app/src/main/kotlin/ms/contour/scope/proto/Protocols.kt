@@ -5,6 +5,7 @@ import android.util.Base64
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import ms.contour.scope.UpnpDescriptionParser
+import ms.contour.scope.net.LiveClientSocket
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -43,7 +44,7 @@ internal fun pullParser(xml: String): XmlPullParser = XmlPullParserFactory.newIn
 // ------------------------------------------------------------------ VNC (RFB 3.8)
 
 /** Удалённый экран по протоколу VNC: без пароля или с классическим паролем VNC, несжатая картинка, указатель и клавиши. */
-class VncClient(private val host: String, private val port: Int, private val password: String, private val listener: Listener) : Runnable {
+class VncClient(private val host: String, private val port: Int, private val password: String, private val listener: Listener,private val lease:LiveClientSocket?=null) : Runnable {
     interface Listener {
         fun onStatus(text: String)
         fun onScreen(width: Int, height: Int, name: String)
@@ -62,41 +63,44 @@ class VncClient(private val host: String, private val port: Int, private val pas
     override fun run() {
         var error: String? = null
         try {
-            val s = Socket(); socket = s
-            s.connect(InetSocketAddress(host, if (port > 0) port else 5900), 10000); s.soTimeout = 20000
+            val p=if(port>0)port else 5900
+            val s=if(lease!=null)lease.connect(host,p,10000) else Socket().apply{socket=this;connect(InetSocketAddress(host,p),10000)}
+            socket=s;s.soTimeout=20000;lease?.check()
             input = BufferedInputStream(s.getInputStream()); out = BufferedOutputStream(s.getOutputStream())
             if (!String(readExact(input, 12), Charsets.US_ASCII).startsWith("RFB ")) throw Exception("Это не сервер VNC")
-            out.write("RFB 003.008\n".toByteArray(Charsets.US_ASCII)); out.flush()
+            send("RFB 003.008\n".toByteArray(Charsets.US_ASCII))
             val count = input.read()
-            if (count <= 0) throw Exception(String(readExact(input, readInt()), Charsets.UTF_8))
+            if (count <= 0) throw Exception(String(readSized(readInt(),65536), Charsets.UTF_8))
             val types = readExact(input, count).map { it.toInt() and 255 }
             val selected = when { 1 in types -> 1; 2 in types -> 2; else -> throw Exception("Сервер требует способ входа, который не поддерживается") }
-            out.write(selected); out.flush()
-            if (selected == 2) { out.write(auth(password, readExact(input, 16))); out.flush() }
+            send(byteArrayOf(selected.toByte()))
+            if (selected == 2) { send(auth(password,readExact(input,16))) }
             if (readInt() != 0) {
-                val reason = try { String(readExact(input, readInt()), Charsets.UTF_8) } catch (e: Exception) { "" }
+                val reason = try { String(readSized(readInt(),65536), Charsets.UTF_8) } catch (e: Exception) { "" }
                 throw Exception(if (reason.isBlank() || reason.contains("auth", true)) "Неверный пароль" else reason)
             }
-            out.write(1); out.flush()
-            width = readU16(); height = readU16(); readExact(input, 16)
-            val name = String(readExact(input, readInt()), Charsets.UTF_8)
+            send(byteArrayOf(1))
+            width=readU16();height=readU16();boundedFrame(width,height);readExact(input,16)
+            val name=String(readSized(readInt(),65536),Charsets.UTF_8)
+            lease?.check()
             send(byteArrayOf(0, 0, 0, 0, 32, 24, 0, 1, 0, 255.toByte(), 0, 255.toByte(), 0, 255.toByte(), 16, 8, 0, 0, 0, 0))   // формат пикселя: 32 бита, BGRX
             send(ByteArrayOutputStream().apply { write(2); write(0); u16(this, 2); i32(this, 0); i32(this, -223) }.toByteArray())  // кодировки: raw и изменение размера
             active = true
-            listener.onScreen(width, height, name)
+            lease?.check();listener.onScreen(width, height, name)
             request(false); s.soTimeout = 0
             while (active) {
                 val type = input.read()
                 if (type < 0) break
+                lease?.check()
                 when (type) {
                     0 -> update()
                     2 -> { }
-                    3 -> { readExact(input, 3); readExact(input, readInt()) }
+                    3 -> { readExact(input, 3); readSized(readInt(),1048576) }
                     else -> throw Exception("Сервер прислал неизвестное сообщение $type")
                 }
             }
         } catch (e: Exception) { if (!closedByUser) error = e.message ?: e.javaClass.simpleName }
-        finally { active = false; try { socket?.close() } catch (e: Exception) { }; listener.onClosed(error) }
+        finally { active = false; try { socket?.close() } catch (e: Exception) { }; lease?.close(); listener.onClosed(error) }
     }
 
     private fun update() {
@@ -104,11 +108,12 @@ class VncClient(private val host: String, private val port: Int, private val pas
         for (r in 0 until rects) {
             val x = readU16(); val y = readU16(); val w = readU16(); val h = readU16(); val enc = readInt()
             if (enc == 0) {
+                if(lease!=null){boundedFrame(w,h);require(x+w<=width&&y+h<=height)}
                 val raw = readExact(input, w * h * 4); val pixels = IntArray(w * h)
                 var p = 0
                 for (i in pixels.indices) { pixels[i] = (0xFF shl 24) or ((raw[p + 2].toInt() and 255) shl 16) or ((raw[p + 1].toInt() and 255) shl 8) or (raw[p].toInt() and 255); p += 4 }
-                listener.onPixels(x, y, w, h, pixels)
-            } else if (enc == -223) { width = w; height = h; listener.onScreen(w, h, "") }
+                lease?.check();listener.onPixels(x, y, w, h, pixels)
+            } else if (enc == -223) { boundedFrame(w,h);width = w; height = h;lease?.check(); listener.onScreen(w, h, "") }
             else throw Exception("Сервер использует сжатие $enc, которое не поддерживается")
         }
         request(true)
@@ -120,9 +125,11 @@ class VncClient(private val host: String, private val port: Int, private val pas
     fun press(keysym: Int) { key(keysym, true); key(keysym, false) }
     fun type(text: String) { for (c in text) press(if (c == '\n') 0xFF0D else c.code) }
     fun combo(vararg keys: Int) { for (k in keys) key(k, true); for (k in keys.reversed()) key(k, false) }
-    fun close() { closedByUser = true; active = false; try { socket?.close() } catch (e: Exception) { } }
+    fun close() { closedByUser = true; active = false; lease?.close();try { socket?.close() } catch (e: Exception) { } }
 
-    @Synchronized private fun send(b: ByteArray) { out.write(b); out.flush() }
+    @Synchronized private fun send(b: ByteArray) { lease?.check();out.write(b); out.flush() }
+    private fun readSized(n:Int,max:Int):ByteArray { if(lease!=null)require(n in 0..max);return readExact(input,n) }
+    private fun boundedFrame(w:Int,h:Int){if(lease!=null)require(w in 1..2560&&h in 1..1440&&w.toLong()*h<=3686400L)}
     private fun readU16(): Int { val b = readExact(input, 2); return ((b[0].toInt() and 255) shl 8) or (b[1].toInt() and 255) }
     private fun readInt(): Int { val b = readExact(input, 4); return ((b[0].toInt() and 255) shl 24) or ((b[1].toInt() and 255) shl 16) or ((b[2].toInt() and 255) shl 8) or (b[3].toInt() and 255) }
     private fun u16(o: OutputStream, v: Int) { o.write((v shr 8) and 255); o.write(v and 255) }
@@ -265,7 +272,7 @@ object Snmp {
 // ------------------------------------------------------------------ MQTT 3.1.1
 
 class MqttClient(private val host: String, private val port: Int, private val tls: Boolean, private val clientId: String,
-                 private val user: String, private val password: String, private val listener: Listener) {
+                 private val user: String, private val password: String, private val listener: Listener, private val lease:LiveClientSocket?=null) {
     interface Listener {
         fun onConnected()
         fun onMessage(topic: String, payload: String)
@@ -284,23 +291,27 @@ class MqttClient(private val host: String, private val port: Int, private val tl
             var error: String? = null
             try {
                 val p = if (port > 0) port else if (tls) 8883 else 1883
-                val s = if (tls) TlsSockets.connect(host, p) else Socket().apply { socket = this; connect(InetSocketAddress(host, p), 10000); soTimeout = 15000 }
+                val s=if(lease!=null){val plain=lease.connect(host,p,10000);socket=plain
+                    if(tls)TlsSockets.upgrade(plain,host,p)else plain.apply{soTimeout=15000}
+                }else if(tls)TlsSockets.connect(host,p)else Socket().apply{socket=this;connect(InetSocketAddress(host,p),10000);soTimeout=15000}
+                lease?.check()
                 socket = s
                 val input = BufferedInputStream(s.getInputStream()); out = BufferedOutputStream(s.getOutputStream())
                 send(connectPacket())
                 if (input.read() != 0x20) throw Exception("Сервер не подтвердил подключение")
-                val body = readExact(input, remaining(input))
+                val body = readPacket(input)
                 if (body.size < 2 || body[1].toInt() != 0) throw Exception(when (body.getOrNull(1)?.toInt()) { 4 -> "Неверный логин или пароль"; 5 -> "Доступ запрещён"; 2 -> "Сервер отклонил имя клиента"; else -> "Сервер отказал в подключении" })
                 s.soTimeout = 0
-                running = true; listener.onConnected()
+                lease?.check();running = true; listener.onConnected()
                 Thread { ping() }.start()
                 while (running) {
                     val h = input.read(); if (h < 0) break
-                    val data = readExact(input, remaining(input))
+                    val data = readPacket(input);lease?.check()
                     when (h shr 4) {
                         3 -> {
                             val tlen = ((data[0].toInt() and 255) shl 8) or (data[1].toInt() and 255)
                             var pos = 2 + tlen; if ((h shr 1) and 3 > 0) pos += 2
+                            if(lease!=null)require(tlen>0&&pos<=data.size)
                             listener.onMessage(String(data, 2, tlen, Charsets.UTF_8), String(data, pos, data.size - pos, Charsets.UTF_8))
                         }
                         9 -> listener.onInfo("Подписка подтверждена")
@@ -308,7 +319,7 @@ class MqttClient(private val host: String, private val port: Int, private val tl
                     }
                 }
             } catch (e: Exception) { if (!closedByUser) error = e.message ?: e.javaClass.simpleName }
-            finally { running = false; try { socket?.close() } catch (e: Exception) { }; listener.onClosed(error) }
+            finally { running = false; try { socket?.close() } catch (e: Exception) { }; lease?.close();listener.onClosed(error) }
         }.start()
     }
 
@@ -325,9 +336,10 @@ class MqttClient(private val host: String, private val port: Int, private val tl
     fun subscribe(topic: String) { val b = ByteArrayOutputStream(); val id = nextId(); b.write(id shr 8); b.write(id); utf(b, topic); b.write(0); send(packet(0x82, b.toByteArray())) }
     fun unsubscribe(topic: String) { val b = ByteArrayOutputStream(); val id = nextId(); b.write(id shr 8); b.write(id); utf(b, topic); send(packet(0xA2, b.toByteArray())) }
     fun publish(topic: String, payload: String, retain: Boolean = false) { val b = ByteArrayOutputStream(); utf(b, topic); b.write(payload.toByteArray(Charsets.UTF_8)); send(packet(if (retain) 0x31 else 0x30, b.toByteArray())) }
-    fun close() { closedByUser = true; running = false; try { send(byteArrayOf(0xE0.toByte(), 0)) } catch (e: Exception) { }; try { socket?.close() } catch (e: Exception) { } }
+    fun close() { closedByUser = true; running = false; if(lease!=null)lease.close()else try { send(byteArrayOf(0xE0.toByte(), 0)) } catch (e: Exception) { }; try { socket?.close() } catch (e: Exception) { } }
 
-    @Synchronized private fun send(p: ByteArray) { val o = out ?: throw Exception("Нет соединения"); o.write(p); o.flush() }
+    @Synchronized private fun send(p: ByteArray) { lease?.check();val o = out ?: throw Exception("Нет соединения"); o.write(p); o.flush() }
+    private fun readPacket(input:InputStream):ByteArray{val n=remaining(input);if(lease!=null)require(n in 0..1048576);return readExact(input,n)}
     private fun nextId(): Int { var id = packetId.incrementAndGet(); if (id > 65535) { packetId.set(1); id = 1 }; return id }
 
     companion object {
@@ -412,7 +424,7 @@ object Dlna {
 
 // ------------------------------------------------------------------ Текстовая консоль (Telnet и любые TCP-сервисы)
 
-class RawConsole(private val host: String, private val port: Int, private val tls: Boolean, private val listener: Listener) {
+class RawConsole(private val host: String, private val port: Int, private val tls: Boolean, private val listener: Listener,private val lease:LiveClientSocket?=null) {
     interface Listener { fun onOpen(); fun onText(text: String); fun onClosed(error: String?) }
     private var socket: Socket? = null
     private var out: OutputStream? = null
@@ -423,13 +435,15 @@ class RawConsole(private val host: String, private val port: Int, private val tl
         Thread {
             var error: String? = null
             try {
-                val s = if (tls) TlsSockets.connect(host, port) else Socket().apply { socket = this; connect(InetSocketAddress(host, port), 10000) }
+                val s=if(lease!=null){val plain=lease.connect(host,port,10000);socket=plain;if(tls)TlsSockets.upgrade(plain,host,port)else plain}
+                    else if(tls)TlsSockets.connect(host,port)else Socket().apply{socket=this;connect(InetSocketAddress(host,port),10000)}
+                lease?.check()
                 socket = s; s.soTimeout = 0
                 val input = BufferedInputStream(s.getInputStream()); out = BufferedOutputStream(s.getOutputStream())
                 running = true; listener.onOpen()
                 val buffer = ByteArray(4096)
                 while (running) {
-                    val n = input.read(buffer); if (n < 0) break
+                    val n = input.read(buffer); if (n < 0) break;lease?.check()
                     val text = ByteArrayOutputStream(); var i = 0
                     while (i < n) {
                         val b = buffer[i].toInt() and 255
@@ -442,13 +456,13 @@ class RawConsole(private val host: String, private val port: Int, private val tl
                     if (text.size() > 0) listener.onText(Terminal.clean(String(text.toByteArray(), Charsets.UTF_8)))
                 }
             } catch (e: Exception) { if (!closedByUser) error = e.message ?: e.javaClass.simpleName }
-            finally { running = false; try { socket?.close() } catch (e: Exception) { }; listener.onClosed(error) }
+            finally { running = false; try { socket?.close() } catch (e: Exception) { };lease?.close(); listener.onClosed(error) }
         }.start()
     }
 
-    @Synchronized private fun write(b: ByteArray) { try { out?.write(b); out?.flush() } catch (e: Exception) { } }
+    @Synchronized private fun write(b: ByteArray) { try { lease?.check();out?.write(b); out?.flush() } catch (e: Exception) { } }
     fun send(line: String) { Thread { write((line + "\r\n").toByteArray(Charsets.UTF_8)) }.start() }
-    fun close() { closedByUser = true; running = false; try { socket?.close() } catch (e: Exception) { } }
+    fun close() { closedByUser = true; running = false;lease?.close();try { socket?.close() } catch (e: Exception) { } }
 }
 
 object Terminal {
