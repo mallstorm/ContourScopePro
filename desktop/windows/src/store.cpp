@@ -178,6 +178,13 @@ bool Store::persist_route_recovery_baseline(const std::filesystem::path& directo
         if(!command("COMMIT")){command("ROLLBACK");return false;}return true;
     }catch(...){command("ROLLBACK");return false;}
 }
+std::optional<std::string> Store::setting_value(const std::string& k)const {
+    Statement s(db_,"SELECT value FROM settings WHERE key=?1");s.text(1,k);const int rc=sqlite3_step(s.p);if(rc==SQLITE_ROW)return s.column(0);if(rc==SQLITE_DONE)return {};throw std::runtime_error("Cannot read exact setting");
+}
+bool Store::compare_exchange_setting(const std::string& k,const std::optional<std::string>& expected,const std::string& value){
+    if(readonly_)throw std::runtime_error("Read-only data");
+    exec("BEGIN IMMEDIATE");try{if(setting_value(k)!=expected){exec("ROLLBACK");return false;}set(k,value);exec("COMMIT");return true;}catch(...){exec("ROLLBACK");throw;}
+}
 void Store::set(const std::string& k,const std::string& v) {
     if(readonly_)return;Statement s(db_,"INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value");s.text(1,k);s.text(2,v);s.done();
 }

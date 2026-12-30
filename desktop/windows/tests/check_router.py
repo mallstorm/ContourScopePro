@@ -134,6 +134,10 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
    if self.mode=="pinned-spki" and self.connections>=3:context=second_tls
    if self.mode=="pinned-leaf" and self.connections>=3:context=same_key_tls
    if self.mode=="pinned-openwrt-return" and self.connections==4:context=same_key_tls
+   if self.mode=="saved-rotation-before-decrypt" and self.connections>=2:context=second_tls
+   if self.mode=="saved-spki-rotate" and self.connections>=4:context=second_tls
+   if self.mode=="saved-leaf-rotate" and self.connections>=4:context=same_key_tls
+   if self.mode=="saved-openwrt-return" and self.connections==5:context=same_key_tls
    try:return context.wrap_socket(sock,server_side=True),address
    except: sock.close();raise
  crl_thread=threading.Thread(target=crl_server.serve_forever,daemon=True);crl_thread.start()
@@ -151,6 +155,10 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
      if mode in ("pinned-good","pinned-openwrt-good"):assert "VERIFIED-LEAF "+first_leaf in result.stdout and server.connections>=6,(mode,result.stdout,server.connections)
      if mode in ("pinned-leaf","pinned-spki"):assert server.connections>=3,(mode,server.connections)
      if mode=="pinned-openwrt-return":assert server.connections==4,(mode,server.connections)
+    if mode.startswith("saved-"):
+     expected_connections={"saved-decline":0,"saved-read-decline":1,"saved-stale":1,"saved-scope":1,"saved-corrupt":2,"saved-duplicate":2,"saved-delete-exact":2,"saved-credential-swap":3,"saved-rotation-before-decrypt":2,"saved-good":7,"saved-openwrt-good":9,"saved-spki-rotate":4,"saved-leaf-rotate":4,"saved-openwrt-return":5}[mode]
+     assert server.connections==expected_connections,(mode,server.connections,expected_connections)
+     print("PASS exact owned saved profile TLS connections",mode,server.connections,"HTTP requests",len(server.requests))
    try:
     chain_run("missing-crl",[])
     chain_run("custom-chain",routes)
@@ -164,6 +172,20 @@ with tempfile.TemporaryDirectory(prefix="contour-router-tls-") as tmp:
     chain_run("pinned-leaf",[])
     chain_run("pinned-openwrt-good",normal+["session.destroy"])
     chain_run("pinned-openwrt-return",["session.login"])
+    chain_run("saved-decline",[])
+    chain_run("saved-read-decline",[])
+    chain_run("saved-stale",[])
+    chain_run("saved-duplicate",[])
+    chain_run("saved-delete-exact",[])
+    chain_run("saved-credential-swap",[])
+    chain_run("saved-scope",[])
+    chain_run("saved-corrupt",[])
+    chain_run("saved-rotation-before-decrypt",[])
+    chain_run("saved-good",routes)
+    chain_run("saved-openwrt-good",normal+["session.destroy"])
+    chain_run("saved-spki-rotate",[])
+    chain_run("saved-leaf-rotate",[])
+    chain_run("saved-openwrt-return",["session.login"])
    finally:
     server.shutdown();thread.join(2)
   assert crl_server.hits>0, 'Strict Schannel fixture did not request its owned signed CRL'

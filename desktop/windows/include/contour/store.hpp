@@ -36,6 +36,9 @@ public:
     ImportReceipt import_android(const AndroidImportPlan& plan);
     // Dedicated durable settings transaction; does not reopen/recover running reports.
     static bool persist_route_recovery_baseline(const std::filesystem::path& directory,const std::string& receipt);
+    // Exact optional value and atomic compare-and-set; missing and empty are distinct.
+    std::optional<std::string> setting_value(const std::string& key)const;
+    bool compare_exchange_setting(const std::string& key,const std::optional<std::string>& expected,const std::string& value);
     void set(const std::string& key,const std::string& value);
     std::string get(const std::string& key,const std::string& fallback={})const;
     void backup(const std::filesystem::path& destination)const;
