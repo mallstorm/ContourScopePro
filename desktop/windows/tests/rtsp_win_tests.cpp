@@ -43,7 +43,7 @@ void audio_test(const rtsp::Uri& uri,const std::string& mode){
     }
     const auto from_hex=[](std::string_view s){rtp::Bytes b;for(std::size_t i=0;i<s.size();i+=2)b.push_back(static_cast<std::uint8_t>(std::stoi(std::string(s.substr(i,2)),nullptr,16)));return b;};
     const auto sps=from_hex("6742c00adc47b0110000030001000003000a8f122780"),pps=from_hex("68ce0fc8");
-    const std::vector<rtp::Bytes> pictures={from_hex("6588843a118a000218f1c00040f63800087949c9c9d75d75d75d75e0"),from_hex("658882013a118a0002b7f1c00048e638000b6b49c9c9d75d75d75d75e0"),from_hex("65888404e84628000d5fc700016d68e00021f32727275d75d75d75d780"),from_hex("658882013a118a000357f1c0005b5a3800087cc9c9d75d75d75d75e0")};
+    const std::vector<rtp::Bytes> pictures={from_hex("6588843a118a000218f1c00040f63800087949c9c9d75d75d75d75e0"),from_hex("658882013a118a0002b7f1c00048e638000b6b49c9c9d75d75d75d75e0"),from_hex("65888404e84628000d5fc700016d68e00021f32727275d75d75d75d780"),from_hex("658882013a118a000357f1c0005b5a3800087cc9c9c9d75d75d75d75e0")};
     if(mode!="audio-default"){
         std::stop_source other;bool denied=false;try{(void)session->receive(other.get_token(),1ms);}catch(const std::invalid_argument&){denied=true;}
         require(denied,"wrong owner cannot pump audio session");
@@ -53,7 +53,12 @@ void audio_test(const rtsp::Uri& uri,const std::string& mode){
     while(video<(mode=="audio-stop"?1u:4u)){
         require(std::chrono::steady_clock::now()<until,"owned two-track time limit");
         auto v=session->receive(owner.get_token(),200ms);
-        if(v){rtp::Bytes expected_video;for(const auto& n:{sps,pps,pictures.at(video)}){expected_video.insert(expected_video.end(),{0,0,0,1});expected_video.insert(expected_video.end(),n.begin(),n.end());}require(v->idr&&v->timestamp==90000+video*18000&&v->annexb==expected_video,"exact existing H264 picture");++video;}
+        if(v){rtp::Bytes expected_video;for(const auto& n:{sps,pps,pictures.at(video)}){expected_video.insert(expected_video.end(),{0,0,0,1});expected_video.insert(expected_video.end(),n.begin(),n.end());}if(!v->idr||v->timestamp!=90000+video*18000||v->annexb!=expected_video){
+            std::size_t mismatch=0;
+            while(mismatch<v->annexb.size()&&mismatch<expected_video.size()&&v->annexb[mismatch]==expected_video[mismatch])++mismatch;
+            std::cerr<<"Owned H264 AU index="<<video<<" idr="<<v->idr<<" ts="<<v->timestamp<<" expected_ts="<<(90000+video*18000)<<" bytes="<<v->annexb.size()<<" expected_bytes="<<expected_video.size()<<" first_mismatch="<<mismatch<<"\n";
+            require(false,"exact existing H264 picture");
+        }++video;}
         if(mode=="audio-stop"&&video==1){
             std::stop_source foreign;bool rejected=false;
             try{(void)session->take_audio(foreign.get_token());}catch(const std::invalid_argument&){rejected=true;}
