@@ -39,7 +39,7 @@ Loaded load_index(const Store& store){
     try{
         Loaded out;out.raw=store.setting_value(key);out.metadata.revision=out.raw?sha(*out.raw):"absent";
         out.doc=out.raw?decrypt_protected_json(*out.raw):Json{{"version",1},{"profiles",Json::array()}};
-        if(!out.doc.is_object()||out.doc.size()!=2||out.doc.at("version")!=1||!out.doc.at("profiles").is_array()||out.doc.at("profiles").size()>max_profiles)damaged();
+        if(!out.doc.is_object()||out.doc.size()!=2||!out.doc.at("version").is_number_integer()||out.doc.at("version")!=1||!out.doc.at("profiles").is_array()||out.doc.at("profiles").size()>max_profiles)damaged();
         std::unordered_set<std::string> ids;
         for(const auto& row:out.doc.at("profiles")){auto i=identity_of(row);auto id=row.at("id").get<std::string>();const auto& blob=row.at("credential").get_ref<const std::string&>();if(id!=sha(identity_material(i))||!ids.insert(id).second||!hex(blob)||blob.size()%2||blob.size()>max_encrypted_credentials)damaged();out.metadata.profiles.push_back({std::move(id),std::move(i)});}
         return out;
