@@ -80,6 +80,8 @@ enum class TaskWorkKind {report,watch};
 struct TaskRunIdentity {TaskWorkKind kind=TaskWorkKind::report;std::string key;std::uint64_t generation=0;};
 // Shared exact cancellation gate for independent workers; a stale or unrelated identity is never stopped.
 bool stop_matching_job(const TaskRunIdentity& live,const TaskRunIdentity& requested,std::stop_source source) noexcept;
+// A jthread stop-state is an opaque generation, independent of its visible title.
+bool stop_matching_operation(std::stop_token expected,std::stop_source live) noexcept;
 enum class TaskReplayKind {unsupported,local,site,blocking};
 struct TaskReplay {TaskReplayKind kind=TaskReplayKind::unsupported;std::string origin;};
 TaskReplay task_replay(const Report& report);

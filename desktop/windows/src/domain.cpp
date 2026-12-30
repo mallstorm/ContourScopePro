@@ -277,6 +277,9 @@ void from_json(const Json& j,Report& r) {
 bool stop_matching_job(const TaskRunIdentity& live,const TaskRunIdentity& requested,std::stop_source source) noexcept{
     return live.generation&&live.generation==requested.generation&&live.kind==requested.kind&&!live.key.empty()&&live.key==requested.key&&source.stop_possible()&&source.request_stop();
 }
+bool stop_matching_operation(std::stop_token expected,std::stop_source live) noexcept{
+    return expected.stop_possible()&&live.stop_possible()&&expected==live.get_token()&&live.request_stop();
+}
 TaskReplay task_replay(const Report& report){
     if(report.id<=0||report.parent_id||report.state==TaskState::running||report.state==TaskState::queued||report.result=="imported_history")return {};
     if(report.title=="Локальная диагностика"&&report.target=="local://adapters")return {TaskReplayKind::local,{}};

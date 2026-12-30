@@ -6570,7 +6570,7 @@ struct App {
         }}else{label(candidates.empty()?"Нет кандидатов по выбранным фильтрам.":"Точная идентичность выбранного кандидата не подтверждена; действие недоступно.",0,y,w,30,12,false,true,palette.muted);y+=34;}
         return y+12;
     }
-    // Live view only: sampled from existing UI-owned state. Never polls a
+    // Read-only snapshot of existing UI-owned state. Sampling never polls a
     // network endpoint or starts/stops a worker; no raw addresses/credentials.
     // Called only on the window thread (build, WM_TIMER, native action dispatch).
     // The phase/running flags are published by the existing UI-thread start,
@@ -6581,14 +6581,31 @@ struct App {
         LiveActivityKind kind;
         std::string title,status;
         bool service=false;
+        std::stop_token stop_ticket;
         bool operator==(const LiveActivityRow&)const=default;
     };
     std::vector<LiveActivityRow> rendered_live_activities;bool live_activity_rendered_valid=false;
     bool task_activity_page()const{return root==2&&roots[2].page.empty()&&roots[2].filter!="Расписание";}
     bool task_activity_visible()const{return task_activity_page()&&IsWindowVisible(hwnd)&&!IsIconic(hwnd);}
+    // Only workers with an existing safe individual cancellation path are
+    // exposed. DPI/DNS completion may publish independently queued decisions;
+    // their owning module remains the only stop path until that is separately gated.
+    std::jthread App::* task_operation_worker(LiveActivityKind kind)const noexcept{
+        using K=LiveActivityKind;switch(kind){
+        case K::source:return &App::source_worker;case K::scan:return &App::scan_worker;
+        case K::route_check:return &App::route_check_worker;case K::watch:return &App::watch_worker;
+        case K::subscription:return &App::subscription_worker;case K::tv:return &App::tv_worker;
+        default:return nullptr;
+        }
+    }
+    bool task_operation_finished(LiveActivityKind kind)const noexcept{
+        using K=LiveActivityKind;switch(kind){case K::source:return source_done.load();case K::scan:return scan_done.load();case K::route_check:return route_check_done.load();default:return false;}
+    }
     std::vector<LiveActivityRow> task_activity_snapshot()const{
         using K=LiveActivityKind;std::vector<LiveActivityRow> rows;
-        auto add=[&](K kind,const char* title,std::string status,bool service=false){rows.push_back({kind,title,std::move(status),service});};
+        auto add=[&](K kind,const char* title,std::string status,bool service=false){std::stop_token ticket;
+            if(auto member=task_operation_worker(kind);member&&!service){const auto& worker=this->*member;if(task_operation_finished(kind))status="Завершение операции";else if(worker.joinable())ticket=worker.get_stop_token();}
+            rows.push_back({kind,title,std::move(status),service,std::move(ticket)});};
         const auto local=[](GatewayPhase phase)->std::string{return phase==GatewayPhase::listening?"Локальный слушатель подтверждён":phase==GatewayPhase::starting?"Запуск локального модуля":"";};
         if(route_busy()||route_restore_wait.pending()||route_resume_wait.pending()){
             std::string status=route_stop_requested||route_phase==RouteHostPhase::stopping?"Остановка / проверка восстановления":
@@ -6617,6 +6634,15 @@ struct App {
         if(!task_activity_visible()){KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;return;}
         if(!live_activity_rendered_valid||task_activity_snapshot()!=rendered_live_activities)build();
     }
+    void cancel_task_activity(LiveActivityKind kind,std::stop_token expected){
+        using K=LiveActivityKind;
+        const auto current=task_activity_snapshot();auto row=std::find_if(current.begin(),current.end(),[&](const auto& value){return value.kind==kind&&!value.service&&value.stop_ticket==expected;});
+        const auto member=task_operation_worker(kind);if(row==current.end()||!member||!expected.stop_possible()||expected.stop_requested()||task_operation_finished(kind))return;
+        auto& worker=this->*member;if(!worker.joinable()||worker.get_stop_token()!=expected)return;
+        if(kind==K::watch){if(watch_busy&&watch_inflight&&!watch_cancel_requested)(void)cancel_watch_exact({TaskWorkKind::watch,watch_inflight->target,watch_generation});return;}
+        if(kind==K::source){source_scan_after_fetch=false;source_paused=false;}
+        if(stop_matching_operation(expected,worker.get_stop_source()))build();
+    }
     void open_task_activity(LiveActivityKind kind){
         using K=LiveActivityKind;const auto current=task_activity_snapshot();if(std::none_of(current.begin(),current.end(),[&](const auto& row){return row.kind==kind;})){build();return;}
         capture();if(kind==K::watch){root=2;state().page.clear();state().back.clear();state().filter="Расписание";state().scroll=0;build();return;}
@@ -6642,10 +6668,11 @@ struct App {
         label("Состояние собственных модулей и задач; доступ к сайтам здесь не измеряется.",0,y,w,26,12,false,true,palette.muted);y+=30;
         if(rows.empty()){auto empty=label("Нет активных служб и отдельных операций.",0,y,w,35,13,false,true,palette.muted);SetWindowLongPtrW(empty,GWLP_ID,25801);return y+42;}
         const float action=std::min(104.f,std::max(76.f,w*.24f));
-        for(const auto& row:rows){const int id=25810+3*static_cast<int>(row.kind);panel(0,y,w,53);
-            auto title=label(row.title,8,y+3,w-action-25,22,14,true,true,palette.text);SetWindowLongPtrW(title,GWLP_ID,id);fit_text(title,row.title);
-            auto status=label(std::string(row.service?"Служба · ":"Операция · ")+row.status,8,y+26,w-action-25,23,12,false,true,palette.muted);SetWindowLongPtrW(status,GWLP_ID,id+1);fit_text(status,std::string(row.service?"Служба · ":"Операция · ")+row.status);
-            auto action_ctl=dense_button("Открыть "+row.title,"Открыть",w-action-8,y+10,action,32,[this,kind=row.kind]{open_task_activity(kind);},false,id+2);fit_text(action_ctl,"Открыть");y+=59;
+        for(const auto& row:rows){const int id=25810+3*static_cast<int>(row.kind);const bool can_stop=!row.service&&task_operation_worker(row.kind)!=nullptr;const float actions_width=can_stop?2*action+6:action;panel(0,y,w,53);
+            auto title=label(row.title,8,y+3,w-actions_width-25,22,14,true,true,palette.text);SetWindowLongPtrW(title,GWLP_ID,id);fit_text(title,row.title);
+            auto status=label(std::string(row.service?"Служба · ":"Операция · ")+row.status,8,y+26,w-actions_width-25,23,12,false,true,palette.muted);SetWindowLongPtrW(status,GWLP_ID,id+1);fit_text(status,std::string(row.service?"Служба · ":"Операция · ")+row.status);
+            auto action_ctl=dense_button("Открыть "+row.title,"Открыть",w-actions_width-8,y+10,action,32,[this,kind=row.kind]{open_task_activity(kind);},false,id+2);fit_text(action_ctl,"Открыть");
+            if(can_stop){auto stop=dense_button("Остановить "+row.title,"Стоп",w-action-8,y+10,action,32,[this,kind=row.kind,ticket=row.stop_ticket]{cancel_task_activity(kind,ticket);},false,25900+static_cast<int>(row.kind));fit_text(stop,"Стоп");EnableWindow(stop,row.stop_ticket.stop_possible()&&!row.stop_ticket.stop_requested());}y+=59;
         }
         return y+3;
     }

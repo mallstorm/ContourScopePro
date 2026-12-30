@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <thread>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
 using namespace contour;
@@ -93,6 +94,18 @@ int main() {
         require(blocking_conclusion(diagnosis).find("DNS")!=std::string::npos,"DNS stage assessment");
         Report duration_fixture;duration_fixture.facts={{"DNS","ok","",4},{"TCP","ok","",0},{"TLS","not_applicable","",0},{"HTTP","response","",12},{"HTTP","response","",8},{"HTTP","error","Plain WinHttpSendRequest failed",9},{"TLS/HTTP","error","",17},{"DNS","ok","",-1}};const auto times=diagnostic_timings(duration_fixture);require(times[0].samples==1&&times[0].elapsed_ms==4&&times[1].samples==1&&times[1].elapsed_ms==0&&times[2].samples==0&&times[3].samples==3&&times[3].elapsed_ms==29&&times[3].failed==1&&times[4].samples==1&&times[4].failed==1&&times[4].elapsed_ms==17,"Diagnostic timing facts/zero/redirect/mixed error scope");duration_fixture.result="imported_history";require(diagnostic_timings(duration_fixture)[0].samples==0,"Imported history timing was treated as native");
         std::stop_source report_stop,watch_stop;const TaskRunIdentity active_report{TaskWorkKind::report,"17",4},active_watch{TaskWorkKind::watch,"http://owned/",8};require(!stop_matching_job(active_report,{TaskWorkKind::report,"17",3},report_stop)&&!stop_matching_job(active_report,active_watch,report_stop)&&!report_stop.stop_requested(),"Stale/unrelated action stopped report");require(stop_matching_job(active_report,active_report,report_stop)&&report_stop.stop_requested()&&!watch_stop.stop_requested(),"Exact report cancellation affected independent watch");
+        // Real independently running jthreads, no synthesized result or network.
+        std::atomic_bool first_stopped=false,other_stopped=false,replacement_stopped=false;
+        auto until_stop=[](std::stop_token stop,std::atomic_bool& seen){while(!stop.stop_requested())std::this_thread::sleep_for(std::chrono::milliseconds(1));seen=true;};
+        std::jthread first([&](std::stop_token stop){until_stop(stop,first_stopped);}),other([&](std::stop_token stop){until_stop(stop,other_stopped);});
+        const auto old_first=first.get_stop_token(),other_ticket=other.get_stop_token();
+        require(!stop_matching_operation({},first.get_stop_source())&&!stop_matching_operation(other_ticket,first.get_stop_source())&&!first.get_stop_token().stop_requested(),"Invalid/unrelated worker ticket cancelled an operation");
+        require(stop_matching_operation(old_first,first.get_stop_source())&&!stop_matching_operation(old_first,first.get_stop_source()),"Exact worker ticket did not stop exactly once");
+        first.join();require(first_stopped.load()&&!other_stopped.load()&&!other.get_stop_token().stop_requested(),"Exact operation stop affected concurrent worker");
+        first=std::jthread([&](std::stop_token stop){until_stop(stop,replacement_stopped);});const auto replacement_ticket=first.get_stop_token();
+        require(!stop_matching_operation(old_first,first.get_stop_source())&&!first.get_stop_token().stop_requested(),"Stale operation ticket cancelled replacement generation");
+        require(stop_matching_operation(replacement_ticket,first.get_stop_source())&&stop_matching_operation(other_ticket,other.get_stop_source()),"Exact replacement/concurrent operation tickets did not stop");
+        first.join();other.join();require(replacement_stopped.load()&&other_stopped.load(),"Actual replacement/concurrent workers did not finish");std::cout<<"PASS actual separate jthreads exact stop-state identity, unrelated and stale generation rejected, independent workers complete\n";
         Report replay;replay.id=7;replay.state=TaskState::completed;replay.title="Диагностика блокировок";replay.target=redact_url("https://example.com/private?token=abc");require(task_replay(replay).kind==TaskReplayKind::blocking&&task_replay(replay).origin=="https://example.com","Report replay reconstructed hidden path");replay.target="http://private.onion/[path redacted]";require(task_replay(replay).kind==TaskReplayKind::unsupported,"Private report replay accepted");replay.title="Локальная диагностика";replay.target="local://adapters";require(task_replay(replay).kind==TaskReplayKind::local,"Local replay unavailable");replay.result="imported_history";require(task_replay(replay).kind==TaskReplayKind::unsupported,"Imported report replay accepted");
         diagnosis.facts.push_back({"DNS Reference","answered","fixture",1});require(blocking_conclusion(diagnosis).find("расхождение")!=std::string::npos,"reference DNS comparison without attribution");
         diagnosis.facts={{"DNS","ok","fixture",1},{"TLS/HTTP","error","certificate validation failed",2}};
