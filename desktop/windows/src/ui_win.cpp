@@ -1,6 +1,7 @@
 #include "contour/ui.hpp"
 #include "contour/dns_provider_mark.hpp"
 #include "contour/route_check_scope.hpp"
+#include "contour/profile_list_view.hpp"
 #include "contour/dns_region.hpp"
 #include "contour/runtime_intent.hpp"
 #include "contour/platform.hpp"
@@ -435,7 +436,7 @@ struct App {
     std::optional<AndroidImportPlan> import_plan;
     std::jthread worker,connection_worker,subscription_worker,scan_worker,source_worker;
     struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; std::optional<ProxyExitObservation> exit;std::string source_id,measured_at,previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<Fact> icmp;std::string rating_id; };
-    std::mutex source_mutex; std::vector<SourceRow> source_rows; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;Json source_states=Json::object();std::string source_fetched_at;std::atomic_bool source_paused=false;
+    std::mutex source_mutex; std::vector<SourceRow> source_rows;std::uint64_t source_rows_revision=0;ULONGLONG source_view_last_render=0; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;Json source_states=Json::object();std::string source_fetched_at;std::atomic_bool source_paused=false;
     std::atomic<bool> source_done=false,source_fetch_cancelled=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false,source_scan_after_fetch=false;int source_performance=1;bool source_catalog_first=true;std::size_t sources_catalog_page=0; std::string source_feedback,source_filter="Все",source_country;int source_anonymity=-1; std::size_t source_page=0;
     struct ScannerHistoryCache {ScannerRatingScope scope;std::filesystem::path dir;ScannerRatingMap ratings;bool loaded=false,busy=false,error=false;std::uint64_t generation=0;std::jthread worker;std::mutex mutex;struct Pending{std::uint64_t generation;ScannerRatingMap ratings;bool cancelled=false,failed=false;};std::optional<Pending> pending;};ScannerHistoryCache scan_history_cache,source_history_cache;int scan_rating_mode=0,source_rating_mode=0;ULONGLONG scanner_network_checked=0;std::uint64_t scanner_network_epoch=0;std::string scanner_ui_network;
     struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;std::string rating_id;};
@@ -622,7 +623,7 @@ struct App {
     std::string value(int id){capture();return values()[id];}
     HWND widget(const wchar_t* type,const std::string& text,int id,float x,float y,float w,float h,DWORD style=0,HWND parent=nullptr) {
         if(!parent)parent=viewport;
-        const bool stable=(parent==viewport&&(id>=25694&&id<=25710||id==5382||id==25720||id==25730||id==25740))||(parent==hwnd&&(id==100||id==101||id==102||id==103||(id>=181&&id<=187)||id==190||(id>=25680&&id<=25691)||id==227));
+        const bool stable=(parent==viewport&&(id>=25694&&id<=25710||id==5382||id==25720||id==25730||id==25740||id==25750))||(parent==hwnd&&(id==100||id==101||id==102||id==103||(id>=181&&id<=187)||id==190||(id>=25680&&id<=25691)||id==227));
         if(stable){auto found=persistent_shell.find(id);if(found!=persistent_shell.end()&&IsWindow(found->second)){auto ctl=found->second;DWORD_PTR old=0;if(GetWindowSubclass(ctl,skin_proc,1,&old)){RemoveWindowSubclass(ctl,skin_proc,1);delete reinterpret_cast<Skin*>(old);}SetWindowTextW(ctl,wide(text).c_str());if(parent==hwnd)persistent_shell_geometry.push_back({ctl,{px(x),px(y),px(w),px(h)}});else SetWindowPos(ctl,nullptr,px(x),px(y-state().scroll),px(w),px(h),SWP_NOZORDER|SWP_NOACTIVATE|SWP_SHOWWINDOW);widgets.push_back(ctl);return ctl;}}
         auto window=CreateWindowExW(0,type,wide(text).c_str(),WS_CHILD|WS_VISIBLE|WS_CLIPSIBLINGS|style,px(x),px(y-(parent==viewport?state().scroll:0)+(parent==hwnd&&!creating_caption?caption_logical():0.f)),px(w),px(h),parent,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);
         if(!window)throw std::runtime_error("Cannot create Windows control");
@@ -978,7 +979,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {cancel_route_waits();route_restore_note.clear();directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {cancel_route_waits();route_restore_note.clear();directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -4647,11 +4648,12 @@ struct App {
         if(route_busy())return false;
         return MessageBoxW(hwnd,L"Проверить выход, страну и признаки анонимности? api.country.is / api.ipify.org увидят IP текущей сети и выбранных прокси. Через прокси отправляется тест HTTP-заголовков в httpbin.org или postman-echo.com (без TLS). IP текущей сети сравнивается только внутри Контура. Elite — результат теста, не гарантия анонимности.",L"Контур · выходной IP",MB_YESNO|MB_ICONQUESTION)==IDYES;
     }
-    void check_saved_exit(std::size_t index){
-        if(scan_running||!confirm_exit_observation())return;
+    void check_saved_exit(std::size_t index,const std::string& expected){
+        const auto still_selected=[&]{auto chosen=native_profile_action_selection("profile-scan");if(!chosen||chosen->id!=expected||!store)return false;auto saved=saved_profiles(*store);return index<saved.size()&&saved[index].id==expected;};
+        if(scan_running||!still_selected()||!confirm_exit_observation()||scan_running||!still_selected())return;
         if(scan_worker.joinable())scan_worker.join();
         GatewayProfile p;
-        {std::lock_guard lock(scan_mutex);if(index>=scan_rows.size()||!scan_rows[index].health||scan_rows[index].health->state!=ProfileHealthState::reachable||!classic_proxy_protocol(scan_rows[index].profile))return;p=scan_rows[index].profile;scan_rows[index].exit.reset();}
+        {std::lock_guard lock(scan_mutex);if(index>=scan_rows.size()||scan_rows[index].rating_id!=expected||!scan_rows[index].health||scan_rows[index].health->state!=ProfileHealthState::reachable||!classic_proxy_protocol(scan_rows[index].profile))return;p=scan_rows[index].profile;scan_rows[index].exit.reset();}
         scan_done=false;scan_running=true;scan_exit_running=true;scan_feedback="Проверка выхода через выбранный прокси";
         scan_worker=std::jthread([this,index,p=std::move(p),window=hwnd](std::stop_token stop){
             auto reference=observe_current_reference_ip(stop);auto observation=observe_classic_identity(p,reference,stop);
@@ -4704,7 +4706,7 @@ struct App {
                 const auto& old=scan_rows[row.index];if(profile_id(row.profile)==profile_id(old.profile)){row.health=old.health;row.exit=old.exit;}
             }}
             scan_rows=std::move(rows);scan_target_key=exact_target;scan_target_code=code;scan_control_note="Контроль Google/Cloudflare…";}
-        if(selected)design_scan_selected=*selected;
+        if(selected)scan_selected_id=expected_profile;
         scan_country.clear();scan_anonymity=-1;state().inputs[state().page][marker_id].clear();scan_done=false;scan_running=true;scan_feedback=std::string(selected?"Выбранный профиль · ":"Все сохранённые · ")+(target.secure()?"HTTPS · ":"HTTP без TLS · ")+target.host+" · "+std::to_string(code);
         const auto window=hwnd;auto exe=bundled_xray();const ScannerRatingScope rating_scope{route_busy()||route_recovery_required?std::string{}:scanner_observed_network(),scanner_saved_criteria(target,code)};const auto rating_epoch=route_epoch.load();
         scan_worker=std::jthread([this,window,target,code,exe,indexes,rating_scope,rating_epoch,dir=directory,write_rating=store&&!store->readonly()](std::stop_token stop){
@@ -4731,151 +4733,74 @@ struct App {
         if(scan_done&&scan_running){if(scan_worker.joinable())scan_worker.join();scan_running=false;scan_exit_running=false;invalidate_scanner_history(false);scan_feedback+=(scan_worker.get_stop_token().stop_requested()?" · Остановлено":" · Завершено");}
         if(root==1&&state().page=="profile-scan")build();
     }
-    std::optional<std::size_t> design_scan_selected;
-    float selected_scan_stages(const ScanRow& row,float x,float y,float w){
+    struct ScanDisplayRow{std::size_t index{};SavedProfile profile;bool classic=false;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;};
+    std::vector<ScanDisplayRow> scan_display_rows(std::string& control){
+        std::vector<ScanDisplayRow> rows;std::vector<SavedProfile> saved;if(store)try{saved=saved_profiles(*store);}catch(const std::exception& e){control=e.what();}
+        std::map<std::string,std::pair<std::optional<ProfileHealth>,std::optional<ProxyExitObservation>>> observations;
+        {std::lock_guard lock(scan_mutex);if(control.empty())control=scan_control_note;for(const auto& r:scan_rows)if(!r.rating_id.empty()){auto health=r.health;auto exit=r.exit;if(health)health->detail.clear();if(exit)exit->detail.clear();observations.emplace(r.rating_id,std::pair{std::move(health),std::move(exit)});}}
+        rows.reserve(saved.size());for(std::size_t n=0;n<saved.size();++n){auto& p=saved[n];const bool classic=p.protocol=="http"||p.protocol=="https"||p.protocol=="socks4"||p.protocol=="socks4a"||p.protocol=="socks5";ScanDisplayRow row{n,p,classic};if(auto observed=observations.find(p.id);observed!=observations.end()){row.health=observed->second.first;row.exit=observed->second.second;}rows.push_back(std::move(row));}return rows;
+    }
+    float selected_scan_stages(const ScanDisplayRow& row,float x,float y,float w){
         ProfileStageReceipt receipt;if(row.health)receipt=row.health->stages;
-        const bool local=row.health?receipt.local_gateway:!classic_proxy_protocol(row.profile);
+        const bool local=row.health?receipt.local_gateway:!row.classic;
         const std::array<std::string,4> titles={local?"DNS прокси (ядро)":"DNS прокси",local?"TCP лок. SOCKS":"TCP прокси","TLS цели",receipt.target_secure?"HTTP цели (TLS)":"HTTP-ответ"};
         const std::array<ProfileStage,4> stages={receipt.proxy_dns,receipt.peer_tcp,receipt.target_tls,receipt.target_http};
         if(!receipt.target_host.empty()){const auto target=std::string(scan_running?"Проверка: ":"Прошлая: ")+(receipt.target_secure?"HTTPS ":"HTTP ")+receipt.target_host+" · "+std::to_string(receipt.expected_http);fit_text(label(target,x,y,w,23,12,false,true,palette.muted),target);y+=26;}
         else{label("Стадии проверки",x,y,w,23,12,true,true,palette.muted);y+=26;}
         for(int n=0;n<4;++n){
             const float namew=w*.45f;const auto value=n==3?profile_http_stage_label(receipt):profile_stage_label(stages[n]);auto name=label(titles[n],x,y,namew-6,27,readable_font(titles[n],namew-6,13.f),true,true,palette.muted);fit_text(name,titles[n]);
-            auto status=label(value,x+namew,y,w-namew,27,readable_font(value,w-namew,13.f),false,true,stages[n].state==ProfileStageState::confirmed&&(n!=3||!receipt.expected_http||receipt.expected_http==receipt.observed_http)?palette.accent:palette.muted);SetWindowLongPtrW(status,GWLP_ID,25210+n);fit_text(status,value);y+=29;
+            auto status=label(value,x+namew,y,w-namew,27,readable_font(value,w-namew,13.f),false,true,stages[n].state==ProfileStageState::confirmed&&(n!=3||!receipt.expected_http||receipt.expected_http==receipt.observed_http)?palette.accent:palette.muted);SetWindowLongPtrW(status,GWLP_ID,25210+n);fit_text(status,value);const auto group=static_cast<UINT_PTR>(next_id);SetPropW(name,L"Contour.RowCenter",reinterpret_cast<HANDLE>(group));SetPropW(status,L"Contour.RowCenter",reinterpret_cast<HANDLE>(group));y+=29;
         }
         const std::string scope=!receipt.target_host.empty()&&!receipt.target_secure?"HTTP без TLS: ответ прокси-пути, origin не подтверждён.":local?"Удалённые DNS/TCP внутри ядра не измерялись.":"DNS/TCP относятся к прокси, а не к целевому сайту.";
         fit_text(label(scope,x,y,w,29,12,false,true,palette.muted),scope);return y+32;
     }
-    HWND selected_scan_action(const ScanRow& row,float x,float y,float w,float h){
-        const auto index=row.index;const auto id=profile_id(row.profile);auto ctl=dense_button("Проверить выбранный профиль","Проверить выбранный",x,y,w,h,[this,index,id]{start_profile_scan(index,id);},true,25214);EnableWindow(ctl,!scan_running);return ctl;
-    }
-    float profile_scan_table(float w){
-        float y=6;panel(0,y,w,65);
-        label("Цель проверки",10,y+5,w*.48f,20,12,true,true,palette.muted);
-        auto target_field=edit(target_id,"https://www.gstatic.com/generate_204",10,y+27,w*.48f,29,false,"https://www.gstatic.com/generate_204");EnableWindow(target_field,!scan_running);
-        label("HTTP-код",w*.50f+18,y+5,w*.15f,20,12,true,true,palette.muted);
-        auto code_field=edit(code_id,"204",w*.50f+18,y+27,w*.13f,29,false,"204");EnableWindow(code_field,!scan_running);
-        const float bx=w*.66f+20,bw=(w-bx-19)/2;
-        auto start_btn=dense_button("Проверить сохранённые","▶ Запустить",bx,y+27,bw,29,[&]{start_profile_scan();},true);EnableWindow(start_btn,!scan_running);
-        auto stop_btn=dense_button("Остановить проверку","■ Стоп",bx+bw+7,y+27,bw,29,[&]{scan_worker.request_stop();scan_feedback="Отмена…";build();});EnableWindow(stop_btn,scan_running);
-        std::vector<ScanRow> rows;std::string control;{std::lock_guard lock(scan_mutex);rows=scan_rows;control=scan_control_note;}
-        if(rows.empty()&&!scan_running&&store)try{const auto saved=saved_profiles(*store);for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});}catch(const std::exception& e){control=e.what();}
-        std::size_t completed=0,good=0,unknown=0;for(auto& r:rows)if(r.health){++completed;if(r.health->state==ProfileHealthState::reachable)++good;else if(r.health->state==ProfileHealthState::inconclusive)++unknown;}
-        const auto& historical=scanner_history(false);const auto effective_rating_mode=scanner_rating_ready(scan_history_cache)?scan_rating_mode:0;for(auto& r:rows)if(r.rating_id.empty())try{r.rating_id=profile_id(r.profile);}catch(...){}
-        std::stable_sort(rows.begin(),rows.end(),[&](const ScanRow& a,const ScanRow& b){if(effective_rating_mode==1||effective_rating_mode==2){const auto& ar=scanner_rating_for(historical,a.rating_id);const auto& br=scanner_rating_for(historical,b.rating_id);if(scanner_rating_precedes(ar,br))return true;if(scanner_rating_precedes(br,ar))return false;}const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;});
-        y+=74;const float table=w*.69f-5,dx=table+9,dw=w-dx;
-        const std::array<std::string,5> health_filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};
-        {panel(0,y,w,50);edit(extra_id,"Поиск адреса или протокола",10,y+9,w*.30f,32);auto search=dense_button("Поиск сервера","Найти",w*.31f+10,y+9,w*.12f,32,[&]{capture();state().scroll=0;build();},false,5430);icon_visual(search,7);std::vector<std::string> protocols{""};for(const auto& r:rows)if(std::find(protocols.begin(),protocols.end(),r.profile.protocol)==protocols.end())protocols.push_back(r.profile.protocol);
-            auto proto=dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",w*.45f,y+9,w*.21f-5,32,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});icon_visual(proto,2);
-            auto status=dense_button("Фильтр статуса",health_filters[scan_filter_health]+" ▾",w*.67f,y+9,w*.21f-7,32,[this,health_filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<health_filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(health_filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=health_filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});icon_visual(status,13);dense_button("Сбросить фильтры сканера","Сброс",w*.89f,y+9,w*.11f-10,32,[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;scan_rating_mode=0;build();},false,5431);y+=58;}
-        auto sort_history=dense_button("Сортировка и фильтр рейтинга",scanner_rating_ready(scan_history_cache)?scanner_rating_mode_text(scan_rating_mode):scanner_rating_status(scan_history_cache),0,y,w*.40f,30,[&]{capture();scan_rating_mode=(scan_rating_mode+1)%4;build();},scan_rating_mode!=0,25450);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(scan_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(scan_rating_mode));EnableWindow(sort_history,scanner_rating_ready(scan_history_cache));label(scanner_rating_status(scan_history_cache),w*.42f,y,w*.58f,30,12,false,true,palette.muted);y+=36;
-        const float head=64,rowh=34;
-        auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);
-        std::vector<ScanRow> visible;for(const auto& r:rows)if(observed_country_matches(r.exit,scan_country)&&anonymity_matches(r.exit,scan_anonymity)){
-            const int health=!r.health?4:r.health->state==ProfileHealthState::reachable?1:r.health->state==ProfileHealthState::inconclusive?2:3;
-            if(!scanner_rating_filter(scanner_rating_for(historical,r.rating_id),effective_rating_mode)||(!scan_filter_protocol.empty()&&r.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(r.profile.host+":"+std::to_string(r.profile.port)+" "+r.profile.protocol).find(query)==std::string::npos))continue;visible.push_back(r);
-        }
-        const float th=std::max(485.f,head+static_cast<float>(visible.size())*rowh+12);
-        panel(0,y,table,th);section_heading(scan_running?"Проверка серверов":completed?"Серверы · прошлая проверка":"Найденные серверы",12,y+8,table-24,5383);
-        const bool full_table=table>=680;
-        label("Протокол",10,y+39,table*.21f,21,12,true,true,palette.muted);
-        label("Адрес",table*.23f,y+39,table*(full_table?.26f:.34f),21,12,true,true,palette.muted);
-        if(full_table)label("Страна",table*.49f,y+39,table*.11f,21,12,true,true,palette.muted);
-        label("Задержка",table*(full_table?.60f:.58f),y+39,table*(full_table?.14f:.20f),21,12,true,true,palette.muted);
-        label("Проверка",table*(full_table?.74f:.78f),y+39,table*(full_table?.18f:.20f),21,12,true,true,palette.muted);
-        if(full_table)label("Рейтинг",table*.92f,y+39,table*.08f-4,21,11,true,true,palette.muted);
-        if(visible.empty())SetWindowLongPtrW(label(rows.empty()?"Нет сохранённых серверов. Добавьте профиль для проверки.":"Нет серверов по выбранным фильтрам.",12,y+70,table-24,73,14,false,true,palette.muted),GWLP_ID,5432);
-        const ScanRow* selected=nullptr;if(!visible.empty()){auto it=std::find_if(visible.begin(),visible.end(),[&](const auto& row){return design_scan_selected==row.index;});if(it==visible.end())it=visible.begin();selected=&*it;design_scan_selected=selected->index;}float ry=y+head;
-        for(const auto& row:visible){
-            const bool ok=row.health&&row.health->state==ProfileHealthState::reachable;const auto group=static_cast<UINT_PTR>(next_id);auto centered=[&](HWND c){if(c)SetPropW(c,L"Contour.RowCenter",reinterpret_cast<HANDLE>(group));return c;};
-            centered(dense_button(row.profile.protocol+" "+row.profile.host,row.profile.protocol,9,row_center(ry,rowh,rowh-3),table*.21f-11,rowh-3,[this,index=row.index]{design_scan_selected=index;build();},design_scan_selected==row.index,0,12));
-            centered(label(row.profile.host+":"+std::to_string(row.profile.port),table*.23f,row_center(ry,rowh,28),table*(full_table?.26f:.34f)-4,28,12,false,true));
-            if(full_table)centered(label(row.exit&&!row.exit->country.empty()?row.exit->country:"—",table*.49f,row_center(ry,rowh,28),table*.11f-4,28,12,false,true,palette.muted));
-            centered(label(ok?std::to_string(row.health->latency_ms)+" мс":"—",table*(full_table?.60f:.58f),row_center(ry,rowh,28),table*(full_table?.14f:.20f)-4,28,12,false,true));
-            centered(label(ok?"✓ Успешно":row.health?"Не пройдено":"Ожидает",table*(full_table?.74f:.78f),row_center(ry,rowh,28),table*(full_table?.18f:.20f)-5,28,12,true,true,ok?palette.accent:palette.muted));
-            if(full_table){const auto rating=scanner_rating_for(historical,row.rating_id);const auto text=rating.checks?std::to_string(100*rating.successes/rating.checks)+"%":"—";fit_text(centered(label(text,table*.92f,row_center(ry,rowh,28),table*.08f-4,28,12,false,true,palette.muted)),scanner_rating_label(scan_history_cache,rating));}
-            line(9,ry+rowh-1,table-18,1,palette.border);ry+=rowh;
-        }
-        panel(dx,y,dw,th);section_heading("Выбранный профиль",dx+10,y+8,dw-20,5384);
-        if(selected){
-            label(selected->profile.protocol,dx+10,y+40,dw-20,26,15,true,true);
-            const auto address=selected->profile.host+":"+std::to_string(selected->profile.port);fit_text(label(address,dx+10,y+70,dw-20,29,12,false,true),address);
-            auto detail=selected->health?selected->health->detail:"Ожидает проверки";fit_text(label(detail,dx+10,y+102,dw-20,28,12,false,true,palette.muted),detail);
-            const auto rating=scanner_rating_for(historical,selected->rating_id);fit_text(label(scanner_rating_label(scan_history_cache,rating),dx+10,y+130,dw-20,27,12,false,true,palette.muted),scanner_rating_label(scan_history_cache,rating));
-            const auto stages_end=selected_scan_stages(*selected,dx+10,y+160,dw-20);
-            selected_scan_action(*selected,dx+10,stages_end+4,dw-20,34);
-            if(selected->health&&selected->health->state==ProfileHealthState::reachable&&!scan_running){
-                const auto index=selected->index;const auto expected=selected->profile.outbound();
-                const bool identity=classic_proxy_protocol(selected->profile)&&!route_busy();const float cw=identity?(dw-26)/2:dw-20;
-                dense_button("Подключить локальный прокси","Подключить",dx+10,stages_end+43,cw,32,[this,index,expected]{if(!store)throw std::runtime_error("Хранилище недоступно");auto p=load_profile(*store,index);if(p.outbound()!=expected)throw std::runtime_error("Список изменился. Повторите проверку.");if(gateway.poll()==GatewayPhase::listening&&MessageBoxW(hwnd,L"Заменить текущий локальный прокси?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;start_gateway(p);push("gateway");},true);
-                if(identity)dense_button("IP, страна и анонимность","IP / страна",dx+16+cw,stages_end+43,cw,32,[this,index]{check_saved_exit(index);});
-            }
-        }else label("Выберите сервер в таблице после проверки.",dx+10,y+46,dw-20,80,13,false,true,palette.muted);
-        dense_button("Сохранённые серверы","Сохранённые серверы",dx+10,y+th-38,dw-20,30,[&]{switch_routing_workspace("route-servers");});y+=th+9;
-        const std::array<std::pair<std::string,std::string>,4> totals={{{"Проверено",std::to_string(completed)+"/"+std::to_string(rows.size())},{"Доступно",std::to_string(good)},{"Неопределённо",std::to_string(unknown)},{"Недоступно",std::to_string(completed-good-unknown)}}};
-        const float cw=dashboard::cell(w,4,8);for(int i=0;i<4;++i){const float x=i*(cw+8);panel(x,y,cw,55);label(totals[i].first,x+9,y+5,cw-18,19,12,true,true,palette.muted);label(totals[i].second,x+9,y+26,cw-18,26,18,true,true,palette.accent);}y+=64;
-        auto status=label(std::string(scan_running||!completed?"":"Прошлая проверка: ")+scan_feedback+" · "+control,0,y,w,42,13,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);y+=48;
-        y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);
-        label("Задержка измеряется по HTTP(S), не ICMP. Рейтинг не подменяет фактическую проверку.",0,y,w,38,12,false,false,palette.muted);y+=44;
-        const float utility=dashboard::cell(w,3,6);dense_button("Подключение","Маршрутизация",0,y,utility,30,[this]{switch_routing_workspace("tool:keys");},false,5301);dense_button("Настройки","Настройки",utility+6,y,utility,30,[this]{switch_routing_workspace("route-settings");},false,5306);dense_button("Локальный прокси","Локальный прокси",2*(utility+6),y,utility,30,[this]{switch_routing_workspace("gateway");},false,5307);return y+38;
+    HWND selected_scan_action(const ScanDisplayRow& row,float x,float y,float w,float h){
+        const auto index=row.index;const auto id=row.profile.id;auto ctl=dense_button("Проверить выбранный профиль","Проверить выбранный",x,y,w,h,[this,index,id]{auto current=native_profile_action_selection("profile-scan");if(!current||current->id!=id)throw std::runtime_error("Выбор изменился");start_profile_scan(index,id);},true,25214);EnableWindow(ctl,!scan_running);return ctl;
     }
     float profile_scan_view(float w){
-        if(w>=730)return profile_scan_table(w);
-        label("Проверка сохранённых серверов",0,8,w,36,21,true);
-        label("HTTP(S)/SOCKS нативно, остальные — через ядро. Контроль Google/Cloudflare без HTTP-прокси на текущем маршруте. Время — не ICMP.",0,50,w,64,14,false,false,palette.muted);
-        auto target_field=edit(target_id,"https://www.gstatic.com/generate_204",0,126,w,36,false,"https://www.gstatic.com/generate_204");EnableWindow(target_field,!scan_running);
-        label("Ожидаемый HTTP-код",0,172,w*0.55f,32,14);
-        auto code_field=edit(code_id,"204",w*0.6f,172,w*0.4f,36,false,"204");EnableWindow(code_field,!scan_running);
-        if(scan_running)button("Остановить проверку",0,220,w,40,[&]{scan_worker.request_stop();scan_feedback="Отмена…";build();},true);
-        else button("Проверить сохранённые",0,220,w,40,[&]{start_profile_scan();},true);
-        std::vector<ScanRow> rows;std::string control;{std::lock_guard lock(scan_mutex);rows=scan_rows;control=scan_control_note;}
-        if(rows.empty()&&!scan_running&&store)try{const auto saved=saved_profiles(*store);for(std::size_t i=0;i<saved.size();++i)rows.push_back({i,load_profile(*store,i),std::nullopt});}catch(const std::exception& e){control=e.what();}
-        std::size_t completed=0,good=0,unknown=0;for(auto& row:rows)if(row.health){++completed;if(row.health->state==ProfileHealthState::reachable)++good;else if(row.health->state==ProfileHealthState::inconclusive)++unknown;}
-        auto status=label(std::string(scan_running||!completed?"":"Прошлая проверка: ")+scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Рабочих: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown)+"\n"+control,0,276,w,62,15,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);
-        // Stable sorting puts successful profiles first, fastest first. Each explicit connect validates that the saved entry still matches.
-        const auto& historical=scanner_history(false);const auto effective_rating_mode=scanner_rating_ready(scan_history_cache)?scan_rating_mode:0;for(auto& r:rows)if(r.rating_id.empty())try{r.rating_id=profile_id(r.profile);}catch(...){}
-        std::stable_sort(rows.begin(),rows.end(),[&](const ScanRow& a,const ScanRow& b){
-            if(effective_rating_mode==1||effective_rating_mode==2){auto ar=scanner_rating_for(historical,a.rating_id),br=scanner_rating_for(historical,b.rating_id);if(scanner_rating_precedes(ar,br))return true;if(scanner_rating_precedes(br,ar))return false;}
-            const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;
-            if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;
-        });
-        float y=350;
-        edit(extra_id,"Поиск адреса или протокола",0,y,w*.58f,34);dense_button("Поиск сервера","Найти",w*.59f,y,w*.27f,34,[&]{capture();state().scroll=0;build();},false,5430);dense_button("Сбросить фильтры сканера","×",w*.88f,y,w*.12f,34,[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;build();},false,5431);y+=42;
-        std::vector<std::string> protocols{""};for(const auto& row:rows)if(std::find(protocols.begin(),protocols.end(),row.profile.protocol)==protocols.end())protocols.push_back(row.profile.protocol);const std::array<std::string,5> filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};const float half=(w-8)/2;
-        dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",0,y,half,34,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});
-        dense_button("Фильтр статуса",filters[scan_filter_health]+" ▾",half+8,y,half,34,[this,filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});y+=42;
-        auto sort_history=dense_button("Сортировка и фильтр рейтинга",scanner_rating_ready(scan_history_cache)?scanner_rating_mode_text(scan_rating_mode):scanner_rating_status(scan_history_cache),0,y,w,31,[&]{scan_rating_mode=(scan_rating_mode+1)%4;build();},scan_rating_mode!=0,25450);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(scan_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(scan_rating_mode));EnableWindow(sort_history,scanner_rating_ready(scan_history_cache));y+=37;
-        if(rows.empty()){SetWindowLongPtrW(label("Нет сохранённых серверов. Добавить серверы можно в локальном шлюзе.",0,y,w,60,14,false,false,palette.muted),GWLP_ID,5432);button("Сохранённые серверы",0,y+68,w,38,[&]{push("gateway");});return y+120;}
-        y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);bool any=false;
-        std::vector<std::size_t> shown;for(std::size_t i=0;i<rows.size();++i){const auto& row=rows[i];
-            const int health=!row.health?4:row.health->state==ProfileHealthState::reachable?1:row.health->state==ProfileHealthState::inconclusive?2:3;
-            if(!scanner_rating_filter(scanner_rating_for(historical,row.rating_id),effective_rating_mode)||!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity)||(!scan_filter_protocol.empty()&&row.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(row.profile.host+":"+std::to_string(row.profile.port)+" "+row.profile.protocol).find(query)==std::string::npos))continue;shown.push_back(i);
-        }
-        if(!shown.empty()&&std::none_of(shown.begin(),shown.end(),[&](auto i){return design_scan_selected==rows[i].index;}))design_scan_selected=rows[shown.front()].index;
-        for(const auto pos:shown){const auto& row=rows[pos];any=true;const bool selected=design_scan_selected==row.index;
-            const bool classic=classic_proxy_protocol(row.profile)&&row.health&&row.health->state==ProfileHealthState::reachable;
-            const float extra=selected?(classic?(row.exit?106.f:35.f):0.f):0.f;
-            const float height=selected?356.f+extra:111.f;reference_selection_panel(0,y,w,height,selected);
-            const auto name=row.profile.protocol+" · "+row.profile.host+":"+std::to_string(row.profile.port);
-            auto choose=dense_button("Выбрать профиль "+name,name,10,y+6,w-20,32,[this,index=row.index]{design_scan_selected=index;build();},selected);fit_text(choose,name);
-            const auto h=row.health;auto detail=h?h->detail:"Ожидает проверки";if(h&&h->state==ProfileHealthState::reachable)detail+=" · "+std::to_string(h->latency_ms)+" мс";
-            fit_text(label(detail,10,y+43,w-20,32,13,false,true,h&&h->state==ProfileHealthState::reachable?palette.accent:palette.muted),detail);
-            const auto rating=scanner_rating_for(historical,row.rating_id);fit_text(label(scanner_rating_label(scan_history_cache,rating),10,y+78,w-20,25,12,false,true,palette.muted),scanner_rating_label(scan_history_cache,rating));
-            if(selected){
-                const auto end=selected_scan_stages(row,10,y+108,w-20);
-                selected_scan_action(row,10,end+3,w-20,31);
-                if(h&&h->state==ProfileHealthState::reachable&&!scan_running){auto index=row.index;auto expected=row.profile.outbound();button("Подключить локальный прокси",10,end+38,w-20,31,[this,index,expected]{
-                    if(!store)throw std::runtime_error("Хранилище недоступно");auto p=load_profile(*store,index);
-                    if(p.outbound()!=expected)throw std::runtime_error("Список изменился. Повторите проверку.");
-                    if(gateway.poll()==GatewayPhase::listening&&MessageBoxW(hwnd,L"Заменить текущий локальный прокси?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-                    start_gateway(p);push("gateway");
-                },true);}
-                if(classic){if(!scan_running&&!route_busy())button("IP, страна и анонимность",10,end+73,w-20,30,[this,index=row.index]{check_saved_exit(index);});if(row.exit)fit_text(label(row.exit->detail,10,end+106,w-20,67,12,false,true,palette.muted),row.exit->detail);}
+        const bool expanded=w>=730;float y=6;const float half=(w-8)/2;
+        panel(0,y,w,expanded?58.f:94.f);label("Цель проверки",8,y+2,w*.58f,20,12,true,true,palette.muted);
+        auto target=edit(target_id,"https://www.gstatic.com/generate_204",8,y+23,expanded?w*.43f:w*.64f-8,29,false,"https://www.gstatic.com/generate_204");EnableWindow(target,!scan_running);
+        const float code_x=expanded?w*.45f:w*.66f;label("HTTP-код",code_x,y+2,expanded?w*.18f:w*.31f,20,12,true,true,palette.muted);auto code=edit(code_id,"204",code_x,y+23,expanded?w*.14f:w*.31f-8,29,false,"204");EnableWindow(code,!scan_running);
+        const float action_x=expanded?w*.61f:8.f,action_y=expanded?y+23:y+58,action_w=expanded?(w-action_x-14)/2:(w-22)/2;
+        auto start=dense_button("Проверить сохранённые","Запустить",action_x,action_y,action_w,29,[&]{start_profile_scan();},true);EnableWindow(start,!scan_running);auto stop=dense_button("Остановить проверку","Стоп",action_x+action_w+6,action_y,action_w,29,[&]{scan_worker.request_stop();scan_feedback="Отмена…";build();});EnableWindow(stop,scan_running);y+=expanded?64.f:100.f;
+        std::string control;auto rows=scan_display_rows(control);std::size_t completed=0,good=0,unknown=0;for(const auto& r:rows)if(r.health){++completed;if(r.health->state==ProfileHealthState::reachable)++good;else if(r.health->state==ProfileHealthState::inconclusive)++unknown;}
+        const auto& historical=scanner_history(false);const auto effective_rating_mode=scanner_rating_ready(scan_history_cache)?scan_rating_mode:0;
+        std::stable_sort(rows.begin(),rows.end(),[&](const auto& a,const auto& b){if(effective_rating_mode==1||effective_rating_mode==2){const auto& ar=scanner_rating_for(historical,a.profile.id);const auto& br=scanner_rating_for(historical,b.profile.id);if(scanner_rating_precedes(ar,br))return true;if(scanner_rating_precedes(br,ar))return false;}const bool ag=a.health&&a.health->state==ProfileHealthState::reachable,bg=b.health&&b.health->state==ProfileHealthState::reachable;if(ag!=bg)return ag;return ag&&bg&&a.health->latency_ms<b.health->latency_ms;});
+        const auto summary=std::string(scan_running||!completed?"":"Прошлая проверка: ")+scan_feedback+" · "+std::to_string(completed)+"/"+std::to_string(rows.size())+" · Доступно: "+std::to_string(good)+" · Неопределённо: "+std::to_string(unknown);auto status=label(summary,0,y,w,26,12,true,false,palette.accent);SetWindowLongPtrW(status,GWLP_ID,271);fit_text(status,summary+" · "+control);y+=29;
+        const float search_w=expanded?w*.30f:w*.54f;edit(extra_id,"Поиск адреса или протокола",0,y,search_w,31);dense_button("Поиск сервера","Найти",search_w+5,y,expanded?w*.11f:w*.23f,31,[&]{capture();state().scroll=0;build();},false,5430);
+        auto reset=[&]{if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");capture();values()[extra_id].clear();scan_filter_protocol.clear();scan_filter_health=0;scan_rating_mode=0;build();};
+        if(!expanded){dense_button("Сбросить фильтры сканера","Сброс",w*.80f,y,w*.20f,31,reset,false,5431);y+=36;}
+        const std::array<std::string,5> filters={"Все статусы","Доступно","Неопределённо","Недоступно","Не измерено"};std::vector<std::string> protocols{""};for(const auto& row:rows)if(std::find(protocols.begin(),protocols.end(),row.profile.protocol)==protocols.end())protocols.push_back(row.profile.protocol);
+        const float filter_x=expanded?w*.43f:0.f,filter_w=expanded?w*.22f:half;
+        dense_button("Фильтр протокола",scan_filter_protocol.empty()?"Все протоколы ▾":scan_filter_protocol+" ▾",filter_x,y,filter_w,31,[this,protocols]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<protocols.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(protocols[i].empty()?"Все протоколы":protocols[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=protocols.size()){scan_filter_protocol=protocols[cmd-1];build();}});
+        dense_button("Фильтр статуса",filters[scan_filter_health]+" ▾",filter_x+filter_w+5,y,filter_w,31,[this,filters]{HMENU m=CreatePopupMenu();if(!m)return;for(std::size_t i=0;i<filters.size();++i)AppendMenuW(m,MF_STRING,static_cast<UINT_PTR>(i+1),wide(filters[i]).c_str());POINT p{};GetCursorPos(&p);auto cmd=TrackPopupMenu(m,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(m);if(cmd>0&&static_cast<std::size_t>(cmd)<=filters.size()){scan_filter_health=static_cast<int>(cmd)-1;build();}});
+        if(expanded)dense_button("Сбросить фильтры сканера","Сброс",w*.895f,y,w*.105f,31,reset,false,5431);y+=36;
+        auto sort_history=dense_button("Сортировка и фильтр рейтинга",scanner_rating_ready(scan_history_cache)?scanner_rating_mode_text(scan_rating_mode):scanner_rating_status(scan_history_cache),0,y,expanded?w*.40f:w,30,[&]{capture();scan_rating_mode=(scan_rating_mode+1)%4;build();},scan_rating_mode!=0,25450);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(scan_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(scan_rating_mode));EnableWindow(sort_history,scanner_rating_ready(scan_history_cache));if(expanded)label(scanner_rating_status(scan_history_cache),w*.42f,y,w*.58f,30,12,false,true,palette.muted);y+=36;
+        auto fold=[](std::string v){std::transform(v.begin(),v.end(),v.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});return v;};const auto query=fold(values()[extra_id]);std::vector<ProfileListRow> model;
+        for(const auto& row:rows){const int health=!row.health?4:row.health->state==ProfileHealthState::reachable?1:row.health->state==ProfileHealthState::inconclusive?2:3;if(!scanner_rating_filter(scanner_rating_for(historical,row.profile.id),effective_rating_mode)||!observed_country_matches(row.exit,scan_country)||!anonymity_matches(row.exit,scan_anonymity)||(!scan_filter_protocol.empty()&&row.profile.protocol!=scan_filter_protocol)||(scan_filter_health&&health!=scan_filter_health)||(!query.empty()&&fold(row.profile.host+":"+std::to_string(row.profile.port)+" "+row.profile.protocol).find(query)==std::string::npos))continue;
+            const bool ok=row.health&&row.health->state==ProfileHealthState::reachable;const auto rating=scanner_rating_for(historical,row.profile.id);model.push_back({row.profile.id,{wide(row.profile.host+":"+std::to_string(row.profile.port)),wide(row.profile.protocol),wide(row.exit&&!row.exit->country.empty()?row.exit->country:"—"),wide(ok?std::to_string(row.health->latency_ms)+" мс":"—"),wide(ok?"Доступно":row.health?(row.health->state==ProfileHealthState::inconclusive?"Неопределённо":"Не подтверждено"):"Не измерено"),wide(rating.checks?std::to_string(100*rating.successes/rating.checks)+"%":"—")}});}
+        const float table=expanded?w*.66f-5:w,dx=expanded?table+9:0.f,dw=expanded?w-dx:w;const float list_height=expanded?340.f:145.f;
+        section_heading("Сохранённые профили",0,y,table,5383);if(expanded)section_heading("Выбранный профиль",dx,y,dw,5384);y+=35;
+        const std::array<const wchar_t*,6> headings={L"Адрес",L"Протокол",L"Страна",L"HTTPS",L"Состояние",L"Рейтинг"};
+        const std::array<float,6> shares=expanded?std::array<float,6>{.28f,.15f,.10f,.15f,.20f,.12f}:std::array<float,6>{.42f,.18f,0,.15f,.25f,0};
+        const bool empty=model.empty();native_profile_table("profile-scan","Результаты проверки сохранённых серверов",0,y,table,list_height,std::move(model),headings,shares);
+        if(empty){auto note=label(rows.empty()?"Нет сохранённых серверов":"Нет серверов по выбранным фильтрам.",0,y+list_height+3,table,28,12,false,true,palette.muted);SetWindowLongPtrW(note,GWLP_ID,5432);}
+        float detail_y=expanded?y:y+list_height+8;if(!expanded){section_heading("Выбранный профиль",0,detail_y,w,5384);detail_y+=35;}
+        auto chosen=native_profile_action_selection("profile-scan");const ScanDisplayRow* selected=nullptr;if(chosen){auto at=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.profile.id==chosen->id;});if(at!=rows.end())selected=&*at;}
+        if(selected){auto title=selected->profile.protocol+" · "+selected->profile.host+":"+std::to_string(selected->profile.port);fit_text(label(title,dx,detail_y,dw,28,14,true,true),title);detail_y+=32;
+            const auto rating=scanner_rating_for(historical,selected->profile.id);const auto rating_text=scanner_rating_label(scan_history_cache,rating);fit_text(label(rating_text,dx,detail_y,dw,27,12,false,true,palette.muted),rating_text);detail_y+=31;
+            detail_y=selected_scan_stages(*selected,dx,detail_y,dw);selected_scan_action(*selected,dx,detail_y+2,dw,31);detail_y+=38;
+            if(selected->health&&selected->health->state==ProfileHealthState::reachable&&!scan_running){const auto id=selected->profile.id;const auto index=selected->index;const bool identity=selected->classic&&!route_busy();const float cw=identity?(dw-6)/2:dw;
+                dense_button("Подключить локальный прокси","Подключить",dx,detail_y,cw,32,[this,id]{auto before=native_profile_action_selection("profile-scan");if(!before||before->id!=id||!store)return;if(gateway.poll()==GatewayPhase::listening&&MessageBoxW(hwnd,L"Заменить текущий локальный прокси?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;auto current=native_profile_action_selection("profile-scan");if(!current||current->id!=id||current->generation!=before->generation)throw std::runtime_error("Выбор изменился");auto profile=load_profile_by_id(*store,id);if(profile_id(profile)!=id)throw std::runtime_error("Профиль изменился");start_gateway(profile);push("gateway");},true);
+                if(identity)dense_button("IP, страна и анонимность","IP / страна",dx+cw+6,detail_y,cw,32,[this,index,id]{check_saved_exit(index,id);});detail_y+=38;
+                if(selected->exit){const auto text="Выход: "+selected->exit->ip+" · "+selected->exit->country+" · "+proxy_anonymity_label(selected->exit->anonymity);fit_text(label(text,dx,detail_y,dw,32,12,false,true,palette.muted),text);detail_y+=36;}
             }
-            y+=height+8;
-        }
-        if(!any){SetWindowLongPtrW(label("Нет серверов по выбранным фильтрам.",0,y,w,50,14,false,false,palette.muted),GWLP_ID,5432);y+=55;}
-        return y+12;
+        }else{label("Выберите профиль из списка.",dx,detail_y,dw,40,13,false,true,palette.muted);detail_y+=44;}
+        y=std::max(y+list_height+(empty?32.f:7.f),detail_y)+5;
+        y=country_filter_controls(w,y,marker_id,scan_country,false);y=anonymity_controls(w,y,scan_anonymity,false);
+        const auto note="Задержка HTTP(S), не ICMP. "+control;fit_text(label(note,0,y,w,35,12,false,false,palette.muted),note);y+=39;
+        const float utility=dashboard::cell(w,3,6);dense_button("Сохранённые серверы","Серверы",0,y,utility,30,[this]{switch_routing_workspace("route-servers");});dense_button("Настройки маршрутов","Настройки",utility+6,y,utility,30,[this]{switch_routing_workspace("route-settings");},false,5306);dense_button("Локальный прокси","Прокси",2*(utility+6),y,utility,30,[this]{switch_routing_workspace("gateway");},false,5307);return y+38;
     }
     Json read_registry(const wchar_t* file) {
         auto path=bundled_xray().parent_path().parent_path()/file;
@@ -5325,16 +5250,35 @@ struct App {
         return 212;
     }
     void delete_saved_server(const std::string& id){
-        if(!store||store->readonly()||route_busy()||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||scan_running||source_running||subscription_running)throw std::runtime_error("Остановите подключение/проверки перед удалением профиля");
+        const auto require_removable=[&]{if(!store||store->readonly()||route_busy()||route_check_running||gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening||scan_running||source_running||subscription_running)throw std::runtime_error("Остановите подключение/проверки перед удалением профиля");
         for(const auto& card:routing_cards(*store))if(card.profile_id==id||std::find(card.reserve.begin(),card.reserve.end(),id)!=card.reserve.end())throw std::runtime_error("Сервер используется карточкой: "+card.name);
         if(route_fallback=="server"&&route_default_profile==id)throw std::runtime_error("Сервер назначен остальным приложениям");
         load_gateway_pool();
         if(gateway_pool_primary==id||std::find(gateway_pool_reserves.begin(),gateway_pool_reserves.end(),id)!=gateway_pool_reserves.end())throw std::runtime_error("Сервер используется пулом");
         auto profiles=saved_profiles(*store);auto it=std::find_if(profiles.begin(),profiles.end(),[&](const auto& p){return p.id==id;});
-        if(it==profiles.end())throw std::runtime_error("Профиль не найден");
+        if(it==profiles.end())throw std::runtime_error("Профиль не найден");};require_removable();
         if(MessageBoxW(hwnd,L"Удалить этот сохранённый профиль?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-        remove_profile(*store,static_cast<std::size_t>(it-profiles.begin()));profile_feedback="Сервер удалён";build();
+        require_removable();remove_profile_by_id(*store,id);profile_feedback="Сервер удалён";build();
     }
+    HWND native_profile_list=nullptr;ProfileListSnapshot native_profile_model;std::string native_profile_page,library_selected_id,scan_selected_id,source_result_selected_id;std::optional<ProfileListSelection> native_profile_pending;
+    std::string& native_profile_selection(){return native_profile_page=="route-servers"?library_selected_id:native_profile_page=="routing-sources"?source_result_selected_id:scan_selected_id;}
+    LRESULT native_profile_notice(const NMHDR* header){
+        if(!header||header->hwndFrom!=native_profile_list)return 0;
+        if(header->code==LVN_GETDISPINFOW){auto* info=reinterpret_cast<NMLVDISPINFOW*>(const_cast<NMHDR*>(header));auto& item=info->item;if((item.mask&LVIF_TEXT)&&item.pszText&&item.cchTextMax>0){const auto* row=item.iItem>=0?native_profile_model.row(static_cast<std::size_t>(item.iItem)):nullptr;const wchar_t* text=row&&item.iSubItem>=0&&item.iSubItem<6?row->cells[item.iSubItem].c_str():L"";wcsncpy_s(item.pszText,static_cast<std::size_t>(item.cchTextMax),text,_TRUNCATE);}return 0;}
+        if(header->code==NM_CUSTOMDRAW)return native_report_item_draw(header);if(rebuilding)return 0;
+        if(header->code==LVN_ENDSCROLL&&native_profile_page=="routing-sources"){source_result_range_label();return 0;}
+        if(header->code==LVN_ITEMCHANGED||header->code==LVN_ODSTATECHANGED){const auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);if(row>=0)if(auto selection=native_profile_model.select(static_cast<std::size_t>(row));selection&&selection->id!=native_profile_selection()){native_profile_pending=*selection;PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25751,0),0);}}
+        return 0;
+    }
+    void native_profile_table(const std::string& page,const std::string& title,float x,float y,float w,float h,std::vector<ProfileListRow> rows,const std::array<const wchar_t*,6>& headings,const std::array<float,6>& shares){
+        const auto old=native_profile_list;native_profile_page=page;native_profile_list=widget(WC_LISTVIEWW,title,25750,x,y,w,h,WS_TABSTOP|WS_BORDER|LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS,viewport);if(old!=native_profile_list)SetWindowSubclass(native_profile_list,native_route_list_proc,27,reinterpret_cast<DWORD_PTR>(this));
+        ListView_SetExtendedListViewStyle(native_profile_list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER|LVS_EX_INFOTIP);auto rgb=[](unsigned c){return RGB((c>>16)&255,(c>>8)&255,c&255);};ListView_SetBkColor(native_profile_list,rgb(palette.panel));ListView_SetTextBkColor(native_profile_list,rgb(palette.panel));ListView_SetTextColor(native_profile_list,rgb(palette.text));SendMessageW(native_profile_list,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
+        const int space=std::max(40,px(w)-GetSystemMetrics(SM_CXVSCROLL)-6);for(int col=0;col<6;++col){const int width=static_cast<int>(space*shares[col]);if(old!=native_profile_list){LVCOLUMNW item{};item.mask=LVCF_TEXT|LVCF_WIDTH|LVCF_SUBITEM;item.pszText=const_cast<wchar_t*>(headings[col]);item.cx=width;item.iSubItem=col;SendMessageW(native_profile_list,LVM_INSERTCOLUMNW,col,reinterpret_cast<LPARAM>(&item));}else ListView_SetColumnWidth(native_profile_list,col,width);}
+        auto& selected=native_profile_selection();const bool different=native_profile_model.replace(std::move(rows));if(different||old!=native_profile_list){SendMessageW(native_profile_list,LVM_SETITEMCOUNT,static_cast<WPARAM>(native_profile_model.size()),LVSICF_NOINVALIDATEALL|LVSICF_NOSCROLL);InvalidateRect(native_profile_list,nullptr,FALSE);}
+        auto index=native_profile_model.index(selected);if(!index){selected.clear();if(const auto* first=native_profile_model.row(0)){selected=first->id;index=0;}}
+        if(index&&ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED)!=static_cast<int>(*index)){ListView_SetItemState(native_profile_list,-1,0,LVIS_SELECTED|LVIS_FOCUSED);ListView_SetItemState(native_profile_list,static_cast<int>(*index),LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);ListView_EnsureVisible(native_profile_list,static_cast<int>(*index),FALSE);}
+    }
+    std::optional<ProfileListSelection> native_profile_action_selection(const std::string& page){if(native_profile_page!=page||!native_profile_list)return {};auto n=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);if(n<0)return {};auto selection=native_profile_model.select(static_cast<std::size_t>(n));if(!selection||selection->id!=native_profile_selection()||!native_profile_model.current(*selection))return {};return selection;}
     float routing_servers_view(float w){
         label("Сохранённые серверы",0,8,w,36,21,true);
         const auto half=(w-8)/2;
@@ -5353,23 +5297,19 @@ struct App {
         std::map<std::string,std::pair<std::optional<ProfileHealth>,std::optional<ProxyExitObservation>>> health;
         {std::lock_guard lock(scan_mutex);for(const auto& row:scan_rows)try{health.emplace(profile_id(row.profile),std::pair{row.health,row.exit});}catch(...){}}
         label("Сохранено: "+std::to_string(saved.size())+" · проверки текущего сеанса",0,y,w,35,14,true);y+=40;
-        std::size_t count=0;
-        for(const auto& p:saved){
-            const auto name=p.protocol+" · "+p.host+":"+std::to_string(p.port);
-            if(!query.empty()&&fold(name).find(query)==std::string::npos)continue;++count;
-            auto found=health.find(p.id);std::string detail="Не проверен в этом сеансе";
-            if(found!=health.end()&&found->second.first){const auto& h=*found->second.first;detail=h.detail;if(h.state==ProfileHealthState::reachable)detail+=" · "+std::to_string(h.latency_ms)+" мс";if(found->second.second&&!found->second.second->ip.empty())detail+=" · "+found->second.second->ip+" "+found->second.second->country;}
-            panel(0,y,w,106);label(name,10,y+5,w-20,28,15,true,true);label(detail,10,y+36,w-20,30,13,false,true,palette.muted);
-            button("Подключить локально",10,y+70,(w-28)*0.64f,30,[this,id=p.id]{
-                if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening){
-                    if(MessageBoxW(hwnd,L"Заменить текущий локальный прокси этим сервером?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
-                }
-                auto profile=load_profile_by_id(*store,id);start_gateway(profile);switch_routing_workspace("gateway");
-            },true);
-            auto remove=button("Удалить",18+(w-28)*0.64f,y+70,(w-28)*0.36f,30,[this,id=p.id]{delete_saved_server(id);});
-            EnableWindow(remove,!route_busy()&&gateway_phase!=GatewayPhase::starting&&gateway_phase!=GatewayPhase::listening&&!scan_running&&!source_running&&!subscription_running);y+=115;
-        }
-        if(!count){label(saved.empty()?"Нет сохранённых серверов. Импортируйте подписку или добавьте профиль.":"По этому поиску серверы не найдены.",0,y,w,60,14,false,false,palette.muted);y+=68;}
+        std::vector<ProfileListRow> model;model.reserve(saved.size());
+        for(const auto& p:saved){const auto name=p.protocol+" · "+p.host+":"+std::to_string(p.port);if(!query.empty()&&fold(name).find(query)==std::string::npos)continue;auto found=health.find(p.id);
+            std::string status="Не измерено",delay="—",country="—";if(found!=health.end()&&found->second.first){const auto& h=*found->second.first;status=h.state==ProfileHealthState::reachable?"Доступно":h.state==ProfileHealthState::inconclusive?"Неопределённо":h.state==ProfileHealthState::cancelled?"Отменено":"Не подтверждено";if(h.state==ProfileHealthState::reachable)delay=std::to_string(h.latency_ms)+" мс";if(found->second.second&&!found->second.second->country.empty())country=found->second.second->country;}
+            model.push_back({p.id,{wide(name),wide(p.protocol),wide(delay),wide(status),wide(country),L""}});}
+        if(model.empty()){label(saved.empty()?"Нет сохранённых серверов. Импортируйте подписку или добавьте профиль.":"По этому поиску серверы не найдены.",0,y,w,60,14,false,false,palette.muted);y+=68;}
+        const bool compact=w<730;const std::array<const wchar_t*,6> headings={L"Сервер",L"Протокол",L"HTTPS",L"Состояние",L"Страна",L""};const std::array<float,6> shares=compact?std::array<float,6>{.58f,0,.18f,.24f,0,0}:std::array<float,6>{.40f,.14f,.14f,.19f,.13f,0};
+        native_profile_table("route-servers","Сохранённые серверы",0,y,w,compact?145.f:240.f,std::move(model),headings,shares);y+=compact?151.f:246.f;
+        const auto selected=native_profile_action_selection("route-servers");if(selected){const auto n=native_profile_model.index(selected->id);if(n)if(const auto* row=native_profile_model.row(*n)){auto name=label(utf8(row->cells[0]),0,y,w,25,14,true,true);SetWindowLongPtrW(name,GWLP_ID,25754);fit_text(name,utf8(row->cells[0]));y+=28;auto detail=utf8(row->cells[3])+" · HTTPS "+utf8(row->cells[2])+" · Страна "+utf8(row->cells[4]);fit_text(label(detail,0,y,w,31,12,false,true,palette.muted),detail);y+=35;}}
+        auto connect=button("Подключить локально",0,y,half,32,[this]{
+            auto selected=native_profile_action_selection("route-servers");if(!selected||!store)return;
+            if(gateway_phase==GatewayPhase::starting||gateway_phase==GatewayPhase::listening)if(MessageBoxW(hwnd,L"Заменить текущий локальный прокси этим сервером?",L"Контур",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            const auto current=native_profile_action_selection("route-servers");if(!current||current->id!=selected->id||current->generation!=selected->generation)throw std::runtime_error("Выбор изменился");auto profile=load_profile_by_id(*store,selected->id);if(profile_id(profile)!=selected->id)throw std::runtime_error("Профиль изменился");start_gateway(profile);switch_routing_workspace("gateway");},true,nullptr,25752);EnableWindow(connect,selected.has_value());
+        auto remove=button("Удалить",half+8,y,half,32,[this]{auto selected=native_profile_action_selection("route-servers");if(selected)delete_saved_server(selected->id);},false,nullptr,25753);EnableWindow(remove,selected.has_value()&&!route_busy()&&gateway_phase!=GatewayPhase::starting&&gateway_phase!=GatewayPhase::listening&&!scan_running&&!source_running&&!subscription_running&&store&&!store->readonly());y+=38;
         return y+12;
     }
     HWND native_dns_list=nullptr;HIMAGELIST native_dns_images=nullptr;int native_dns_icon_px=0;unsigned native_dns_icon_bg=0,native_dns_icon_text=0,native_dns_icon_border=0;bool native_dns_icon_hc=false;std::vector<std::string> native_dns_ids;std::vector<std::array<std::wstring,9>> native_dns_rows;std::string native_dns_pending_id,native_dns_pending_transport;std::string native_dns_row_transport;
@@ -6251,7 +6191,7 @@ struct App {
         if(source_done&&source_running){if(source_worker.joinable())source_worker.join();source_running=false;source_exit_running=false;source_paused=false;invalidate_scanner_history(true);
             const bool interrupted_fetch=source_fetch_cancelled.exchange(false);if(interrupted_fetch){source_scan_after_fetch=false;source_cache_loaded=false;restore_source_cache();build();return;}
             if(source_scan_after_fetch){source_scan_after_fetch=false;std::vector<std::size_t> checks;{std::lock_guard lock(source_mutex);checks.resize(source_rows.size());for(std::size_t i=0;i<checks.size();++i)checks[i]=i;}if(!checks.empty()){check_source(std::move(checks));return;}}}
-        if(root==1&&state().page=="routing-sources")build();
+        if(root==1&&state().page=="routing-sources"){const auto now=GetTickCount64();if(!source_running||source_catalog_first||now-source_view_last_render>=1000){source_view_last_render=now;build();}}
     }
     void restore_source_cache(){
         if(source_cache_loaded||source_running)return;source_cache_loaded=true;
@@ -6262,7 +6202,7 @@ struct App {
             try{
                 Store saved(dir,true);auto cache=load_source_cache(saved);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());
                 for(auto& row:cache.rows){if(stop.stop_requested())break;auto profile=GatewayProfile::parse(row.uri);std::string rating_id;try{rating_id=profile_id(profile);}catch(...){}if(row.source_ids.empty()&&!row.source_id.empty())row.source_ids.push_back(row.source_id);rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{},std::nullopt,std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids)});rows.back().rating_id=std::move(rating_id);}
-                std::lock_guard lock(source_mutex);source_rows=std::move(rows);source_states=std::move(cache.source_states);source_fetched_at=cache.fetched_at;
+                std::lock_guard lock(source_mutex);source_rows=std::move(rows);++source_rows_revision;source_states=std::move(cache.source_states);source_fetched_at=cache.fetched_at;
                 source_feedback=source_rows.empty()?"Сохранённых кандидатов нет":"Сохранено "+cache.fetched_at+" · "+std::to_string(source_rows.size())+" кандидатов · требуется свежая проверка";
             }catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback=e.what();}
             source_done=true;PostMessageW(window,source_message,0,0);
@@ -6277,7 +6217,7 @@ struct App {
         if(source_worker.joinable())source_worker.join();
         std::map<std::string,std::vector<std::shared_ptr<const SourceCacheRow>>> previous;Json prior_states;{std::lock_guard lock(source_mutex);
             for(auto& r:source_rows)if(!r.source_id.empty()){auto record=std::make_shared<SourceCacheRow>(SourceCacheRow{std::move(r.uri),std::move(r.name),r.source_id,r.measured_at,r.previous_state,r.previous_https_ms,r.source_ids});if(record->source_ids.empty())record->source_ids.push_back(record->source_id);for(const auto& id:record->source_ids)previous[id].push_back(record);}
-            prior_states=source_states;source_rows.clear();source_states=Json::object();source_reports.clear();source_feedback="Скачивание выбранных списков…";}
+            prior_states=source_states;source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_feedback="Скачивание выбранных списков…";}
         auto priority=[&](const Json& item){try{return prior_states.at(item.at("id").get<std::string>()).value("exclusive_working",0ULL);}catch(...){return 0ULL;}};std::stable_sort(selected.begin(),selected.end(),[&](const auto& a,const auto& b){return priority(a)>priority(b);});source_paused=false;
         source_page=0;source_country.clear();source_anonymity=-1;state().inputs[state().page][code_id].clear();source_scan_after_fetch=scan_after;source_fetch_cancelled=false;source_running=true;source_done=false;
         const int fetch_budget=source_performance==0?2:source_performance==2?6:4;
@@ -6401,7 +6341,9 @@ struct App {
         });build();
     }
     void check_source_exits(std::vector<std::size_t> indexes){
-        if(source_running||indexes.empty()||indexes.size()>25||!confirm_exit_observation())return;
+        std::uint64_t revision=0;{std::lock_guard lock(source_mutex);revision=source_rows_revision;}
+        if(source_running||indexes.empty()||indexes.size()>25||!confirm_exit_observation()||source_running)return;
+        {std::lock_guard lock(source_mutex);if(revision!=source_rows_revision)return;}
         if(source_worker.joinable())source_worker.join();
         source_running=true;source_exit_running=true;source_done=false;source_paused=false;
         {std::lock_guard lock(source_mutex);source_feedback="IP, страна и анонимность · 0 / "+std::to_string(indexes.size());}
@@ -6443,6 +6385,26 @@ struct App {
         if(std::find(native_source_ids.begin(),native_source_ids.end(),native_source_selected)==native_source_ids.end())native_source_selected=native_source_ids.empty()?"":native_source_ids.front();auto selected=std::find(native_source_ids.begin(),native_source_ids.end(),native_source_selected);if(selected!=native_source_ids.end()){const auto row=static_cast<int>(selected-native_source_ids.begin());if(ListView_GetNextItem(native_source_list,-1,LVNI_SELECTED)!=row){ListView_SetItemState(native_source_list,row,LVIS_SELECTED|LVIS_FOCUSED,LVIS_SELECTED|LVIS_FOCUSED);ListView_EnsureVisible(native_source_list,row,FALSE);}}
         y+=table_h+5;auto detail=widget(L"STATIC","",25742,0,y,w,32);skin(detail,12,false,false,false,palette.panel,palette.muted);native_source_details();return y+36;
     }
+    struct CandidateDisplay{std::size_t index{};std::uint64_t revision{};std::string id,rating_id,protocol,host,name,previous,when,country,ip;unsigned short port{};long long https_ms=0,previous_ms=0;ProfileHealthState state=ProfileHealthState::unavailable;ProxyAnonymity anonymity=ProxyAnonymity::unknown;bool measured=false,classic=false,pinned=false,has_exit=false;std::string icmp;};
+    struct CandidateProof{std::size_t index{};std::uint64_t revision{};std::string id,rating_id;};
+    std::vector<CandidateProof> source_result_proofs;
+    static std::string candidate_identity(std::uint64_t revision,std::size_t index,const std::string& rating){return std::to_string(revision)+":"+std::to_string(index)+":"+rating;}
+    bool candidate_exact_locked(const CandidateProof& proof)const{return !proof.rating_id.empty()&&proof.revision==source_rows_revision&&proof.index<source_rows.size()&&source_rows[proof.index].rating_id==proof.rating_id&&candidate_identity(proof.revision,proof.index,proof.rating_id)==proof.id;}
+    std::pair<std::size_t,std::size_t> source_result_visible_range()const{
+        if(native_profile_page!="routing-sources"||!native_profile_list||!native_profile_model.size())return {0,0};const auto top=std::max(0,ListView_GetTopIndex(native_profile_list));const auto per=std::max(1,ListView_GetCountPerPage(native_profile_list));const auto begin=std::min(native_profile_model.size(),static_cast<std::size_t>(top));return {begin,std::min(native_profile_model.size(),begin+static_cast<std::size_t>(per))};
+    }
+    void source_result_range_label(){auto [begin,end]=source_result_visible_range();const auto text=std::to_string(end?begin+1:0)+"–"+std::to_string(end)+" из "+std::to_string(native_profile_model.size());if(auto label=GetDlgItem(viewport,25452)){SetWindowTextW(label,wide(text).c_str());InvalidateRect(label,nullptr,FALSE);}}
+    std::optional<CandidateProof> source_result_selected(){auto chosen=native_profile_action_selection("routing-sources");if(!chosen)return {};auto n=native_profile_model.index(chosen->id);if(!n||*n>=source_result_proofs.size())return {};const auto proof=source_result_proofs[*n];if(proof.id!=chosen->id)return {};std::lock_guard lock(source_mutex);if(!candidate_exact_locked(proof))return {};return proof;}
+    void source_result_check(bool all,bool exits){
+        if(source_running||native_profile_page!="routing-sources"||native_profile_model.size()!=source_result_proofs.size())return;auto [from,to]=all?std::pair<std::size_t,std::size_t>{0,source_result_proofs.size()}:source_result_visible_range();std::vector<std::size_t> indexes;{
+            std::lock_guard lock(source_mutex);if(to>source_result_proofs.size())return;for(std::size_t n=from;n<to;++n){const auto& proof=source_result_proofs[n];if(proof.revision!=source_rows_revision){source_feedback="Список кандидатов изменился; запросы не отправлены";PostMessageW(hwnd,source_message,0,0);return;}if(!candidate_exact_locked(proof))continue;const auto& r=source_rows[proof.index];if(!exits||(r.health&&r.health->state==ProfileHealthState::reachable&&classic_proxy_protocol(r.profile)&&!r.pinned_uri.empty()))indexes.push_back(proof.index);if(exits&&indexes.size()==25)break;}}
+        if(!indexes.empty()){if(exits)check_source_exits(std::move(indexes));else check_source(std::move(indexes));}
+        else{{std::lock_guard lock(source_mutex);source_feedback=exits?"Нет видимых подтверждённых классических прокси для проверки выхода":"Нет кандидатов с точной идентичностью в выбранном диапазоне";}build();}
+    }
+    void source_result_save(){if(source_running||!store||store->readonly())return;auto proof=source_result_selected();if(!proof)return;SubscriptionPlan plan;struct Wipe{SubscriptionPlan& plan;~Wipe(){for(auto& uri:plan.uris)if(!uri.empty())SecureZeroMemory(uri.data(),uri.size());}} wipe{plan};{
+        std::lock_guard lock(source_mutex);if(!candidate_exact_locked(*proof))return;const auto& r=source_rows[proof->index];if(!r.health||r.health->state!=ProfileHealthState::reachable||r.pinned_uri.empty())return;plan.uris.push_back(r.pinned_uri);}
+        auto receipt=import_profiles(*store,plan);{std::lock_guard lock(source_mutex);source_feedback=receipt.added?"Сервер сохранён":"Сервер уже есть или хранилище заполнено";}build();
+    }
     float routing_sources_view(float w){
         restore_source_cache();
         const bool compact_source=w<730,one_toolbar=w>=900;
@@ -6460,18 +6422,15 @@ struct App {
         const char* modes[]={"Щадящий","Баланс","Максимум"};
         for(int i=0;i<3;++i){auto c=button(modes[i],mode_x+i*(third+6),top,third,30,[this,i]{if(source_running)return;source_performance=i;if(store&&!store->readonly())store->set("source-performance-v1",std::to_string(i));build();},source_performance==i,nullptr,25085+i);tab_visual(c,modes[i],-1,third,13.f);EnableWindow(c,!source_running);}top+=35;
         const ScannerRatingMap empty_ratings;const auto& historical=source_catalog_first?empty_ratings:scanner_history(true);const auto effective_source_rating_mode=scanner_rating_ready(source_history_cache)?source_rating_mode:0;
-        struct Index {std::size_t index;std::int64_t latency;const ScannerRatingSummary* rating;};
-        std::vector<Index> filtered;std::vector<std::pair<std::size_t,SourceRow>> rows;
-        std::map<std::string,std::string> reports;struct Counts{std::size_t checked=0,working=0,exclusive=0;};std::map<std::string,Counts> counts;
-        std::string feedback;std::size_t total=0,worked=0,checked=0,first=0,last=0,page_size=12;
-        {std::lock_guard lock(source_mutex);reports=source_reports;feedback=source_feedback;total=source_rows.size();
-         for(std::size_t i=0;i<source_rows.size();++i){auto& r=source_rows[i];
-             bool good=r.health&&r.health->state==ProfileHealthState::reachable;if(good)++worked;const bool seen=r.health&&r.health->state!=ProfileHealthState::cancelled;if(seen)++checked;
-             for(const auto& id:r.source_ids){auto& count=counts[id];if(seen)++count.checked;if(good){++count.working;if(r.source_ids.size()==1)++count.exclusive;}}
-             if(!source_catalog_first&&scanner_rating_filter(scanner_rating_for(historical,r.rating_id),effective_source_rating_mode)&&observed_country_matches(r.exit,source_country)&&anonymity_matches(r.exit,source_anonymity)&&(source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol))filtered.push_back({i,good?r.health->latency_ms:0,&scanner_rating_for(historical,r.rating_id)});
-         }
-         if(!source_catalog_first){if(effective_source_rating_mode==1||effective_source_rating_mode==2)std::stable_sort(filtered.begin(),filtered.end(),[](const auto& a,const auto& b){return scanner_rating_precedes(*a.rating,*b.rating);});else if(source_filter=="Рабочие")std::stable_sort(filtered.begin(),filtered.end(),[](const auto& a,const auto& b){return a.latency<b.latency;});
-         if(source_page*page_size>=filtered.size())source_page=0;first=std::min(source_page*page_size,filtered.size());last=std::min(first+page_size,filtered.size());for(auto i=first;i<last;++i){auto n=filtered[i].index;rows.emplace_back(n,source_rows[n]);}}}
+        std::vector<CandidateDisplay> candidates;std::map<std::string,std::string> reports;struct Counts{std::size_t checked=0,working=0,exclusive=0;};std::map<std::string,Counts> counts;
+        std::string feedback;std::size_t total=0,worked=0,checked=0;
+        {std::lock_guard lock(source_mutex);reports=source_reports;feedback=source_feedback;total=source_rows.size();if(!source_catalog_first)candidates.reserve(total);
+         for(std::size_t i=0;i<source_rows.size();++i){const auto& r=source_rows[i];const bool good=r.health&&r.health->state==ProfileHealthState::reachable;if(good)++worked;const bool seen=r.health&&r.health->state!=ProfileHealthState::cancelled;if(seen)++checked;
+             if(source_catalog_first){for(const auto& id:r.source_ids){auto& count=counts[id];if(seen)++count.checked;if(good){++count.working;if(r.source_ids.size()==1)++count.exclusive;}}}
+             else if((source_filter=="Все"||(source_filter=="Рабочие"&&good)||(source_filter=="HTTP"&&r.profile.protocol=="http")||source_filter==r.profile.protocol)&&observed_country_matches(r.exit,source_country)&&anonymity_matches(r.exit,source_anonymity)){
+                 CandidateDisplay row;row.index=i;row.revision=source_rows_revision;row.rating_id=r.rating_id;row.id=candidate_identity(row.revision,i,row.rating_id);row.protocol=r.profile.protocol;row.host=r.profile.host;row.port=r.profile.port;row.name=r.name;row.previous=r.previous_state;row.when=r.measured_at;row.previous_ms=r.previous_https_ms;row.classic=classic_proxy_protocol(r.profile);row.pinned=!r.pinned_uri.empty();row.measured=r.health.has_value();if(r.health){row.state=r.health->state;row.https_ms=r.health->latency_ms;}if(r.exit){row.has_exit=true;row.ip=r.exit->ip;row.country=r.exit->country;row.anonymity=r.exit->anonymity;}if(r.icmp)row.icmp=r.icmp->detail;candidates.push_back(std::move(row));}
+         }}
+        if(!source_catalog_first){candidates.erase(std::remove_if(candidates.begin(),candidates.end(),[&](const auto& row){return !scanner_rating_filter(scanner_rating_for(historical,row.rating_id),effective_source_rating_mode);}),candidates.end());if(effective_source_rating_mode==1||effective_source_rating_mode==2)std::stable_sort(candidates.begin(),candidates.end(),[&](const auto& a,const auto& b){return scanner_rating_precedes(scanner_rating_for(historical,a.rating_id),scanner_rating_for(historical,b.rating_id));});else if(source_filter=="Рабочие")std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a,const auto& b){return a.https_ms<b.https_ms;});}
         const auto info_text=(source_paused?std::string("Пауза · новые операции ожидают. "):std::string{})+(feedback.empty()?"Выбрано источников: "+std::to_string(source_selected.size()):feedback);const float info_w=compact_source?w:w*.49f;
         auto info=label(info_text,0,top,info_w,26,readable_font(info_text,info_w,13.f),true,false,palette.accent);SetWindowLongPtrW(info,GWLP_ID,273);fit_text(info,info_text);
         const auto totals="Кандидаты: "+std::to_string(total)+" · Проверено: "+std::to_string(checked)+" · Рабочие: "+std::to_string(worked);
@@ -6493,34 +6452,23 @@ struct App {
                 y=native_source_catalog(w,y,std::move(ids),std::move(names));
             }catch(const std::exception& e){y+=34;label(e.what(),0,y,w,68,14);y+=76;}return y+12;
         }
-        if(!total){label("Нет кандидатов. Выберите источники и нажмите «Собрать и проверить».",0,y,w,58,14,false,false,palette.muted);return y+66;}
-        const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","wireguard","tuic","anytls","socks4","socks4a","Рабочие"};
-        auto fw=(w-16)/5;
-        for(std::size_t i=0;i<filters.size();++i){auto f=filters[i];button(f,(i%5)*(fw+4),y+(i/5)*36,fw,32,[this,f]{source_filter=f;source_page=0;build();},source_filter==f);}y+=static_cast<float>(((filters.size()+4)/5)*36+4);
-        auto sort_history=dense_button("Сортировка и фильтр рейтинга источников",scanner_rating_ready(source_history_cache)?scanner_rating_mode_text(source_rating_mode):scanner_rating_status(source_history_cache),0,y,w,31,[&]{source_rating_mode=(source_rating_mode+1)%4;source_page=0;build();},source_rating_mode!=0,25451);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(source_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(source_rating_mode));EnableWindow(sort_history,scanner_rating_ready(source_history_cache));y+=37;
+        if(!total){label("Нет кандидатов. Выберите источники и нажмите «Собрать и проверить».",0,y,w,38,14,false,false,palette.muted);y+=42;}
+        const std::vector<std::string> filters={"Все","HTTP","https","socks5","vless","vmess","trojan","ss","hysteria2","wireguard","tuic","anytls","socks4","socks4a","Рабочие"};const float filter_w=compact_source?w*.43f:w*.31f;
+        dense_button("Фильтр кандидатов",source_filter+" ▾",0,y,filter_w,31,[this,filters]{HMENU menu=CreatePopupMenu();if(!menu)return;for(std::size_t n=0;n<filters.size();++n)AppendMenuW(menu,MF_STRING,static_cast<UINT_PTR>(n+1),wide(filters[n]).c_str());POINT p{};GetCursorPos(&p);const auto cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);if(cmd>0&&static_cast<std::size_t>(cmd)<=filters.size()){source_filter=filters[cmd-1];source_page=0;build();}});
+        auto sort_history=dense_button("Сортировка и фильтр рейтинга источников",scanner_rating_ready(source_history_cache)?scanner_rating_mode_text(source_rating_mode):scanner_rating_status(source_history_cache),filter_w+6,y,w-filter_w-6,31,[&]{source_rating_mode=(source_rating_mode+1)%4;source_page=0;build();},source_rating_mode!=0,25451);SetPropW(sort_history,L"Contour.ScannerRatingMode",reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(source_rating_mode+1)));fit_text(sort_history,scanner_rating_mode_text(source_rating_mode));EnableWindow(sort_history,scanner_rating_ready(source_history_cache));y+=37;
         y=country_filter_controls(w,y,code_id,source_country,true);y=anonymity_controls(w,y,source_anonymity,true);
-        std::vector<std::size_t> checks,all_checks;for(const auto& row:rows)checks.push_back(row.first);for(auto row:filtered)all_checks.push_back(row.index);
-        if(!source_running&&!all_checks.empty()){if(!checks.empty())button("Проверить страницу",0,y,half,34,[this,checks]{check_source(checks);});button("Проверить всё ("+std::to_string(all_checks.size())+")",half+8,y,half,34,[this,all_checks]{check_source(all_checks);},true);}
-        else label("Контроль Google/Cloudflare и закрепление публичного IP.",0,y,w,34,13,false,false,palette.muted);y+=40;
-        if(!source_running&&!route_busy()){std::vector<std::size_t> exits;for(const auto& [index,r]:rows){if(r.health&&r.health->state==ProfileHealthState::reachable&&classic_proxy_protocol(r.profile)&&!r.pinned_uri.empty())exits.push_back(index);}
-            if(!exits.empty()){button("Выход и анонимность страницы ("+std::to_string(exits.size())+")",0,y,w,34,[this,exits]{check_source_exits(exits);});y+=40;}}
-        button("←",0,y,50,30,[&]{if(source_page){--source_page;build();}});
-        SetWindowLongPtrW(label(std::to_string(filtered.empty()?0:first+1)+"–"+std::to_string(last)+" из "+std::to_string(filtered.size()),60,y,w-120,30,14,true),GWLP_ID,25452);
-        button("→",w-50,y,50,30,[this,last,count=filtered.size()]{if(last<count){++source_page;build();}});y+=38;
-        for(const auto& [index,r]:rows){const bool good=r.health&&r.health->state==ProfileHealthState::reachable;const bool classic=good&&classic_proxy_protocol(r.profile);const auto rating=scanner_rating_for(historical,r.rating_id);const float rating_space=rating.checks?28.f:0.f;float extra=(classic&&r.exit?62.f:0.f)+(r.icmp?34.f:0.f);
-            panel(0,y,w,(good&&!source_running?112.f+extra:81.f)+rating_space);
-            label(r.profile.protocol+" · "+r.profile.host+":"+std::to_string(r.profile.port),10,y+4,w*.67f-12,27,14,true,true);
-            label(good?std::to_string(r.health->latency_ms)+" мс HTTPS":"—",w*.68f,y+4,w*.31f-9,27,13,true,true,good?palette.accent:palette.muted);
-            label(r.name+" · "+(r.health?r.health->detail:r.measured_at.empty()?"Не проверен":"История: "+std::string(r.previous_state=="reachable"?"Доступен ранее":r.previous_state=="inconclusive"?"Неопределённо":r.previous_state=="unexpected_http"?"HTTP не подтверждён":"Недоступен ранее")+" · "+r.measured_at+(r.previous_state=="reachable"?" · "+std::to_string(r.previous_https_ms)+" мс HTTPS":"")+" · требуется свежая проверка"),10,y+34,w-20,42,12,false,true,good?palette.accent:palette.muted);
-            if(rating.checks){auto ctl=label(scanner_rating_text(rating),10,y+77,w-20,25,12,false,true,palette.muted);fit_text(ctl,scanner_rating_text(rating));if(index==rows.front().first)SetWindowLongPtrW(ctl,GWLP_ID,25453);}
-            if(good&&!source_running){const float action=(w-28)/3;button("Сохранить",10,y+78+rating_space,action,29,[this,index]{
-                if(!store||store->readonly())throw std::runtime_error("Хранилище недоступно");SubscriptionPlan plan;
-                {std::lock_guard lock(source_mutex);auto& r=source_rows.at(index);if(!r.health||r.health->state!=ProfileHealthState::reachable||r.pinned_uri.empty())throw std::runtime_error("Сервер не проверен");plan.uris.push_back(r.pinned_uri);}
-                auto receipt=import_profiles(*store,plan);{std::lock_guard lock(source_mutex);source_feedback=receipt.added?"Сервер сохранён":"Сервер уже есть или хранилище заполнено";}build();},true);
-                if(classic&&!route_busy())button("IP и анонимность",14+action,y+78+rating_space,action,29,[this,index]{check_source_exits({index});});if(!route_busy())button("ICMP пинг",18+2*action,y+78+rating_space,action,29,[this,index]{check_source_ping(index);});if(classic&&r.exit)label(r.exit->detail,10,y+111+rating_space,w-20,56,12,false,true,palette.muted);if(r.icmp)label("ICMP текущая сеть: "+r.icmp->detail,10,y+111+rating_space+(classic&&r.exit?62.f:0.f),w-20,32,12,false,true,r.icmp->state=="ok"?palette.accent:palette.muted);
-            }
-            y+=(good&&!source_running?120.f+extra:89.f)+rating_space;
-        }
+        const float aw=dashboard::cell(w,3,6);auto visible_check=button("Проверить видимые",0,y,aw,31,[&]{source_result_check(false,false);});auto all_check=button("Проверить всё ("+std::to_string(candidates.size())+")",aw+6,y,aw,31,[&]{source_result_check(true,false);},true);auto exit_check=button("IP / страна видимых",2*(aw+6),y,aw,31,[&]{source_result_check(false,true);});EnableWindow(visible_check,!source_running&&!candidates.empty());EnableWindow(all_check,!source_running&&!candidates.empty());EnableWindow(exit_check,!source_running&&!route_busy()&&!candidates.empty());y+=36;
+        static_assert(ProfileListSnapshot::capacity>=source_total_entries);std::vector<ProfileListRow> model;model.reserve(candidates.size());source_result_proofs.clear();source_result_proofs.reserve(candidates.size());
+        for(const auto& row:candidates){const auto rating=scanner_rating_for(historical,row.rating_id);const bool good=row.measured&&row.state==ProfileHealthState::reachable;const auto status=good?"Доступно":row.measured?(row.state==ProfileHealthState::inconclusive?"Неопределённо":row.state==ProfileHealthState::cancelled?"Отменено":"Не подтверждено"):row.when.empty()?"Не измерено":"Прошлая проверка";model.push_back({row.id,{wide(row.host+":"+std::to_string(row.port)),wide(row.protocol),wide(row.country.empty()?"—":row.country),wide(good?std::to_string(row.https_ms)+" мс":"—"),wide(status),wide(rating.checks?std::to_string(100*rating.successes/rating.checks)+"%":"—")}});source_result_proofs.push_back({row.index,row.revision,row.id,row.rating_id});}
+        const std::array<const wchar_t*,6> headings={L"Адрес",L"Протокол",L"Страна",L"HTTPS",L"Состояние",L"Рейтинг"};const std::array<float,6> shares=compact_source?std::array<float,6>{.43f,.18f,0,.15f,.24f,0}:std::array<float,6>{.28f,.15f,.10f,.15f,.20f,.12f};const float table_h=compact_source?132.f:235.f;
+        native_profile_table("routing-sources","Кандидаты и результаты проверки",0,y,w,table_h,std::move(model),headings,shares);y+=table_h+4;
+        auto range=label("",0,y,w,23,12,true,true,palette.muted);SetWindowLongPtrW(range,GWLP_ID,25452);source_result_range_label();y+=27;
+        auto proof=source_result_selected();if(proof){auto at=std::find_if(candidates.begin(),candidates.end(),[&](const auto& row){return row.id==proof->id;});if(at!=candidates.end()){const auto& row=*at;const auto title=row.protocol+" · "+row.host+":"+std::to_string(row.port);auto title_control=label(title,0,y,w,27,14,true,true);SetWindowLongPtrW(title_control,GWLP_ID,25755);fit_text(title_control,title);y+=30;
+            const bool good=row.measured&&row.state==ProfileHealthState::reachable;std::string detail=row.name+" · "+(good?"Доступно · "+std::to_string(row.https_ms)+" мс HTTPS":row.measured?"Текущая проверка не подтвердила доступность":row.when.empty()?"Не проверен":"Прошлая проверка: "+row.when+" · "+(row.previous=="reachable"?"Доступен ранее":row.previous=="inconclusive"?"Неопределённо":row.previous=="unexpected_http"?"HTTP не подтверждён":"Недоступен ранее")+(row.previous=="reachable"?" · "+std::to_string(row.previous_ms)+" мс HTTPS":""));fit_text(label(detail,0,y,w,32,12,false,true,palette.muted),detail);y+=36;
+            const auto rating=scanner_rating_for(historical,row.rating_id);if(rating.checks){auto ctl=label(scanner_rating_text(rating),0,y,w,25,12,false,true,palette.muted);SetWindowLongPtrW(ctl,GWLP_ID,25453);fit_text(ctl,scanner_rating_text(rating));y+=29;}
+            if(good&&!source_running&&row.pinned){auto save=button("Сохранить",0,y,aw,30,[&]{source_result_save();},true);EnableWindow(save,store&&!store->readonly());if(row.classic&&!route_busy())button("IP и анонимность",aw+6,y,aw,30,[&]{if(auto p=source_result_selected())check_source_exits({p->index});});if(!route_busy())button("ICMP пинг",2*(aw+6),y,aw,30,[&]{if(auto p=source_result_selected())check_source_ping(p->index);});y+=35;}
+            if(row.has_exit){const auto exit="Выход: "+row.ip+" · "+row.country+" · "+proxy_anonymity_label(row.anonymity);fit_text(label(exit,0,y,w,30,12,false,true,palette.muted),exit);y+=34;}if(!row.icmp.empty()){label("ICMP текущая сеть: "+row.icmp,0,y,w,30,12,false,true,palette.muted);y+=34;}
+        }}else{label(candidates.empty()?"Нет кандидатов по выбранным фильтрам.":"Точная идентичность выбранного кандидата не подтверждена; действие недоступно.",0,y,w,30,12,false,true,palette.muted);y+=34;}
         return y+12;
     }
     std::string task_row_identity(const Report& r)const{return r.title+" · "+task_state_name(r.state)+" · №"+std::to_string(r.id);}
@@ -6902,8 +6850,8 @@ struct App {
     void build() {
         if(!hwnd||!viewport||rebuilding)return;if(router_prepare_busy&&(root!=1||state().page!="tool:routers")&&router_prepare_worker.joinable())router_prepare_worker.request_stop();if(!network_scope_visible()){KillTimer(hwnd,network_scope_timer);network_scope_ui={};if(network_scope_worker.joinable())network_scope_worker.request_stop();}else{SetTimer(hwnd,network_scope_timer,1000,nullptr);request_network_scope();}if(root!=1||state().page!="route-app-sockets"){app_socket_monitor.select({});KillTimer(hwnd,app_socket_timer);}creating_caption=false;const bool navigation_changed=rendered_root!=root||rendered_page!=state().page;
         capture();dns_comparison_measurements.clear();if(rendered_page=="qr-scan"&&(rendered_root!=root||state().page!="qr-scan"))qr_leave();if(rendered_page=="media-mask"&&(rendered_root!=root||state().page!="media-mask"))mask_leave();rebuilding=true;survey_visible=false;if(survey_surface)ShowWindow(survey_surface,SW_HIDE);media_visible=false;browser_visible=false;vnc_visible=false;camera_video_visible=false;rdp_visible=false;if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);if(camera_surface)ShowWindow(camera_surface,SW_HIDE);if(vnc_surface)ShowWindow(vnc_surface,SW_HIDE);seek_drag=false;if(media_surface)ShowWindow(media_surface,SW_HIDE);if(browser_surface)ShowWindow(browser_surface,SW_HIDE);int focused_id=GetFocus()?GetDlgCtrlID(GetFocus()):0;input=nullptr;
-        if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();if(root!=1||state().page!="routing-sources"||!source_catalog_first){persistent_shell.erase(25740);native_source_list=nullptr;native_source_ids.clear();native_source_rows.clear();}if(root!=1||state().page!="tool:dpi"||(dpi_section!=0&&dpi_section!=1)){persistent_shell.erase(25730);native_dpi_list=nullptr;native_dpi_draft.reset();native_dpi_ids.clear();native_dpi_rows.clear();}if(root!=1||state().page!="tool:smartdns"||dns_section!=1){persistent_shell.erase(25720);if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);if(native_dns_images)ImageList_Destroy(native_dns_images);native_dns_images=nullptr;native_dns_icon_px=0;native_dns_list=nullptr;native_dns_ids.clear();native_dns_rows.clear();native_dns_row_transport.clear();native_dns_pending_id.clear();native_dns_pending_transport.clear();}if(root!=1||state().page!="tool:keys"){for(int id=25694;id<=25710;++id)persistent_shell.erase(id);persistent_shell.erase(5382);native_route_pending_edit.clear();native_route_list=nullptr;native_route_ids.clear();native_route_rows.clear();}for(auto c:widgets){const auto id=GetDlgCtrlID(c);auto keep=persistent_shell.find(id);if(keep==persistent_shell.end()||keep->second!=c)DestroyWindow(c);}widgets.clear();backdrops.clear();actions.clear();persistent_shell_geometry.clear();next_id=500;
-        if(native_route_list)SendMessageW(native_route_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_dns_list)SendMessageW(native_dns_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_dpi_list)SendMessageW(native_dpi_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_source_list)SendMessageW(native_source_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);
+        if(full_text_tooltips){DestroyWindow(full_text_tooltips);full_text_tooltips=nullptr;}tooltip_texts.clear();if(root!=1||(state().page!="route-servers"&&state().page!="profile-scan"&&(state().page!="routing-sources"||source_catalog_first))||state().page!=native_profile_page){persistent_shell.erase(25750);native_profile_list=nullptr;native_profile_page.clear();native_profile_pending.reset();native_profile_model.replace({});}if(root!=1||state().page!="routing-sources"||!source_catalog_first){persistent_shell.erase(25740);native_source_list=nullptr;native_source_ids.clear();native_source_rows.clear();++source_rows_revision;}if(root!=1||state().page!="tool:dpi"||(dpi_section!=0&&dpi_section!=1)){persistent_shell.erase(25730);native_dpi_list=nullptr;native_dpi_draft.reset();native_dpi_ids.clear();native_dpi_rows.clear();}if(root!=1||state().page!="tool:smartdns"||dns_section!=1){persistent_shell.erase(25720);if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);if(native_dns_images)ImageList_Destroy(native_dns_images);native_dns_images=nullptr;native_dns_icon_px=0;native_dns_list=nullptr;native_dns_ids.clear();native_dns_rows.clear();native_dns_row_transport.clear();native_dns_pending_id.clear();native_dns_pending_transport.clear();}if(root!=1||state().page!="tool:keys"){for(int id=25694;id<=25710;++id)persistent_shell.erase(id);persistent_shell.erase(5382);native_route_pending_edit.clear();native_route_list=nullptr;native_route_ids.clear();native_route_rows.clear();}for(auto c:widgets){const auto id=GetDlgCtrlID(c);auto keep=persistent_shell.find(id);if(keep==persistent_shell.end()||keep->second!=c)DestroyWindow(c);}widgets.clear();backdrops.clear();actions.clear();persistent_shell_geometry.clear();next_id=500;
+        if(native_route_list)SendMessageW(native_route_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_dns_list)SendMessageW(native_dns_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_dpi_list)SendMessageW(native_dpi_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_source_list)SendMessageW(native_source_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);if(native_profile_list)SendMessageW(native_profile_list,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),FALSE);
         if(input_font)DeleteObject(input_font);
         RECT rc;GetClientRect(hwnd,&rc);const float caption=caption_logical();float w=rc.right/factor(),h=std::max(1.f,rc.bottom/factor()-caption);
         input_font=CreateFontW(-px(w>=1400&&h>=850?18.f:15.f),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
@@ -7318,8 +7266,9 @@ struct App {
             if(auto it=actions.find(id);it!=actions.end()){auto call=it->second;call();}
             return 0;
         }
-        case WM_NOTIFY:if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_route_list)return native_route_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dns_list)return native_dns_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dpi_list)return native_dpi_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_source_list)return native_source_notice(reinterpret_cast<NMHDR*>(lp));break;
+        case WM_NOTIFY:if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_route_list)return native_route_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dns_list)return native_dns_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_dpi_list)return native_dpi_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_source_list)return native_source_notice(reinterpret_cast<NMHDR*>(lp));if(lp&&reinterpret_cast<NMHDR*>(lp)->hwndFrom==native_profile_list)return native_profile_notice(reinterpret_cast<NMHDR*>(lp));break;
         case WM_COMMAND:
+            if(lp==0&&LOWORD(wp)==25751){auto selection=std::exchange(native_profile_pending,std::nullopt);if(selection&&root==1&&state().page==native_profile_page&&native_profile_model.current(*selection)){auto row=ListView_GetNextItem(native_profile_list,-1,LVNI_SELECTED);auto actual=row>=0?native_profile_model.select(static_cast<std::size_t>(row)):std::nullopt;if(actual&&actual->id==selection->id){native_profile_selection()=selection->id;build();}}return 0;}
             if(lp==0&&LOWORD(wp)==25741){if(root==1&&state().page=="routing-sources"&&source_catalog_first)build();return 0;}
             if(lp==0&&LOWORD(wp)==25721){auto id=std::exchange(native_dns_pending_id,std::string{});auto transport=std::exchange(native_dns_pending_transport,std::string{});if(root==1&&state().page=="tool:smartdns"&&dns_section==1&&!dns_running&&transport==dns_transport&&std::find(native_dns_ids.begin(),native_dns_ids.end(),id)!=native_dns_ids.end())choose_dns_matrix_provider(id,transport);return 0;}
             if(lp==0&&(LOWORD(wp)==25701||LOWORD(wp)==25702)){if(root==1&&state().page=="tool:keys"){if(LOWORD(wp)==25701)build();else{auto id=std::exchange(native_route_pending_edit,std::string{});if(id==design_route_selected)native_route_edit();}}return 0;}

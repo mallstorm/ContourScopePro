@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "sha256_bytes_win.hpp"
 #include <array>
+#include <algorithm>
 #include <stdexcept>
 #include <unordered_set>
 namespace contour {
@@ -52,6 +53,10 @@ GatewayProfile load_profile(const Store& store,std::size_t index){
 void remove_profile(Store& store,std::size_t index){
     auto list=read_profiles(store);if(index>=list.size())throw std::runtime_error("Профиль не найден");
     list.erase(list.begin()+static_cast<std::ptrdiff_t>(index));write_profiles(store,list);
+}
+void remove_profile_by_id(Store& store,const std::string& id){
+    auto list=read_profiles(store);auto at=std::find_if(list.begin(),list.end(),[&](const auto& entry){return profile_id(GatewayProfile::parse(entry))==id;});
+    if(at==list.end())throw std::runtime_error("Профиль не найден");list.erase(at);write_profiles(store,list);
 }
 SubscriptionReceipt import_profiles(Store& store,const SubscriptionPlan& plan){
     auto list=read_profiles(store);std::unordered_set<std::string> existing;

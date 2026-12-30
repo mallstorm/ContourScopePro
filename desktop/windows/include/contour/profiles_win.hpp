@@ -11,5 +11,6 @@ std::string load_profile_uri_by_id(const Store& store,const std::string& id);
 GatewayProfile load_profile_by_id(const Store& store,const std::string& id);
 std::string profile_id(const GatewayProfile& profile);
 void remove_profile(Store& store,std::size_t index);
+void remove_profile_by_id(Store& store,const std::string& id);
 SubscriptionReceipt import_profiles(Store& store,const SubscriptionPlan& plan);
 }

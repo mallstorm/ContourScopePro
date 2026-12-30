@@ -1307,3 +1307,9 @@ if(WIN32 AND CONTOUR_XRAY_DIR AND CONTOUR_SUB_TEST_PYTHON AND TARGET contour-tun
   add_test(NAME windows-system-dns-ordinary-control-loss-rollback COMMAND "${CONTOUR_SUB_TEST_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/check_smart_dns_split_tun.py" "${CONTOUR_XRAY_DIR}/xray.exe" $<TARGET_FILE:contour-tun-lab-client> $<TARGET_FILE:contour-tun-full-test> --system-dns-loss)
   set_tests_properties(windows-system-dns-ordinary-control-loss-rollback PROPERTIES TIMEOUT 180 SKIP_RETURN_CODE 77 LABELS "requires-administrator-disposable-ci" RUN_SERIAL TRUE)
 endif()
+
+# Additional actual large offline UI fixture. No endpoint contact; preserve all prior CTest numbers.
+if(WIN32 AND TARGET contour-ui-tests)
+  add_test(NAME windows-native-30000-source-view COMMAND contour-ui-tests $<TARGET_FILE:Contour> ${CMAKE_BINARY_DIR}/ui-evidence/large-source-view --large-source-view)
+  set_tests_properties(windows-native-30000-source-view PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+endif()
