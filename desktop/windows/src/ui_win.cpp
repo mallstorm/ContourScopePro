@@ -761,7 +761,9 @@ struct App {
     void switch_routing_workspace(std::string page){
         capture();const bool previous_scanner=root==1&&scanner_workspace_page(state().page);scanner_context=page=="profile-scan"||page=="route-servers"||page=="routing-sources"||(page=="route-monitor"&&previous_scanner);root=1;state().page=std::move(page);state().scroll=0;build();
     }
+    bool diagnostic_report_context(){if(root!=1||state().page!="report")return false;const auto r=selected_report();return r&&r->title=="Диагностика блокировок";}
     std::string section_title() {
+        if(diagnostic_report_context())return "Диагностика сети";
         if(root==1&&state().page=="settings")return "Настройки";
         if(root==1&&scanner_workspace_page(state().page))return "Сканер серверов";
         if(root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign"))return "Smart DNS";
@@ -774,6 +776,7 @@ struct App {
         return std::array<std::string,4>{"Обзор сети","Инструменты","Задачи","Данные и проекты"}[root];
     }
     std::string section_description(){
+        if(diagnostic_report_context())return "Результат диагностики · DNS, TCP, TLS и HTTP";
         if(root==0)return "Соединение, измеренные счётчики и правила сервисов";
         if(root==2)return "Текущие задачи, результаты и история проверок";
         if(root==3)return "Локальное хранилище, проекты и отчёты";
@@ -6594,7 +6597,7 @@ struct App {
         float y=202;
         if(r->title=="Диагностика блокировок"&&r->state!=TaskState::running){panel(0,y,w,120);label("Что показала проверка",12,y+8,w-24,28,17,true,true);label(blocking_conclusion(*r),12,y+40,w-24,74,14,false,true,palette.muted);y+=132;}
         if(state().technical) {
-            const float size=std::clamp(available-215,200.f,440.f);
+            const float remaining=available-y-12.f;const float size=remaining>=160.f?std::min(remaining,440.f):200.f;
             report_box(report_text(*r),0,y,w,size);y+=size+12;
         }else{
             label("Этапы и результаты",0,y,w,26,16,true);y+=30;
@@ -6905,10 +6908,11 @@ struct App {
         auto logo=widget(L"STATIC","",25684,10.f,9.f,40.f,40.f,0,hwnd);skin(logo,15,false,false,false,palette.sidebar,palette.accent);DWORD_PTR brand_data=0;if(GetWindowSubclass(logo,skin_proc,1,&brand_data))reinterpret_cast<Skin*>(brand_data)->brand=true;
         make_label("CONTOUR",56,8,side-64,25,expanded?20.f:15.f,true,palette.accent,palette.sidebar,25685);
         make_label("SCOPE PRO",56,32,side-64,18,12,false,palette.text,palette.sidebar,25686);
+        const bool diagnostic_report=diagnostic_report_context();
         const bool header_status=expanded&&(root==2||root==3||route_home||state().page=="tool:smartdns"||state().page=="tool:blocking"||state().page=="tool:anon"||state().page=="browser");
         const float header_right=header_status?std::min(dns_workspace?(reference?330.f:248.f):(reference?550.f:330.f),contentw*(dns_workspace?.35f:(reference?.44f:.36f))):0.f;
         const float titlew=contentw-header_right-(header_status?8.f:0.f);
-        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:(route_home||state().page=="route-traffic"||state().page=="route-app-sockets")?2:(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign")?3:state().page=="tool:dpi"?4:state().page=="tool:blocking"?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser"||state().page=="browser-bookmarks")?7:8;
+        int header_icon=root==0?0:root==2?9:root==3?10:state().page=="settings"?11:scanner_workspace?1:(route_home||state().page=="route-traffic"||state().page=="route-app-sockets")?2:(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign")?3:state().page=="tool:dpi"?4:(state().page=="tool:blocking"||diagnostic_report)?5:state().page=="tool:devices"?6:(state().page=="tool:anon"||state().page=="browser"||state().page=="browser-bookmarks")?7:8;
         const auto heading_group=static_cast<UINT_PTR>(next_id);const float heading_y=route_home?8.f:reference?20.f:8.f,heading_h=route_home?34.f:reference?49.f:34.f,heading_icon_h=route_home?30.f:reference?44.f:34.f;auto heading_icon=widget(L"STATIC","",next_id++,side+14,row_center(heading_y,heading_h,heading_icon_h),reference?64.f:30.f,heading_icon_h,0,hwnd);SetPropW(heading_icon,L"Contour.RowCenter",reinterpret_cast<HANDLE>(heading_group));skin(heading_icon,15,false,false,false,palette.bg,palette.accent);DWORD_PTR hd=0;if(GetWindowSubclass(heading_icon,skin_proc,1,&hd)){auto* st=reinterpret_cast<Skin*>(hd);st->navigation=true;st->nav_icon=header_icon;st->active_tab=true;if(reference){st->nav_center=30.f;st->nav_scale=1.8f;}}
         auto heading=make_label(section_title(),side+(reference?90.f:49.f),heading_y,titlew-(reference?76.f:35.f),heading_h,route_home?25.f:reference?36.f:expanded?25.f:21.f,true,palette.text);SetWindowLongPtrW(heading,GWLP_ID,5370);SetPropW(heading,L"Contour.RowCenter",reinterpret_cast<HANDLE>(heading_group));if(DWORD_PTR d=0;GetWindowSubclass(heading,skin_proc,1,&d))reinterpret_cast<Skin*>(d)->row_text_center=true;
         if(expanded)make_label(section_description(),side+(reference?90.f:49.f),route_home?43.f:reference?(tall_reference?69.f:67.f):40.f,titlew-(reference?76.f:35.f),route_home?24.f:reference?(tall_reference?34.f:26.f):25.f,route_home?13.f:reference?16.f:12.f,false,palette.muted);
@@ -6975,9 +6979,9 @@ struct App {
             auto id=nav.id;auto tab=nav.tab;std::string tool=nav.tool;
             const auto page=state().page;
             auto contains=[&](const std::string& entry){return page==entry||std::find(state().back.begin(),state().back.end(),entry)!=state().back.end();};
-            bool targeted=routing_workspace||page.starts_with("card-")||page=="settings";
+            bool targeted=routing_workspace||page.starts_with("card-")||page=="settings"||diagnostic_report;
             for(const auto& other:entries)if(other.tab==1&&*other.tool&&contains(tool_page(other.tool)))targeted=true;
-            const bool selected=tab==root&&(tool.empty()?(tab!=1||!targeted):tool=="keys"?((routing_workspace&&!scanner_workspace&&page!="route-monitor")||page.starts_with("card-")):tool=="route-monitor"?page=="route-monitor"&&!scanner_context:tool=="settings"?page=="settings":tool=="profile-scan"?scanner_workspace:contains(tool_page(tool)));
+            const bool selected=tab==root&&(tool.empty()?(tab!=1||!targeted):tool=="keys"?((routing_workspace&&!scanner_workspace&&page!="route-monitor")||page.starts_with("card-")):tool=="route-monitor"?page=="route-monitor"&&!scanner_context:tool=="settings"?page=="settings":tool=="profile-scan"?scanner_workspace:tool=="blocking"?(diagnostic_report||contains(tool_page(tool))):contains(tool_page(tool)));
             if(index==10)make_label("Дополнительно",12,nav_start+index*row,side-24,16,11,false,palette.muted,palette.sidebar,25691);
             auto control=button(nav.name,8,nav_start+index*row+(index>=10?18.f:0.f),side-16,navh,[this,tab,tool]{if(tool.empty()){if(tab==1){capture();root=1;state().page.clear();state().back.clear();state().scroll=0;build();}else if(tab==2){capture();root=2;state().page.clear();state().back.clear();state().scroll=0;build();}else navigate(tab);}else if(tool=="route-monitor"){capture();root=1;scanner_context=false;state().page="route-monitor";state().back.clear();state().scroll=0;build();}else if(tool=="settings")settings();else open_section(tool);},selected,hwnd,id);
             DWORD_PTR skin_data=0;if(GetWindowSubclass(control,skin_proc,1,&skin_data)){
