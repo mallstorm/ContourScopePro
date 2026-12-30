@@ -770,8 +770,9 @@ struct App {
         capture();const bool previous_scanner=root==1&&scanner_workspace_page(state().page);scanner_context=page=="profile-scan"||page=="route-servers"||page=="routing-sources"||(page=="route-monitor"&&previous_scanner);root=1;state().page=std::move(page);state().scroll=0;build();
     }
     bool diagnostic_report_context(){if(root!=1||state().page!="report")return false;const auto r=selected_report();return r&&r->title=="Диагностика блокировок";}
+    bool router_report_context(){if(root!=1||state().page!="report")return false;const auto r=selected_report();return r&&(r->title=="Роутер · RouterOS"||r->title=="Роутер · OpenWrt");}
     std::string section_title() {
-        if(diagnostic_report_context())return "Диагностика сети";
+        if(diagnostic_report_context())return "Диагностика сети";if(router_report_context())return "Роутеры";
         if(root==1&&state().page=="settings")return "Настройки";
         if(root==1&&scanner_workspace_page(state().page))return "Сканер серверов";
         if(root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign"))return "Smart DNS";
@@ -784,7 +785,7 @@ struct App {
         return std::array<std::string,4>{"Обзор сети","Инструменты","Задачи","Данные и проекты"}[root];
     }
     std::string section_description(){
-        if(diagnostic_report_context())return "Результат диагностики · DNS, TCP, TLS и HTTP";
+        if(diagnostic_report_context())return "Результат диагностики · DNS, TCP, TLS и HTTP";if(router_report_context())return "Локальный снимок · только чтение HTTPS";
         if(root==0)return "Соединение, измеренные счётчики и правила сервисов";
         if(root==2)return "Текущие задачи, результаты и история проверок";
         if(root==3)return "Локальное хранилище, проекты и отчёты";
@@ -916,7 +917,13 @@ struct App {
     void finish() {
         if(!running||!done)return;
         if(worker.joinable())worker.join();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false))clear_camera();
-        if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();}blocking_active_report_id=0;running=false;tray();build();
+        if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();if(router_saved_result_id&&r.id==router_saved_result_id){
+            if(r.state==TaskState::cancelled)router_prepare_status="Чтение сохранённого профиля остановлено. См. локальную историю.";
+            else if(r.state==TaskState::completed&&r.result=="router_read")router_prepare_status="Снимок сохранённого профиля получен · №"+std::to_string(r.id)+".";
+            else if(r.state==TaskState::completed&&r.result=="router_partial")router_prepare_status="Снимок сохранённого профиля неполный · №"+std::to_string(r.id)+".";
+            else router_prepare_status="Снимок сохранённого профиля не получен. См. локальную историю.";
+            router_saved_result_id=0;
+        }}blocking_active_report_id=0;running=false;tray();build();
     }
     void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
     bool cancel_report(const TaskRunIdentity& requested){
@@ -2616,7 +2623,7 @@ struct App {
     struct RouterLibraryResult{std::uint64_t approval=0;std::string id,detail;};
     bool router_prepare_busy=false;std::mutex router_prepare_mutex;std::optional<RouterPrepared> router_prepare_pending;std::optional<RouterLibraryResult> router_library_pending;std::jthread router_prepare_worker;
     RouterProfileIndex router_profiles_index;bool router_profiles_available=false;std::string router_profile_selected,router_profile_revision,router_saved_pem,router_saved_pem_id,router_library_status;
-    std::atomic<std::uint64_t> router_profile_epoch{0};bool router_profile_active=false;std::int64_t router_saved_read_id=0;
+    std::atomic<std::uint64_t> router_profile_epoch{0};bool router_profile_active=false;std::int64_t router_saved_read_id=0,router_saved_result_id=0;
     void invalidate_router_profile_operation(){if(router_profile_active){router_profile_active=false;++router_profile_epoch;if(router_prepare_worker.joinable())router_prepare_worker.request_stop();}if(router_saved_read_id){router_saved_read_id=0;++router_profile_epoch;if(running&&worker.joinable())worker.request_stop();}}
     void router_profile_view_guard(){if(router_profile_active&&(root!=1||state().page!="tool:routers"||!IsWindowVisible(hwnd)||IsIconic(hwnd)))invalidate_router_profile_operation();if(router_saved_read_id){if(!running)router_saved_read_id=0;else if(root!=1||state().page!="report"||state().selected!=router_saved_read_id||!IsWindowVisible(hwnd)||IsIconic(hwnd))invalidate_router_profile_operation();}}
     static std::string router_profile_title(const RouterProfileMetadata& m){return std::string(m.identity.kind==RouterKind::routeros?"RouterOS":"OpenWrt")+" · "+m.identity.origin+" · "+m.id.substr(0,8);}
@@ -2766,8 +2773,8 @@ struct App {
             std::shared_ptr<RouterCredentials> key;if(!reading){key=std::make_shared<RouterCredentials>();key->user=take_gateway_input(4952);key->pass=take_gateway_input(4953);validate_router_credentials(key->user,key->pass);}else{RouterCredentials unused;unused.user=take_gateway_input(4952);unused.pass=take_gateway_input(4953);}
             if(worker.joinable())worker.join();Report initial;initial.title=prepared->endpoint.kind==RouterKind::routeros?"Роутер · RouterOS":"Роутер · OpenWrt";initial.target=prepared->endpoint.origin.origin();initial.route="HTTPS · собственная LAN";initial.started=utc_now();initial.state=TaskState::running;
             persist(initial);{std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}++report_generation;running=true;done=false;auto id=initial.id;auto epoch=prepared->epoch,approval=prepared->approval;router_profile_active=false;
-            if(reading){router_saved_read_id=id;auto dir=directory;worker=std::jthread([this,initial,dir=std::move(dir),profile=std::move(prepared->id),revision=std::move(prepared->revision),pem=std::move(prepared->pem),scope=std::move(prepared->scope),id,epoch,approval](std::stop_token stop)mutable{
-                Report result;try{Store own(dir,true,false);result=read_saved_router_profile(own,revision,profile,scope,pem,true,stop,[this,epoch,approval]{return route_epoch.load()==epoch&&router_profile_epoch.load()==approval;});}catch(...){result=initial;result.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;result.result=stop.stop_requested()?"router_cancelled":"router_failed";result.finished=utc_now();result.facts.push_back({"Роутер","error","Сохранённый контекст или защищённые данные не подтверждены. Чтение не начато.",0});}result.id=id;
+            if(reading){router_saved_read_id=id;router_saved_result_id=id;auto dir=directory;worker=std::jthread([this,initial,dir=std::move(dir),profile=std::move(prepared->id),revision=std::move(prepared->revision),pem=std::move(prepared->pem),scope=std::move(prepared->scope),id,epoch,approval](std::stop_token stop)mutable{
+                Report result;try{Store own(dir,true,false);result=read_saved_router_profile(own,revision,profile,scope,pem,true,stop,[this,epoch,approval]{return route_epoch.load()==epoch&&router_profile_epoch.load()==approval;});}catch(...){result=initial;result.state=stop.stop_requested()?TaskState::cancelled:TaskState::failed;result.result=stop.stop_requested()?"router_cancelled":"router_failed";result.finished=utc_now();result.facts.push_back({"Роутер","error",stop.stop_requested()?"Чтение остановлено. Снимок не подтверждён.":"Сохранённый контекст или защищённые данные не подтверждены. Снимок не получен.",0});}result.id=id;
                 {std::lock_guard lock(live_mutex);live=std::move(result);}done=true;PostMessageW(hwnd,done_message,0,0);
             });}else{worker=std::jthread([this,endpoint=std::move(prepared->endpoint),key=std::move(key),pem=std::move(prepared->pem),scope=std::move(prepared->scope),id,epoch](std::stop_token stop)mutable{
                 auto result=diagnose_router(endpoint,key->user,key->pass,stop,pem,scope,[this,epoch]{return route_epoch.load()==epoch;});key.reset();result.id=id;
