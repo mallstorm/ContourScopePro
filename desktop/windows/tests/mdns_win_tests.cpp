@@ -20,6 +20,7 @@ int main(int argc,char** argv){
         require(http&&extra,"known and discovered service missing");
         require(lan_service_receipt_current(1,180001,7,7)&&!lan_service_receipt_current(1,180002,7,7)&&!lan_service_receipt_current(100,99,7,7)&&!lan_service_receipt_current(0,1,7,7)&&!lan_service_receipt_current(1,2,7,8),"transient declaration lifetime/owner gate");
         require(lan_service_draft_current(0,100)&&!lan_service_draft_current(1,1)&&lan_service_draft_current(180001,180001)&&!lan_service_draft_current(180001,180002),"guided draft expiry/revocation never defaults to ordinary");
+        require(lan_service_draft_after_navigation(180001,true)==180001&&lan_service_draft_after_navigation(180001,false)==1&&lan_service_draft_after_navigation(1,true)==1&&lan_service_draft_after_navigation(0,false)==0,"exact editor transition/leave cannot resurrect derived draft");
         auto declarations=lan_service_declarations(found,{},nullptr);require(declarations==std::vector<LanServiceDeclaration>{{"127.0.0.1","HTTP",8080},{"127.0.0.1","mDNS",12345}},"actual same-responder typed declarations incorrect");
         auto foreign=found;for(auto& x:foreign.services)x.service.ipv4={"192.168.188.22"};require(lan_service_declarations(foreign,{},nullptr).empty(),"foreign advertised A becomes a responder endpoint");
         LanScope no_scope{"wrong","192.168.188.13",24,1};no_scope.guid="{owned}";no_scope.hardware=true;require(lan_service_declarations(found,{},&no_scope).empty(),"foreign scope accepted");

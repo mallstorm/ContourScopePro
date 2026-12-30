@@ -2418,7 +2418,7 @@ struct App {
     std::atomic_uint64_t lan_service_view_epoch{0};std::int64_t lan_service_flow_id=0;std::optional<LanDeviceDraft> lan_service_flow_owner;
     void revoke_lan_service_view(){if(lan_service_flow_id||lan_service_current){++lan_service_view_epoch;lan_service_flow_id=0;lan_service_flow_owner.reset();lan_service_current.reset();}}
     void guard_lan_service_view(){if(lan_service_flow_id&&(root!=1||!IsWindowVisible(hwnd)||IsIconic(hwnd)||(state().page!="tool:devices"&&(state().page!="report"||state().selected!=lan_service_flow_id))))revoke_lan_service_view();}
-    void invalidate_service_port_draft(){if(guided_lan_ports&&guided_lan_ports->expires_ms){guided_lan_ports->expires_ms=1;if(auto ctl=GetDlgItem(viewport,26045)){auto msg=wide("Объявление устройства устарело; вернитесь к текущему списку или укажите другой адрес вручную.");SetWindowTextW(ctl,msg.c_str());InvalidateRect(ctl,nullptr,FALSE);}}}
+    void invalidate_service_port_draft(){if(guided_lan_ports&&guided_lan_ports->expires_ms>1){guided_lan_ports->expires_ms=1;if(auto ctl=GetDlgItem(viewport,26045)){auto msg=wide("Объявление устройства устарело; вернитесь к текущему списку или укажите другой адрес вручную.");SetWindowTextW(ctl,msg.c_str());InvalidateRect(ctl,nullptr,FALSE);}}}
     bool lan_service_time_current(const LanServiceSnapshot& snapshot)const noexcept {return lan_service_receipt_current(snapshot.observed_ms,GetTickCount64(),snapshot.view_epoch,lan_service_view_epoch.load());}
     std::mutex lan_service_mutex;std::optional<LanServiceSnapshot> lan_service_pending,lan_service_current;
     std::optional<LanDeviceDraft> current_lan_owner(const LanScope& scope)const{
@@ -2670,7 +2670,7 @@ struct App {
         const auto half=(w-8)/2;button("Мои адаптеры",0,y,half,36,[&]{start(true);});button("Wi-Fi",half+8,y,half,36,[&]{push("tool:wifi");});y+=44;
         button("Поиск сервисов · mDNS / WS-Discovery",0,y,w,40,[&]{push("lan-services");});y+=48;
         button("Радиомонитор",0,y,half,40,[&]{push("radio");},true);button("Карта покрытия",half+8,y,half,40,[&]{push("radio-survey");});y+=48;
-        button("Проверка TCP-портов",0,y,w,40,[&]{guided_lan_ports.reset();push("tool:scanner");});y+=48;
+        button("Проверка TCP-портов",0,y,w,40,[&]{push("tool:scanner");});y+=48;
         button("Роутеры",0,y,w,40,[&]{push("tool:routers");});y+=48;
         button("Скорость сети",0,y,w,40,[&]{push("tool:speed");},true);y+=48;
         button("Мои адреса и DNS",0,y,w,40,[&]{push("tool:myip");},false,nullptr,25600);y+=48;
@@ -7436,7 +7436,7 @@ struct App {
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
         guard_lan_service_view();
-        if(root!=1||state().page!="tool:scanner")guided_lan_ports.reset();if(root!=1||state().page!="tool:routers")guided_lan_router.reset();
+        const bool lan_port_editor=root==1&&state().page=="tool:scanner";if(!lan_port_editor&&guided_lan_ports){if(guided_lan_ports->expires_ms){if(lan_service_draft_after_navigation(guided_lan_ports->expires_ms,lan_port_editor)!=guided_lan_ports->expires_ms)invalidate_service_port_draft();}else guided_lan_ports.reset();}if(root!=1||state().page!="tool:routers")guided_lan_router.reset();
         if(rendered_root==1&&rendered_page=="onvif"&&(root!=1||state().page!="onvif")){
             if(root==1&&state().page=="camera-video")++camera_view_epoch;else camera_privacy_leave();
         }
