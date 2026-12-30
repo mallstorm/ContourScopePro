@@ -20,7 +20,7 @@ jobs:
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     env:
       CONTOUR_I2P_EXPECTED_SHA: ${{ needs.i2p.outputs.exe_sha }}
     steps:
