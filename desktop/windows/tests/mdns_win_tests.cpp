@@ -18,6 +18,7 @@ int main(int argc,char** argv){
         for(const auto& item:found.services){require(item.responder=="127.0.0.1"&&item.service.ipv4==std::vector<std::string>{"127.0.0.1"},"foreign address not filtered");
             auto type=mdns_display(item.service.type);if(type=="_http._tcp.local"&&item.service.port==8080)http=true;if(type=="_contour._tcp.local"&&item.service.port==12345)extra=true;}
         require(http&&extra,"known and discovered service missing");
+        require(lan_service_receipt_current(1,180001,7,7)&&!lan_service_receipt_current(1,180002,7,7)&&!lan_service_receipt_current(100,99,7,7)&&!lan_service_receipt_current(0,1,7,7)&&!lan_service_receipt_current(1,2,7,8),"transient declaration lifetime/owner gate");
         auto declarations=lan_service_declarations(found,{},nullptr);require(declarations==std::vector<LanServiceDeclaration>{{"127.0.0.1","HTTP",8080},{"127.0.0.1","mDNS",12345}},"actual same-responder typed declarations incorrect");
         auto foreign=found;for(auto& x:foreign.services)x.service.ipv4={"192.168.188.22"};require(lan_service_declarations(foreign,{},nullptr).empty(),"foreign advertised A becomes a responder endpoint");
         LanScope no_scope{"wrong","192.168.188.13",24,1};no_scope.guid="{owned}";no_scope.hardware=true;require(lan_service_declarations(found,{},&no_scope).empty(),"foreign scope accepted");
