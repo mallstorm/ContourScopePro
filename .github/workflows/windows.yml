@@ -83,6 +83,14 @@ jobs:
         shell: pwsh
         run: |
           ./desktop/windows/scripts/package.ps1 -BuildDir windows-build -Configuration Release -OutputDir windows-artifacts
+      - name: Keep exact UI harness symbol map on failure
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Contour-Windows-${{ matrix.os }}-${{ github.sha }}-ui-crash-map
+          path: windows-build/diagnostics/
+          if-no-files-found: warn
+          retention-days: 30
       - name: Keep test evidence even when a test fails
         uses: actions/upload-artifact@v4
         if: always()
