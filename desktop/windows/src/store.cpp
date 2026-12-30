@@ -179,10 +179,10 @@ bool Store::persist_route_recovery_baseline(const std::filesystem::path& directo
     }catch(...){command("ROLLBACK");return false;}
 }
 std::optional<std::string> Store::setting_value(const std::string& k)const {
-    Statement s(db_,"SELECT value FROM settings WHERE key=?1");s.text(1,k);const int rc=sqlite3_step(s.p);if(rc==SQLITE_ROW)return s.column(0);if(rc==SQLITE_DONE)return {};throw std::runtime_error("Cannot read exact setting");
+    Statement s(db_,"SELECT value FROM settings WHERE key=?1");s.text(1,k);const int rc=sqlite3_step(s.p);if(rc==SQLITE_DONE)return {};if(rc!=SQLITE_ROW||sqlite3_column_type(s.p,0)!=SQLITE_TEXT)throw std::runtime_error("Cannot read exact text setting");const auto* data=sqlite3_column_text(s.p,0);const int bytes=sqlite3_column_bytes(s.p,0);if(!data||bytes<0||bytes>4*1024*1024)throw std::runtime_error("Invalid exact setting size");return std::string(reinterpret_cast<const char*>(data),static_cast<std::size_t>(bytes));
 }
 bool Store::compare_exchange_setting(const std::string& k,const std::optional<std::string>& expected,const std::string& value){
-    if(readonly_)throw std::runtime_error("Read-only data");
+    if(readonly_)throw std::runtime_error("Read-only data");if(value.size()>4*1024*1024||(expected&&expected->size()>4*1024*1024))throw std::runtime_error("Oversized exact setting");
     exec("BEGIN IMMEDIATE");try{if(setting_value(k)!=expected){exec("ROLLBACK");return false;}set(k,value);exec("COMMIT");return true;}catch(...){exec("ROLLBACK");throw;}
 }
 void Store::set(const std::string& k,const std::string& v) {
