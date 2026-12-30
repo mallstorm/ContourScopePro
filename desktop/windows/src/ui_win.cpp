@@ -6086,7 +6086,7 @@ struct App {
     LRESULT native_dns_notice(const NMHDR* header){
         if(!header||header->hwndFrom!=native_dns_list)return 0;if(header->code==NM_CUSTOMDRAW)return native_report_item_draw(header);if(rebuilding)return 0;
         if(header->code==LVN_ITEMCHANGED){auto* change=reinterpret_cast<const NMLISTVIEW*>(header);if((change->uChanged&LVIF_STATE)&&(change->uNewState&LVIS_SELECTED)&&change->iItem>=0&&static_cast<std::size_t>(change->iItem)<native_dns_ids.size()){
-            if(!dns_running){native_dns_pending_id=native_dns_ids[change->iItem];native_dns_pending_transport=native_dns_row_transport;PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25721,0),0);}else{const auto selected=std::find(native_dns_ids.begin(),native_dns_ids.end(),dns_selected_id);if(selected!=native_dns_ids.end()&&dns_selected_transport==native_dns_row_transport)ListView_SetItemState(native_dns_list,static_cast<int>(selected-native_dns_ids.begin()),LVIS_SELECTED,LVIS_SELECTED);else ListView_SetItemState(native_dns_list,change->iItem,0,LVIS_SELECTED);}
+            if(!dns_running){native_dns_pending_id=native_dns_ids[change->iItem];native_dns_pending_transport=native_dns_row_transport;PostMessageW(hwnd,WM_COMMAND,MAKEWPARAM(25721,0),0);}else{const auto selected=std::find(native_dns_ids.begin(),native_dns_ids.end(),dns_selected_id);if(selected!=native_dns_ids.end()&&dns_selected_transport==native_dns_row_transport){ListView_SetItemState(native_dns_list,static_cast<int>(selected-native_dns_ids.begin()),LVIS_SELECTED,LVIS_SELECTED);}else{ListView_SetItemState(native_dns_list,change->iItem,0,LVIS_SELECTED);}}
         }}return 0;
     }
     void native_dns_table(float w,float y,float height,const std::vector<std::string>& ids,const std::vector<std::array<std::wstring,9>>& rows){

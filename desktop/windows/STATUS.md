@@ -1261,3 +1261,6 @@ Both Windows actual 121 executed + 2 expected skips, native #20/#22/#122/#123 an
 
 ### Stage 2 explicit rule-check scope correction (held)
 Rule deletion/edit/toggle cannot run during an active check. After modal consent and before each request/secure matrix substep, reread exact protected card, provider registry endpoint/transport, selected saved DPI options or exact saved server ID using independent readonly Store; stop subsequent requests if changed/unknown/cancelled. Sticky per-card observation never reauthorizes A→B→A. Independent owned Store test changes/restores provider and exercises network/cancel guard; no additional public CI probes, no claim instantaneous revocation of an already in-flight authorized request. Existing native checks and actual decline receipt retained. Pending Windows matrix and visual review.
+
+### CI178 compile correction
+Both MSVC builds reported C2181 at native_dns_notice: ListView_SetItemState is a statement macro, so explicit if/else braces are required around both restore-selection branches. No semantic, test, network or UI behavior change. Full matrix must rerun; Stage3 remains held.
