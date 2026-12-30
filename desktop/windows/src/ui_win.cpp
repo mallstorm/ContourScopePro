@@ -3,6 +3,7 @@
 #include "contour/route_check_scope.hpp"
 #include "contour/profile_list_view.hpp"
 #include "contour/source_selection.hpp"
+#include "contour/source_incremental_runtime.hpp"
 #include "contour/dns_region.hpp"
 #include "contour/runtime_intent.hpp"
 #include "contour/platform.hpp"
@@ -442,9 +443,9 @@ struct App {
     std::optional<BatchOutcome> live_batch;
     std::optional<AndroidImportPlan> import_plan;
     std::jthread worker,connection_worker,subscription_worker,scan_worker,source_worker;
-    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; std::optional<ProxyExitObservation> exit;std::string source_id,measured_at,previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<Fact> icmp;std::string rating_id; };
-    std::mutex source_mutex; std::vector<SourceRow> source_rows;std::uint64_t source_rows_revision=0;ULONGLONG source_view_last_render=0; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;Json source_states=Json::object();std::string source_fetched_at;std::atomic_bool source_paused=false;
-    std::atomic<bool> source_done=false,source_fetch_cancelled=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false,source_scan_after_fetch=false;int source_performance=1;bool source_catalog_first=true;std::size_t sources_catalog_page=0; std::string source_feedback,source_filter="Все",source_country;int source_anonymity=-1; std::size_t source_page=0;
+    struct SourceRow { std::string uri,name; GatewayProfile profile; std::optional<ProfileHealth> health; std::string pinned_uri; std::optional<ProxyExitObservation> exit;std::string source_id,measured_at,previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<Fact> icmp;std::string rating_id;std::optional<SourceScanReceipt> scan_receipt;bool exact_source_links=false; };
+    std::mutex source_mutex; std::vector<SourceRow> source_rows;std::uint64_t source_rows_revision=0;ULONGLONG source_view_last_render=0; std::set<std::string> source_selected; std::map<std::string,std::string> source_reports;Json source_states=Json::object();std::string source_fetched_at;std::atomic_bool source_paused=false;std::atomic<std::uint64_t> source_selection_epoch{0};std::shared_ptr<const IncrementalRunBasis> source_freshness;std::vector<std::size_t> source_incremental_indexes;std::string source_incremental_summary,source_recovery_note;std::atomic_bool source_incremental_uncommitted=false;
+    std::atomic<bool> source_done=false,source_fetch_cancelled=false; bool source_running=false,source_cache_loaded=false,source_exit_running=false,source_scan_after_fetch=false,source_incremental_after_fetch=false;int source_performance=1;bool source_catalog_first=true;std::size_t sources_catalog_page=0; std::string source_feedback,source_filter="Все",source_country;int source_anonymity=-1; std::size_t source_page=0;
     struct ScannerHistoryCache {ScannerRatingScope scope;std::filesystem::path dir;ScannerRatingMap ratings;bool loaded=false,busy=false,error=false;std::uint64_t generation=0;std::jthread worker;std::mutex mutex;struct Pending{std::uint64_t generation;ScannerRatingMap ratings;bool cancelled=false,failed=false;};std::optional<Pending> pending;};ScannerHistoryCache scan_history_cache,source_history_cache;int scan_rating_mode=0,source_rating_mode=0;ULONGLONG scanner_network_checked=0;std::uint64_t scanner_network_epoch=0;std::string scanner_ui_network;
     struct ScanRow {std::size_t index{};GatewayProfile profile;std::optional<ProfileHealth> health;std::optional<ProxyExitObservation> exit;std::string rating_id;};
     std::mutex scan_mutex;std::vector<ScanRow> scan_rows;std::atomic<bool> scan_done=false;bool scan_running=false,scan_exit_running=false;std::string scan_feedback,scan_country,scan_control_note,scan_filter_protocol,scan_target_key;int scan_target_code=0,scan_anonymity=-1,scan_filter_health=0;
@@ -461,7 +462,7 @@ struct App {
         open_store();
         if(store){history=store->reports();try{roots[3].selected_project=std::stoll(store->get("selected-project","0"));}catch(...){}theme=store->get("theme","dark");close_to_tray=store->get("close-to-tray-v1","1")!="0";try{auto saved_zoom=store->get("zoom");zoom=saved_zoom.empty()?.90:std::stod(saved_zoom);if(saved_zoom.empty()&&!store->readonly())store->set("zoom","0.900000");}catch(...){zoom=.90;}tray_restore_maximized=store->get("placement-maximized-v1","0")=="1";}
         if(store)try{source_performance=std::clamp(std::stoi(store->get("source-performance-v1","1")),0,2);}catch(...){}
-        if(store)try{auto selected=Json::parse(store->get("source-selection-v1","[]"));if(selected.is_array()&&selected.size()<=128)for(const auto& item:selected)if(item.is_string()&&item.get<std::string>().size()<=80)source_selected.insert(item.get<std::string>());}catch(...){}
+        reload_source_selection();
         if(store)dpi_auto_select=store->get("dpi-auto-select-v1","0")=="1";
         if(store)try{auto raw=std::stoi(store->get("dpi-strategy-v1","0"));for(const auto& [strategy,name]:dpi_strategies())if(static_cast<int>(strategy)==raw)dpi_strategy=strategy;}catch(...){}
         if(store)try{auto raw=store->get("dpi-options-v2");if(!raw.empty()){auto j=Json::parse(raw);if(j.value("custom",false)){dpi_custom=dpi_options_from_json(j);}else{auto n=j.value("preset",0);for(const auto& [strategy,name]:dpi_strategies())if(static_cast<int>(strategy)==n)dpi_strategy=strategy;}}}catch(...){dpi_apply_feedback="Сохранённый конструктор недействителен; выбран обычный профиль.";}
@@ -930,7 +931,7 @@ struct App {
             router_saved_result_id=0;
         }}blocking_active_report_id=0;running=false;tray();build();
     }
-    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running)worker.request_stop();if(source_running)source_worker.request_stop();if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
+    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running)worker.request_stop();if(source_running){source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;source_worker.request_stop();}if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
     bool cancel_report(const TaskRunIdentity& requested){
         if(!running||!worker.joinable())return false;const auto live_report=snapshot();
         return stop_matching_job({TaskWorkKind::report,std::to_string(live_report.id),report_generation},requested,worker.get_stop_source());
@@ -993,7 +994,7 @@ struct App {
             IShellItem* item=nullptr;
             if(SUCCEEDED(dialog->GetResult(&item))) {
                 PWSTR path=nullptr;
-                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {cancel_route_waits();route_restore_note.clear();directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;}open_store();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
+                if(SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH,&path))) {cancel_route_waits();route_restore_note.clear();directory=path;CoTaskMemFree(path);{std::lock_guard lock(dns_mutex);dns_results.clear();dns_access_results.clear();dns_peer_regions.clear();dns_matrix_rows.clear();dns_matrix_scope.clear();dns_matrix_open.clear();dns_matrix_total=dns_matrix_finished=0;dns_single_endpoints.clear();dns_single_domain.clear();dns_single_complete=dns_matrix_complete=custom_dns_test_complete=false;custom_dns_test_text.clear();custom_dns_test_endpoint.clear();custom_dns_test_transport.clear();dns_feedback.clear();}dns_selection_loaded=false;dns_selected_id.clear();dns_selected_transport=dns_transport="doh";custom_dns_edit_id.clear();custom_dns_transport="doh";custom_dns_feedback.clear();roots[1].inputs["dns-custom"].clear();{std::lock_guard lock(scan_mutex);scan_rows.clear();scan_control_note.clear();scan_target_key.clear();}{std::lock_guard lock(source_mutex);source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_fetched_at.clear();source_cache_loaded=false;source_freshness.reset();source_incremental_summary.clear();source_incremental_indexes.clear();source_recovery_note.clear();}open_store();reload_source_selection();load_runtime_intent();tv_loaded=false;tv_udpxy_loaded=false;tv_udpxy.clear();record_directory_loaded=false;record_directory.clear();record_page=0;guide_channel_index=SIZE_MAX;tv_storage_failed=guide_storage_failed=false;tv_channels.clear();tv_guide={};tv_feedback.clear();guide_feedback.clear();if(!guide_source.empty())SecureZeroMemory(guide_source.data(),guide_source.size());guide_source.clear();if(store)history=store->reports();}
                 item->Release();
             }
         }
@@ -6502,105 +6503,219 @@ struct App {
             for(const std::string transport:{"doh","dot","doq"}){if(p.at("protocols").value(transport,"").empty())continue;const auto protocol=dns_transport_name(transport);provider_inline_visual(tile(name+" · "+protocol,p.at("protocols").value(transport,"")+(excluded.contains(id)?" · исключён из массовой проверки":""),0,y,w,61,[this,id,transport]{card_draft.provider_id=id;card_draft.dns_transport=transport;back();},card_draft.provider_id==id&&card_draft.dns_transport==transport),id);y+=70;}
         }}catch(const std::exception& e){label(e.what(),0,y,w,60,14);y+=70;}return y+12;
     }
+    static std::string source_incremental_criteria(){
+        const IncrementalDigest digest=[](const std::string& value){return scanner_scope_digest(value);};
+        std::string core;std::size_t pinned=0;for(const auto& pin:built_component_pins)if(std::string_view(pin.id)=="xray"||std::string_view(pin.id)=="sing-box"){if(!incremental_sha(pin.sha256)||std::string_view(pin.version).empty())return {};++pinned;incremental_frame(core,pin.id);incremental_frame(core,pin.version);incremental_frame(core,pin.sha256);}if(pinned!=2)return {};
+        return incremental_criteria({scanner_source_criteria(),digest("independent direct HTTPS controls google+cloudflare,204,TLS peer/hostname,no redirect,before+after,40 failure guard"),
+            digest("public global IPv4/IPv6 source resolution+exact numeric pin,classic proxy TLS+peer gate,isolated xray/sing-box authenticated SOCKS,UDP not TCP-filtered|"+core),
+            digest("TCP preflight1500ms,classic5000/9000ms,SOCKS4000/9000ms,ordinary control3500/5000ms,body65536,local-core bounded supervisor"),
+            digest("source-parse-canonical-outbound-sha256-v1,strict HTTPS204 first/second fallback,empty marker,typed scanner-rating-observation-v1,utc+monotonic-v1")},digest);
+    }
+    bool source_basis_current(const IncrementalRunBasis& basis,const std::string& observed){
+        try{
+            const auto registry=scanner_scope_digest(read_registry(L"uce-registry.json").dump());std::uint64_t revision;
+            {std::lock_guard lock(source_mutex);revision=source_rows_revision;}
+            return basis.scope_current(registry,observed,source_incremental_criteria(),route_epoch.load(),source_selection_epoch.load(),revision,incremental_now_utc(),std::chrono::steady_clock::now());
+        }catch(...){return false;}
+    }
+    bool source_collection_scope_current(const IncrementalRunBasis& basis,const std::string& observed){
+        try{return basis.scope_current(scanner_scope_digest(read_registry(L"uce-registry.json").dump()),observed,source_incremental_criteria(),route_epoch.load(),source_selection_epoch.load(),basis.row_revision,incremental_now_utc(),std::chrono::steady_clock::now());}catch(...){return false;}
+    }
+    SourceCache source_cache_snapshot_locked()const{
+        SourceCache cache;cache.fetched_at=source_fetched_at.empty()?utc_now():source_fetched_at;cache.source_states=source_states;cache.rows.reserve(source_rows.size());
+        for(const auto& r:source_rows)cache.rows.push_back({r.uri,r.name,r.source_id,r.measured_at,r.previous_state,r.previous_https_ms,r.source_ids,r.scan_receipt});
+        return cache;
+    }
+    void source_incremental_failed(std::string note){
+        std::lock_guard lock(source_mutex);source_recovery_note=std::move(note);source_feedback=source_recovery_note;source_fetch_cancelled=true;
+    }
     void finish_source_update(){
         if(source_done&&source_running){if(source_worker.joinable())source_worker.join();source_running=false;source_exit_running=false;source_paused=false;invalidate_scanner_history(true);
-            const bool interrupted_fetch=source_fetch_cancelled.exchange(false);if(interrupted_fetch){source_scan_after_fetch=false;source_cache_loaded=false;restore_source_cache();build();return;}
-            if(source_scan_after_fetch){source_scan_after_fetch=false;std::vector<std::size_t> checks;{std::lock_guard lock(source_mutex);checks.resize(source_rows.size());for(std::size_t i=0;i<checks.size();++i)checks[i]=i;}if(!checks.empty()){check_source(std::move(checks));return;}}}
+            const bool interrupted_fetch=source_fetch_cancelled.exchange(false);
+            if(interrupted_fetch||(!source_scan_after_fetch&&source_incremental_uncommitted.exchange(false))){
+                source_scan_after_fetch=source_incremental_after_fetch=false;source_incremental_uncommitted=false;
+                {std::lock_guard lock(source_mutex);if(source_recovery_note.empty())source_recovery_note="Неполная проверка не сохранена; прежний кэш восстановлен";source_freshness.reset();source_incremental_indexes.clear();source_incremental_summary.clear();}
+                source_cache_loaded=false;restore_source_cache();build();return;
+            }
+            if(source_scan_after_fetch){const bool incremental=source_incremental_after_fetch;source_scan_after_fetch=source_incremental_after_fetch=false;std::vector<std::size_t> checks;
+                {std::lock_guard lock(source_mutex);if(incremental)checks=std::move(source_incremental_indexes);else{checks.resize(source_rows.size());for(std::size_t i=0;i<checks.size();++i)checks[i]=i;}}
+                if(!checks.empty()){check_source(std::move(checks),incremental,true);return;}
+                if(incremental&&source_incremental_uncommitted.exchange(false)){source_cache_loaded=false;restore_source_cache();build();return;}
+            }}
         if(root==1&&state().page=="routing-sources"){const auto now=GetTickCount64();if(!source_running||source_catalog_first||now-source_view_last_render>=1000){source_view_last_render=now;build();}}
     }
     void restore_source_cache(){
         if(source_cache_loaded||source_running)return;source_cache_loaded=true;
         if(!store)return;
         source_running=true;source_done=false;
-        {std::lock_guard lock(source_mutex);source_feedback="Загрузка сохранённого списка…";}
+        {std::lock_guard lock(source_mutex);source_feedback="Загрузка сохранённого списка…";source_freshness.reset();source_incremental_indexes.clear();source_incremental_summary.clear();if(!source_recovery_note.empty()){source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_fetched_at.clear();}}
         source_worker=std::jthread([this,dir=directory,window=hwnd](std::stop_token stop){
             try{
-                Store saved(dir,true);auto cache=load_source_cache(saved);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());
-                for(auto& row:cache.rows){if(stop.stop_requested())break;auto profile=GatewayProfile::parse(row.uri);std::string rating_id;try{rating_id=profile_id(profile);}catch(...){}if(row.source_ids.empty()&&!row.source_id.empty())row.source_ids.push_back(row.source_id);rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{},std::nullopt,std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids)});rows.back().rating_id=std::move(rating_id);}
+                Store saved(dir,true);auto cache=load_source_cache(saved);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());std::set<std::string> unsafe_sources;
+                for(auto& row:cache.rows){if(stop.stop_requested())throw std::runtime_error("Загрузка сохранённого списка отменена");auto profile=GatewayProfile::parse(row.uri);std::string rating_id;try{rating_id=profile_id(profile);}catch(...){}
+                    const bool exact=!row.source_id.empty()&&!row.source_ids.empty()&&std::count(row.source_ids.begin(),row.source_ids.end(),row.source_id)==1&&std::set<std::string>(row.source_ids.begin(),row.source_ids.end()).size()==row.source_ids.size();
+                    if(!exact){if(!row.source_id.empty())unsafe_sources.insert(row.source_id);for(const auto& id:row.source_ids)unsafe_sources.insert(id);}
+                    if(row.source_ids.empty()&&!row.source_id.empty())row.source_ids.push_back(row.source_id);rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{},std::nullopt,std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids)});
+                    rows.back().rating_id=std::move(rating_id);rows.back().exact_source_links=exact;if(exact)rows.back().scan_receipt=std::move(row.scan_receipt);}
+                for(const auto& id:unsafe_sources)if(cache.source_states.contains(id)&&cache.source_states[id].is_object())cache.source_states[id].erase("incremental_membership");
                 std::lock_guard lock(source_mutex);source_rows=std::move(rows);++source_rows_revision;source_states=std::move(cache.source_states);source_fetched_at=cache.fetched_at;
                 source_feedback=source_rows.empty()?"Сохранённых кандидатов нет":"Сохранено "+cache.fetched_at+" · "+std::to_string(source_rows.size())+" кандидатов · требуется свежая проверка";
-            }catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback=e.what();}
+                if(!source_recovery_note.empty()){source_feedback=source_recovery_note+" · "+source_feedback;source_recovery_note.clear();}
+            }catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback=source_recovery_note.empty()?e.what():source_recovery_note+" · "+e.what();source_recovery_note.clear();}
             source_done=true;PostMessageW(window,source_message,0,0);
         });
     }
     bool source_wait(std::stop_token stop){while(source_paused.load()&&!stop.stop_requested())std::this_thread::sleep_for(std::chrono::milliseconds(100));return !stop.stop_requested();}
-    void collect_sources(bool scan_after=false){
-        if(source_running)return;source_cache_loaded=true;
-        auto registry=read_registry(L"uce-registry.json");std::vector<Json> selected;
-        for(const auto& row:registry.at("sources"))if(source_selected.contains(row.at("id").get<std::string>()))selected.push_back(row);
+    void collect_sources(bool scan_after=false,bool incremental=false){
+        if(source_running)return;
+        if(incremental&&(!store||store->readonly()||route_busy()||route_recovery_required)){{std::lock_guard lock(source_mutex);source_feedback="Для обновления новых и просроченных нужен доступный кэш и обычная сеть";}build();return;}
+        source_cache_loaded=true;
+        const IncrementalDigest digest=[](const std::string& value){return scanner_scope_digest(value);};
+        auto registry=read_registry(L"uce-registry.json");const auto registry_hash=digest(registry.dump());std::vector<Json> selected;std::map<std::string,std::string> definitions;bool unambiguous=true;
+        for(const auto& row:registry.at("sources"))if(source_selected.contains(row.at("id").get<std::string>())){
+            const auto id=row.at("id").get<std::string>();auto definition=incremental_source_definition(registry_hash,id,row.at("url").get<std::string>(),row.value("protocol",""),digest);
+            if(!incremental_sha(definition)||!definitions.emplace(id,std::move(definition)).second)unambiguous=false;selected.push_back(row);
+        }
         if(selected.empty()){source_feedback="Выберите источники";build();return;}
+        if(incremental&&(!unambiguous||selected.size()!=source_selected.size()||definitions.size()!=selected.size())){source_feedback="Выбранные источники или реестр изменились; обновите выбор";build();return;}
+        if(!unambiguous||selected.size()!=source_selected.size())definitions.clear();
+        const auto rating_scope=scanner_current_source_scope(true);
+        if(incremental&&!rating_scope.valid()){source_feedback="Текущая сеть не определена; доступна обычная полная проверка";build();return;}
+        auto basis=std::make_shared<IncrementalRunBasis>();basis->registry=registry_hash;basis->network=rating_scope.network;basis->criteria=source_incremental_criteria();basis->route_epoch=route_epoch.load();basis->selection_epoch=source_selection_epoch.load();basis->start_utc=incremental_now_utc();basis->start_monotonic=std::chrono::steady_clock::now();
         if(source_worker.joinable())source_worker.join();
-        std::map<std::string,std::vector<std::shared_ptr<const SourceCacheRow>>> previous;Json prior_states;{std::lock_guard lock(source_mutex);
-            for(auto& r:source_rows)if(!r.source_id.empty()){auto record=std::make_shared<SourceCacheRow>(SourceCacheRow{std::move(r.uri),std::move(r.name),r.source_id,r.measured_at,r.previous_state,r.previous_https_ms,r.source_ids});if(record->source_ids.empty())record->source_ids.push_back(record->source_id);for(const auto& id:record->source_ids)previous[id].push_back(record);}
-            prior_states=source_states;source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_feedback="Скачивание выбранных списков…";}
+        std::vector<SourceRow> prior_rows;Json prior_states;{std::lock_guard lock(source_mutex);
+            prior_rows=std::move(source_rows);prior_states=source_states;source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();
+            source_freshness.reset();source_incremental_indexes.clear();source_incremental_summary.clear();source_recovery_note.clear();source_feedback="Скачивание выбранных списков…";}
         auto priority=[&](const Json& item){try{return prior_states.at(item.at("id").get<std::string>()).value("exclusive_working",0ULL);}catch(...){return 0ULL;}};std::stable_sort(selected.begin(),selected.end(),[&](const auto& a,const auto& b){return priority(a)>priority(b);});source_paused=false;
-        source_page=0;source_country.clear();source_anonymity=-1;state().inputs[state().page][code_id].clear();source_scan_after_fetch=scan_after;source_fetch_cancelled=false;source_running=true;source_done=false;
+        source_page=0;source_country.clear();source_anonymity=-1;state().inputs[state().page][code_id].clear();source_scan_after_fetch=scan_after;source_incremental_after_fetch=incremental;source_incremental_uncommitted=incremental;source_fetch_cancelled=false;source_running=true;source_done=false;
         const int fetch_budget=source_performance==0?2:source_performance==2?6:4;
-        source_worker=std::jthread([this,selected=std::move(selected),window=hwnd,dir=directory,write_cache=store&&!store->readonly(),fetch_budget,previous=std::move(previous),prior_states=std::move(prior_states)](std::stop_token stop) mutable{
-            std::map<std::string,std::size_t> known;std::size_t skipped=0,bytes=0,provenance_links=0;std::atomic_size_t next{0},finished{0};
-            auto fetch=[&]{
-                while(source_wait(stop)){
-                    auto n=next.fetch_add(1);if(n>=selected.size())break;const auto& row=selected[n];std::string report,id=row.value("id","");
-                    const auto url=row.at("url").get<std::string>(),protocol=row.value("protocol",""),name=row.value("name",id);
-                    Json state=Json::object();std::vector<std::shared_ptr<const SourceCacheRow>> cached;
-                    {std::lock_guard lock(source_mutex);if(prior_states.is_object()&&prior_states.contains(id))state=prior_states[id];auto it=previous.find(id);if(it!=previous.end()){cached=std::move(it->second);previous.erase(it);}}
-                    auto now=std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                    bool same=false,known_complete=false;try{same=state.is_object()&&state.value("url",std::string{})==url&&state.value("protocol",std::string{})==protocol;known_complete=same&&state.value("complete",false)&&state.value("count",0ULL)==cached.size()&&!cached.empty();(void)state.value("etag",std::string{});(void)state.value("last_modified",std::string{});(void)state.value("retry_after",0LL);(void)state.value("failures",0);(void)state.value("exclusive_working",0ULL);}catch(...){same=false;known_complete=false;state=Json::object();}
-                    std::size_t added=0,retained=0,shared=0,dupes=0,invalid=0,truncated=0;bool complete=false;SourceFetchValidators validators;
-                    auto add=[&](SourceCacheRow data){auto p=GatewayProfile::parse(data.uri);auto key=p.outbound().dump();const auto cost=data.uri.size()+key.size()+name.size()+256;std::lock_guard lock(source_mutex);
-                        auto found=known.find(key);if(found!=known.end()){auto& existing=source_rows[found->second];if(std::find(existing.source_ids.begin(),existing.source_ids.end(),id)!=existing.source_ids.end()){++dupes;return;}if(existing.source_ids.size()>=16||provenance_links>=source_total_entries*4){++skipped;return;}existing.source_ids.push_back(id);++provenance_links;++shared;++retained;return;}
-                        if(source_rows.size()>=source_total_entries||cost>source_total_bytes-bytes||provenance_links>=source_total_entries*4){++skipped;return;}std::string rating_id;try{rating_id=profile_id(p);}catch(...){}known.emplace(std::move(key),source_rows.size());bytes+=cost;source_rows.push_back({std::move(data.uri),name,std::move(p),std::nullopt,{},std::nullopt,id,std::move(data.measured_at),std::move(data.previous_state),data.previous_https_ms,{id}});source_rows.back().rating_id=std::move(rating_id);++source_rows_revision;++added;++retained;++provenance_links;};
-                    try{
-                        if(same&&state.value("retry_after",0LL)>now)throw std::runtime_error("Отложен повтор запроса");
-                        if(known_complete)validators={state.value("etag",std::string{}),state.value("last_modified",std::string{})};
-                        auto fetched=download_source_conditional(url,protocol,validators,stop);validators=fetched.validators;
-                        if(fetched.unchanged){for(const auto& prior:cached){if(!source_wait(stop))break;add(*prior);}complete=retained==cached.size();report="HTTP 304 · сохранённый список: "+std::to_string(retained);}
-                        else {auto& plan=fetched.plan;dupes=plan.duplicates;invalid=plan.invalid;truncated=plan.truncated;
-                            std::map<std::string_view,std::size_t,std::less<>> prior_index;if(same)for(std::size_t i=0;i<cached.size();++i)prior_index.emplace(cached[i]->uri,i);
-                            for(auto& uri:plan.uris){if(!source_wait(stop))break;SourceCacheRow data{std::move(uri),name,id};auto found=prior_index.find(data.uri);if(found!=prior_index.end()){const auto& old=*cached[found->second];data.measured_at=old.measured_at;data.previous_state=old.previous_state;data.previous_https_ms=old.previous_https_ms;}add(std::move(data));}
-                            complete=retained==plan.uris.size()&&!plan.truncated;report="Новые кандидаты: "+std::to_string(added);}
-                        state={{"url",url},{"protocol",protocol},{"etag",complete?validators.etag:std::string{}},{"last_modified",complete?validators.last_modified:std::string{}},{"complete",complete},{"count",retained},{"retry_after",0},{"failures",0},{"exclusive_working",same?state.value("exclusive_working",0ULL):0ULL}};
-                    }catch(const std::exception& e){
-                        if(!same)cached.clear();
-                        for(const auto& prior:cached){if(!source_wait(stop))break;add(*prior);}
-                        auto failures=same?std::clamp(state.value("failures",0),0,6):0;
-                        auto retry=same?state.value("retry_after",0LL):0LL;
-                        if(retry<=now&&!stop.stop_requested()){++failures;retry=now+std::min<long long>(3600,30LL<<(std::min(failures,6)-1));}
-                        state={{"url",url},{"protocol",protocol},{"etag",known_complete?state.value("etag",std::string{}):std::string{}},{"last_modified",known_complete?state.value("last_modified",std::string{}):std::string{}},{"complete",known_complete&&retained==cached.size()},{"count",retained},{"retry_after",retry},{"failures",failures},{"exclusive_working",same?state.value("exclusive_working",0ULL):0ULL}};
-                        report=std::string(e.what())+" · сохранённых: "+std::to_string(added)+" · повтор отложен; прежние измерения не признаны свежими";
-                    }
-                    report+=" · Общих с другими: "+std::to_string(shared)+" · Дубли: "+std::to_string(dupes)+" · Отклонено: "+std::to_string(invalid)+" · Лимит: "+std::to_string(truncated);
-                    {std::lock_guard lock(source_mutex);source_states[id]=std::move(state);source_reports[id]=std::move(report);source_feedback="Источники: "+std::to_string(finished.fetch_add(1)+1)+" / "+std::to_string(selected.size())+" · Кандидаты: "+std::to_string(source_rows.size());}
-                    PostMessageW(window,source_message,0,0);
+        source_worker=std::jthread([this,selected=std::move(selected),window=hwnd,dir=directory,write_cache=store&&!store->readonly(),fetch_budget,prior_rows=std::move(prior_rows),prior_states=std::move(prior_states),definitions=std::move(definitions),basis,incremental,digest](std::stop_token requested_stop) mutable{
+            std::stop_source scoped_stop;std::stop_callback relay_stop(requested_stop,[&]{scoped_stop.request_stop();});const auto stop=scoped_stop.get_token();
+            try{
+                std::atomic_bool scope_same{source_collection_scope_current(*basis,scanner_observed_network())};
+                if(incremental&&!scope_same)throw std::runtime_error("Сеть или источники изменились перед сбором");
+                std::jthread scope_watch([&](std::stop_token token){while(!token.stop_requested()&&!stop.stop_requested()&&scope_same){for(int n=0;n<30&&!token.stop_requested()&&!stop.stop_requested();++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));if(token.stop_requested()||stop.stop_requested())break;if(!source_collection_scope_current(*basis,scanner_observed_network())){scope_same=false;if(incremental)scoped_stop.request_stop();}}});
+                std::map<std::string,std::vector<std::shared_ptr<const SourceCacheRow>>> previous;std::set<std::string> ambiguous_prior;std::map<std::string,std::optional<SourceScanReceipt>> prior_receipts;
+                for(auto& row:prior_rows){
+                    if(stop.stop_requested())throw std::runtime_error("Сбор остановлен");
+                    if(!row.rating_id.empty()){auto [at,inserted]=prior_receipts.emplace(row.rating_id,row.scan_receipt);if(!inserted)at->second.reset();}
+                    if(row.source_id.empty())continue;
+                    auto record=std::make_shared<SourceCacheRow>(SourceCacheRow{std::move(row.uri),std::move(row.name),std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids),std::move(row.scan_receipt)});
+                    if(record->source_ids.empty())record->source_ids.push_back(record->source_id);
+                    for(const auto& id:record->source_ids){previous[id].push_back(record);if(!row.exact_source_links)ambiguous_prior.insert(id);}
                 }
-            };
-            std::vector<std::jthread> fetchers;
-            for(int n=0;n<std::min<int>(fetch_budget,static_cast<int>(selected.size()));++n)fetchers.emplace_back(fetch);
-            for(auto& thread:fetchers)thread.join();
-            SourceCache cache{utc_now(),{}};
-            {std::lock_guard lock(source_mutex);source_feedback=(stop.stop_requested()?"Сбор остановлен: ":"Собрано: ")+std::to_string(source_rows.size())+" · За общим лимитом: "+std::to_string(skipped);
-             if(write_cache&&!stop.stop_requested()){source_fetched_at=cache.fetched_at;cache.source_states=source_states;cache.rows.reserve(source_rows.size());for(const auto& row:source_rows)cache.rows.push_back({row.uri,row.name,row.source_id,row.measured_at,row.previous_state,row.previous_https_ms,row.source_ids});}}
-            if(write_cache&&!stop.stop_requested())try{Store saved(dir,false,false);save_source_cache(saved,cache);}
-            catch(const std::exception& e){std::lock_guard lock(source_mutex);source_feedback+=" · Кэш не сохранён: "+std::string(e.what());}
-            if(stop.stop_requested())source_fetch_cancelled=true;
+                prior_rows.clear();prior_rows.shrink_to_fit();
+                std::map<std::string,IncrementalSourceInventory> inventories;
+                std::map<std::string,std::size_t> known;std::size_t skipped=0,bytes=0,provenance_links=0;std::atomic_size_t next{0},finished{0};std::atomic_bool fatal=false;
+                auto fetch=[&]{try{
+                    while(!fatal&&source_wait(stop)){
+                        auto n=next.fetch_add(1);if(n>=selected.size())break;const auto& row=selected[n];std::string report,id=row.value("id","");
+                        const auto url=row.at("url").get<std::string>(),protocol=row.value("protocol",""),name=row.value("name",id);
+                        const auto definition=definitions.contains(id)?definitions.at(id):std::string{};
+                        Json state=Json::object();std::vector<std::shared_ptr<const SourceCacheRow>> cached;
+                        {std::lock_guard lock(source_mutex);if(prior_states.is_object()&&prior_states.contains(id))state=prior_states[id];auto it=previous.find(id);if(it!=previous.end()){cached=std::move(it->second);previous.erase(it);}}
+                        const auto now=incremental_now_utc();
+                        bool same=false;try{same=state.is_object()&&state.value("url",std::string{})==url&&state.value("protocol",std::string{})==protocol;(void)state.value("etag",std::string{});(void)state.value("last_modified",std::string{});(void)state.value("retry_after",0LL);(void)state.value("failures",0);(void)state.value("exclusive_working",0ULL);}catch(...){same=false;state=Json::object();}
+                        std::optional<IncrementalSourceInventory> prior;
+                        if(same&&!ambiguous_prior.contains(id)&&incremental_sha(definition))try{
+                            std::vector<std::string> ids;ids.reserve(cached.size());
+                            for(const auto& old:cached){if(stop.stop_requested())break;if(std::count(old->source_ids.begin(),old->source_ids.end(),id)!=1||old->source_id.empty()||std::count(old->source_ids.begin(),old->source_ids.end(),old->source_id)!=1){ids.clear();break;}ids.push_back(profile_id(GatewayProfile::parse(old->uri)));}
+                            prior=source_state_reopen_membership(state,definition,std::move(ids),digest,stop);
+                        }catch(...){}
+                        std::size_t added=0,retained=0,shared=0,dupes=0,invalid=0,truncated=0;bool complete=false;SourceFetchValidators validators;std::vector<std::string> canonical_ids;std::optional<IncrementalSourceInventory> current;
+                        auto add=[&](SourceCacheRow data){auto p=GatewayProfile::parse(data.uri);auto key=p.outbound().dump();std::string rating_id;try{rating_id=profile_id(p);}catch(...){}
+                            auto old_receipt=prior_receipts.find(rating_id);data.scan_receipt=old_receipt!=prior_receipts.end()?old_receipt->second:std::nullopt;
+                            const auto cost=data.uri.size()+key.size()+name.size()+256;std::lock_guard lock(source_mutex);
+                            auto found=known.find(key);if(found!=known.end()){auto& existing=source_rows[found->second];if(std::find(existing.source_ids.begin(),existing.source_ids.end(),id)!=existing.source_ids.end()){++dupes;return;}
+                                if(existing.source_ids.size()>=16||provenance_links>=source_total_entries*4){++skipped;return;}existing.source_ids.push_back(id);++provenance_links;++shared;++retained;canonical_ids.push_back(rating_id);return;}
+                            if(source_rows.size()>=source_total_entries||cost>source_total_bytes-bytes||provenance_links>=source_total_entries*4){++skipped;return;}
+                            known.emplace(std::move(key),source_rows.size());bytes+=cost;source_rows.push_back({std::move(data.uri),name,std::move(p),std::nullopt,{},std::nullopt,id,std::move(data.measured_at),std::move(data.previous_state),data.previous_https_ms,{id}});
+                            source_rows.back().rating_id=rating_id;source_rows.back().scan_receipt=std::move(data.scan_receipt);source_rows.back().exact_source_links=true;++source_rows_revision;++added;++retained;++provenance_links;canonical_ids.push_back(std::move(rating_id));};
+                        try{
+                            if(same&&state.value("retry_after",0LL)>now)throw std::runtime_error("Отложен повтор запроса");
+                            if(prior&&!prior->membership().validators.empty())validators={state.value("etag",std::string{}),state.value("last_modified",std::string{})};
+                            const auto sent=incremental_source_validators(validators.etag,validators.last_modified,digest);
+                            auto fetched=download_source_conditional(url,protocol,validators,stop);validators=fetched.validators;
+                            if(fetched.unchanged){
+                                if(!prior||sent.empty())throw std::runtime_error("HTTP 304 без точного списка и валидатора");
+                                for(const auto& old:cached){if(!source_wait(stop))break;add(*old);}complete=retained==cached.size()&&!stop.stop_requested();report="HTTP 304 · сохранённый список: "+std::to_string(retained);
+                            }else{
+                                auto& plan=fetched.plan;dupes=plan.duplicates;invalid=plan.invalid;truncated=plan.truncated;
+                                std::map<std::string_view,std::size_t,std::less<>> prior_index;if(same)for(std::size_t k=0;k<cached.size();++k)prior_index.emplace(cached[k]->uri,k);
+                                for(auto& uri:plan.uris){if(!source_wait(stop))break;SourceCacheRow data{std::move(uri),name,id};auto found=prior_index.find(data.uri);if(found!=prior_index.end()){const auto& old=*cached[found->second];data.measured_at=old.measured_at;data.previous_state=old.previous_state;data.previous_https_ms=old.previous_https_ms;}add(std::move(data));}
+                                complete=retained==plan.uris.size()&&!plan.truncated&&!stop.stop_requested();report="Новые кандидаты: "+std::to_string(added);
+                            }
+                            state={{"url",url},{"protocol",protocol},{"etag",complete?validators.etag:std::string{}},{"last_modified",complete?validators.last_modified:std::string{}},{"complete",complete},{"count",retained},{"retry_after",0},{"failures",0},{"exclusive_working",same?state.value("exclusive_working",0ULL):0ULL}};
+                            current=source_state_record_membership(state,definition,canonical_ids,complete,dupes||invalid||truncated,digest,stop);
+                            if(fetched.unchanged&&(!current||!incremental_source_304(prior->membership(),current->membership(),sent,true,stop.stop_requested()))){
+                                current.reset();state.erase("incremental_membership");state["complete"]=false;state["etag"]="";state["last_modified"]="";report+=" · точный состав не подтверждён";
+                            }
+                        }catch(const std::exception& e){
+                            if(!same)cached.clear();
+                            for(const auto& old:cached){if(!source_wait(stop))break;add(*old);}
+                            auto failures=same?std::clamp(state.value("failures",0),0,6):0;auto retry=same?state.value("retry_after",0LL):0LL;
+                            if(retry<=now&&!stop.stop_requested()){++failures;retry=now+std::min<long long>(3600,30LL<<(std::min(failures,6)-1));}
+                            auto saved_proof=prior&&state.contains("incremental_membership")?state.at("incremental_membership"):Json{};
+                            state={{"url",url},{"protocol",protocol},{"etag",prior?state.value("etag",std::string{}):std::string{}},{"last_modified",prior?state.value("last_modified",std::string{}):std::string{}},{"complete",bool(prior)&&retained==cached.size()},{"count",retained},{"retry_after",retry},{"failures",failures},{"exclusive_working",same?state.value("exclusive_working",0ULL):0ULL}};
+                            if(prior&&!saved_proof.is_null()){state["incremental_membership"]=std::move(saved_proof);if(!source_state_reopen_membership(state,definition,canonical_ids,digest,stop))state.erase("incremental_membership");}
+                            current.reset();report=std::string(e.what())+" · сохранённых: "+std::to_string(added)+" · повтор отложен; прежние измерения не признаны свежими";
+                        }
+                        report+=" · Общих с другими: "+std::to_string(shared)+" · Дубли: "+std::to_string(dupes)+" · Отклонено: "+std::to_string(invalid)+" · Лимит: "+std::to_string(truncated)+(current?" · Состав подтверждён":" · Состав не подтверждён");
+                        {std::lock_guard lock(source_mutex);if(current)inventories.emplace(id,std::move(*current));source_states[id]=std::move(state);source_reports[id]=std::move(report);source_feedback="Источники: "+std::to_string(finished.fetch_add(1)+1)+" / "+std::to_string(selected.size())+" · Кандидаты: "+std::to_string(source_rows.size());}
+                        PostMessageW(window,source_message,0,0);
+                    }
+                }catch(...){fatal=true;}};
+                std::vector<std::jthread> fetchers;try{for(int n=0;n<std::min<int>(fetch_budget,static_cast<int>(selected.size()));++n)fetchers.emplace_back(fetch);}catch(...){fatal=true;scoped_stop.request_stop();for(auto& thread:fetchers)thread.join();throw;}
+                for(auto& thread:fetchers)thread.join();scope_watch.request_stop();scope_watch.join();
+                if(stop.stop_requested()||fatal||finished.load()!=selected.size())throw std::runtime_error("Сбор источников прерван");
+                std::vector<IncrementalKnownRow> rows;
+                {std::lock_guard lock(source_mutex);basis->row_revision=source_rows_revision;rows.reserve(source_rows.size());for(const auto& r:source_rows)rows.push_back({r.rating_id,r.source_ids,r.scan_receipt});source_fetched_at=utc_now();}
+                if(!build_incremental_candidates(*basis,definitions,inventories,rows,digest,stop))throw std::runtime_error("Не удалось построить точный список кандидатов");
+                const bool current_scope=scope_same&&source_basis_current(*basis,scanner_observed_network());
+                if(incremental&&!current_scope)throw std::runtime_error("Сеть, реестр, выбор или часы изменились; повторите проверку");
+                if(!current_scope)basis->complete=false;
+                IncrementalPlan plan;if(incremental){plan=build_incremental_plan(*basis,incremental_now_utc(),std::chrono::steady_clock::now(),stop);if(!plan.valid||rows.empty())throw std::runtime_error("Нет подтверждённых текущих кандидатов для плана");
+                    const auto summary="Без точной истории: "+std::to_string(plan.untested)+" · Просрочено: "+std::to_string(plan.due_working)+" · Отложено: "+std::to_string(plan.deferred_due)+" · Свежая история: "+std::to_string(plan.fresh_working)+" · Неуспешные вручную: "+std::to_string(plan.manual_nonworking);
+                    std::lock_guard lock(source_mutex);source_incremental_summary=summary;source_incremental_indexes=plan.indexes;}
+                {std::lock_guard lock(source_mutex);source_freshness=basis;source_feedback="Собрано: "+std::to_string(source_rows.size())+" · За общим лимитом: "+std::to_string(skipped)+(incremental?basis->complete?" · Точный план":" · Неполные источники: без пропуска истории":"");}
+                // An incremental operation owns no durable mutation until its entire controlled scan completes.
+                // A zero-work plan has no candidate request or new receipt; only the revalidated source metadata may be published.
+                if(write_cache&&(!incremental||plan.indexes.empty())){
+                    SourceCache cache;{std::lock_guard lock(source_mutex);cache=source_cache_snapshot_locked();}
+                    try{Store saved(dir,false,false);if(incremental&&!source_basis_current(*basis,scanner_observed_network()))throw std::runtime_error("Сеть или источники изменились");save_source_cache(saved,cache,stop,incremental?std::function<bool()>{[&]{return source_basis_current(*basis,scanner_observed_network());}}:std::function<bool()>{});if(incremental)source_incremental_uncommitted=false;}
+                    catch(const std::exception& e){if(incremental)throw;std::lock_guard lock(source_mutex);source_feedback+=" · Кэш не сохранён: "+std::string(e.what());}
+                }
+            }catch(const std::exception& e){if(incremental)source_incremental_failed(std::string("План не сохранён: ")+e.what());else{std::lock_guard lock(source_mutex);source_recovery_note=e.what();source_feedback=source_recovery_note;source_fetch_cancelled=true;}}
+            catch(...){if(incremental)source_incremental_failed("План не сохранён");else source_fetch_cancelled=true;}
+            if(stop.stop_requested()&&(!incremental||source_incremental_uncommitted))source_fetch_cancelled=true;
             source_done=true;PostMessageW(window,source_message,0,0);
         });build();
     }
+    void reload_source_selection(){
+        source_selected.clear();++source_selection_epoch;
+        if(store)try{auto selected=Json::parse(store->get("source-selection-v1","[]"));if(selected.is_array()&&selected.size()<=128)for(const auto& item:selected)if(item.is_string()&&item.get<std::string>().size()<=80)source_selected.insert(item.get<std::string>());}catch(...){}
+    }
     bool source_selection_editable()const noexcept{return source_selection_writable(source_running,store!=nullptr,store&&store->readonly());}
-    bool save_source_selection(std::set<std::string> desired){return publish_source_selection(source_selected,std::move(desired),source_selection_editable(),[&](const auto& value){store->set("source-selection-v1",Json(value).dump());});}
-    void check_source(std::vector<std::size_t> indexes){
+    bool save_source_selection(std::set<std::string> desired){const bool changed=desired!=source_selected;const bool saved=publish_source_selection(source_selected,std::move(desired),source_selection_editable(),[&](const auto& value){store->set("source-selection-v1",Json(value).dump());});if(saved&&changed){++source_selection_epoch;std::lock_guard lock(source_mutex);source_freshness.reset();source_incremental_summary.clear();source_incremental_indexes.clear();}return saved;}
+    void check_source(std::vector<std::size_t> indexes,bool incremental=false,bool collected=false){
         if(source_running||indexes.empty())return;
         if(source_worker.joinable())source_worker.join();
-        source_running=true;source_done=false;source_paused=false;{std::lock_guard lock(source_mutex);source_feedback="Нативные прокси / изолированные ядра · 0 / "+std::to_string(indexes.size());}
+        source_running=true;source_done=false;source_paused=false;std::shared_ptr<const IncrementalRunBasis> basis;{std::lock_guard lock(source_mutex);if(collected)basis=source_freshness;else source_incremental_summary.clear();source_feedback="Нативные прокси / изолированные ядра · 0 / "+std::to_string(indexes.size());}
         const int native_budget=source_performance==0?4:source_performance==2?16:8,modern_budget=source_performance==2?4:source_performance==0?1:2;
-        auto exe=bundled_xray();const auto rating_scope=scanner_current_source_scope(true);const auto rating_epoch=route_epoch.load();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd,native_budget,modern_budget,dir=directory,write_cache=store&&!store->readonly(),rating_scope,rating_epoch](std::stop_token stop){
+        auto exe=bundled_xray();const auto rating_scope=scanner_current_source_scope(true);const auto rating_epoch=route_epoch.load();source_worker=std::jthread([this,indexes=std::move(indexes),exe,window=hwnd,native_budget,modern_budget,dir=directory,write_cache=store&&!store->readonly(),rating_scope,rating_epoch,basis,incremental](std::stop_token requested_stop){
+            std::stop_source scoped_stop;std::stop_callback relay_stop(requested_stop,[&]{scoped_stop.request_stop();});const auto stop=scoped_stop.get_token();
+            std::atomic_bool basis_same{basis&&rating_scope.network==basis->network&&source_basis_current(*basis,scanner_observed_network())};
+            auto finish=[&]{source_done=true;PostMessageW(window,source_message,0,0);};
+            try{
+            if(incremental&&(!basis_same||!write_cache)){source_incremental_failed("Сеть, реестр, выбор или часы изменились; прежний кэш оставлен");finish();return;}
             std::vector<std::size_t> native,modern;{std::lock_guard lock(source_mutex);for(auto i:indexes)if(i<source_rows.size())(classic_proxy_protocol(source_rows[i].profile)?native:modern).push_back(i);
                 auto rank=[&](std::size_t i){const auto& row=source_rows[i];if(row.measured_at.empty())return 0;if(row.previous_state=="reachable")return 1;if(row.previous_state=="inconclusive")return 2;return 3;};
                 auto order=[&](std::size_t a,std::size_t b){auto ra=rank(a),rb=rank(b);if(ra!=rb)return ra<rb;return source_rows[a].measured_at<source_rows[b].measured_at;};std::stable_sort(native.begin(),native.end(),order);std::stable_sort(modern.begin(),modern.end(),order);}
             std::atomic_size_t done{0},unknown{0};std::atomic<ULONGLONG> notified{0};
-            std::optional<ScanControl> rating_before;std::vector<ScannerRatingUpdate> rating_updates;std::atomic_bool rating_same{rating_scope.valid()};
-            ScanFailureGuard guard([&]{auto result=probe_scan_controls(stop);if(!rating_before)rating_before=result;return result;},40);
+            std::optional<ScanControl> rating_before;std::vector<ScannerRatingUpdate> rating_updates;std::vector<IncrementalOutcome> outcomes;std::atomic_bool rating_same{rating_scope.valid()};
+            ScanFailureGuard guard([&]{auto result=probe_scan_controls(stop);if(!rating_before)rating_before=result;if(!scanner_control_ok(result)){rating_same=false;if(incremental)scoped_stop.request_stop();}return result;},40);
             guard.prepare();if(!rating_before||!scanner_control_ok(*rating_before))rating_same=false;
+            if(incremental&&(!rating_same||stop.stop_requested())){source_incremental_failed("Начальный контроль сети не подтверждён; прежний кэш оставлен");finish();return;}
             {std::lock_guard lock(source_mutex);source_feedback=guard.summary()+" · Проверка кандидатов";}
             PostMessageW(window,source_message,0,0);
             std::atomic_int native_allowed{native_budget},modern_allowed{modern_budget};std::atomic_bool governor_done=false;
@@ -6609,7 +6724,9 @@ struct App {
                 auto prev_idle=ticks(idle),prev_total=ticks(kernel)+ticks(user);
                 while(!token.stop_requested()&&!stop.stop_requested()&&!governor_done){
                     for(int i=0;i<30&&!token.stop_requested()&&!stop.stop_requested()&&!governor_done;++i)std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    if(token.stop_requested()||stop.stop_requested()||governor_done)break;if(rating_same&&(rating_epoch!=route_epoch.load()||rating_scope.network!=scanner_observed_network()))rating_same=false;MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);bool pressure=GlobalMemoryStatusEx(&memory)&&(memory.dwMemoryLoad>=85||memory.ullAvailPhys<256ULL*1024*1024);
+                    if(token.stop_requested()||stop.stop_requested()||governor_done)break;const auto observed=scanner_observed_network();if(rating_same&&(rating_epoch!=route_epoch.load()||rating_scope.network!=observed))rating_same=false;
+                    if(basis_same&&basis&&!source_basis_current(*basis,observed))basis_same=false;
+                    if(incremental&&(!basis_same||!rating_same)){scoped_stop.request_stop();break;}MEMORYSTATUSEX memory{};memory.dwLength=sizeof(memory);bool pressure=GlobalMemoryStatusEx(&memory)&&(memory.dwMemoryLoad>=85||memory.ullAvailPhys<256ULL*1024*1024);
                     if(GetSystemTimes(&idle,&kernel,&user)){auto total=ticks(kernel)+ticks(user),idle_now=ticks(idle);if(have&&total>prev_total&&idle_now>=prev_idle){auto elapsed=total-prev_total;auto inactive=std::min(elapsed,idle_now-prev_idle);pressure=pressure||((elapsed-inactive)*100/elapsed>=90);}prev_total=total;prev_idle=idle_now;have=true;}
                     if(pressure){native_allowed=std::max(1,native_allowed.load()/2);modern_allowed=std::max(1,modern_allowed.load()/2);}else{native_allowed=std::min(native_budget,native_allowed.load()+1);modern_allowed=std::min(modern_budget,modern_allowed.load()+1);}
                 }
@@ -6632,7 +6749,7 @@ struct App {
                     }catch(const std::exception& e){h.detail=e.what();pinned.clear();if(stop.stop_requested())h.state=ProfileHealthState::cancelled;else h=guard.filter(std::move(h));}
                     std::size_t count=0;if(h.state==ProfileHealthState::inconclusive)unknown.fetch_add(1);
                     const auto control=guard.summary();
-                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;if(h.state!=ProfileHealthState::cancelled){auto& r=source_rows[i];if(rating_same&&!r.rating_id.empty())try{if(auto sample=scanner_rating_observation(h,true,remote_tcp_failure))rating_updates.push_back({r.rating_id,*sample,utc_now()});}catch(...){rating_same=false;}r.measured_at=utc_now();r.previous_state=h.state==ProfileHealthState::reachable?"reachable":h.state==ProfileHealthState::inconclusive?"inconclusive":h.state==ProfileHealthState::unexpected_http?"unexpected_http":"unavailable";r.previous_https_ms=h.state==ProfileHealthState::reachable?std::max<long long>(0,h.latency_ms):0;}source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_rows[i].exit.reset();source_rows[i].icmp.reset();source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+control;}
+                    {std::lock_guard lock(source_mutex);count=done.fetch_add(1)+1;if(basis_same&&basis)try{outcomes.push_back(incremental_actual_observation(*basis,i,h,remote_tcp_failure,incremental_now_utc()));}catch(...){basis_same=false;if(incremental)scoped_stop.request_stop();}if(h.state!=ProfileHealthState::cancelled){auto& r=source_rows[i];if(rating_same&&!r.rating_id.empty())try{if(auto sample=scanner_rating_observation(h,true,remote_tcp_failure))rating_updates.push_back({r.rating_id,*sample,utc_now()});}catch(...){rating_same=false;}r.measured_at=utc_now();r.previous_state=h.state==ProfileHealthState::reachable?"reachable":h.state==ProfileHealthState::inconclusive?"inconclusive":h.state==ProfileHealthState::unexpected_http?"unexpected_http":"unavailable";r.previous_https_ms=h.state==ProfileHealthState::reachable?std::max<long long>(0,h.latency_ms):0;}source_rows[i].health=std::move(h);source_rows[i].pinned_uri=std::move(pinned);source_rows[i].exit.reset();source_rows[i].icmp.reset();source_feedback="Проверено "+std::to_string(count)+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+control;}
                     auto now=GetTickCount64(),old=notified.load();if(count==indexes.size()||(now-old>=400&&notified.compare_exchange_strong(old,now)))PostMessageW(window,source_message,0,0);
             };
             std::string dispatch_error;SourceDispatchStats dispatch;
@@ -6640,9 +6757,31 @@ struct App {
             governor_done=true;governor.request_stop();governor.join();
             {std::lock_guard lock(source_mutex);source_feedback=(!dispatch_error.empty()?"Проверка прервана: "+dispatch_error+" · ":stop.stop_requested()?"Проверка остановлена · ":"Проверка завершена · ")+std::to_string(done.load())+" / "+std::to_string(indexes.size())+" · Неопределённо: "+std::to_string(unknown.load())+" · "+guard.summary()+" · Пик параллельности: "+std::to_string(dispatch.peak_native)+"/"+std::to_string(dispatch.peak_modern);
              if(!stop.stop_requested()&&dispatch_error.empty()){struct Stats{std::size_t total=0,decided=0,exclusive=0;};std::map<std::string,Stats> current;for(const auto& r:source_rows)for(const auto& id:r.source_ids){auto& stats=current[id];++stats.total;const bool decided=r.health&&(r.health->state==ProfileHealthState::reachable||r.health->state==ProfileHealthState::unavailable||r.health->state==ProfileHealthState::unexpected_http);if(decided)++stats.decided;if(r.health&&r.health->state==ProfileHealthState::reachable&&r.source_ids.size()==1)++stats.exclusive;}for(const auto& [id,stats]:current)if(stats.total&&stats.total==stats.decided&&source_states.contains(id))source_states[id]["exclusive_working"]=stats.exclusive;}}
-            if(write_cache&&rating_same&&rating_before&&scanner_control_ok(*rating_before)&&done.load()==indexes.size()&&!stop.stop_requested()&&dispatch_error.empty()&&!rating_updates.empty())try{auto after=probe_scan_controls(stop);if(scanner_rating_commit_allowed(rating_scope,scanner_observed_network(),*rating_before,after,rating_epoch==route_epoch.load()&&rating_same.load(),done.load()==indexes.size()&&dispatch_error.empty(),stop.stop_requested())){Store rating_store(dir,false,false);auto receipt=save_scanner_ratings(rating_store,rating_scope,rating_updates);std::lock_guard lock(source_mutex);source_feedback+=" · История: "+std::to_string(receipt.saved)+" сохранено / "+std::to_string(receipt.failed)+" не сохранено";}}catch(...){std::lock_guard lock(source_mutex);source_feedback+=" · История рейтинга не сохранена";}
-            if(write_cache)try{SourceCache cache;{std::lock_guard lock(source_mutex);cache.fetched_at=source_fetched_at.empty()?utc_now():source_fetched_at;cache.source_states=source_states;cache.rows.reserve(source_rows.size());for(const auto& r:source_rows)cache.rows.push_back({r.uri,r.name,r.source_id,r.measured_at,r.previous_state,r.previous_https_ms,r.source_ids});}Store saved(dir,false,false);save_source_cache(saved,cache);}catch(...){std::lock_guard lock(source_mutex);source_feedback+=" · Не удалось сохранить историю результатов";}
-            source_done=true;PostMessageW(window,source_message,0,0);
+            const bool completed=done.load()==indexes.size()&&dispatch.completed==indexes.size()&&dispatch_error.empty()&&!stop.stop_requested()&&!dispatch.cancelled;
+            std::optional<ScanControl> after;std::string observed;bool comparable=false;
+            if(write_cache&&rating_same&&rating_before&&scanner_control_ok(*rating_before)&&completed&&(!rating_updates.empty()||basis_same||incremental))try{
+                after=probe_scan_controls(stop);observed=scanner_observed_network();
+                comparable=scanner_rating_commit_allowed(rating_scope,observed,*rating_before,*after,rating_epoch==route_epoch.load()&&rating_same.load(),completed,stop.stop_requested());
+                if(basis_same&&basis&&!source_basis_current(*basis,observed))basis_same=false;
+            }catch(...){comparable=false;basis_same=false;}
+            if(incremental&&(!completed||!comparable||!basis_same||stop.stop_requested())){source_incremental_failed("Проверка неполная или контроль/сеть изменились; прежний кэш оставлен");finish();return;}
+            const bool publishable=basis&&basis_same&&after&&rating_before&&comparable&&incremental_receipts_publishable(*basis,indexes,outcomes,rating_scope,observed,*rating_before,*after,true,completed,stop.stop_requested(),incremental_now_utc());
+            if(incremental&&basis->complete&&!publishable){source_incremental_failed("Точная квитанция плана не подтверждена; прежний кэш оставлен");finish();return;}
+            auto publish_ratings=[&]{if(comparable&&!rating_updates.empty()&&!stop.stop_requested())try{Store rating_store(dir,false,false);auto receipt=save_scanner_ratings(rating_store,rating_scope,rating_updates);std::lock_guard lock(source_mutex);source_feedback+=" · История: "+std::to_string(receipt.saved)+" сохранено / "+std::to_string(receipt.failed)+" не сохранено";}catch(...){std::lock_guard lock(source_mutex);source_feedback+=" · История рейтинга не сохранена";}};
+            if(!incremental)publish_ratings();
+            if(write_cache)try{
+                SourceCache cache;{std::lock_guard lock(source_mutex);cache=source_cache_snapshot_locked();}
+                if(publishable)for(const auto& outcome:outcomes){if(outcome.index>=cache.rows.size()||profile_id(GatewayProfile::parse(cache.rows[outcome.index].uri))!=outcome.profile)throw std::runtime_error("Идентичность кандидата изменилась");cache.rows[outcome.index].scan_receipt=outcome.receipt;}
+                Store saved(dir,false,false);
+                if(incremental&&(!basis||!source_basis_current(*basis,scanner_observed_network())||stop.stop_requested()))throw std::runtime_error("Сеть или источники изменились перед сохранением");
+                save_source_cache(saved,cache,incremental||publishable?stop:std::stop_token{},incremental||publishable?std::function<bool()>{[&]{return basis&&source_basis_current(*basis,scanner_observed_network());}}:std::function<bool()>{});
+                if(incremental)source_incremental_uncommitted=false;
+                if(publishable){std::lock_guard lock(source_mutex);if(source_rows_revision==basis->row_revision){for(const auto& outcome:outcomes)source_rows[outcome.index].scan_receipt=outcome.receipt;source_feedback+=" · Квитанций: "+std::to_string(std::count_if(outcomes.begin(),outcomes.end(),[](const auto& value){return value.receipt.has_value();}));}}
+                else if(incremental){std::lock_guard lock(source_mutex);source_feedback+=" · Состав источников неполный: свежих квитанций нет";}
+            }catch(const std::exception& e){if(incremental){source_incremental_failed(std::string("План не сохранён: ")+e.what());finish();return;}std::lock_guard lock(source_mutex);source_feedback+=" · Не удалось сохранить историю результатов";}
+            if(incremental&&basis&&source_basis_current(*basis,scanner_observed_network()))publish_ratings();
+            }catch(...){if(incremental)source_incremental_failed("Проверка прервана; прежний кэш оставлен");else{std::lock_guard lock(source_mutex);source_feedback="Проверка источников прервана";}}
+            finish();
         });build();
     }
 
@@ -6729,7 +6868,7 @@ struct App {
         auto sources_tab=button("Каталог источников",0,top,half,29,[&]{source_catalog_first=true;state().scroll=0;build();},source_catalog_first,nullptr,25080);tab_visual(sources_tab,"Каталог источников",9,half,compact_source?12.f:14.f);
         auto results_tab=button("Кандидаты и результаты",half+8,top,half,29,[&]{source_catalog_first=false;state().scroll=0;build();},!source_catalog_first,nullptr,25081);tab_visual(results_tab,"Кандидаты и результаты",13,half,compact_source?12.f:14.f);top+=34;
         const float action_w=one_toolbar?w*.235f-5.f:half;
-        if(source_running){auto stop=button("Остановить",0,top,action_w,30,[&]{source_scan_after_fetch=false;source_paused=false;source_worker.request_stop();},true,nullptr,25082);tab_visual(stop,"Остановить",-1,action_w,13.f);auto pause=button(source_paused?"Возобновить":"Пауза",action_w+6,top,action_w,30,[&]{source_paused=!source_paused.load();build();},false,nullptr,25092);tab_visual(pause,source_paused?"Возобновить":"Пауза",-1,action_w,13.f);}
+        if(source_running){auto stop=button("Остановить",0,top,action_w,30,[&]{source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;source_worker.request_stop();},true,nullptr,25082);tab_visual(stop,"Остановить",-1,action_w,13.f);auto pause=button(source_paused?"Возобновить":"Пауза",action_w+6,top,action_w,30,[&]{source_paused=!source_paused.load();build();},false,nullptr,25092);tab_visual(pause,source_paused?"Возобновить":"Пауза",-1,action_w,13.f);}
         else {
             auto update=button("Обновить выбранные",0,top,action_w,30,[&]{collect_sources(false);},false,nullptr,25083);tab_visual(update,"Обновить выбранные",17,action_w,13.f);
             auto run=button("Собрать и проверить",action_w+6,top,action_w,30,[&]{collect_sources(true);},true,nullptr,25084);tab_visual(run,"Собрать и проверить",5,action_w,13.f);
@@ -6737,6 +6876,14 @@ struct App {
         const float mode_x=one_toolbar?2*(action_w+6):0.f;if(!one_toolbar)top+=35;const float third=(w-mode_x-12)/3;
         const char* modes[]={"Щадящий","Баланс","Максимум"};
         for(int i=0;i<3;++i){auto c=button(modes[i],mode_x+i*(third+6),top,third,30,[this,i]{if(source_running)return;source_performance=i;if(store&&!store->readonly())store->set("source-performance-v1",std::to_string(i));build();},source_performance==i,nullptr,25085+i);tab_visual(c,modes[i],-1,third,13.f);EnableWindow(c,!source_running);}top+=35;
+        std::string incremental_note;bool has_incremental_plan=false;
+        {std::lock_guard lock(source_mutex);has_incremental_plan=!source_incremental_summary.empty();incremental_note=has_incremental_plan?source_incremental_summary:"Сохранено: "+std::to_string(source_rows.size())+" · обновите состав";}
+        if(source_catalog_first&&!source_running){
+            const auto action=compact_source?w*.52f:w*.38f;
+            auto incremental=dense_button("Собрать и проверить новые и просроченные","Новые/просроченные",0,top,action,30,[&]{collect_sources(true,true);},false,26030);EnableWindow(incremental,store&&!store->readonly()&&!route_busy()&&!route_recovery_required);
+            if(!has_incremental_plan){auto note=label(incremental_note,action+6,top,w-action-6,30,12,true,false,palette.muted);SetWindowLongPtrW(note,GWLP_ID,26031);fit_text(note,incremental_note);}top+=34;
+        }
+        if(has_incremental_plan){auto note=label("План: "+incremental_note,0,top,w,compact_source?48.f:32.f,12,true,false,palette.muted);SetWindowLongPtrW(note,GWLP_ID,26031);top+=compact_source?52:36;}
         const ScannerRatingMap empty_ratings;const auto& historical=source_catalog_first?empty_ratings:scanner_history(true);const auto effective_source_rating_mode=scanner_rating_ready(source_history_cache)?source_rating_mode:0;
         std::vector<CandidateDisplay> candidates;std::map<std::string,std::string> reports;struct Counts{std::size_t checked=0,working=0,exclusive=0;};std::map<std::string,Counts> counts;
         std::string feedback;std::size_t total=0,worked=0,checked=0;
@@ -6858,7 +7005,7 @@ struct App {
         const auto member=task_operation_worker(kind);if(row==current.end()||!member||!expected.stop_possible()||expected.stop_requested()||task_operation_finished(kind))return;
         auto& worker=this->*member;if(!worker.joinable()||worker.get_stop_token()!=expected)return;
         if(kind==K::watch){if(watch_busy&&watch_inflight&&!watch_cancel_requested)(void)cancel_watch_exact({TaskWorkKind::watch,watch_inflight->target,watch_generation});return;}
-        if(kind==K::source){source_scan_after_fetch=false;source_paused=false;}
+        if(kind==K::source){source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;}
         if(stop_matching_operation(expected,worker.get_stop_source()))build();
     }
     void open_task_activity(LiveActivityKind kind){
