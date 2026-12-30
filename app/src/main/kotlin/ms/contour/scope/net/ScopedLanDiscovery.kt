@@ -36,7 +36,7 @@ internal object ScopedLanDiscovery {
     private const val PRESENCE_WORKERS = 12
 
     /** No DTD, external references, nested-device field borrowing or ambiguous duplicate fields. */
-    fun parseDescription(bytes: ByteArray): RouterDescription? = runCatching {
+    fun parseDescription(bytes: ByteArray, requireIgd:Boolean = true): RouterDescription? = runCatching {
         require(bytes.isNotEmpty() && bytes.size <= XML_LIMIT)
         val xml = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
             .decode(ByteBuffer.wrap(bytes)).toString()
@@ -65,7 +65,7 @@ internal object ScopedLanDiscovery {
             if (parser.eventType == XmlPullParser.END_TAG && parser.depth == 2 && parser.name == "device") device = false
             parser.next()
         }
-        require(rootDevices == 1 && LocalDiscoveryPolicy.igd(fields["deviceType"].orEmpty()))
+        require(rootDevices == 1 && if(requireIgd) LocalDiscoveryPolicy.igd(fields["deviceType"].orEmpty()) else Regex("^urn:schemas-upnp-org:device:[A-Za-z0-9_-]{1,80}:[1-9][0-9]?$").matches(fields["deviceType"].orEmpty()))
         RouterDescription(fields["manufacturer"].orEmpty(), fields["modelName"].orEmpty(), fields["friendlyName"].orEmpty(), fields["presentationURL"].orEmpty())
     }.getOrNull()
 
@@ -178,8 +178,9 @@ internal object ScopedLanDiscovery {
         ensure(owner, deadline); return response
     }
 
-    private fun request(lan: LocalLan, uri: URI, get: Boolean, owner: LocalDiscoveryPolicy.Owner, readBody: Boolean = get): LanHttpResponse? = runCatching {
-        val gateway = requireNotNull(lan.manageableGateway)
+    private fun request(lan: LocalLan, uri: URI, get: Boolean, owner: LocalDiscoveryPolicy.Owner, readBody: Boolean = get, host:String?=lan.manageableGateway): LanHttpResponse? = runCatching {
+        val gateway = requireNotNull(host)
+        require(lan.onLink(gateway)&&gateway!=lan.ownIp)
         require(LocalDiscoveryPolicy.endpoint(uri.toString(), gateway) == uri)
         val deadline = System.nanoTime() + 3_000_000_000L
         val port = if (uri.port > 0) uri.port else if (uri.scheme == "https") 443 else 80
@@ -205,13 +206,13 @@ internal object ScopedLanDiscovery {
     // One explicit same-numeric-gateway redirect may be revalidated, not
     // automatically followed by the transport. Never follow foreign, insecure
     // downgrade, login tokens or a second redirect.
-    private fun probeWeb(lan: LocalLan, uri: URI, owner: LocalDiscoveryPolicy.Owner): Pair<URI, Int>? {
-        val gateway = lan.manageableGateway ?: return null
+    private fun probeWeb(lan: LocalLan, uri: URI, owner: LocalDiscoveryPolicy.Owner, host:String?=lan.manageableGateway): Pair<URI, Int>? {
+        val gateway = host ?: return null
         fun observe(url: URI): LanHttpResponse? {
-            val head = request(lan, url, false, owner) ?: return null
+            val head = request(lan, url, false, owner,host=gateway) ?: return null
             // A server may not implement HEAD. One bounded read-only GET of
             // this exact URL, response headers only, never retain page content.
-            return if (head.status in setOf(405,501) && owner.valid()) request(lan, url, true, owner, readBody = false) else head
+            return if (head.status in setOf(405,501) && owner.valid()) request(lan, url, true, owner, readBody = false,host=gateway) else head
         }
         val first = observe(uri) ?: return null
         if (LocalDiscoveryPolicy.eligibleWebStatus(first.status) && owner.valid()) return uri to first.status
@@ -219,6 +220,25 @@ internal object ScopedLanDiscovery {
         if (!owner.valid()) return null
         val second = observe(next) ?: return null
         return if (LocalDiscoveryPolicy.eligibleWebStatus(second.status) && owner.valid()) next to second.status else null
+    }
+    fun observedDeviceHttps(lan:LocalLan,host:String,port:Int,owner:LocalDiscoveryPolicy.Owner):URI? {
+        if(port !in setOf(443,8443)||!lan.onLink(host)||host==lan.ownIp||!owner.valid())return null
+        val uri=LocalDiscoveryPolicy.endpoint("https://$host:$port/",host)?:return null
+        val response=request(lan,uri,false,owner,host=host)?:return null
+        return uri.takeIf{LocalDiscoveryPolicy.eligibleWebStatus(response.status)&&owner.valid()}
+    }
+    fun deviceDescriptionUrl(lan:LocalLan,host:String,devices:List<Models.DiscoveredDevice>):URI? {
+        if(!lan.onLink(host)||host==lan.ownIp)return null
+        val raw=devices.filter{it.ip==host&&it.protocol=="SSDP/UPnP"}.map{it.location.orEmpty()}.filter{it.isNotBlank()}.distinct()
+        val urls=raw.mapNotNull{LocalDiscoveryPolicy.endpoint(it,host)}.distinct()
+        return urls.singleOrNull()?.takeIf{raw.size==1}
+    }
+    fun observedDeviceDescription(lan:LocalLan,host:String,devices:List<Models.DiscoveredDevice>,owner:LocalDiscoveryPolicy.Owner):GatewayObservation? {
+        val url=deviceDescriptionUrl(lan,host,devices)?:return null
+        val response=request(lan,url,true,owner,host=host)?.takeIf{it.status==200}?:return null
+        val desc=parseDescription(response.body,false)?:return null
+        val web=LocalDiscoveryPolicy.presentation(desc.presentation,url,host)?.let{probeWeb(lan,it,owner,host)}
+        return if(owner.valid())GatewayObservation(host,false,desc,web?.first,web?.second?:0,web!=null) else null
     }
     fun gateway(lan: LocalLan, devices: List<Models.DiscoveredDevice>, owner: LocalDiscoveryPolicy.Owner): GatewayObservation? {
         val address = lan.gatewayIp ?: return null

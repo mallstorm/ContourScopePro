@@ -250,6 +250,8 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                 Text("Устройство · $ip",style=MaterialTheme.typography.titleLarge)
                 Text("Текущая локальная сеть",style=MaterialTheme.typography.labelSmall)
                 TextButton({shareText(context,ip+"\n"+services.joinToString("\n"){"${it.protocol}:${it.port} · ${it.evidence}"},"Текущее устройство")}){Text("Поделиться")}
+                vm.liveDeviceDescription?.description?.let{desc->Text(listOf(desc.vendor,desc.model,desc.name).filter{it.isNotBlank()}.joinToString(" · ").ifEmpty{"Модель не объявлена"},style=MaterialTheme.typography.bodySmall)}
+                if(vm.canCheckLiveDescription())OutlinedButton(vm::checkLiveDescription,enabled=!vm.livePortRunning,modifier=Modifier.fillMaxWidth()){Text("Проверить описание и веб-интерфейс")}
                 SectionTitle("Порты одного устройства")
                 Text("TCP и поддерживаемые сигнатуры, не проверка пароля. Другие адреса не сканируются.",style=MaterialTheme.typography.bodySmall)
                 TextButton({expanded=!expanded}){Text(if(expanded)"Скрыть выбор" else "Выбрано портов: ${ports.size} (RDP 3389/3390)")}

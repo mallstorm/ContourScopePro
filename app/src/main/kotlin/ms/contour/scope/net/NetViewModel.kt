@@ -155,6 +155,8 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     private var livePortOwner:LocalDiscoveryPolicy.Owner?=null
     private var livePortCloseable:java.io.Closeable?=null
     private var livePortGeneration=0L
+    private var livePortJob:Job?=null
+    internal var liveDeviceDescription by mutableStateOf<GatewayObservation?>(null);private set
 
     fun loadSnapshots() {
         val list = try { DeviceInventoryStore.list(context) } catch (e: Exception) { emptyList() }
@@ -340,13 +342,17 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         closeLiveDevice();closeCard();liveSelectedIp=ip;refreshLiveHistory();return true
     }
     internal fun closeLiveDevice(){
-        stopLivePortCheck();liveSelectedIp=null;livePortServices=emptyList();livePortStatus=""
+        stopLivePortCheck();liveSelectedIp=null;livePortServices=emptyList();liveDeviceDescription=null;livePortStatus=""
         liveHistoryJob?.cancel();liveHistoryJob=null;liveHistoryCards=emptyList()
     }
     internal fun selectedLiveServices():List<LiveService>{
         val ip=liveSelectedIp ?: return emptyList()
         val services=live.filter{it.ip==ip}.mapNotNull{LiveServicePolicy.discovered(it,ip)}.toMutableList()
         gatewayObservation?.takeIf{it.address==ip}?.web?.let{uri->
+            val protocol=uri.scheme.uppercase();val port=if(uri.port>0)uri.port else if(protocol=="HTTPS")443 else 80
+            services.add(LiveService(ip,port,protocol,LiveEvidence.CONFIRMED,uri.toString()))
+        }
+        liveDeviceDescription?.takeIf{it.address==ip}?.web?.let{uri->
             val protocol=uri.scheme.uppercase();val port=if(uri.port>0)uri.port else if(protocol=="HTTPS")443 else 80
             services.add(LiveService(ip,port,protocol,LiveEvidence.CONFIRMED,uri.toString()))
         }
@@ -380,9 +386,30 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     internal fun stopLivePortCheck(){
+        livePortJob?.cancel();livePortJob=null
         livePortGeneration++;livePortOwner?.cancel();livePortOwner=null;livePortTask?.cancel();livePortTask=null
         livePortCloseable?.let{discoveryOwner?.forget(it)};livePortCloseable=null
         if(livePortRunning)livePortStatus="Проверка остановлена";livePortRunning=false
+    }
+    internal fun canCheckLiveDescription():Boolean{
+        val ip=liveSelectedIp?:return false;val (target,_)=exactLive(ip)?:return false
+        return ScopedLanDiscovery.deviceDescriptionUrl(target,ip,live.toList())!=null
+    }
+    internal fun checkLiveDescription(){
+        val ip=liveSelectedIp?:return;val (target,parent)=exactLive(ip)?:return
+        if(livePortRunning||!canCheckLiveDescription())return
+        stopLivePortCheck();livePortRunning=true;livePortStatus="Читаем объявленное описание выбранного устройства"
+        val gen=++livePortGeneration;val owner=LocalDiscoveryPolicy.Owner{parent.valid()};livePortOwner=owner
+        val closeable=java.io.Closeable{owner.cancel()};livePortCloseable=closeable
+        if(!parent.track(closeable)){stopLivePortCheck();return}
+        val devices=live.toList()
+        livePortJob=viewModelScope.launch{
+            val result=withContext(Dispatchers.IO){ScopedLanDiscovery.observedDeviceDescription(target,ip,devices,owner)}
+            if(liveSelectedIp==ip&&livePortGeneration==gen&&livePortOwner===owner&&owner.valid()){
+                liveDeviceDescription=result;livePortStatus=if(result!=null)"Описание получено; модель объявлена устройством" else "Описание устройства не подтверждено"
+                livePortRunning=false;livePortJob=null;parent.forget(closeable);livePortCloseable=null
+            }
+        }
     }
     internal fun checkLivePorts(ports:Set<Int>){
         val ip=liveSelectedIp ?: return;val (target,parent)=exactLive(ip) ?: return
@@ -400,9 +427,16 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
                     main.post{
                         if(!current())return@post
                         if(cancelled||!error.isNullOrEmpty()){stopLivePortCheck();livePortStatus=if(cancelled)"Проверка остановлена" else "Не удалось завершить проверку";return@post}
-                        livePortServices=results.orEmpty().filter{it.port in ports}.mapNotNull{LiveServicePolicy.scanned(it,ip)}
-                        livePortRunning=false;livePortStatus="Открытых портов: ${livePortServices.size} · неизвестные протоколы не угаданы"
-                        livePortTask=null;livePortCloseable?.let{parent.forget(it)};livePortCloseable=null
+                        livePortStatus="Проверяем HTTPS с обычным доверием сертификату"
+                        livePortJob=viewModelScope.launch{
+                            val observed=withContext(Dispatchers.IO){results.orEmpty().filter{it.open&&it.ip==ip&&it.port in ports}.mapNotNull{r->
+                                if(!owner.valid())null else LiveServicePolicy.scanned(r,ip,if(r.port in setOf(443,8443))ScopedLanDiscovery.observedDeviceHttps(target,ip,r.port,owner)?.toString() else null)
+                            }}
+                            if(current()){
+                                livePortServices=observed;livePortRunning=false;livePortStatus="Открытых портов: ${livePortServices.size} · неизвестные протоколы не угаданы"
+                                livePortTask=null;livePortJob=null;livePortCloseable?.let{parent.forget(it)};livePortCloseable=null
+                            }
+                        }
                     }
                 }
             })
@@ -450,6 +484,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         cleared = true
+        closeLiveDevice()
         discoveryGeneration++
         discoveryOwner?.cancel(); discoveryOwner = null; discoveryTarget = null
         task?.cancel(); discoveryJob?.cancel()
