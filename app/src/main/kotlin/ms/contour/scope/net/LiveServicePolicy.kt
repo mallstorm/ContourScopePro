@@ -20,12 +20,12 @@ internal data class LiveService(val host: String, val port: Int, val protocol: S
     }
 }
 internal object LiveServicePolicy {
-    val commonPorts = listOf(21,22,23,80,81,443,554,631,1883,3389,3390,5900,8080,8443,9100)
+    val commonPorts = listOf(21,22,23,80,81,443,554,631,990,1883,3389,3390,5900,8080,8443,8883,9100)
     private val mdns = mapOf("_http._tcp.local" to "HTTP", "_https._tcp.local" to "HTTPS",
         "_ssh._tcp.local" to "SSH", "_sftp-ssh._tcp.local" to "SFTP", "_ftp._tcp.local" to "FTP",
         "_ftps._tcp.local" to "FTPS", "_rfb._tcp.local" to "VNC", "_rdp._tcp.local" to "RDP",
         "_rtsp._tcp.local" to "RTSP", "_ipp._tcp.local" to "IPP", "_ipps._tcp.local" to "IPPS",
-        "_printer._tcp.local" to "PRINTER", "_webdav._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT", "_telnet._tcp.local" to "TELNET", "_mqtts._tcp.local" to "MQTT", "_secure-mqtt._tcp.local" to "MQTT", "_vnc._tcp.local" to "VNC")
+        "_printer._tcp.local" to "PRINTER", "_webdav._tcp.local" to "WEBDAV", "_webdavs._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT", "_telnet._tcp.local" to "TELNET", "_mqtts._tcp.local" to "MQTT", "_secure-mqtt._tcp.local" to "MQTT", "_vnc._tcp.local" to "VNC")
     private val uriProtocols = mapOf("SSH" to "ssh","SFTP" to "sftp","FTP" to "ftp","FTPS" to "ftps",
         "VNC" to "vnc","RDP" to "rdp","WEBDAV" to "webdav","TELNET" to "telnet","MQTT" to "mqtt")
     fun safeServiceUri(protocol: String, host: String, port: Int): String? {
@@ -46,7 +46,7 @@ internal object LiveServicePolicy {
         if (device.protocol != "mDNS/DNS-SD" || device.port !in 1..65535 || device.port==5353) return null
         val serviceType=device.services.orEmpty().substringBefore(" · ").trim().trimEnd('.').lowercase()
         val protocol=mdns[serviceType]?:return null
-        val uri=if(serviceType in setOf("_mqtts._tcp.local","_secure-mqtt._tcp.local"))"mqtts://$host:${device.port}" else safeServiceUri(protocol,host,device.port)
+        val uri=when(serviceType){ "_mqtts._tcp.local","_secure-mqtt._tcp.local"->"mqtts://$host:${device.port}";"_webdavs._tcp.local"->"webdavs://$host:${device.port}/";else->safeServiceUri(protocol,host,device.port) }
         return LiveService(host,device.port,protocol,LiveEvidence.ANNOUNCED,uri)
     }
     fun scanned(result: Models.PortResult, host: String, https: String? = null): LiveService? {
@@ -77,6 +77,16 @@ internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private
             {socket->lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))},
             {owner.forget(lease)})
         return lease.takeIf{owner.track(it)}
+    }
+    fun fileSocketScope(ep:ServiceEndpoint):LiveFileSocketScope?{
+        if(!valid(ep)||service.protocol !in setOf("FTP","FTPS","WEBDAV"))return null
+        val ip=LocalDiscoveryPolicy.ipv4(ep.host)?:return null
+        val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
+        lateinit var scope:LiveFileSocketScope
+        scope=LiveFileSocketScope(ep.host,ep.port,numeric,ep.protocol!="WEBDAV",{valid(ep)},
+            {socket->lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))},
+            {owner.forget(scope)})
+        return scope.takeIf{owner.track(it)}
     }
     fun track(resource:java.io.Closeable)=owner.track(resource)
     fun forget(resource:java.io.Closeable)=owner.forget(resource)
