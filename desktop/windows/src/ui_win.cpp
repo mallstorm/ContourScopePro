@@ -6572,6 +6572,10 @@ struct App {
     }
     // Live view only: sampled from existing UI-owned state. Never polls a
     // network endpoint or starts/stops a worker; no raw addresses/credentials.
+    // Called only on the window thread (build, WM_TIMER, native action dispatch).
+    // The phase/running flags are published by the existing UI-thread start,
+    // finish-message and refresh handlers; only source_paused is atomic here.
+    // Worker-owned progress/results are never read by this snapshot.
     enum class LiveActivityKind:unsigned {route,dpi,dns_service,proxy,tor,i2p,source,scan,dns_job,dpi_job,route_check,watch,subscription,tv};
     struct LiveActivityRow {
         LiveActivityKind kind;
@@ -6641,7 +6645,7 @@ struct App {
         for(const auto& row:rows){const int id=25810+3*static_cast<int>(row.kind);panel(0,y,w,53);
             auto title=label(row.title,8,y+3,w-action-25,22,14,true,true,palette.text);SetWindowLongPtrW(title,GWLP_ID,id);fit_text(title,row.title);
             auto status=label(std::string(row.service?"Служба · ":"Операция · ")+row.status,8,y+26,w-action-25,23,12,false,true,palette.muted);SetWindowLongPtrW(status,GWLP_ID,id+1);fit_text(status,std::string(row.service?"Служба · ":"Операция · ")+row.status);
-            auto action_ctl=dense_button("Открыть "+row.title,"Открыть",w-action-8,y+10,action,32,[this,kind=row.kind]{open_task_activity(kind);},false,id+2);fit_text(action_ctl,"Открыть "+row.title);y+=59;
+            auto action_ctl=dense_button("Открыть "+row.title,"Открыть",w-action-8,y+10,action,32,[this,kind=row.kind]{open_task_activity(kind);},false,id+2);fit_text(action_ctl,"Открыть");y+=59;
         }
         return y+3;
     }
