@@ -18,4 +18,7 @@ bool content_directory_service(std::string_view type);
 std::string dlna_browse_xml(std::string_view service,std::string_view id,unsigned start,unsigned count);
 struct SsdpAnnouncement {DeviceUrl location;std::string server,st,usn;};
 std::optional<SsdpAnnouncement> parse_ssdp_response(std::string_view packet,std::string_view sender);
+// Separate exact InternetGatewayDevice search; legacy DLNA acceptance unchanged.
+bool igd_device_type(std::string_view type)noexcept;
+std::optional<SsdpAnnouncement> parse_ssdp_igd_response(std::string_view packet,std::string_view sender);
 }

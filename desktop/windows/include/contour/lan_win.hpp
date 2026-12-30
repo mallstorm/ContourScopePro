@@ -5,6 +5,7 @@
 namespace contour {
 std::vector<LanScope> local_lan_scopes();
 // Exact current on-link private IPv4 source; no routed or ambiguous path.
+bool lan_endpoint_onlink(const LanScope&,const std::string& ip)noexcept;
 std::string router_local_source(const std::string& host);
 Report diagnose_multicast(const LanScope& scope,const std::vector<MulticastEndpoint>& groups,const std::string& route,std::stop_token stop={},Progress progress={});
 // Read ARP/ND cache without sending traffic.

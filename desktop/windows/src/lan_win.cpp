@@ -93,6 +93,7 @@ Fact tcp_probe(const std::string& target,unsigned short port,const std::optional
     return stop.stop_requested()?outcome("cancelled","отменён"):outcome("timeout","ответ не получен; фильтрация не доказана");
 }
 }
+bool lan_endpoint_onlink(const LanScope& scope,const std::string& ip)noexcept{try{return scope.hardware&&exact_scope(scope)&&onlink(scope,ip);}catch(...){return false;}}
 std::vector<LanScope> local_lan_scopes(){
     std::vector<LanScope> result;std::set<std::pair<unsigned,std::string>> known;
     // Read Windows route/interface tables only. No packet is sent to establish ordering.

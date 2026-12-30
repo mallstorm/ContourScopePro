@@ -92,7 +92,8 @@ std::string dlna_browse_xml(std::string_view type,std::string_view id,unsigned s
     if(!content_directory_service(type)||id.empty()||id.size()>1024||count==0||count>100||start>100000)throw std::invalid_argument("Недопустимый запрос DLNA");
     return "<?xml version=\"1.0\" encoding=\"utf-8\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:Browse xmlns:u=\""+std::string(type)+"\"><ObjectID>"+escaped(id)+"</ObjectID><BrowseFlag>BrowseDirectChildren</BrowseFlag><Filter>*</Filter><StartingIndex>"+std::to_string(start)+"</StartingIndex><RequestedCount>"+std::to_string(count)+"</RequestedCount><SortCriteria></SortCriteria></u:Browse></s:Body></s:Envelope>";
 }
-std::optional<SsdpAnnouncement> parse_ssdp_response(std::string_view packet,std::string_view sender){
+bool igd_device_type(std::string_view type)noexcept{return type=="urn:schemas-upnp-org:device:InternetGatewayDevice:1"||type=="urn:schemas-upnp-org:device:InternetGatewayDevice:2";}
+static std::optional<SsdpAnnouncement> parse_ssdp_packet(std::string_view packet,std::string_view sender,bool igd){
     try{
         if(!local_device_ipv4(sender)||packet.size()>8192||!packet.starts_with("HTTP/1.1 200 ")||!packet.ends_with("\r\n\r\n"))return {};
         auto end=packet.find("\r\n");if(end==std::string_view::npos||end>128)return {};
@@ -108,9 +109,12 @@ std::optional<SsdpAnnouncement> parse_ssdp_response(std::string_view packet,std:
         }
         if(!headers.contains("location")||!headers.contains("st")||!headers.contains("usn"))return {};
         auto loc=local_device_url(headers.at("location"));if(loc.host!=sender)return {};
-        auto st=headers.at("st");if(st!="upnp:rootdevice"&&!content_directory_service(st))return {};
+        auto st=headers.at("st");if(igd?!igd_device_type(st):(st!="upnp:rootdevice"&&!content_directory_service(st)))return {};
         auto usn=headers.at("usn");if(usn.empty()||usn.size()>512)return {};
+        if(igd&&(!usn.starts_with("uuid:")||!usn.ends_with("::"+st)||loc.target.find('?')!=std::string::npos))return {};
         return SsdpAnnouncement{std::move(loc),headers["server"].substr(0,256),std::move(st),std::move(usn)};
     }catch(...){return {};}
 }
+std::optional<SsdpAnnouncement> parse_ssdp_response(std::string_view packet,std::string_view sender){return parse_ssdp_packet(packet,sender,false);}
+std::optional<SsdpAnnouncement> parse_ssdp_igd_response(std::string_view packet,std::string_view sender){return parse_ssdp_packet(packet,sender,true);}
 }
