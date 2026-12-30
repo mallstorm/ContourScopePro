@@ -176,7 +176,7 @@ std::cout<<"PASS 30000 offline source identifiers and synthetic capacity rating 
  command("DROP TRIGGER owned_source_manifest_abort");
  // Real in-flight writer queued behind the exact shared mutex; stop revokes it
  // before publication. No test callback is installed in source-cache code.
- struct Mutex{HANDLE h=CreateMutexW(nullptr,FALSE,L"Local\\ContourScopeSourceCacheWriter-v1");bool held=false;~Mutex(){if(held)ReleaseMutex(h);if(h)CloseHandle(h);}} hold;
+ struct Mutex{HANDLE h=CreateMutexW(nullptr,FALSE,L"Global\\ContourScopeSourceCacheWriter-v1");bool held=false;~Mutex(){if(held)ReleaseMutex(h);if(h)CloseHandle(h);}} hold;
  require(hold.h&&WaitForSingleObject(hold.h,1000)==WAIT_OBJECT_0,"Owned source writer mutex");hold.held=true;
  std::stop_source cancelled;std::promise<void> entered;auto ready=entered.get_future();std::atomic_bool denied=false;
  std::jthread pending([&]{try{Store other(cache_gate.path,false,false);entered.set_value();save_source_cache(other,next,cancelled.get_token());}catch(...){denied=true;}});
@@ -185,6 +185,16 @@ std::cout<<"PASS 30000 offline source identifiers and synthetic capacity rating 
  require(denied&&writer.setting_value("source-cache-manifest-v1")==manifest&&writer.setting_value(chunk_key)==chunk&&writer.setting_value(metadata_key)==metadata,"Cancelled queued writer changed prior cache");
  ReleaseMutex(hold.h);hold.held=false;
  save_source_cache(writer,next);require(load_source_cache(writer).rows[0].uri==next.rows[0].uri&&writer.setting_value("source-cache-manifest-v1")!=manifest&&writer.get(chunk_key).empty(),"Subsequent exact commit failed");
+ const auto captured=load_source_cache(writer).revision;SourceCache later=next;later.rows[0].uri="http://127.0.0.1:19003";
+ const auto captured_slot=Json::parse(*captured.raw).at("slot").get<std::string>();
+ {Store competing(cache_gate.path,false,false);save_source_cache(competing,later);later.rows[0].uri="http://127.0.0.1:19004";save_source_cache(competing,later);}
+ const auto current=load_source_cache(writer);const auto current_raw=writer.setting_value("source-cache-manifest-v1");const auto current_slot=Json::parse(*current_raw).at("slot").get<std::string>();const std::string inactive_slot=current_slot=="a"?"b":"a";
+ const auto current_chunk=writer.setting_value("source-cache-dpapi-v1-"+current_slot+"-0"),current_meta=writer.setting_value("source-cache-meta-dpapi-v2-"+current_slot),inactive_chunk=writer.setting_value("source-cache-dpapi-v1-"+inactive_slot+"-0"),inactive_meta=writer.setting_value("source-cache-meta-dpapi-v2-"+inactive_slot);
+ require(current.revision!=captured&&current_slot==captured_slot&&current.rows[0].uri==later.rows[0].uri&&current.fetched_at==next.fetched_at,"Actual same-shape competing writer ABA revision did not change");
+ refused=false;try{save_source_cache(writer,original,{}, {},&captured);}catch(...){refused=true;}
+ require(refused&&writer.setting_value("source-cache-manifest-v1")==current_raw&&writer.setting_value("source-cache-dpapi-v1-"+current_slot+"-0")==current_chunk&&writer.setting_value("source-cache-meta-dpapi-v2-"+current_slot)==current_meta&&writer.setting_value("source-cache-dpapi-v1-"+inactive_slot+"-0")==inactive_chunk&&writer.setting_value("source-cache-meta-dpapi-v2-"+inactive_slot)==inactive_meta,"Stale expected revision wrote inactive or current cache");
+ save_source_cache(writer,original,{}, {},&current.revision);require(load_source_cache(writer).rows[0].uri==original.rows[0].uri,"Fresh expected revision did not commit");
+ std::cout<<"PASS actual two same-shape competing commits/ABA: stale original manifest rejected before inactive writes, fresh revision commits\n";
  std::cout<<"PASS actual SQLite manifest abort after inactive DPAPI write, queued cancellation preserves exact previous values, subsequent commit succeeds\n";
 }
 

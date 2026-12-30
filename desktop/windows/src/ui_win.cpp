@@ -6534,7 +6534,7 @@ struct App {
             const bool interrupted_fetch=source_fetch_cancelled.exchange(false);
             if(interrupted_fetch||(!source_scan_after_fetch&&source_incremental_uncommitted.exchange(false))){
                 source_scan_after_fetch=source_incremental_after_fetch=false;source_incremental_uncommitted=false;
-                {std::lock_guard lock(source_mutex);if(source_recovery_note.empty())source_recovery_note="Неполная проверка не сохранена; прежний кэш восстановлен";source_freshness.reset();source_incremental_indexes.clear();source_incremental_summary.clear();}
+                {std::lock_guard lock(source_mutex);if(source_recovery_note.empty())source_recovery_note="Неполная проверка не сохранена; загружен сохранённый кэш";source_freshness.reset();source_incremental_indexes.clear();source_incremental_summary.clear();}
                 source_cache_loaded=false;restore_source_cache();build();return;
             }
             if(source_scan_after_fetch){const bool incremental=source_incremental_after_fetch;source_scan_after_fetch=source_incremental_after_fetch=false;std::vector<std::size_t> checks;
@@ -6551,7 +6551,7 @@ struct App {
         {std::lock_guard lock(source_mutex);source_feedback="Загрузка сохранённого списка…";source_freshness.reset();source_incremental_indexes.clear();source_incremental_summary.clear();if(!source_recovery_note.empty()){source_rows.clear();++source_rows_revision;source_states=Json::object();source_reports.clear();source_fetched_at.clear();}}
         source_worker=std::jthread([this,dir=directory,window=hwnd](std::stop_token stop){
             try{
-                Store saved(dir,true);auto cache=load_source_cache(saved);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());std::set<std::string> unsafe_sources;
+                Store saved(dir,true);auto cache=load_source_cache(saved,stop);std::vector<SourceRow> rows;rows.reserve(cache.rows.size());std::set<std::string> unsafe_sources;
                 for(auto& row:cache.rows){if(stop.stop_requested())throw std::runtime_error("Загрузка сохранённого списка отменена");auto profile=GatewayProfile::parse(row.uri);std::string rating_id;try{rating_id=profile_id(profile);}catch(...){}
                     const bool exact=!row.source_id.empty()&&!row.source_ids.empty()&&std::count(row.source_ids.begin(),row.source_ids.end(),row.source_id)==1&&std::set<std::string>(row.source_ids.begin(),row.source_ids.end()).size()==row.source_ids.size();
                     if(!exact){if(!row.source_id.empty())unsafe_sources.insert(row.source_id);for(const auto& id:row.source_ids)unsafe_sources.insert(id);}
@@ -6594,6 +6594,15 @@ struct App {
             try{
                 std::atomic_bool scope_same{source_collection_scope_current(*basis,scanner_observed_network())};
                 if(incremental&&!scope_same)throw std::runtime_error("Сеть или источники изменились перед сбором");
+                // The incremental transaction starts from the actual durable revision, not possibly unsaved UI rows.
+                if(incremental){
+                    prior_rows.clear();prior_rows.shrink_to_fit();Store reopened(dir,true);auto cache=load_source_cache(reopened,stop);basis->raw_manifest=cache.revision.raw;basis->manifest_captured=true;prior_states=std::move(cache.source_states);prior_rows.reserve(cache.rows.size());
+                    for(auto& row:cache.rows){if(stop.stop_requested())throw std::runtime_error("Загрузка кэша отменена");auto profile=GatewayProfile::parse(row.uri);std::string rating_id;try{rating_id=profile_id(profile);}catch(...){}
+                        const bool exact=!row.source_id.empty()&&!row.source_ids.empty()&&std::count(row.source_ids.begin(),row.source_ids.end(),row.source_id)==1&&std::set<std::string>(row.source_ids.begin(),row.source_ids.end()).size()==row.source_ids.size();
+                        if(row.source_ids.empty()&&!row.source_id.empty())row.source_ids.push_back(row.source_id);prior_rows.push_back({std::move(row.uri),std::move(row.source),std::move(profile),std::nullopt,{},std::nullopt,std::move(row.source_id),std::move(row.measured_at),std::move(row.previous_state),row.previous_https_ms,std::move(row.source_ids)});auto& prior=prior_rows.back();prior.rating_id=std::move(rating_id);prior.exact_source_links=exact;if(exact)prior.scan_receipt=std::move(row.scan_receipt);
+                    }
+                }
+                scope_same=scope_same&&source_collection_scope_current(*basis,scanner_observed_network());if(incremental&&!scope_same)throw std::runtime_error("Сеть или источники изменились перед загрузкой");
                 std::jthread scope_watch([&](std::stop_token token){while(!token.stop_requested()&&!stop.stop_requested()&&scope_same){for(int n=0;n<30&&!token.stop_requested()&&!stop.stop_requested();++n)std::this_thread::sleep_for(std::chrono::milliseconds(100));if(token.stop_requested()||stop.stop_requested())break;if(!source_collection_scope_current(*basis,scanner_observed_network())){scope_same=false;if(incremental)scoped_stop.request_stop();}}});
                 std::map<std::string,std::vector<std::shared_ptr<const SourceCacheRow>>> previous;std::set<std::string> ambiguous_prior;std::map<std::string,std::optional<SourceScanReceipt>> prior_receipts;
                 for(auto& row:prior_rows){
@@ -6682,7 +6691,7 @@ struct App {
                 // A zero-work plan has no candidate request or new receipt; only the revalidated source metadata may be published.
                 if(write_cache&&(!incremental||plan.indexes.empty())){
                     SourceCache cache;{std::lock_guard lock(source_mutex);cache=source_cache_snapshot_locked();}
-                    try{Store saved(dir,false,false);if(incremental&&!source_basis_current(*basis,scanner_observed_network()))throw std::runtime_error("Сеть или источники изменились");save_source_cache(saved,cache,stop,incremental?std::function<bool()>{[&]{return source_basis_current(*basis,scanner_observed_network());}}:std::function<bool()>{});if(incremental)source_incremental_uncommitted=false;}
+                    try{Store saved(dir,false,false);if(incremental&&(!basis->manifest_captured||!source_basis_current(*basis,scanner_observed_network())))throw std::runtime_error("Сеть или источники изменились");const SourceCacheRevision expected{basis->raw_manifest};save_source_cache(saved,cache,stop,incremental?std::function<bool()>{[&]{return source_basis_current(*basis,scanner_observed_network());}}:std::function<bool()>{},incremental?&expected:nullptr);if(incremental)source_incremental_uncommitted=false;}
                     catch(const std::exception& e){if(incremental)throw;std::lock_guard lock(source_mutex);source_feedback+=" · Кэш не сохранён: "+std::string(e.what());}
                 }
             }catch(const std::exception& e){if(incremental)source_incremental_failed(std::string("План не сохранён: ")+e.what());else{std::lock_guard lock(source_mutex);source_recovery_note=e.what();source_feedback=source_recovery_note;source_fetch_cancelled=true;}}
@@ -6707,7 +6716,8 @@ struct App {
             std::atomic_bool basis_same{basis&&rating_scope.network==basis->network&&source_basis_current(*basis,scanner_observed_network())};
             auto finish=[&]{source_done=true;PostMessageW(window,source_message,0,0);};
             try{
-            if(incremental&&(!basis_same||!write_cache)){source_incremental_failed("Сеть, реестр, выбор или часы изменились; прежний кэш оставлен");finish();return;}
+            if(incremental&&(!basis_same||!write_cache||!basis->manifest_captured)){source_incremental_failed("Сеть, реестр, выбор или часы изменились; прежний кэш оставлен");finish();return;}
+            if(incremental){Store current(dir,true);if(source_cache_revision(current).raw!=basis->raw_manifest){source_incremental_failed("Кэш источников изменился; повторите проверку");finish();return;}}
             std::vector<std::size_t> native,modern;{std::lock_guard lock(source_mutex);for(auto i:indexes)if(i<source_rows.size())(classic_proxy_protocol(source_rows[i].profile)?native:modern).push_back(i);
                 auto rank=[&](std::size_t i){const auto& row=source_rows[i];if(row.measured_at.empty())return 0;if(row.previous_state=="reachable")return 1;if(row.previous_state=="inconclusive")return 2;return 3;};
                 auto order=[&](std::size_t a,std::size_t b){auto ra=rank(a),rb=rank(b);if(ra!=rb)return ra<rb;return source_rows[a].measured_at<source_rows[b].measured_at;};std::stable_sort(native.begin(),native.end(),order);std::stable_sort(modern.begin(),modern.end(),order);}
@@ -6774,7 +6784,8 @@ struct App {
                 if(publishable)for(const auto& outcome:outcomes){if(outcome.index>=cache.rows.size()||profile_id(GatewayProfile::parse(cache.rows[outcome.index].uri))!=outcome.profile)throw std::runtime_error("Идентичность кандидата изменилась");cache.rows[outcome.index].scan_receipt=outcome.receipt;}
                 Store saved(dir,false,false);
                 if(incremental&&(!basis||!source_basis_current(*basis,scanner_observed_network())||stop.stop_requested()))throw std::runtime_error("Сеть или источники изменились перед сохранением");
-                save_source_cache(saved,cache,incremental||publishable?stop:std::stop_token{},incremental||publishable?std::function<bool()>{[&]{return basis&&source_basis_current(*basis,scanner_observed_network());}}:std::function<bool()>{});
+                const SourceCacheRevision expected{incremental?basis->raw_manifest:std::optional<std::string>{}};
+                save_source_cache(saved,cache,incremental||publishable?stop:std::stop_token{},incremental||publishable?std::function<bool()>{[&]{return basis&&source_basis_current(*basis,scanner_observed_network());}}:std::function<bool()>{},incremental?&expected:nullptr);
                 if(incremental)source_incremental_uncommitted=false;
                 if(publishable){std::lock_guard lock(source_mutex);if(source_rows_revision==basis->row_revision){for(const auto& outcome:outcomes)source_rows[outcome.index].scan_receipt=outcome.receipt;source_feedback+=" · Квитанций: "+std::to_string(std::count_if(outcomes.begin(),outcomes.end(),[](const auto& value){return value.receipt.has_value();}));}}
                 else if(incremental){std::lock_guard lock(source_mutex);source_feedback+=" · Состав источников неполный: свежих квитанций нет";}

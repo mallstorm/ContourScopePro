@@ -9,7 +9,8 @@ struct IncrementalRunBasis {
     std::string registry,selected,network,criteria;
     std::uint64_t route_epoch=0,selection_epoch=0,row_revision=0;
     std::int64_t start_utc=0;std::chrono::steady_clock::time_point start_monotonic{};
-    bool complete=false;
+    bool complete=false,manifest_captured=false;
+    std::optional<std::string> raw_manifest;
     std::vector<IncrementalCandidate> candidates;
     bool clock_ok(std::int64_t now,std::chrono::steady_clock::time_point monotonic)const{
         if(!incremental_utc(start_utc)||!incremental_utc(now)||now<start_utc||monotonic<start_monotonic)return false;

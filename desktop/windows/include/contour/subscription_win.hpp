@@ -7,10 +7,12 @@
 namespace contour {
 static_assert(incremental_source_cap==source_total_entries&&incremental_membership_cap==source_list_entries);
 struct SourceCacheRow {std::string uri,source,source_id;std::string measured_at;std::string previous_state;long long previous_https_ms=0;std::vector<std::string> source_ids;std::optional<SourceScanReceipt> scan_receipt;};
-struct SourceCache {std::string fetched_at;std::vector<SourceCacheRow> rows;Json source_states=Json::object();};
-SourceCache load_source_cache(const Store& store);
+struct SourceCacheRevision {std::optional<std::string> raw;bool operator==(const SourceCacheRevision&)const=default;};
+struct SourceCache {std::string fetched_at;std::vector<SourceCacheRow> rows;Json source_states=Json::object();SourceCacheRevision revision;};
+SourceCache load_source_cache(const Store& store,std::stop_token stop={});
+SourceCacheRevision source_cache_revision(const Store& store);
 // Write inactive DPAPI chunks first, then publish the manifest; old cache survives an interrupted write.
-void save_source_cache(Store& store,const SourceCache& cache,std::stop_token stop={},const std::function<bool()>& commit_guard={});
+void save_source_cache(Store& store,const SourceCache& cache,std::stop_token stop={},const std::function<bool()>& commit_guard={},const SourceCacheRevision* expected_revision=nullptr);
 // Metadata stays in the already-encrypted per-source state. No raw membership,
 // URI or validator is added to the receipt. Reopen recomputes from actual rows.
 std::optional<IncrementalSourceInventory> source_state_record_membership(Json& state,std::string definition,
