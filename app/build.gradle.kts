@@ -166,7 +166,45 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
-    // Owned JVM loopback SSH/SFTP server fixture only; never included in the APK.
-    testImplementation("org.apache.sshd:sshd-core:2.14.0")
-    testImplementation("org.apache.sshd:sshd-sftp:2.14.0")
+    // Compile fixture against MINA; its FileSystemProvider must not be in the Robolectric runtime.
+    testCompileOnly("org.apache.sshd:sshd-core:2.14.0")
+    testCompileOnly("org.apache.sshd:sshd-sftp:2.14.0")
+}
+
+
+// MINA's installed SFTP FileSystemProvider is discovered by the JDK ServiceLoader.
+// Running it in Robolectric's split classloader poisons native runtime initialization.
+// Keep the independent real SSH server fixture in its own plain Java test JVM.
+val sshFixtureRuntime by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+dependencies {
+    add(sshFixtureRuntime.name, "org.apache.sshd:sshd-core:2.14.0")
+    add(sshFixtureRuntime.name, "org.apache.sshd:sshd-sftp:2.14.0")
+}
+tasks.withType<Test>().configureEach {
+    if(name == "testReleaseUnitTest" || name == "testDebugUnitTest") {
+        exclude("**/LiveSshClientTest*")
+        doFirst {
+            check(classpath.files.none { it.name.startsWith("sshd-") }) {
+                "MINA SSH server fixture must be isolated from the Robolectric classpath"
+            }
+        }
+    }
+}
+tasks.register<Test>("testReleaseSshFixture") {
+    description = "Independent owned SSH/SFTP fixture in a plain JVM (no Robolectric sandbox)"
+    group = "verification"
+    val ordinary = tasks.named<Test>("testReleaseUnitTest")
+    dependsOn(ordinary)
+    testClassesDirs = ordinary.get().testClassesDirs
+    classpath = ordinary.get().classpath + sshFixtureRuntime
+    filter { includeTestsMatching("ms.contour.scope.net.LiveSshClientTest") }
+    doFirst {
+        check(classpath.files.any { it.name == "sshd-core-2.14.0.jar" } &&
+            classpath.files.any { it.name == "sshd-sftp-2.14.0.jar" }) {
+            "Independent SSH/SFTP server fixture is missing"
+        }
+    }
 }

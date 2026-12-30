@@ -128,7 +128,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon --stacktrace testReleaseUnitTest lintRelease assembleRelease 2>&1 | tee build.log
+          ./gradlew --no-daemon --stacktrace testReleaseUnitTest :app:testReleaseSshFixture lintRelease assembleRelease 2>&1 | tee build.log
 
       - name: Publish test and lint reports
         if: always()
