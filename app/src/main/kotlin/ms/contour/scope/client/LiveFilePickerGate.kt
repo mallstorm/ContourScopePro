@@ -15,6 +15,7 @@ class LiveFilePickerGate internal constructor(
     private var serial=0L
     private var slot:Slot?=null
     private var claimed:Receipt?=null
+    private var remoteStarted=false
     private var unsafe=false
     private fun valid(ticket:Ticket):Boolean{
         if(unsafe)return false
@@ -47,15 +48,25 @@ class LiveFilePickerGate internal constructor(
         if(!valid(ticket)){clear();return null}
         if(!resumed)return null
         val uri=state.uri?:return null
-        slot=null;return Receipt(ticket,uri).also{claimed=it}
+        slot=null;remoteStarted=false;return Receipt(ticket,uri).also{claimed=it}
     }
     @Synchronized fun waiting(ticket:Ticket)=slot?.ticket===ticket
-    @Synchronized fun expired()=unsafe||(slot?.ticket?.let{!valid(it)}?:false)
+    @Synchronized fun expired()=unsafe||(slot?.ticket?.let{!valid(it)}?:false)||(!remoteStarted&&(claimed?.ticket?.let{!valid(it)}?:false))
     @Synchronized fun cancel(ticket:Ticket){if(slot?.ticket===ticket)clear()}
-    @Synchronized fun cancelAll(){if(slot!=null||claimed!=null){slot=null;claimed=null;pendingChanged(false)};unsafe=false}
-    @Synchronized fun finish(receipt:Receipt){if(claimed===receipt){claimed=null;pendingChanged(false)}}
+    @Synchronized fun cancelAll(){if(slot!=null||claimed!=null){slot=null;claimed=null;remoteStarted=false;pendingChanged(false)};unsafe=false}
+    @Synchronized fun finish(receipt:Receipt){if(claimed===receipt){claimed=null;remoteStarted=false;pendingChanged(false)}}
     /** Guard before each content-provider open and remote operation. */
-    @Synchronized fun usable(receipt:Receipt,resumed:Boolean)=claimed===receipt&&resumed&&valid(receipt.ticket)&&contentUri(receipt.uri)
+    @Synchronized fun usable(receipt:Receipt,resumed:Boolean)=claimed===receipt&&!remoteStarted&&resumed&&valid(receipt.ticket)&&contentUri(receipt.uri)
+    @Synchronized fun startRemote(receipt:Receipt,resumed:Boolean):Boolean{
+        if(!usable(receipt,resumed))return false
+        remoteStarted=true;return true
+    }
+    @Synchronized fun active(receipt:Receipt,resumed:Boolean):Boolean{
+        if(claimed!==receipt||!remoteStarted||!resumed||unsafe)return false
+        val okay=receipt.ticket.generation==generation()&&current()
+        if(!okay)unsafe=true
+        return okay
+    }
     companion object{
         internal fun contentUri(raw:String):Boolean{
             if(raw.length !in 1..8192||raw.any{it.isISOControl()})return false

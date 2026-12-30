@@ -88,7 +88,11 @@ class LiveSshClientTest{
                 val fs=c.sftp()
                 try{
                     assertTrue(fs.list("/").any{it.name=="owned.txt"})
-                    val data=ByteArrayOutputStream();fs.download("/owned.txt",data);assertEquals("owned file",data.toString("UTF-8"))
+                    val gate=ms.contour.scope.client.LiveFilePickerGate({1000L},{1L},{owner.valid()},{true})
+                    val ticket=gate.begin(ms.contour.scope.client.LiveFilePickerGate.Kind.DOWNLOAD,"/owned.txt")!!
+                    assertTrue(gate.suspendOnce());assertTrue(gate.receive(ticket,"content://fixture/document/owned"));assertNull(gate.take(ticket,false))
+                    val receipt=gate.take(ticket,true)!!;assertTrue(gate.startRemote(receipt,true));assertFalse(gate.startRemote(receipt,true))
+                    val data=ByteArrayOutputStream();fs.download(receipt.ticket.remoteTarget,data);assertEquals("owned file",data.toString("UTF-8"));gate.finish(receipt);assertFalse(gate.active(receipt,true))
                     fs.mkdir("/owned-dir");fs.upload("/owned-dir/temp.txt",ByteArrayInputStream("fixture".toByteArray()))
                     fs.rename("/owned-dir/temp.txt","/owned-dir/renamed.txt")
                     val actual=fs.list("/owned-dir").single{it.name=="renamed.txt"};assertEquals(7L,actual.size)
@@ -117,6 +121,9 @@ class LiveSshClientTest{
             val text=StringBuilder()
             try{
                 c.connect();assertEquals(0,f.shells.get());assertNull(f.command.get())
+                val abandoned=c.reserveShell();c.closeShell()
+                try{c.runShell(abandoned){fail("stale shell output")};fail("stale shell opened")}catch(_:java.io.IOException){}
+                assertEquals(0,f.shells.get())
                 val ticket=c.reserveShell()
                 val worker=Thread{runCatching{c.runShell(ticket){chunk->synchronized(text){text.append(chunk);if(text.contains("owned-ready"))ready.countDown();if(text.contains("owned-reply:fixture"))reply.countDown()}}}}.apply{isDaemon=true;start()}
                 assertTrue(ready.await(5,TimeUnit.SECONDS));assertEquals(1,f.shells.get());assertNull(f.command.get())

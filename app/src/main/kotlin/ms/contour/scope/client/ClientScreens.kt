@@ -201,10 +201,10 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier,pickerGate:LiveFileP
                     guard();val uri=Uri.parse(receipt.uri)
                     if(ticket.kind==LiveFilePickerGate.Kind.UPLOAD){
                         val name=LiveFilePickerGate.safeName(displayName(context,uri))?:error("Недопустимое имя файла")
-                        guard();context.contentResolver.openInputStream(uri)!!.use{input->guard();fs.upload(joinPath(ticket.remoteTarget,name),input)}
-                        if(gate.usable(receipt,visible.get()))fs.list(ticket.remoteTarget)else null
+                        guard();context.contentResolver.openInputStream(uri)!!.use{input->check(gate.startRemote(receipt,visible.get())){"Локальный сеанс устарел"};fs.upload(joinPath(ticket.remoteTarget,name),input)}
+                        if(gate.active(receipt,visible.get()))fs.list(ticket.remoteTarget)else null
                     }else{
-                        guard();context.contentResolver.openOutputStream(uri)!!.use{out->guard();fs.download(ticket.remoteTarget,out)}
+                        guard();context.contentResolver.openOutputStream(uri)!!.use{out->check(gate.startRemote(receipt,visible.get())){"Локальный сеанс устарел"};fs.download(ticket.remoteTarget,out)}
                         null
                     }
                 }
@@ -217,7 +217,7 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier,pickerGate:LiveFileP
         val gate=pickerGate?:return
         if(busy)return
         val ticket=gate.begin(kind,target)?:run{note="Закройте терминал и проверьте текущий локальный сеанс";return}
-        pickerTicket=ticket;busy=true;note="Выберите документ"
+        pickerTicket=ticket;busy=true;note="Выберите документ в течение 90 секунд"
         try{launch()}catch(_:Exception){gate.cancel(ticket);pickerTicket=null;busy=false;note="Не удалось открыть выбор документа"}
     }
 
