@@ -59,10 +59,10 @@ internal fun OnvifScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) 
         busy = true; error = ""; val version = ++generation
         val network = livePermit?.lan?.network ?: CameraClient.selectNetwork(context, ep)
         if (network == null) { busy = false; error = "Нет доступной сети для подключения к камере"; return }
-        val client = CameraClient(network)
+        val client = if(livePermit==null)CameraClient(network) else CameraClient(network,8000,java.util.function.BooleanSupplier{allowed()})
         val resource=java.io.Closeable{client.close()}
         if(livePermit!=null&&!livePermit.track(resource)){busy=false;return}
-        val progress = CameraClient.Progress { label -> scope.launch { if (generation == version) status = label } }
+        val progress = CameraClient.Progress { label -> scope.launch { if (generation == version&&allowed()) status = label } }
         job = scope.launch {
             try { if(allowed())action(client, progress) }
             catch (e: CancellationException) { throw e }

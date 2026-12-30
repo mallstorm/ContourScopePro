@@ -46,6 +46,7 @@ public final class CameraClient implements AutoCloseable {
     }
     public interface Progress { void phase(String label); }
     private final Network network;
+    private final java.util.function.BooleanSupplier exactOwner;
     private final AtomicBoolean cancelled=new AtomicBoolean();
     private volatile HttpURLConnection connection;
     private long deadline;
@@ -67,9 +68,10 @@ public final class CameraClient implements AutoCloseable {
         return active;
     }
     public CameraClient(Network network){this(network,8000);}
-    public CameraClient(Network network,int timeoutMs){this.network=network;this.timeoutMs=Math.max(100,Math.min(timeoutMs,10000));}
+    public CameraClient(Network network,int timeoutMs){this(network,timeoutMs,null);}
+    public CameraClient(Network network,int timeoutMs,java.util.function.BooleanSupplier exactOwner){this.network=network;this.timeoutMs=Math.max(100,Math.min(timeoutMs,10000));this.exactOwner=exactOwner;if(exactOwner!=null&&network==null)throw new IllegalArgumentException("Exact network required");}
     @Override public void close(){cancelled.set(true);HttpURLConnection c=connection;if(c!=null)c.disconnect();}
-    private void check() throws Failure {if(cancelled.get()||Thread.currentThread().isInterrupted())throw new Failure(Code.CANCELLED);if(System.nanoTime()>deadline)throw new Failure(Code.TIMEOUT);}
+    private void check() throws Failure {if(exactOwner!=null){try{if(!exactOwner.getAsBoolean())close();}catch(RuntimeException invalid){close();}}if(cancelled.get()||Thread.currentThread().isInterrupted())throw new Failure(Code.CANCELLED);if(System.nanoTime()>deadline)throw new Failure(Code.TIMEOUT);}
     private void phase(Progress progress,String value)throws Failure{check();if(progress!=null)progress.phase(value);}
     public Device inspect(String address,String user,String password,Progress progress)throws Failure {
         deadline=System.nanoTime()+25000000000L;
@@ -124,7 +126,7 @@ public final class CameraClient implements AutoCloseable {
     private String attempt(String address,String ns,String action,String inner,String user,String password,String authorization)throws Failure,Challenge {
         HttpURLConnection c=null;
         try {
-            check();URL url=http(address).toURL();c=(HttpURLConnection)(network==null?url.openConnection():network.openConnection(url));connection=c;check();
+            check();URL url=http(address).toURL();c=(HttpURLConnection)(network==null?url.openConnection():(exactOwner==null?network.openConnection(url):network.openConnection(url,java.net.Proxy.NO_PROXY)));connection=c;check();
             int left=(int)Math.max(1,Math.min(timeoutMs,(deadline-System.nanoTime())/1000000));
             c.setConnectTimeout(left);c.setReadTimeout(left);c.setInstanceFollowRedirects(false);c.setUseCaches(false);c.setRequestMethod("POST");c.setDoOutput(true);
             if(authorization!=null)c.setRequestProperty("Authorization",authorization);
