@@ -102,7 +102,7 @@ class ClientActivity : ComponentActivity() {
         val source = ServiceEndpoint.from(intent)
         val token=intent.getStringExtra(LiveLaunchRegistry.EXTRA)
         val livePermit=token?.let{LiveLaunchRegistry.take(it,source)}
-        if(token!=null&&(livePermit==null||source.protocol !in setOf("ONVIF","RDP","VNC","TELNET","MQTT","SSH","SFTP"))){finish();return}
+        if(token!=null&&(livePermit==null||source.protocol !in setOf("ONVIF","RDP","VNC","TELNET","MQTT","SSH","SFTP","FTP","FTPS","WEBDAV"))){finish();return}
         val startPanel = token==null && (intent.getBooleanExtra("panel", false) || source.protocol !in inApp)
         setContent {
             AppTheme {
@@ -121,7 +121,7 @@ class ClientActivity : ComponentActivity() {
                         when (ep.protocol) {
                             "SSH" -> if(livePermit!=null)LiveSshScreen(ep,livePermit)else SshScreen(ep, false)
                             "SFTP" -> if(livePermit!=null)LiveSshScreen(ep,livePermit)else SshScreen(ep, true)
-                            "FTP", "FTPS", "WEBDAV" -> FileScreen(ep)
+                            "FTP", "FTPS", "WEBDAV" -> if(livePermit!=null)LiveFileScreen(ep,livePermit)else FileScreen(ep)
                             "VNC" -> VncScreen(ep,livePermit)
                             "SNMP" -> SnmpScreen(ep)
                             "MQTT" -> MqttScreen(ep,livePermit)
