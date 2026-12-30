@@ -4,6 +4,8 @@ import android.util.Base64
 import com.jcraft.jsch.ChannelSftp
 import com.jcraft.jsch.ChannelShell
 import com.jcraft.jsch.JSch
+import com.jcraft.jsch.SocketFactory
+import ms.contour.scope.net.LiveClientSocket
 import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import org.xmlpull.v1.XmlPullParser
@@ -266,74 +268,101 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
 
 /** Одно подключение SSH: терминал и файлы по SFTP поверх него. */
 class SshClient(private val knownHosts: File, private val host: String, private val port: Int, private val user: String, private val password: String,
-                private val privateKey: ByteArray?, private val confirmHost: (String) -> Boolean) {
-    private var session: Session? = null
+                private val privateKey: ByteArray?, private val lease:LiveClientSocket?=null, private val confirmHost: (String) -> Boolean) {
+    @Volatile private var session: Session? = null
     private var shell: ChannelShell? = null
     private var shellInput: OutputStream? = null
     @Volatile var connected = false; private set
 
     fun connect() {
         val jsch = JSch()
-        if (!knownHosts.exists()) knownHosts.createNewFile()
-        jsch.setKnownHosts(knownHosts.absolutePath)
-        if (privateKey != null) jsch.addIdentity("contour-key", privateKey, null, if (password.isNotEmpty()) password.toByteArray(Charsets.UTF_8) else null)
+        lease?.check()
+        if(lease==null){if(!knownHosts.exists())knownHosts.createNewFile();jsch.setKnownHosts(knownHosts.absolutePath)}
+        else jsch.setKnownHosts(java.io.ByteArrayInputStream(ByteArray(0)))
+        if(privateKey!=null){
+            val passphrase=if(password.isNotEmpty())password.toByteArray(Charsets.UTF_8)else null
+            try{jsch.addIdentity("contour-key",privateKey,null,passphrase)}finally{if(lease!=null)passphrase?.fill(0)}
+        }
         val s = jsch.getSession(user, host, if (port > 0) port else 22)
         if (privateKey == null) s.setPassword(password)
+        if(lease!=null){
+            s.setSocketFactory(object:SocketFactory{
+                override fun createSocket(host:String,port:Int):Socket=lease.connect(host,port,12000)
+                override fun getInputStream(socket:Socket):InputStream=socket.getInputStream()
+                override fun getOutputStream(socket:Socket):OutputStream{
+                    val raw=socket.getOutputStream()
+                    return object:OutputStream(){
+                        override fun write(value:Int){lease.check();raw.write(value)}
+                        override fun write(bytes:ByteArray,off:Int,len:Int){lease.check();raw.write(bytes,off,len)}
+                        override fun flush(){lease.check();raw.flush()}
+                        override fun close(){raw.close()}
+                    }
+                }
+            });session=s
+        }
         s.setConfig(Properties().apply { put("StrictHostKeyChecking", "ask"); put("PreferredAuthentications", "publickey,password,keyboard-interactive") })
         s.userInfo = object : UserInfo {
             override fun getPassphrase(): String? = null
             override fun getPassword(): String = password
             override fun promptPassword(message: String?): Boolean = password.isNotEmpty()
             override fun promptPassphrase(message: String?): Boolean = false
-            override fun promptYesNo(message: String?): Boolean = confirmHost(message ?: "")
+            override fun promptYesNo(message:String?):Boolean {
+                if(lease!=null&&!lease.valid())return false
+                val accepted=confirmHost(message.orEmpty());return accepted&&(lease==null||lease.valid())
+            }
             override fun showMessage(message: String?) { }
         }
-        try { s.connect(12000) } catch (e: Exception) {
+        try { lease?.check();s.connect(12000);lease?.check() } catch (e: Exception) {
+            if(lease!=null){lease.close();runCatching{s.disconnect()};session=null}
             val text = e.message ?: ""
             throw Exception(when { text.contains("Auth fail", true) || text.contains("Auth cancel", true) -> "Неверный логин, пароль или ключ"; text.contains("reject HostKey", true) -> "Вы не подтвердили ключ сервера"
                 text.contains("HostKey has been changed", true) -> "Ключ сервера изменился! Это может быть подмена сервера."; text.contains("timeout", true) -> "Сервер не отвечает"; else -> text.ifEmpty { "Не удалось подключиться" } })
-        }
+        } finally { if(lease!=null){runCatching{jsch.removeAllIdentity()};privateKey?.fill(0)} }
         session = s; connected = true
     }
 
     /** Открывает терминал; [onOutput] получает уже очищенный текст. Метод возвращается, когда терминал закрыт. */
     fun runShell(onOutput: (String) -> Unit) {
+        lease?.check()
         val s = session ?: throw Exception("Нет подключения")
+        if(lease!=null&&shell?.isConnected==true)throw java.io.IOException("Терминал уже открыт")
         val ch = s.openChannel("shell") as ChannelShell
         ch.setPtyType("dumb", 100, 40, 0, 0)
         val output = ch.inputStream; shellInput = ch.outputStream
-        ch.connect(8000); shell = ch
+        ch.connect(8000);lease?.check();shell = ch
         val buffer = ByteArray(4096)
-        while (ch.isConnected) { val n = output.read(buffer); if (n < 0) break; if (n > 0) onOutput(Terminal.clean(String(buffer, 0, n, Charsets.UTF_8))) }
+        while (ch.isConnected) { val n = output.read(buffer); if (n < 0) break;lease?.check(); if (n > 0) onOutput(Terminal.clean(String(buffer, 0, n, Charsets.UTF_8))) }
     }
 
-    fun send(text: String) { Thread { try { shellInput?.let { it.write(text.toByteArray(Charsets.UTF_8)); it.flush() } } catch (e: Exception) { } }.start() }
+    fun send(text: String) { Thread { try { lease?.check();shellInput?.let { it.write(text.toByteArray(Charsets.UTF_8)); it.flush() } } catch (e: Exception) { } }.start() }
 
     fun sftp(): RemoteFs {
+        lease?.check()
         val s = session ?: throw Exception("Нет подключения")
-        val channel = s.openChannel("sftp") as ChannelSftp; channel.connect(8000)
-        return SftpFs(channel)
+        val channel = s.openChannel("sftp") as ChannelSftp; channel.connect(8000);lease?.check()
+        return SftpFs(channel,lease)
     }
 
-    fun close() { connected = false; try { shell?.disconnect() } catch (e: Exception) { }; try { session?.disconnect() } catch (e: Exception) { } }
+    fun revokeTransport(){lease?.close()}
+    fun close() { connected = false;lease?.close();try { shell?.disconnect() } catch (e: Exception) { }; try { session?.disconnect() } catch (e: Exception) { } }
 }
 
-class SftpFs(private val sftp: ChannelSftp) : RemoteFs {
+class SftpFs(private val sftp: ChannelSftp,private val lease:LiveClientSocket?=null) : RemoteFs {
     override val title = "SFTP"
-    @Synchronized override fun home(): String = try { sftp.home ?: sftp.pwd() } catch (e: Exception) { "/" }
+    @Synchronized override fun home(): String = try { lease?.check();sftp.home ?: sftp.pwd() } catch (e: Exception) { "/" }
     @Synchronized override fun list(path: String): List<RemoteItem> {
-        val out = ArrayList<RemoteItem>()
+        lease?.check();val out = ArrayList<RemoteItem>()
         for (o in sftp.ls(path)) {
             val e = o as? ChannelSftp.LsEntry ?: continue
             if (e.filename == "." || e.filename == "..") continue
             out.add(RemoteItem(e.filename, joinPath(path, e.filename), e.attrs.isDir, e.attrs.size, e.attrs.mTime * 1000L))
         }
-        return out
+        lease?.check();return out
     }
-    @Synchronized override fun download(path: String, target: OutputStream) = sftp.get(path, target)
-    @Synchronized override fun upload(path: String, source: InputStream) = sftp.put(source, path)
-    @Synchronized override fun mkdir(path: String) = sftp.mkdir(path)
-    @Synchronized override fun delete(item: RemoteItem) = if (item.directory) sftp.rmdir(item.path) else sftp.rm(item.path)
-    @Synchronized override fun rename(from: String, to: String) = sftp.rename(from, to)
+    @Synchronized override fun download(path:String,target:OutputStream){lease?.check();sftp.get(path,target);lease?.check()}
+    @Synchronized override fun upload(path:String,source:InputStream){lease?.check();sftp.put(source,path);lease?.check()}
+    @Synchronized override fun mkdir(path:String){lease?.check();sftp.mkdir(path);lease?.check()}
+    @Synchronized override fun delete(item:RemoteItem){lease?.check();if(item.directory)sftp.rmdir(item.path)else sftp.rm(item.path);lease?.check()}
+    @Synchronized override fun rename(from:String,to:String){lease?.check();sftp.rename(from,to);lease?.check()}
     override fun close() { try { sftp.disconnect() } catch (e: Exception) { } }
 }

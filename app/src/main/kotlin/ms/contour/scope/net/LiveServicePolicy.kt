@@ -69,7 +69,7 @@ internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private
     fun valid(ep:ServiceEndpoint)=owner.valid()&&lan.onLink(service.host)&&service.host!=lan.ownIp&&ep.host==service.host&&ep.port==service.port&&ep.protocol==service.protocol&&ep.uri==service.uri.orEmpty()&&ep.location==service.location&&ep.scope?.id==scope.id
     fun current()=owner.valid()
     fun socketLease(ep:ServiceEndpoint):LiveClientSocket?{
-        if(!valid(ep)||service.protocol !in setOf("VNC","TELNET","MQTT"))return null
+        if(!valid(ep)||service.protocol !in setOf("VNC","TELNET","MQTT","SSH","SFTP"))return null
         val ip=LocalDiscoveryPolicy.ipv4(ep.host)?:return null
         val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
         lateinit var lease:LiveClientSocket
