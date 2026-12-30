@@ -777,6 +777,7 @@ int wmain(int argc,wchar_t** argv) {
         }
         for(int tab=0;tab<4;++tab) {
             invoke_id(100+tab);std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            if(child(hwnd,25710)){try{snapshot(hwnd,evidence/(L"stale-routing-check-"+std::to_wstring(tab)+L".png"));}catch(...){}throw std::runtime_error("Routing selected-check HWND leaked outside its workspace: tab "+std::to_string(tab));}
             snapshot(hwnd,evidence/(L"0"+std::to_wstring(tab+1)+L"-screen.png"));
         }
         SetWindowPos(hwnd,HWND_TOP,10,10,680,550,SWP_SHOWWINDOW);
@@ -788,8 +789,9 @@ int wmain(int argc,wchar_t** argv) {
             for(HWND control=GetWindow(viewport,GW_CHILD);control;control=GetWindow(control,GW_HWNDNEXT)) {
                 if(!IsWindowVisible(control))continue;
                 RECT r{};GetWindowRect(control,&r);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&r),2);
-                if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1))
-                    throw std::runtime_error("Compact dashboard control overflows horizontally");
+                if(r.top<area.bottom&&r.bottom>0&&(r.left<-1||r.right>area.right+1)){
+                    wchar_t cls[64]{};GetClassNameW(control,cls,64);std::cerr<<"Compact overflow tab="<<tab<<" id="<<GetDlgCtrlID(control)<<" class="<<contour::utf8(std::wstring(cls))<<" rect="<<r.left<<","<<r.top<<","<<r.right<<","<<r.bottom<<" client="<<area.right<<"x"<<area.bottom<<"\n";try{snapshot(hwnd,evidence/(L"compact-overflow-"+std::to_wstring(tab)+L".png"));}catch(...){}throw std::runtime_error("Compact dashboard control overflows horizontally");}
+
             }
             snapshot(hwnd,evidence/(L"compact-"+std::to_wstring(tab+1)+L".png"));
         }
