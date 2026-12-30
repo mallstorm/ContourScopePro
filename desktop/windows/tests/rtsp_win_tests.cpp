@@ -1,6 +1,7 @@
 #include "contour/rtsp_client_win.hpp"
 #include "contour/h264_decoder_win.hpp"
 #include "contour/camera_player_win.hpp"
+#include "contour/pcm_playout.hpp"
 #include <atomic>
 #include <thread>
 #include <windows.h>
@@ -11,6 +12,70 @@
 using namespace contour;
 using namespace std::chrono_literals;
 void require(bool ok,const char* name){if(!ok)throw std::runtime_error(name);}
+
+struct TestMemorySink final:PcmMemorySink{
+    std::vector<std::int16_t> accepted;
+    std::size_t available=0,limit=1600,write_calls=0,resets=0;
+    bool invalid=false,fail_reset=false,throw_write=false;
+    std::stop_source* cancel_capacity=nullptr,*cancel_write=nullptr;
+    std::size_t capacity()override{if(cancel_capacity)cancel_capacity->request_stop();return available;}
+    std::size_t write(std::span<const std::int16_t> data)override{
+        ++write_calls;if(throw_write)throw std::runtime_error("owned sink failure");
+        if(invalid)return data.size()+1;
+        auto n=std::min(limit,data.size());accepted.insert(accepted.end(),data.begin(),data.begin()+n);
+        if(cancel_write)cancel_write->request_stop();return n;
+    }
+    bool reset()override{++resets;std::fill(accepted.begin(),accepted.end(),0);accepted.clear();return !fail_reset;}
+};
+void playout_unit(){
+    using S=PcmPlayout::State;using B=rtp::G711Block;
+    auto now=PcmPlayout::Clock::now();
+    auto block=[](std::size_t n,std::uint16_t seq=10,std::uint32_t ts=10,bool first=true){return B{std::vector<std::int16_t>(n,37),ts,22,seq,false,first,0,0};};
+    bool rejected=false;TestMemorySink unused;try{PcmPlayout p({},1,unused);}catch(const std::invalid_argument&){rejected=true;}
+    require(rejected&&unused.resets==0&&unused.write_calls==0,"no owner no sink access");
+    for(int test=0;test<10;++test){
+        std::stop_source owner;auto token=owner.get_token();TestMemorySink sink;PcmPlayout p(token,8,sink);
+        auto first=block(test==0?1600:4);require(p.enqueue(std::move(first),token,8,now)&&first.pcm.empty(),"actual source consumed and bounded accepted");
+        if(test==0){require(p.pending(token,8)==1600&&p.pump(token,8)==0&&sink.write_calls==0,"exact full 200ms capacity; no writes to full sink");auto over=block(1,11,1610,false);require(!p.enqueue(std::move(over),token,8,now),"overflow fails closed");}
+        if(test==1){auto duplicate=block(4);require(!p.enqueue(std::move(duplicate),token,8,now),"duplicate fails closed");}
+        if(test==2){sink.available=1601;require(!p.pump(token,8),"invalid capacity receipt");}
+        if(test==3){sink.available=4;sink.invalid=true;require(!p.pump(token,8),"invalid write receipt");}
+        if(test==4){sink.available=4;sink.throw_write=true;require(!p.pump(token,8),"sink failure");}
+        if(test==5){require(!p.pump(token,9)&&sink.write_calls==0,"stale generation cannot write");}
+        if(test==6){sink.available=4;sink.cancel_capacity=&owner;require(!p.pump(token,8)&&sink.write_calls==0,"cancel during capacity before write");}
+        if(test==7){sink.available=4;sink.cancel_write=&owner;require(!p.pump(token,8)&&sink.write_calls==1,"cancel during accepted write no success receipt");}
+        if(test==8){auto early=block(1,11,14,false);require(!p.enqueue(std::move(early),token,8,now-1ms),"backwards observed monotonic anchor refused");}
+        if(test==9){sink.fail_reset=true;auto gap=block(1,12,16,false);gap.missing_packets=1;gap.unobserved_samples=2;require(!p.enqueue(std::move(gap),token,8,now),"failed sink gap reset");}
+        auto state=p.state(token,8);require(state==(test==6||test==7?S::stopped:S::failed)&&!p.pending(token,8)&&!p.anchor(token,8)&&sink.accepted.empty(),"terminal no publication or pending memory");
+        sink.available=4;auto late=block(1,11,14,false);require(!p.enqueue(std::move(late),token,8,now)&&late.pcm.empty()&&!p.pump(token,8),"terminal sticky and late source wiped");
+    }
+    std::stop_source owner,foreign;TestMemorySink sink;PcmPlayout p(owner.get_token(),1,sink);auto first=block(4);
+    require(p.enqueue(std::move(first),owner.get_token(),1,now),"exact owner initial");
+    rejected=false;try{(void)p.pump(foreign.get_token(),1);}catch(const std::invalid_argument&){rejected=true;}
+    require(rejected&&sink.write_calls==0&&p.pending(owner.get_token(),1)==4,"foreign cannot touch owner's queue");
+    sink.available=4;sink.limit=0;require(p.pump(owner.get_token(),1)==0&&p.pending(owner.get_token(),1)==4,"zero receipt retains exact suffix");
+    owner.request_stop();require(p.pending(owner.get_token(),1)==0&&p.state(owner.get_token(),1)==S::stopped,"late cancellation observed before access");
+    std::cout<<"PASS bounded PCM controller 1600 max; overflow/duplicate/invalid capacity/write/failure/stale/cancel before+after write/gap reset/foreign/zero/monotonic\n";
+}
+void actual_playout(std::vector<rtp::G711Block>& blocks,const std::vector<std::int16_t>& expected,std::stop_token token,bool gap){
+    TestMemorySink sink;PcmPlayout p(token,77,sink);auto now=PcmPlayout::Clock::now();
+    std::vector<std::int16_t> target;
+    for(std::size_t i=0;i<blocks.size();++i){
+        auto ts=blocks[i].timestamp;require(p.enqueue(std::move(blocks[i]),token,77,now+i*1ms)&&blocks[i].pcm.empty(),"actual owned PCM passed to controller, no extra copy");
+        if(i==0||(gap&&i==1)){target.clear();require(p.anchor(token,77)&&p.anchor(token,77)->rtp_timestamp==ts&&p.anchor(token,77)->observed==now+i*1ms,"exact first/gap monotonic anchor");}
+        if(gap&&i==1)require(p.pending(token,77)==expected.size()&&sink.accepted.empty()&&sink.resets==2,"gap flushed old pending and accepted memory");
+        require(p.pump(token,77)==0&&p.pending(token,77)==expected.size(),"full sink retains actual pending packet");
+        sink.available=expected.size();sink.limit=7;require(p.pump(token,77)==7&&p.pending(token,77)==expected.size()-7,"exact partial accepted prefix");
+        if(gap&&i==0){sink.available=0;continue;} // independently measured gap will discard the suffix
+        sink.limit=1600;require(p.pump(token,77)==expected.size()-7&&!p.pending(token,77),"exact partial suffix");
+        target.insert(target.end(),expected.begin(),expected.end());require(sink.accepted==target,"actual independently encoded PCM exact memory sink no fabricated samples");
+        sink.available=0;
+    }
+    require(sink.accepted==target&&sink.resets==(gap?2u:1u),"actual PCM exact complete final anchor epoch");
+    p.stop(token,77);require(!p.pending(token,77)&&sink.accepted.empty()&&p.state(token,77)==PcmPlayout::State::stopped,"explicit revoke actual memory sink");
+    std::cout<<"PASS actual RTSP PCM to bounded memory playout gap="<<gap<<" partial/zero capacity exact independent samples, no device\n";
+}
+
 void audio_test(const rtsp::Uri& uri,const std::string& mode){
     std::stop_source owner;
     const auto law=mode=="audio-pcmu"?rtp::G711Law::pcmu:rtp::G711Law::pcma;
@@ -90,10 +155,12 @@ void audio_test(const rtsp::Uri& uri,const std::string& mode){
                 b.missing_packets==(gap?1u:0u)&&b.unobserved_samples==(gap?64u:0u)&&b.discontinuous()==gap,"exact independent PCM/timestamp/sequence/gap, no synthesized samples");
         }
     }
+    if(mode=="audio-pcma"||mode=="audio-pcmu"||mode=="audio-gap")actual_playout(blocks,expected,owner.get_token(),mode=="audio-gap");
     session->close();require(!session->take_audio(owner.get_token()),"close revokes audio");
     std::cout<<"PASS actual interleaved independent H264 units="<<video<<" G.711 PCM blocks="<<audio<<" mode="<<mode<<"\n";
 }
 int main(int argc,char** argv){
+    if(argc==2&&std::string_view(argv[1])=="playout-unit"){try{playout_unit();return 0;}catch(const std::exception& e){std::cerr<<"PCM failure: "<<e.what()<<"\n";return 1;}}
     auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);if(FAILED(hr))return 2;struct Com{~Com(){CoUninitialize();}} com;
     try{
         if(argc!=3)return 2;auto uri=rtsp::parse_uri(argv[1]);std::string mode=argv[2];std::unique_ptr<H264Decoder> decode;
