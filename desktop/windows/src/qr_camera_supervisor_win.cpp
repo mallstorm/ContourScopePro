@@ -95,7 +95,7 @@ struct AttrList{
 };
 struct Child{
     Handle job,process,thread,stop_event;bool assigned=false;bool finished=false,confirmed=false,forced=false;
-    DWORD pid=0;std::uint64_t birth=0;
+    DWORD pid=0;std::uint64_t birth=0;bool process_exit_confirmed=false,job_query_ok=false;DWORD job_active=0,job_error=0;
     ~Child(){cleanup();}
     void cleanup()noexcept{
         if(finished)return;finished=true;if(!process.h){confirmed=true;return;}
@@ -104,8 +104,19 @@ struct Child{
             forced=true;if(assigned&&job.h)TerminateJobObject(job.h,2);else TerminateProcess(process.h,2);
             WaitForSingleObject(process.h,1500);
         }
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};
-        confirmed=WaitForSingleObject(process.h,0)==WAIT_OBJECT_0&&(!assigned||(QueryInformationJobObject(job.h,JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr)&&info.ActiveProcesses==0));
+        process_exit_confirmed=WaitForSingleObject(process.h,0)==WAIT_OBJECT_0;
+        if(!process_exit_confirmed)return;
+        if(!assigned){confirmed=true;return;}
+        // Job accounting can lag the signalled process handle at termination.
+        // Require the actual exact job to report zero active processes, with a
+        // bounded wait; never accept a missing query or a nonzero count.
+        const auto deadline=Clock::now()+750ms;
+        do{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info{};job_query_ok=QueryInformationJobObject(job.h,JobObjectBasicAccountingInformation,&info,sizeof(info),nullptr)!=FALSE;
+            if(!job_query_ok){job_error=GetLastError();break;}
+            job_active=info.ActiveProcesses;if(job_active==0){confirmed=true;break;}
+            std::this_thread::sleep_for(20ms);
+        }while(Clock::now()<deadline);
     }
     void launch(const Pinned& pin,PipePair& input,PipePair& output,std::stop_token stop){
         current(stop);stop_event=Handle(CreateEventW(nullptr,TRUE,FALSE,nullptr));job=Handle(CreateJobObjectW(nullptr,nullptr));check(job.h&&stop_event.h);
@@ -132,19 +143,19 @@ struct QrHostSession::State{
 };
 namespace {
 void run(const std::shared_ptr<QrHostSession::State>& state,std::filesystem::path host,std::string expected,bool listing,DeviceId id)noexcept{
-    const auto token=state->stop.get_token();Child child;PendingResult pending;std::vector<QrCameraDevice> devices;QrHostPhase terminal=QrHostPhase::failed;bool clean_protocol=false;
+    const auto token=state->stop.get_token();Child child;PendingResult pending;std::vector<QrCameraDevice> devices;QrHostPhase terminal=QrHostPhase::failed;bool clean_protocol=false;std::uint32_t failure_stage=1;
     try{
         current(token);auto request=qr_host_wire::request(listing?Kind::list:Kind::scan,id.text);wipe_qr_device_text(id.text);PipePair input,output;
         {Pinned pin(host,expected,token);input=pipe_pair(true);output=pipe_pair(false);child.launch(pin,input,output,token);}
         {std::lock_guard lock(state->mutex);current(token);state->status.phase=listing?QrHostPhase::listing:QrHostPhase::capturing;state->status.owned_pid=child.pid;state->status.owned_birth=child.birth;}
-        const auto deadline=Clock::now()+(listing?15s:75s);auto nonce=random_nonce();auto h=header(listing?Kind::list:Kind::scan,request.v.size(),1,nonce);
+        failure_stage=2;const auto deadline=Clock::now()+(listing?15s:75s);auto nonce=random_nonce();auto h=header(listing?Kind::list:Kind::scan,request.v.size(),1,nonce);
         exact_io(input.parent.h,true,h,deadline,token);exact_io(input.parent.h,true,request.v,deadline,token);request.wipe();input.parent.reset();
         std::uint32_t sequence=0;bool got_list=false,got_result=false,done=false;
-        while(!done){current(token);std::array<Byte,header_size> raw{};exact_io(output.parent.h,false,raw,deadline,token);auto packet=parse_header(raw);check(packet.nonce==nonce&&packet.sequence==++sequence&&sequence<=400);
+        while(!done){failure_stage=3;current(token);std::array<Byte,header_size> raw{};exact_io(output.parent.h,false,raw,deadline,token);auto packet=parse_header(raw);check(packet.nonce==nonce&&packet.sequence==++sequence&&sequence<=400);
             // Reject impossible packet lengths/types before allocating any payload.
             check((packet.kind==Kind::preview&&!listing&&!got_result&&packet.size>=9&&packet.size<=8+1280*720)||(packet.kind==Kind::devices&&listing&&!got_list&&packet.size>=4)||(packet.kind==Kind::result&&!listing&&!got_result&&packet.size>=14&&packet.size<=12+32+max_text)||(packet.kind==Kind::done&&packet.size==4));
-            Bytes body;body.v.resize(packet.size);exact_io(output.parent.h,false,body.v,deadline,token);current(token);
-            switch(packet.kind){
+            failure_stage=4;Bytes body;body.v.resize(packet.size);exact_io(output.parent.h,false,body.v,deadline,token);current(token);
+            failure_stage=5;switch(packet.kind){
             case Kind::preview:{auto frame=parse_frame(body.v);std::lock_guard lock(state->mutex);current(token);state->preview=std::move(frame);break;}
             case Kind::devices:devices=parse_devices(body.v);got_list=true;break;
             case Kind::result:{pending.value=parse_result(body.v);got_result=true;std::lock_guard lock(state->mutex);current(token);state->status.awaiting_completion=true;break;}
@@ -155,12 +166,12 @@ void run(const std::shared_ptr<QrHostSession::State>& state,std::filesystem::pat
             default:throw std::runtime_error("QR private packet rejected");
             }
         }
-        for(auto until=Clock::now()+1500ms;WaitForSingleObject(child.process.h,0)!=WAIT_OBJECT_0;){current(token);check(Clock::now()<until);std::this_thread::sleep_for(25ms);}
-        DWORD code=0;check(GetExitCodeProcess(child.process.h,&code)&&code==0);require_eof(output.parent.h);
-        current(token);clean_protocol=true;
+        failure_stage=6;for(auto until=Clock::now()+1500ms;WaitForSingleObject(child.process.h,0)!=WAIT_OBJECT_0;){current(token);check(Clock::now()<until);std::this_thread::sleep_for(25ms);}
+        failure_stage=7;DWORD code=0;check(GetExitCodeProcess(child.process.h,&code)&&code==0);require_eof(output.parent.h);
+        current(token);clean_protocol=true;failure_stage=0;
     }catch(...){terminal=token.stop_requested()?QrHostPhase::cancelled:QrHostPhase::failed;}
     child.cleanup();
-    try{std::lock_guard lock(state->mutex);state->clear();state->status.owned_pid=child.pid;state->status.owned_birth=child.birth;state->status.cleanup_confirmed=child.confirmed;state->status.forced=child.forced;state->status.finished=true;state->status.awaiting_completion=false;
+    try{std::lock_guard lock(state->mutex);state->clear();state->status.owned_pid=child.pid;state->status.owned_birth=child.birth;state->status.cleanup_confirmed=child.confirmed;state->status.forced=child.forced;state->status.process_exit_confirmed=child.process_exit_confirmed;state->status.job_query_ok=child.job_query_ok;state->status.job_active=child.job_active;state->status.job_error=child.job_error;state->status.failure_stage=failure_stage;state->status.finished=true;state->status.awaiting_completion=false;
         if(!child.confirmed)state->status.phase=QrHostPhase::failed;
         else if(token.stop_requested())state->status.phase=QrHostPhase::cancelled;
         else if(!clean_protocol||child.forced)state->status.phase=QrHostPhase::failed;
