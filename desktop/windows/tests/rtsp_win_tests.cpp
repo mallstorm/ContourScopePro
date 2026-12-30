@@ -14,15 +14,21 @@ void require(bool ok,const char* name){if(!ok)throw std::runtime_error(name);}
 void audio_test(const rtsp::Uri& uri,const std::string& mode){
     std::stop_source owner;
     const auto law=mode=="audio-pcmu"?rtp::G711Law::pcmu:rtp::G711Law::pcma;
+    if(mode=="audio-ownerless"){
+        bool rejected=false;try{RtspSession r(uri,"fixture-user","fixture-pass",std::stop_token{},law);}
+        catch(const std::invalid_argument&){rejected=true;}
+        require(rejected,"explicit audio requires cancellable owner before socket");return;
+    }
     const std::vector<std::int16_t> alaw={-32256,-30208,-19968,-12032,-8064,-4032,-2016,-1008,-264,-136,-40,-8,-8,8,8,8,40,136,264,1008,2016,4032,8064,12032,19968,30208,32256,12032,8,-12032,8,296};
     const std::vector<std::int16_t> mulaw={-32124,-30076,-19836,-11900,-7932,-4092,-1980,-988,-260,-132,-32,-8,-8,0,0,8,32,132,260,988,1980,4092,7932,11900,19836,30076,32124,11900,0,-11900,0,308};
     const auto& expected=law==rtp::G711Law::pcma?alaw:mulaw;
     const bool invalid=mode=="audio-session"||mode=="audio-missing-session"||mode=="audio-transport"||mode=="audio-foreign-transport"||
-        mode=="audio-redirect"||mode=="audio-rechallenge"||mode=="audio-cseq"||mode=="audio-foreign"||mode=="audio-ambiguous";
+        mode=="audio-redirect"||mode=="audio-rechallenge"||mode=="audio-cseq"||mode=="audio-foreign"||mode=="audio-ambiguous"||
+        mode=="audio-play-session"||mode=="audio-play-missing-session"||mode=="audio-play-rechallenge";
     if(invalid){
         bool failed=false;try{RtspSession r(uri,"fixture-user","fixture-pass",owner.get_token(),law);}
         catch(const std::exception&){failed=true;}
-        require(failed,"rejected audio negotiation must not play/fall back");return;
+        require(failed,"rejected audio negotiation/PLAY response must not deliver or fall back");return;
     }
     std::unique_ptr<RtspSession> session;
     if(mode=="audio-default")session=std::make_unique<RtspSession>(uri,"fixture-user","fixture-pass",owner.get_token());

@@ -70,7 +70,13 @@ class Handler(socketserver.BaseRequestHandler):
                 elif method=="PLAY":
                     assert uri==origin+"/live/" and h.get("session")=="owned-session"
                     assert video_setup and (audio_setup or mode=="audio-default")
-                    assert mode in ("audio-pcma","audio-pcmu","audio-gap","audio-stop","audio-overflow","audio-reset","audio-default")
+                    assert mode in ("audio-pcma","audio-pcmu","audio-gap","audio-stop","audio-overflow","audio-reset","audio-default","audio-play-session","audio-play-missing-session","audio-play-rechallenge")
+                    if mode=="audio-play-session":
+                        reply(self.request,seq,extra={"Session":"foreign-session"});continue
+                    if mode=="audio-play-missing-session":
+                        reply(self.request,seq);continue
+                    if mode=="audio-play-rechallenge":
+                        reply(self.request,seq,401,{"WWW-Authenticate":f'Digest realm="different", nonce="different", algorithm=SHA-256, qop="auth"'});continue
                     reply(self.request,seq,extra={"Session":"owned-session"})
                     pt=97 if mode=="audio-pcmu" else 8;wave=MULAW if pt==97 else ALAW
                     # Wrong announced SSRC/PT ahead of the real first packet must not bind.
@@ -103,23 +109,26 @@ class Handler(socketserver.BaseRequestHandler):
         finally:f.close();srv.done.set()
 class Server(socketserver.ThreadingTCPServer):daemon_threads=False;allow_reuse_address=True
 modes=["audio-pcma","audio-pcmu","audio-gap","audio-stop","audio-overflow","audio-reset","audio-default",
-       "audio-session","audio-missing-session","audio-transport","audio-foreign-transport","audio-redirect","audio-rechallenge","audio-cseq","audio-foreign","audio-ambiguous"]
+       "audio-session","audio-missing-session","audio-transport","audio-foreign-transport","audio-redirect","audio-rechallenge","audio-cseq","audio-foreign","audio-ambiguous",
+       "audio-play-session","audio-play-missing-session","audio-play-rechallenge","audio-ownerless"]
 for mode in modes:
     with Server(("127.0.0.1",0),Handler) as server:
         server.origin=f"rtsp://127.0.0.1:{server.server_address[1]}";server.mode=mode;server.requests=[];server.authorized=[];server.errors=[];server.connections=0;server.guard=threading.Lock();server.done=threading.Event()
         listener=threading.Thread(target=server.serve_forever);listener.start()
         try:r=subprocess.run([test,server.origin+"/live",mode],timeout=25)
         finally:server.shutdown();listener.join()
-        assert server.done.wait(5),(mode,"owned connection did not close")
+        if mode!="audio-ownerless":assert server.done.wait(5),(mode,"owned connection did not close")
         assert r.returncode==0,(mode,r.returncode)
         assert not server.errors,(mode,server.errors)
         origin=server.origin
         setup1=("SETUP",origin+"/live/trackID=1");setup2=("SETUP",origin+"/live/trackID=2")
         base=[("OPTIONS",origin+"/live"),("OPTIONS",origin+"/live"),("DESCRIBE",origin+"/live")]
         teardown=("TEARDOWN",origin+"/live/");play=("PLAY",origin+"/live/")
-        if mode in ("audio-foreign","audio-ambiguous"):expected=base
+        if mode=="audio-ownerless":expected=[]
+        elif mode in ("audio-foreign","audio-ambiguous"):expected=base
         elif mode in ("audio-session","audio-missing-session","audio-transport","audio-foreign-transport","audio-redirect","audio-rechallenge","audio-cseq"):expected=base+[setup1,setup2,teardown]
         elif mode=="audio-default":expected=base+[setup1,play,teardown]
         else:expected=base+[setup1,setup2,play,teardown]
-        assert server.connections==1 and server.requests==expected and server.authorized==[m for m,_ in expected[1:]],(mode,server.connections,server.requests,server.authorized)
-        print(f"PASS owned actual RTSP {mode}: one connection, exact CSeq/Digest/Session and requests={[m for m,_ in expected]}",flush=True)
+        expected_connections=0 if mode=="audio-ownerless" else 1
+        assert server.connections==expected_connections and server.requests==expected and server.authorized==[m for m,_ in expected[1:]],(mode,server.connections,server.requests,server.authorized)
+        print(f"PASS owned actual RTSP {mode}: connections={server.connections}, exact CSeq/Digest/Session and requests={[m for m,_ in expected]}",flush=True)

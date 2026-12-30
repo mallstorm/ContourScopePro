@@ -17,7 +17,9 @@ public:
     // Returns a complete Annex-B H.264 access unit; timeout is not an EOF.
     std::optional<rtp::AccessUnit> receive(std::stop_token,std::chrono::milliseconds timeout);
     // Nonblocking; receive() pumps the shared socket. No audio device/output or callback.
-    // The caller owns each returned memory block and must honor its same stop token.
+    // A stopped token immediately invalidates access. Pending PCM is wiped when the
+    // owner observes cancellation or closes, not by an asynchronous callback.
+    // Returned blocks remain caller-owned and must honor the same stop token.
     std::optional<rtp::G711Block> take_audio(std::stop_token);
     unsigned lost()const;
     void close()noexcept;
