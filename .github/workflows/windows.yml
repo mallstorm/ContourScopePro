@@ -100,6 +100,11 @@ jobs:
             windows-artifacts/
             windows-build/Testing/
             windows-build/ui-evidence/
-            windows-build/qr-ui-evidence/
+            windows-build/qr-ui-evidence/qr-image-recognition.png
+            windows-build/qr-ui-evidence/qr-camera-idle.png
+            windows-build/qr-ui-evidence/qr-camera-list-actual.png
+            windows-build/qr-ui-evidence/qr-camera-direct-show-idle.png
+            windows-build/qr-ui-evidence/qr-camera-restore-idle.png
+            windows-build/qr-ui-evidence/qr-camera-ui-owned.txt
           if-no-files-found: warn
           retention-days: 30
