@@ -54,7 +54,7 @@ private fun readLine(input: InputStream): String? {
 
 // ------------------------------------------------------------------ FTP и FTPS
 
-class FtpFs(private val host: String, private val port: Int, private val tls: Boolean, user: String, pass: String,private val live:LiveFileSocketScope?=null) : RemoteFs {
+class FtpFs(private val host: String, private val port: Int, private val tls: Boolean, user: String, pass: String,private val live:LiveFileSocketScope?=null,private val implicitTls:Boolean?=null) : RemoteFs {
     private val user = user.ifEmpty { "anonymous" }
     private val pass = pass.ifEmpty { "contour@localhost" }
     private var control: Socket? = null
@@ -83,7 +83,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
     }
 
     private fun connectLive(){
-        val scope=requireNotNull(live);val p=port;val implicit=tls&&p==990
+        val scope=requireNotNull(live);val p=port;val implicit=tls&&(implicitTls?: (p==990))
         try{
             require(user.length<=1024&&pass.length<=4096&&user.none{it.isISOControl()}&&pass.none{it.isISOControl()})
             val plain=scope.control(host,p);control=plain
@@ -100,10 +100,10 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
     private fun send(line: String) { if(live!=null){live.check();require(line.length<=8192&&line.none{it.isISOControl()})};out.write((line + "\r\n").toByteArray(Charsets.UTF_8)); out.flush() }
     private fun expect(wanted: Int) { val c = reply(); if (c != wanted) throw Exception("Сервер ответил $c: " + last.lineSequence().lastOrNull().orEmpty()) }
     private fun reply(): Int {
-        val first = readLine(input) ?: throw Exception("Соединение закрыто")
+        live?.check();val first = readLine(input) ?: throw Exception("Соединение закрыто")
         val all = StringBuilder(first); val code = first.take(3).toIntOrNull() ?: throw Exception("Непонятный ответ сервера")
         if (first.length > 3 && first[3] == '-') { val end = first.take(3) + " ";var lines=0;while (true) { val line = readLine(input) ?: if(live!=null)throw java.io.EOFException("Неполный FTP-ответ")else break; all.append('\n').append(line);if(live!=null){live.check();require(++lines<=80&&all.length<=65536)}; if (line.startsWith(end)) break } }
-        last = all.toString(); return code
+        live?.check();last = all.toString(); return code
     }
 
     private fun passive(): Socket {
@@ -129,8 +129,8 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
             val plain=livePassive();raw=plain;send(command);val code=reply()
             if(allowUnsupported&&code in setOf(500,501,502,504))throw UnsupportedList()
             started(code,"Передача");scope.check()
-            data=if(tls)TlsSockets.upgrade(plain,host,plain.port,20000)else plain
-            val result=action(data);scope.check();data.close();scope.release(plain);raw=null;data=null
+            val channel=if(tls)TlsSockets.upgrade(plain,host,plain.port,20000)else plain;data=channel
+            val result=action(channel);scope.check();channel.close();scope.release(plain);raw=null;data=null
             if(reply() !in setOf(226,250))throw java.io.IOException("Сервер не подтвердил завершение передачи")
             return result
         }catch(e:UnsupportedList){throw e}catch(e:Exception){scope.close();throw e}
@@ -145,7 +145,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
         val target=livePath(path);var mlsd=true
         val raw=try{liveData("MLSD $target",true){data->ByteArrayOutputStream().also{liveCopy(data.getInputStream(),it,2097152)}.toByteArray()}}
         catch(_:UnsupportedList){mlsd=false;liveData("LIST $target"){data->ByteArrayOutputStream().also{liveCopy(data.getInputStream(),it,2097152)}.toByteArray()}}
-        return parseListing(raw,mlsd,target).filter{it.name.length in 1..255&&it.name.none{c->c.isISOControl()||c=='/'||c=='\\\\'}}.take(10000)
+        return parseListing(raw,mlsd,target).filter{it.name.length in 1..255&&it.name.none{c->c.isISOControl()||c=='/'||c=='\\\\'}}.also{require(it.size<=10000)}
     }
     private fun started(code: Int, what: String) { if (code != 150 && code != 125) throw Exception("$what: сервер ответил $code") }
 
@@ -162,6 +162,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
         val out = ArrayList<RemoteItem>()
         for (line in String(raw, Charsets.UTF_8).split(Regex("\\r?\\n"))) {
             if (line.isBlank()) continue
+            if(live!=null&&out.size>=10000)throw java.io.IOException("Слишком много записей FTP")
             if (mlsd) {
                 val split = line.split(" ", limit = 2); if (split.size < 2) continue
                 val facts = split[0].lowercase(); val name = split[1].trim()
