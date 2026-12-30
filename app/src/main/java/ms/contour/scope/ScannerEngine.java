@@ -66,6 +66,10 @@ public final class ScannerEngine {
 
     public static final class Config {
         public android.net.Network boundNetwork;
+        public java.util.function.BooleanSupplier exactOwner;
+        public InetAddress localSource;
+        public int localPrefix;
+        public boolean scopedCommon;
         public boolean tcpOnly;
         public int timeoutMs = 650;
         public int concurrency = 32;
@@ -97,6 +101,8 @@ public final class ScannerEngine {
         private volatile ExecutorService executor;
         private volatile Thread coordinator;
         private android.net.Network boundNetwork;
+        private java.util.function.BooleanSupplier exactOwner;
+        private InetAddress localSource;
         private final Set<Socket> sockets = ConcurrentHashMap.newKeySet();
 
         public void cancel() {
@@ -123,7 +129,12 @@ public final class ScannerEngine {
         }
 
         public boolean isPaused() { return paused.get(); }
-        public boolean isCancelled() { return cancelled.get(); }
+        public boolean isCancelled() {
+            if (!cancelled.get() && exactOwner != null) {
+                try { if (!exactOwner.getAsBoolean()) cancel(); } catch (RuntimeException bad) { cancel(); }
+            }
+            return cancelled.get();
+        }
     }
     public static List<String> parseTargets(String raw) throws ScanException {
         return parseTargets(raw, STANDARD_MAX_HOSTS);
@@ -227,6 +238,7 @@ public final class ScannerEngine {
         if (hosts == null || hosts.isEmpty()) throw new ScanException("Список узлов пуст");
         if (ports == null || ports.isEmpty()) throw new ScanException("Список портов пуст");
         config.normalize();
+        if(config.scopedCommon && (hosts.size()!=1 || ports.size()>24 || config.boundNetwork==null || config.localSource==null || config.exactOwner==null || !scopedHost(config.localSource,config.localPrefix,hosts.get(0)) || config.extendedPrivateMode || config.startIndex!=0)) throw new ScanException("Нужен один точный адрес текущей локальной сети");
         final int maxHosts = config.extendedPrivateMode ? EXTENDED_MAX_HOSTS : STANDARD_MAX_HOSTS;
         final int maxPorts = config.extendedPrivateMode ? EXTENDED_MAX_PORTS : STANDARD_MAX_PORTS;
         final int maxProbes = config.extendedPrivateMode ? EXTENDED_MAX_PROBES : STANDARD_MAX_PROBES;
@@ -240,7 +252,7 @@ public final class ScannerEngine {
         final int total = (int) totalLong;
         if (config.startIndex > total) config.startIndex = total;
         final Task task = new Task();
-        task.boundNetwork = config.boundNetwork;
+        task.boundNetwork = config.boundNetwork; task.exactOwner=config.exactOwner; task.localSource=config.localSource;
         task.coordinator = new Thread(new Runnable() {
             @Override public void run() {
                 long started = System.currentTimeMillis();
@@ -259,9 +271,9 @@ public final class ScannerEngine {
                 long lastUiUpdate = 0L;
                 try {
                     if (listener != null) listener.onStarted(hosts.size(), ports.size(), total);
-                    while (!task.cancelled.get() && (completed < total)) {
+                    while (!task.isCancelled() && (completed < total)) {
                         task.awaitIfPaused();
-                        while (!task.cancelled.get() && !task.paused.get() && submitted < total && submitted - completed < window) {
+                        while (!task.isCancelled() && !task.paused.get() && submitted < total && submitted - completed < window) {
                             final int index = submitted++;
                             final String host = hosts.get(index / ports.size());
                             final int port = ports.get(index % ports.size());
@@ -281,6 +293,7 @@ public final class ScannerEngine {
                         Models.PortResult result = null;
                         try { result = future.get(); } catch (Exception ignored) { }
                         completed++;
+                        if (task.isCancelled()) break;
                         if (result != null && listener != null) listener.onChecked(result);
                         if (result != null && result.open) {
                             openResults.add(result);
@@ -295,7 +308,7 @@ public final class ScannerEngine {
                             lastUiUpdate = now;
                         }
                     }
-                    cancelled = task.cancelled.get();
+                    cancelled = task.isCancelled();
                 } catch (InterruptedException interrupted) {
                     cancelled = true;
                     Thread.currentThread().interrupt();
@@ -345,6 +358,18 @@ public final class ScannerEngine {
         }
 
         if (config.tcpOnly) { result.service="TCP";result.confidence="high";result.evidence="TCP connect";return result; }
+        if(config.scopedCommon){
+            Fingerprint fp=classifyPassive(passive);
+            if(fp==null&&config.detectServices){
+                if(port==3389||port==3390)fp=probeRdp(target,port,config.timeoutMs);
+                else if(port==80||port==81||port==8080)fp=probeHttp(target,port,config.timeoutMs,false);
+                else if(port==554)fp=probeRtsp(target,port,config.timeoutMs);
+            }
+            if(fp==null){result.service="TCP";result.confidence="low";result.evidence="TCP connect; протокол не подтверждён";return result;}
+            result.service=fp.service;result.confidence=fp.confidence;result.evidence=fp.evidence;result.banner=fp.banner;
+            result.identity=fp.identity;result.tlsTrust=fp.tlsTrust;result.description=serviceDescription(fp.service);
+            return result;
+        }
         HostInfo info = hostCache.get(result.ip);
         if (info == null) {
             info = resolveHostInfo(result.ip);
@@ -737,17 +762,37 @@ public final class ScannerEngine {
         }
     }
 
+    private static boolean scopedHost(InetAddress source,int prefix,String host){
+        try {
+            if(source.getAddress().length!=4 || !source.isSiteLocalAddress() || prefix<1 || prefix>30 || !isIpv4(host))return false;
+            String[] parts=host.split("\\."); byte[] bytes=new byte[4];
+            for(int i=0;i<4;i++){int v=Integer.parseInt(parts[i]);if(v<0||v>255||!parts[i].equals(Integer.toString(v)))return false;bytes[i]=(byte)v;}
+            InetAddress peer=InetAddress.getByAddress(bytes);
+            if(!peer.isSiteLocalAddress()||peer.equals(source))return false;
+            byte[] own=source.getAddress(); long x=0,y=0;
+            for(int i=0;i<4;i++){x=(x<<8)|(own[i]&255);y=(y<<8)|(bytes[i]&255);}
+            long mask=(0xffffffffL<<(32-prefix))&0xffffffffL;
+            return (x&mask)==(y&mask) && (y&~mask)!=0 && (y&~mask)!=(~mask&0xffffffffL);
+        }catch(Exception invalid){return false;}
+    }
     private static InetAddress resolveAddress(String host) throws Exception {
         Task task = CURRENT_TASK.get();
+        if(task!=null&&task.localSource!=null){
+            if(!isIpv4(host))throw new java.net.UnknownHostException("Только числовой локальный адрес");
+            String[] parts=host.split("\\.");byte[] bytes=new byte[4];for(int i=0;i<4;i++)bytes[i]=(byte)Integer.parseInt(parts[i]);
+            return InetAddress.getByAddress(bytes);
+        }
         return task != null && task.boundNetwork != null ? task.boundNetwork.getByName(host) : InetAddress.getByName(host);
     }
 
     private static void trackSocket(Socket socket) throws java.io.IOException {
         Task task = CURRENT_TASK.get();
         if (task == null) return;
+        if(task.isCancelled())throw new java.net.SocketException("Проверка остановлена");
         if (task.boundNetwork != null) task.boundNetwork.bindSocket(socket);
+        if(task.localSource!=null)socket.bind(new InetSocketAddress(task.localSource,0));
         task.sockets.add(socket);
-        if (task.cancelled.get() || Thread.currentThread().isInterrupted()) {
+        if (task.isCancelled() || Thread.currentThread().isInterrupted()) {
             task.sockets.remove(socket);
             closeQuietly(socket);
             throw new java.net.SocketException("Проверка остановлена");
