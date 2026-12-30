@@ -188,7 +188,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
 
 // ------------------------------------------------------------------ WebDAV
 
-class WebDavFs(private val host: String, private val port: Int, private val tls: Boolean, private val user: String, private val pass: String, private val root: String = "/") : RemoteFs {
+class WebDavFs(private val host: String, private val port: Int, private val tls: Boolean, private val user: String, private val pass: String, private val root: String = "/",private val live:LiveFileSocketScope?=null) : RemoteFs {
     override val title = "WebDAV"
     private class Response(val code: Int, val body: ByteArray)
     private val active = java.util.Collections.synchronizedSet(HashSet<Socket>())
@@ -199,6 +199,7 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
     override fun list(path: String): List<RemoteItem> {
         val body = "<?xml version=\"1.0\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:displayname/><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>"
         val r = request("PROPFIND", path, "Depth: 1\r\nContent-Type: application/xml\r\n", body.toByteArray(Charsets.UTF_8)); check(r)
+        if(live!=null)return LiveWebDavListing.parse(r.body,host,realPort(),tls,root,path)
         val out = ArrayList<RemoteItem>()
         val p = XmlPullParserFactory.newInstance().newPullParser(); p.setInput(ByteArrayInputStream(r.body), "UTF-8")
         var open = false; var href = ""; var name = ""; var dir = false; var size = 0L; var tag = ""; var ev = p.eventType
@@ -218,8 +219,9 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
     override fun upload(path: String, source: InputStream) { check(request("PUT", path, "Content-Type: application/octet-stream\r\n", ByteArray(0), source = source)) }
     override fun mkdir(path: String) = check(request("MKCOL", path, "", ByteArray(0)))
     override fun delete(item: RemoteItem) = check(request("DELETE", item.path, "", ByteArray(0)))
-    override fun rename(from: String, to: String) = check(request("MOVE", from, "Destination: " + (if (tls) "https" else "http") + "://" + host + ":" + realPort() + encode(to) + "\r\nOverwrite: F\r\n", ByteArray(0)))
+    override fun rename(from: String, to: String) = check(request("MOVE", from, "Destination: " + (if (tls) "https" else "http") + "://" + host + ":" + realPort() + encode(if(live!=null)LiveWebDavListing.path(to,root)else to) + "\r\nOverwrite: F\r\n", ByteArray(0)))
     override fun close() {
+        live?.close()
         synchronized(active) {
             closed = true
             active.forEach { try { it.close() } catch (_: Exception) { } }
@@ -232,25 +234,25 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
     private fun encode(path: String): String = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
 
     private fun request(method: String, path: String, headers: String, body: ByteArray, target: OutputStream? = null, source: InputStream? = null): Response {
-        val p = realPort()
-        val plain = Socket()
-        synchronized(active) {
-            if (closed) throw java.io.IOException("Соединение закрыто")
-            active.add(plain)
-        }
+        val p=realPort()
+        if(live!=null){live.check();LiveWebDavListing.path(path,root);require(user.length<=1024&&pass.length<=4096&&':' !in user&&user.none{it.isISOControl()}&&pass.none{it.isISOControl()})}
+        if(closed)throw java.io.IOException("Соединение закрыто")
+        val plain=if(live!=null)live.request(host,p)else Socket()
+        synchronized(active){if(closed){runCatching{plain.close()};live?.release(plain);throw java.io.IOException("Соединение закрыто")};active.add(plain)}
         var s: Socket = plain
         try {
-            plain.connect(InetSocketAddress(host, p), 10000)
-            s = if (tls) TlsSockets.upgrade(plain, host, p, 20000) else plain
+            if(live==null)plain.connect(InetSocketAddress(host,p),10000)
+            live?.check();s = if (tls) TlsSockets.upgrade(plain, host, p, 20000) else plain
             s.soTimeout = 20000
-            val out = BufferedOutputStream(s.getOutputStream())
+            live?.check();val out = BufferedOutputStream(s.getOutputStream())
             val auth = if (user.isNotEmpty()) "Authorization: Basic " + Base64.encodeToString("$user:$pass".toByteArray(Charsets.UTF_8), Base64.NO_WRAP) + "\r\n" else ""
             var requestPath = path.ifEmpty { "/" }; if (!requestPath.startsWith("/")) requestPath = "/$requestPath"
             val framing = if (source == null) "Content-Length: ${body.size}\r\n" else "Transfer-Encoding: chunked\r\n"
             val authority = if (host.contains(':')) "[$host]:$p" else "$host:$p"
-            out.write(("$method ${encode(requestPath)} HTTP/1.1\r\nHost: $authority\r\nUser-Agent: ContourScopePro/1.0\r\nConnection: close\r\n$auth$headers$framing\r\n").toByteArray(Charsets.UTF_8))
-            if (source == null) out.write(body) else writeChunked(source, out)
-            out.flush()
+            live?.check();val encoding=if(live!=null)"Accept-Encoding: identity\r\n"else ""
+            out.write(("$method ${encode(requestPath)} HTTP/1.1\r\nHost: $authority\r\nUser-Agent: ContourScopePro/1.0\r\nConnection: close\r\n$encoding$auth$headers$framing\r\n").toByteArray(Charsets.UTF_8))
+            live?.check();if (source == null) out.write(body) else writeChunked(source, out)
+            live?.check();out.flush()
             val input = BufferedInputStream(s.getInputStream())
             var code: Int; var chunked: Boolean; var length: Long?
             do {
@@ -287,19 +289,19 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
                     }
                 } else copyBody(input, destination, length, limit)
             }
-            return Response(code, captured.toByteArray())
-        } finally { try { s.close() } finally { active.remove(plain) } }
+            live?.check();return Response(code,captured.toByteArray())
+        } finally { try { s.close() } finally { active.remove(plain);live?.release(plain) } }
     }
 
     private fun writeChunked(source: InputStream, out: OutputStream) {
         val buffer = ByteArray(32768)
         while (true) {
             if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-            val n = source.read(buffer); if (n < 0) break; if (n == 0) continue
-            out.write((n.toString(16) + "\r\n").toByteArray(Charsets.US_ASCII))
+            live?.check();val n = source.read(buffer); if (n < 0) break; if (n == 0) continue
+            live?.check();out.write((n.toString(16) + "\r\n").toByteArray(Charsets.US_ASCII))
             out.write(buffer, 0, n); out.write(byteArrayOf(13, 10))
         }
-        out.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
+        live?.check();out.write("0\r\n\r\n".toByteArray(Charsets.US_ASCII))
     }
 
     private fun copyBody(input: InputStream, out: OutputStream, length: Long?, limit: Long) {
@@ -307,13 +309,13 @@ class WebDavFs(private val host: String, private val port: Int, private val tls:
         val buffer = ByteArray(32768); var copied = 0L
         while (length == null || copied < length) {
             if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
-            val n = input.read(buffer, 0, if (length == null) buffer.size else minOf(buffer.size.toLong(), length - copied).toInt())
+            live?.check();val n = input.read(buffer, 0, if (length == null) buffer.size else minOf(buffer.size.toLong(), length - copied).toInt())
             if (n < 0) {
                 if (length != null) throw java.io.EOFException("Передача файла оборвалась")
                 break
             }
             if (copied > limit - n) throw java.io.IOException("Слишком большой ответ сервера")
-            out.write(buffer, 0, n); copied += n
+            live?.check();out.write(buffer, 0, n); copied += n
         }
     }
 }

@@ -12,8 +12,8 @@ import java.io.StringReader
 /** Strict current WebDAV resource paths; never turn a foreign href into a local path. */
 internal object LiveWebDavListing{
     fun path(raw:String,root:String):String{
-        require(raw.startsWith("/")&&!raw.startsWith("//")&&raw.length<=4096&&raw.none{it.isISOControl()||it=='\\'}&&raw.split('/').none{it=="."||it==".."})
-        require(root.startsWith("/")&&!root.startsWith("//")&&root.length<=4096&&root.none{it.isISOControl()||it=='\\'}&&root.split('/').none{it=="."||it==".."})
+        require(raw.startsWith("/")&&"//" !in raw&&raw.length<=4096&&raw.none{it.isISOControl()||it=='\\'}&&raw.split('/').none{it=="."||it==".."})
+        require(root.startsWith("/")&&"//" !in root&&root.length<=4096&&root.none{it.isISOControl()||it=='\\'}&&root.split('/').none{it=="."||it==".."})
         val base=root.trimEnd('/')
         require(base.isEmpty()||raw.trimEnd('/')==base||raw.startsWith("$base/"))
         return raw
@@ -21,11 +21,11 @@ internal object LiveWebDavListing{
     fun href(raw:String,host:String,port:Int,tls:Boolean,root:String,parent:String):String?=runCatching{
         require(raw.length in 1..8192&&raw.none{it.isISOControl()})
         val uri=URI(raw);require(uri.rawUserInfo==null&&uri.rawQuery==null&&uri.rawFragment==null)
-        if(uri.isAbsolute){val scheme=if(tls)"https" else "http";require(uri.scheme==scheme&&uri.host==host&&(if(uri.port>0)uri.port else if(tls)443 else 80)==port)}
+        if(uri.isAbsolute){val scheme=if(tls)"https" else "http";require(uri.scheme==scheme&&uri.host==host&&uri.port!=0&&(uri.rawAuthority==host||uri.rawAuthority=="$host:${uri.port}")&&(if(uri.port>0)uri.port else if(tls)443 else 80)==port)}
         else require(uri.rawAuthority==null)
         val encoded=uri.rawPath?:error("Путь отсутствует")
         require(!Regex("%(?:2f|5c)",RegexOption.IGNORE_CASE).containsMatchIn(encoded))
-        val decoded=URLDecoder.decode(encoded.replace("+","%2B"),"UTF-8");require('\uFFFD' !in decoded)
+        val decoded=URLDecoder.decode(encoded.replace("+","%2B"),"UTF-8");require('\uFFFD' !in decoded&&!Regex("%[0-9A-Fa-f]{2}").containsMatchIn(decoded))
         path(decoded,root);val base=parent.trimEnd('/')
         if(decoded.trimEnd('/')==base)return@runCatching decoded
         require(decoded.startsWith("$base/")&&decoded.removePrefix("$base/").trimEnd('/').let{it.isNotEmpty()&&'/' !in it})
