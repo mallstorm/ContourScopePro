@@ -39,7 +39,7 @@ sockaddr_in ipv4(std::string_view host,unsigned short port){
     sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(port);std::string copy(host);
     if(InetPtonA(AF_INET,copy.c_str(),&a.sin_addr)!=1||ip_text(a)!=copy)throw std::invalid_argument("WS-Discovery: неверный IPv4");return a;
 }
-bool same_scope(const LanScope& s){for(const auto& current:local_lan_scopes())if(current.source==s.source&&current.prefix==s.prefix&&current.interface_index==s.interface_index)return true;return false;}
+bool same_scope(const LanScope& s){for(const auto& current:local_lan_scopes())if(current.source==s.source&&current.prefix==s.prefix&&current.interface_index==s.interface_index&&!s.guid.empty()&&current.guid==s.guid)return true;return false;}
 }
 std::string ws_probe(std::string_view id,bool modern){
     if(!uuid(id))throw std::invalid_argument("WS-Discovery: неверный MessageID");
@@ -69,18 +69,18 @@ std::vector<WsAnnouncement> ws_probe_matches(std::string_view xml,std::string_vi
     }return out;
 }
 namespace {
-WsDiscovery collect(const LanScope& scope,unsigned short port,bool fixture,std::stop_token stop){
-    if(stop.stop_requested())throw std::runtime_error("WS-Discovery: отменено");
+WsDiscovery collect(const LanScope& scope,unsigned short port,bool fixture,std::stop_token stop,const std::function<bool()>& owner){
+    auto check_owner=[&]{if(stop.stop_requested()||(owner&&!owner()))throw std::runtime_error("WS-Discovery: отменено или локальный контекст отозван");};check_owner();
     if(!fixture){if(!same_scope(scope))throw std::runtime_error("WS-Discovery: интерфейс изменился");lan_scan_subnet(scope);}
     Wsa wsa;Udp socket;socket.s=::socket(AF_INET,SOCK_DGRAM,IPPROTO_UDP);if(socket.s==INVALID_SOCKET)throw std::runtime_error("WS-Discovery: UDP недоступен");
     auto local=ipv4(fixture?"127.0.0.1":scope.source,0),target=ipv4(fixture?"127.0.0.1":"239.255.255.250",port);
     if(bind(socket.s,reinterpret_cast<sockaddr*>(&local),sizeof(local))==SOCKET_ERROR)throw std::runtime_error("WS-Discovery: не удалось привязать интерфейс");
     if(!fixture){DWORD ttl=1;if(setsockopt(socket.s,IPPROTO_IP,IP_MULTICAST_IF,reinterpret_cast<const char*>(&local.sin_addr),sizeof(local.sin_addr))||setsockopt(socket.s,IPPROTO_IP,IP_MULTICAST_TTL,reinterpret_cast<const char*>(&ttl),sizeof(ttl)))throw std::runtime_error("WS-Discovery: multicast недоступен на интерфейсе");}
     u_long nonblocking=1;if(ioctlsocket(socket.s,FIONBIO,&nonblocking))throw std::runtime_error("WS-Discovery: режим сокета недоступен");
-    auto old_id=make_uuid(),new_id=make_uuid();for(bool modern:{false,true}){auto q=ws_probe(modern?new_id:old_id,modern);if(sendto(socket.s,q.data(),static_cast<int>(q.size()),0,reinterpret_cast<const sockaddr*>(&target),sizeof(target))!=static_cast<int>(q.size()))throw std::runtime_error("WS-Discovery: Probe не отправлен");}
+    auto old_id=make_uuid(),new_id=make_uuid();for(bool modern:{false,true}){check_owner();auto q=ws_probe(modern?new_id:old_id,modern);if(sendto(socket.s,q.data(),static_cast<int>(q.size()),0,reinterpret_cast<const sockaddr*>(&target),sizeof(target))!=static_cast<int>(q.size()))throw std::runtime_error("WS-Discovery: Probe не отправлен");}
     WsDiscovery result;std::set<std::string> seen;std::array<char,32768> buf{};auto deadline=Clock::now()+std::chrono::seconds(4);
     while(Clock::now()<deadline&&result.responses+result.rejected<256){
-        if(stop.stop_requested())throw std::runtime_error("WS-Discovery: отменено");
+        check_owner();
         WSAPOLLFD poll{socket.s,POLLRDNORM,0};int ready=WSAPoll(&poll,1,100);if(ready==SOCKET_ERROR)throw std::runtime_error("WS-Discovery: ошибка ожидания UDP");if(!ready)continue;if(!(poll.revents&POLLRDNORM))throw std::runtime_error("WS-Discovery: UDP сокет закрыт");
         sockaddr_in from{};int from_len=sizeof(from);int n=recvfrom(socket.s,buf.data(),static_cast<int>(buf.size()),0,reinterpret_cast<sockaddr*>(&from),&from_len);
         if(n==SOCKET_ERROR){if(WSAGetLastError()==WSAEWOULDBLOCK)continue;++result.rejected;continue;}
@@ -90,9 +90,9 @@ WsDiscovery collect(const LanScope& scope,unsigned short port,bool fixture,std::
         if(!accepted){++result.rejected;continue;}++result.responses;
         for(auto& device:matches){auto key=device.responder+"|"+device.endpoint;if(result.devices.size()>=128)break;if(seen.insert(key).second)result.devices.push_back(std::move(device));}
     }
-    if(!fixture&&!same_scope(scope))throw std::runtime_error("WS-Discovery: сеть изменилась во время проверки");return result;
+    check_owner();if(!fixture&&!same_scope(scope))throw std::runtime_error("WS-Discovery: сеть изменилась во время проверки");return result;
 }
 }
-WsDiscovery discover_ws_devices(const LanScope& scope,std::stop_token stop){return collect(scope,3702,false,stop);}
-WsDiscovery ws_loopback_fixture(unsigned short port,std::stop_token stop){if(port<1024||port==3702)throw std::invalid_argument("WS-Discovery: неверный fixture порт");return collect({},port,true,stop);}
+WsDiscovery discover_ws_devices(const LanScope& scope,std::stop_token stop,std::function<bool()> owner){return collect(scope,3702,false,stop,owner);}
+WsDiscovery ws_loopback_fixture(unsigned short port,std::stop_token stop,std::function<bool()> owner){if(port<1024||port==3702)throw std::invalid_argument("WS-Discovery: неверный fixture порт");return collect({},port,true,stop,owner);}
 }

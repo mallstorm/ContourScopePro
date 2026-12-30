@@ -678,15 +678,22 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);if(!until([&]{return child(hwnd,25040)!=nullptr;}))throw std::runtime_error("Actual network adapter selector missing");
         {
             auto lan_text=[&](int id){auto ctl=child(hwnd,id);wchar_t b[512]{};DWORD_PTR got=0;if(!ctl||!SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(b);};
-            auto actual_card=[&]{return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
+            auto actual_card=[&]{return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,26044)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
             if(!until(actual_card))throw std::runtime_error("Passive gateway/own device card missing or unknown action enabled");
             RECT before{};GetWindowRect(hwnd,&before);const bool maximized=IsZoomed(hwnd)!=FALSE;std::size_t reports_before=0;{contour::Store saved(data,true);reports_before=saved.reports().size();}
             snapshot(hwnd,evidence/L"network-gateway-card-wide.png");ShowWindow(hwnd,SW_RESTORE);
             if(!SetWindowPos(hwnd,HWND_TOP,before.left,before.top,660,520,SWP_SHOWWINDOW)||!until(actual_card))throw std::runtime_error("Compact passive gateway/own device card missing");
-            snapshot(hwnd,evidence/L"network-gateway-card-compact.png");
+            {auto vp=FindWindowExW(hwnd,nullptr,L"ContourViewport",nullptr);auto act=child(hwnd,26044);RECT a{},v{};if(!vp||!act||!GetWindowRect(act,&a)||!GetWindowRect(vp,&v)||a.top<v.top||a.bottom>v.bottom||a.left<v.left||a.right>v.right)throw std::runtime_error("Compact native LAN service action not visible above fold");}snapshot(hwnd,evidence/L"network-gateway-card-compact.png");
             if(!SetWindowPos(hwnd,HWND_TOP,before.left,before.top,before.right-before.left,before.bottom-before.top,SWP_SHOWWINDOW))throw std::runtime_error("Restore network view failed");if(maximized)ShowWindow(hwnd,SW_MAXIMIZE);
             if(!until([&]{return actual_card()&&child(hwnd,25040);}))throw std::runtime_error("Restored gateway view missing");
-            {contour::Store saved(data,true);if(saved.reports().size()!=reports_before)throw std::runtime_error("Opening/resizing passive gateway card created a report");}
+            bool declined_services=false;
+            if(IsWindowEnabled(child(hwnd,26044))){
+                invoke_id(26044);HWND consent=nullptr;
+                if(!until([&]{struct C{DWORD pid;HWND found;};C c{process.dwProcessId,nullptr};EnumWindows([](HWND w,LPARAM p){auto* c=reinterpret_cast<C*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t title[128]{},cls[64]{};GetWindowTextW(w,title,128);GetClassNameW(w,cls,64);if(pid==c->pid&&IsWindowVisible(w)&&std::wstring(title)==L"Подтверждение LAN"&&std::wstring(cls)==L"#32770"&&GetDlgItem(w,IDNO)){c->found=w;return FALSE;}return TRUE;},reinterpret_cast<LPARAM>(&c));consent=c.found;return consent!=nullptr;}))throw std::runtime_error("Selected current LAN service scan did not request consent");
+                PostMessageW(consent,WM_COMMAND,MAKEWPARAM(IDNO,BN_CLICKED),0);if(!until([&]{return !IsWindow(consent)&&actual_card();}))throw std::runtime_error("Declined LAN service scan did not restore card");declined_services=true;
+            }
+            {contour::Store saved(data,true);if(saved.reports().size()!=reports_before)throw std::runtime_error("Opening/resizing/declining passive gateway card created a report");}
+            std::ofstream(evidence/L"network-declarations-ui.txt")<<"Actual wide/compact current LAN service action; explicit decline if exact scope available, no report/scan/auth initiated. Decline exercised="<<declined_services<<"\n";
             std::ofstream(evidence/L"network-gateway-card.txt")<<"Actual passive selected adapter own IPv4 and gateway labels, wide and compact; no report created; no API/scan/auth initiated. Gateway action enabled="<<IsWindowEnabled(child(hwnd,26042))<<"\\n";
         }
         std::set<std::int64_t> prior_lan;{contour::Store saved(data,true);for(const auto& r:saved.reports())if(r.title=="Соседи LAN")prior_lan.insert(r.id);const auto raw=saved.get("runtime-intent-v1");if(!raw.empty()&&contour::Json::parse(raw).value("routing",false))throw std::runtime_error("Passive LAN freshness fixture requires existing routing OFF");}

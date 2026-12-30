@@ -1,5 +1,5 @@
 # Owned UDP loopback fixture; no multicast or external service.
-import socket, struct, subprocess, threading, sys
+import tempfile, pathlib, time, socket, struct, subprocess, threading, sys
 def name(labels):
     return b"".join(bytes([len(t)])+t for t in labels.split(b"."))+b"\x00"
 def rr(owner,typ,data):
@@ -18,16 +18,17 @@ def question(q):
         n=q[off];off+=1;labels.append(q[off:off+n]);off+=n
     assert q[off+1:]==b"\x00\x0c\x00\x01"
     return b".".join(labels)
-errors=[];seen=set();stop=threading.Event()
-with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as srv,socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as wrong:
-    srv.bind(("127.0.0.1",0));wrong.bind(("127.0.0.1",0));srv.settimeout(.2)
+errors=[];seen=set();counts={};stop=threading.Event()
+with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as srv,socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as wrong:
+    receipt=pathlib.Path(tmp)/"first-revoked-job-datagram";srv.bind(("127.0.0.1",0));wrong.bind(("127.0.0.1",0));srv.settimeout(.2)
     def worker():
         try:
             while not stop.is_set():
                 try:q,addr=srv.recvfrom(65536)
                 except socket.timeout:continue
                 assert addr[0]=="127.0.0.1"
-                kind=question(q);seen.add(kind)
+                kind=question(q);seen.add(kind);counts[kind]=counts.get(kind,0)+1
+                if kind==b"_services._dns-sd._udp.local" and counts[kind]==2:receipt.write_text("received")
                 if kind in (b"_services._dns-sd._udp.local",b"_http._tcp.local",b"_contour._tcp.local"):
                     packet=reply(q,kind)
                     if kind==b"_http._tcp.local":
@@ -36,8 +37,9 @@ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as srv,socket.socket(socket
                     srv.sendto(packet,addr)
         except Exception as e:errors.append(str(e))
     th=threading.Thread(target=worker,daemon=True);th.start()
-    try:proc=subprocess.run([sys.argv[1],str(srv.getsockname()[1])],timeout=30)
+    try:proc=subprocess.run([sys.argv[1],str(srv.getsockname()[1]),str(receipt)],timeout=30);time.sleep(.25)
     finally:stop.set();th.join(2)
     assert not errors,errors
     assert b"_http._tcp.local" in seen and b"_contour._tcp.local" in seen,seen
     assert proc.returncode==0
+    assert counts.get(b"_services._dns-sd._udp.local")==2 and counts.get(b"_http._tcp.local")==1 and sum(counts.values())==13,counts
