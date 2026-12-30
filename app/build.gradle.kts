@@ -18,7 +18,7 @@ android {
         targetSdk = 36
         // Номер сборки CI служит кодом версии: каждая новая сборка выше предыдущей, обновление ставится поверх.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.10.40-lan-clients-preview"
+        versionName = "1.10.41-lan-ssh-preview"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -166,4 +166,7 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
+    // Owned JVM loopback SSH/SFTP server fixture only; never included in the APK.
+    testImplementation("org.apache.sshd:sshd-core:2.14.0")
+    testImplementation("org.apache.sshd:sshd-sftp:2.14.0")
 }
