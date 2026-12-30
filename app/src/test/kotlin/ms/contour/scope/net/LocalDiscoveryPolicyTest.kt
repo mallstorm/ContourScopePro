@@ -34,6 +34,19 @@ class LocalDiscoveryPolicyTest {
         assertTrue(LocalDiscoveryPolicy.presenceTargets("fe80::1",64,null,emptySet()).isEmpty())
     }
 
+    @Test fun numericIPv6PrefixWorksBeforeApi33() {
+        fun address(value: String) = InetAddress.getByName(value).address
+        assertTrue(LocalDiscoveryPolicy.samePrefix(address("fd12:3456:789a:bcde::1"),address("fd12:3456:789a:bcde:ffff::2"),64))
+        assertFalse(LocalDiscoveryPolicy.samePrefix(address("fd12:3456:789a:bcde::1"),address("fd12:3456:789a:bcdf::1"),64))
+        val first=address("fd12:3456:789a:bcde:ab80::1")
+        assertTrue(LocalDiscoveryPolicy.samePrefix(first,address("fd12:3456:789a:bcde:abff::1"),73))
+        assertFalse(LocalDiscoveryPolicy.samePrefix(first,address("fd12:3456:789a:bcde:ab00::1"),73))
+        assertTrue(LocalDiscoveryPolicy.samePrefix(first,first.copyOf(),128))
+        assertFalse(LocalDiscoveryPolicy.samePrefix(first,address("fd12:3456:789a:bcde:ab80::2"),128))
+        assertFalse(LocalDiscoveryPolicy.samePrefix(first,byteArrayOf(1,2,3,4),64))
+        assertFalse(LocalDiscoveryPolicy.samePrefix(first,first,0)); assertFalse(LocalDiscoveryPolicy.samePrefix(first,first,129))
+    }
+
     @Test fun strictRouterUrlAndDescriptionEvidence() {
         val uri = LocalDiscoveryPolicy.endpoint("http://$gateway:8080/root.xml", gateway)!!
         assertEquals("http://$gateway:8080/admin", LocalDiscoveryPolicy.presentation("/admin",uri,gateway).toString())

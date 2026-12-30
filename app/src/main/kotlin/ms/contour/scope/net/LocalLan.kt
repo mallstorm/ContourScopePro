@@ -5,7 +5,6 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.LinkProperties
 import android.net.LinkAddress
-import android.net.IpPrefix
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -24,7 +23,7 @@ internal data class LocalLan(val network: Network, val address: InetAddress, val
         if (literal.any { it !in "0123456789abcdefABCDEF:." } || ('%' in raw && raw.substringAfter('%') != interfaceName && raw.substringAfter('%').any { !it.isDigit() })) return false
         val peer = runCatching { InetAddress.getByName(literal) }.getOrNull() as? Inet6Address ?: return false
         if (peer.isAnyLocalAddress || peer.isMulticastAddress || peer.isLoopbackAddress) return false
-        return linkAddresses.any { it.address is Inet6Address && runCatching { IpPrefix(it.address, it.prefixLength).contains(peer) }.getOrDefault(false) }
+        return linkAddresses.any { it.address is Inet6Address && LocalDiscoveryPolicy.samePrefix(it.address.address, peer.address, it.prefixLength) }
     }
     val description get() = if (ethernet) "Ethernet" else "Wi-Fi"
     val subnet get() = if (address is Inet4Address) ipv4Subnet(address.address, prefix) else "IPv6 · ${address.hostAddress}/$prefix"

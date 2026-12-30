@@ -14,6 +14,16 @@ internal object LocalDiscoveryPolicy {
     fun literal(ip: Long): String = (24 downTo 0 step 8).joinToString(".") { ((ip ushr it) and 255).toString() }
     fun privateV4(ip: Long): Boolean = ip in 0x0a000000L..0x0affffffL || ip in 0xac100000L..0xac1fffffL || ip in 0xc0a80000L..0xc0a8ffffL
     private fun mask(prefix: Int) = if (prefix == 0) 0L else (0xffffffffL shl (32 - prefix)) and 0xffffffffL
+    /** API-28-compatible numeric prefix match; never resolves names. */
+    fun samePrefix(first: ByteArray, second: ByteArray, prefix: Int): Boolean {
+        if (first.size != second.size || first.size !in setOf(4,16) || prefix !in 1..(first.size * 8)) return false
+        val whole = prefix / 8
+        for (i in 0 until whole) if (first[i] != second[i]) return false
+        val tail = prefix % 8
+        if (tail == 0) return true
+        val mask = (0xff shl (8 - tail)) and 0xff
+        return (first[whole].toInt() and mask) == (second[whole].toInt() and mask)
+    }
     fun sameV4(local: String, prefix: Int, peer: String): Boolean {
         val self = ipv4(local) ?: return false; val other = ipv4(peer) ?: return false
         if (prefix !in 1..32 || !privateV4(self) || !privateV4(other) || (self and mask(prefix)) != (other and mask(prefix))) return false
