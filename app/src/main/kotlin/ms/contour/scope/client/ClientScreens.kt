@@ -476,35 +476,45 @@ fun SnmpScreen(ep: ServiceEndpoint) {
 private class MqttMessage(val topic: String, val payload: String, val incoming: Boolean, val time: Long = System.currentTimeMillis())
 
 @Composable
-fun MqttScreen(ep: ServiceEndpoint) {
+internal fun MqttScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     val context = LocalContext.current
     var client by remember { mutableStateOf<MqttClient?>(null) }
     var connected by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var tls by remember { mutableStateOf(ep.port == 8883) }
+    val uiScope=rememberCoroutineScope()
+    var generation by remember{mutableLongStateOf(0)}
+    val requiredTls=livePermit!=null&&ep.uri.startsWith("mqtts://")
+    var tls by remember { mutableStateOf(requiredTls||ep.port == 8883) }
     var topic by remember { mutableStateOf("#") }
     var pubTopic by remember { mutableStateOf("") }
     var payload by remember { mutableStateOf("") }
     var subs by remember { mutableStateOf<List<String>>(emptyList()) }
     var messages by remember { mutableStateOf<List<MqttMessage>>(emptyList()) }
+    fun stop(){generation++;val c=client;client=null;connected=false;busy=false;subs=emptyList();messages=emptyList();payload="";pubTopic="";c?.close()}
     DisposableEffect(Unit) { onDispose { val c = client; if (c != null) Thread { c.close() }.start() } }
-    fun act(block: () -> Unit) { Thread { try { block() } catch (e: Exception) { error = e.message ?: "Не отправлено" } }.start() }
+    LiveClientLifecycle(livePermit,::stop)
+    fun act(block: () -> Unit) { val gen=generation;Thread { try { block() } catch (e: Exception) { uiScope.launch{if(gen==generation)error=e.message?:"Не отправлено"} } }.start() }
 
     val current = client
     if (current == null || !connected) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        LoginCard(ep, "Подключиться", busy, error, userLabel = "Логин (если нужен)", extra = {
-            Row(verticalAlignment = Alignment.CenterVertically) { Text("Защищённое соединение (TLS)", Modifier.weight(1f)); Switch(checked = tls, onCheckedChange = { tls = it }) }
+        LoginCard(ep, "Подключиться", busy, error, userLabel = "Логин (если нужен)", allowSavedCredentials=livePermit==null,extra = {
+            Row(verticalAlignment = Alignment.CenterVertically) { Text("Защищённое соединение (TLS)", Modifier.weight(1f)); Switch(checked=tls,onCheckedChange={tls=it},enabled=!requiredTls&&!busy) }
         }) { user, password ->
-            busy = true; error = ""
+            val lease=livePermit?.socketLease(ep)
+            if(livePermit!=null&&lease==null){error="Локальная сеть изменилась";return@LoginCard}
+            val gen=++generation;busy=true;error=""
+            fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
             val c = MqttClient(ep.host, ep.port, tls, "contour-" + (System.currentTimeMillis() % 100000), user, password, object : MqttClient.Listener {
-                override fun onConnected() { busy = false; connected = true }
-                override fun onMessage(topic: String, payload: String) { messages = (listOf(MqttMessage(topic, payload, true)) + messages).take(300) }
-                override fun onInfo(text: String) { }
-                override fun onClosed(error2: String?) { busy = false; connected = false; client = null; error = error2 ?: "" }
-            })
-            client = c; c.connect()
+                override fun onConnected(){deliver{busy=false;connected=true}}
+                override fun onMessage(topic:String,payload:String){deliver{messages=(listOf(MqttMessage(topic,payload,true))+messages).take(300)}}
+                override fun onInfo(text:String){}
+                override fun onClosed(error2:String?){uiScope.launch{if(gen==generation){busy=false;connected=false;client=null;error=error2.orEmpty()}}}
+            },lease)
+            client=c;c.connect()
         }
+        if(busy&&livePermit!=null)OutlinedButton(::stop){Text("Отменить подключение")}
+        if(livePermit!=null)Text("Только выбранный локальный брокер; подписка и публикация по вашей команде.",style=MaterialTheme.typography.labelSmall)
     } else Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             SoftCard(padding = 12.dp) {
@@ -527,7 +537,7 @@ fun MqttScreen(ep: ServiceEndpoint) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Сообщения: ${messages.size}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).padding(vertical = 8.dp))
                 TextButton(onClick = { messages = emptyList() }) { Text("Очистить") }
-                TextButton(onClick = { current.close() }) { Text("Отключиться") }
+                TextButton(onClick = { if(livePermit!=null)stop()else current.close() }) { Text("Отключиться") }
             }
         }
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -587,7 +597,10 @@ fun DlnaScreen(ep: ServiceEndpoint) {
 // ------------------------------------------------------------------ текстовая консоль (Telnet и прочее)
 
 @Composable
-fun ConsoleScreen(ep: ServiceEndpoint) {
+internal fun ConsoleScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
+    val uiScope=rememberCoroutineScope()
+    var generation by remember{mutableLongStateOf(0)}
+    var busy by remember{mutableStateOf(false)}
     var console by remember { mutableStateOf<RawConsole?>(null) }
     var open by remember { mutableStateOf(false) }
     var output by remember { mutableStateOf("") }
@@ -595,21 +608,28 @@ fun ConsoleScreen(ep: ServiceEndpoint) {
     var tls by remember { mutableStateOf(ep.port == 992 || ep.port == 443 || ep.port == 465 || ep.port == 993 || ep.port == 995) }
     val scroll = rememberScrollState()
     LaunchedEffect(output.length) { scroll.scrollTo(scroll.maxValue) }
+    fun stop(){generation++;console?.close();console=null;open=false;busy=false;line="";output=""}
     DisposableEffect(Unit) { onDispose { console?.close() } }
+    LiveClientLifecycle(livePermit,::stop)
     fun connect() {
+        if(busy||open)return
+        val lease=livePermit?.socketLease(ep)
+        if(livePermit!=null&&lease==null){output="Локальная сеть изменилась";return}
+        val gen=++generation;busy=true
+        fun deliver(action:()->Unit){uiScope.launch{if(gen==generation&&(livePermit==null||livePermit.valid(ep)))action()}}
         output = "Подключаемся к ${ep.host}:${ep.port}…\n"
         val c = RawConsole(ep.host, ep.port, tls, object : RawConsole.Listener {
-            override fun onOpen() { open = true; output += "Соединение установлено.\n" }
-            override fun onText(text: String) { output = (output + text).takeLast(40000) }
-            override fun onClosed(error: String?) { open = false; output += if (error == null) "\n[соединение закрыто]\n" else "\n[ошибка: $error]\n" }
-        })
+            override fun onOpen(){deliver{open=true;busy=false;output+="Соединение установлено.\n"}}
+            override fun onText(text:String){deliver{output=(output+text).takeLast(40000)}}
+            override fun onClosed(error:String?){uiScope.launch{if(gen==generation){open=false;busy=false;console=null;output+=if(error==null)"\n[соединение закрыто]\n" else "\n[ошибка: $error]\n"}}}
+        },lease)
         console = c; c.connect()
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Шифрование TLS", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(checked = tls, onCheckedChange = { tls = it }, enabled = !open)
+            Text("Шифрование TLS", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium); Switch(checked = tls, onCheckedChange = { tls = it }, enabled = !open&&!busy)
             Spacer(Modifier.width(8.dp))
-            if (open) OutlinedButton(onClick = { console?.close() }) { Text("Закрыть") } else Button(onClick = { connect() }) { Text("Подключиться") }
+            if (open||busy) OutlinedButton(onClick = { if(livePermit!=null)stop()else console?.close() }) { Text(if(busy)"Отменить" else "Закрыть") } else Button(onClick = { connect() }) { Text("Подключиться") }
         }
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF14110E)).verticalScroll(scroll).padding(12.dp)) {
             Text(output.ifEmpty { "Простая текстовая консоль: видно, что отвечает сервис, и можно отправлять ему строки. Telnet не шифрует соединение." }, color = Color(0xFFE9E0D6), fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 16.sp)
