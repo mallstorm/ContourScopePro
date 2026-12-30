@@ -25,7 +25,7 @@ internal object LiveServicePolicy {
         "_ssh._tcp.local" to "SSH", "_sftp-ssh._tcp.local" to "SFTP", "_ftp._tcp.local" to "FTP",
         "_ftps._tcp.local" to "FTPS", "_rfb._tcp.local" to "VNC", "_rdp._tcp.local" to "RDP",
         "_rtsp._tcp.local" to "RTSP", "_ipp._tcp.local" to "IPP", "_ipps._tcp.local" to "IPPS",
-        "_printer._tcp.local" to "PRINTER", "_webdav._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT")
+        "_printer._tcp.local" to "PRINTER", "_webdav._tcp.local" to "WEBDAV", "_mqtt._tcp.local" to "MQTT", "_telnet._tcp.local" to "TELNET", "_mqtts._tcp.local" to "MQTT", "_secure-mqtt._tcp.local" to "MQTT", "_vnc._tcp.local" to "VNC")
     private val uriProtocols = mapOf("SSH" to "ssh","SFTP" to "sftp","FTP" to "ftp","FTPS" to "ftps",
         "VNC" to "vnc","RDP" to "rdp","WEBDAV" to "webdav","TELNET" to "telnet","MQTT" to "mqtt")
     fun safeServiceUri(protocol: String, host: String, port: Int): String? {
@@ -44,8 +44,10 @@ internal object LiveServicePolicy {
             return LiveService(host,port,"ONVIF",LiveEvidence.ANNOUNCED,url.toString(),url.toString())
         }
         if (device.protocol != "mDNS/DNS-SD" || device.port !in 1..65535 || device.port==5353) return null
-        val protocol = mdns[device.services.orEmpty().substringBefore(" · ").trim().trimEnd('.').lowercase()] ?: return null
-        return LiveService(host,device.port,protocol,LiveEvidence.ANNOUNCED,safeServiceUri(protocol,host,device.port))
+        val serviceType=device.services.orEmpty().substringBefore(" · ").trim().trimEnd('.').lowercase()
+        val protocol=mdns[serviceType]?:return null
+        val uri=if(serviceType in setOf("_mqtts._tcp.local","_secure-mqtt._tcp.local"))"mqtts://$host:${device.port}" else safeServiceUri(protocol,host,device.port)
+        return LiveService(host,device.port,protocol,LiveEvidence.ANNOUNCED,uri)
     }
     fun scanned(result: Models.PortResult, host: String, https: String? = null): LiveService? {
         if (!result.open || result.ip != host || result.port !in commonPorts || LocalDiscoveryPolicy.ipv4(host)?.let(LocalDiscoveryPolicy::privateV4)!=true)return null
@@ -66,6 +68,16 @@ internal object LiveServicePolicy {
 internal class LiveLaunchPermit(val service:LiveService,val lan:LocalLan,private val owner:LocalDiscoveryPolicy.Owner,val scope:NetworkScope){
     fun valid(ep:ServiceEndpoint)=owner.valid()&&lan.onLink(service.host)&&service.host!=lan.ownIp&&ep.host==service.host&&ep.port==service.port&&ep.protocol==service.protocol&&ep.uri==service.uri.orEmpty()&&ep.location==service.location&&ep.scope?.id==scope.id
     fun current()=owner.valid()
+    fun socketLease(ep:ServiceEndpoint):LiveClientSocket?{
+        if(!valid(ep)||service.protocol !in setOf("VNC","TELNET","MQTT"))return null
+        val ip=LocalDiscoveryPolicy.ipv4(ep.host)?:return null
+        val numeric=java.net.InetAddress.getByAddress(ByteArray(4){i->(ip ushr (24-i*8)).toByte()})
+        lateinit var lease:LiveClientSocket
+        lease=LiveClientSocket(ep.host,ep.port,numeric,{valid(ep)},
+            {socket->lan.network.bindSocket(socket);socket.bind(java.net.InetSocketAddress(lan.address,0))},
+            {owner.forget(lease)})
+        return lease.takeIf{owner.track(it)}
+    }
     fun track(resource:java.io.Closeable)=owner.track(resource)
     fun forget(resource:java.io.Closeable)=owner.forget(resource)
     fun tcpCheck(ep:ServiceEndpoint):Boolean{
