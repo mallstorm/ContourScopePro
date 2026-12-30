@@ -50,7 +50,7 @@ foreach ($entry in $manifest.binaries) {
     if ($entries.ContainsKey($relative) -or $entry.sha256 -notmatch '^[0-9a-f]{64}$') { throw 'Invalid binary inventory entry.' }
     $entries[$relative] = $entry
 }
-foreach ($required in @('Contour.exe','ContourRouteHost.exe')) {
+foreach ($required in @('Contour.exe','ContourRouteHost.exe','ContourQrCameraHost.exe')) {
     if (!$entries.ContainsKey($required)) { throw 'Missing mandatory inventory entry.' }
 }
 $handles = @{}
@@ -113,6 +113,6 @@ $report = [pscustomobject]@{
 }
 $report | ConvertTo-Json -Depth 8
 if ($RequireCore) {
-    $bad = @($results | Where-Object { $_.binary -in @('Contour.exe','ContourRouteHost.exe','Modules/dpi/ciadpi.exe') -and $_.issues.Count -gt 0 })
+    $bad = @($results | Where-Object { $_.binary -in @('Contour.exe','ContourRouteHost.exe','ContourQrCameraHost.exe','Modules/dpi/ciadpi.exe') -and $_.issues.Count -gt 0 })
     if ($bad.Count -gt 0) { throw 'Core static import preflight failed.' }
 }

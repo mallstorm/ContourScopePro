@@ -45,6 +45,7 @@ $imports = & $dumpbin.FullName /dependents $exe
 if ($LASTEXITCODE) { throw "dumpbin failed" }
 $imports | Set-Content (Join-Path $out "pe-imports.txt")
 if (($imports -join "`n") -match "(?i)\bwlanapi\.dll\b") { throw "Optional WLAN DLL became a mandatory import" }
+if (($imports -join "`n") -match "(?i)\b(?:mf|mfplat|mfreadwrite)\.dll\b") { throw "Optional Media Foundation DLL became a mandatory main import" }
 $importSymbols = & $dumpbin.FullName /imports $exe
 if ($LASTEXITCODE -or (($importSymbols -join "`n") -match "\b(?:GetDpiForWindow|SetProcessDpiAwarenessContext|BCryptHash)\b")) { throw "Unexpected mandatory post-Server-2012 symbol" }
 if (($imports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll") {
@@ -59,6 +60,19 @@ if($LASTEXITCODE){throw "Route host PE inspection failed"}
 $hostImports | Set-Content (Join-Path $out "route-host-pe-imports.txt")
 if(($hostImports -join "`n") -match "(?i)\bwlanapi\.dll\b"){throw "Route host has mandatory WLAN dependency"}
 if(($hostImports -join "`n") -match "(?i)(msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll"){throw "Unexpected route host dependency"}
+$qrHost=Join-Path $stage "ContourQrCameraHost.exe"
+$qrSignature=Get-AuthenticodeSignature -LiteralPath $qrHost
+if($qrSignature.Status -ne "NotSigned"){throw "Unexpected signed QR host in unsigned development packaging"}
+$qrPin=Get-Content -LiteralPath (Join-Path $build "generated/$Configuration/contour_qr_camera_host_pin.hpp") -Raw
+if($qrPin -notmatch '#define CONTOUR_QR_CAMERA_HOST_SHA "([0-9a-f]{64})"'){throw "Missing same-build QR host pin"}
+$qrExpected=$Matches[1]
+$qrHash=(Get-FileHash -Algorithm SHA256 -LiteralPath $qrHost).Hash.ToLowerInvariant()
+if($qrHash -ne $qrExpected){throw "Packaged QR host SHA mismatch"}
+$qrImports=& $dumpbin.FullName /dependents $qrHost
+if($LASTEXITCODE -or (($qrImports -join "`n") -match "(?i)\b(?:mf|mfplat|mfreadwrite)\.dll\b|(?:msvcp|vcruntime|libc\+\+|libgcc|libwinpthread|libcurl|libssl|libcrypto|WebView2Loader|Qt[56]|node)\S*\.dll")){throw "Unexpected mandatory QR host dependency"}
+$qrImports | Set-Content (Join-Path $out "qr-host-pe-imports.txt")
+"$qrHash  ContourQrCameraHost.exe" | Set-Content (Join-Path $out "qr-host-sha256.txt")
+
 # Freeze exact ordinary imports for all packaged binaries. The user check needs
 # only the in-box x64 Windows PowerShell, never Python, SDK or an installer.
 $inventory = Join-Path $stage "Docs/PE-import-inventory.json"
@@ -90,7 +104,7 @@ if($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hoste
 } else {Write-Host 'Disposable Authenticode proof not run outside GitHub-hosted CI.'}
 $zip = Join-Path $out "ContourScopePro-Windows-x64-Development-Unsigned.zip"
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -Force
-$hashes = @($exe,$hostExe,$zip) | ForEach-Object {
+$hashes = @($exe,$hostExe,$qrHost,$zip) | ForEach-Object {
   $hash = Get-FileHash -Algorithm SHA256 $_
   "$($hash.Hash.ToLowerInvariant())  $([IO.Path]::GetFileName($_))"
 }

@@ -69,7 +69,7 @@ def inventory(root):
         if f.is_file() and f.suffix.lower() in (".exe",".dll"):
             data = f.read_bytes()
             result.append({"path":f.relative_to(root).as_posix(),"sha256":hashlib.sha256(data).hexdigest(),**pe_imports(data)})
-    if not {"Contour.exe","ContourRouteHost.exe"} <= {x["path"] for x in result}:
+    if not {"Contour.exe","ContourRouteHost.exe","ContourQrCameraHost.exe"} <= {x["path"] for x in result}:
         raise ValueError("missing native executables")
     return {"schema":1,"scope":"ordinary direct PE imports; not delay-load, dynamic APIs, driver or runtime compatibility","binaries":result}
 

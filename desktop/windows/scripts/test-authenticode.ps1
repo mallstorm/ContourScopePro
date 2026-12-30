@@ -9,6 +9,7 @@ $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Signing proof requires a disposable GitHub-hosted runner.'}
 $root=Join-Path $env:RUNNER_TEMP ('contour-sign-test-'+[Guid]::NewGuid().ToString('N'))
 $names=@('Contour.exe','ContourRouteHost.exe')
+$qrHostName='ContourQrCameraHost.exe' # included unchanged in compatibility inventory; its pin is embedded before main link
 $before=@{}
 $cert=$null
 try{
@@ -18,6 +19,9 @@ try{
         $before[$name]=(Get-FileHash -LiteralPath $original -Algorithm SHA256).Hash
         Copy-Item -LiteralPath $original -Destination (Join-Path $root $name)
     }
+    $qrOriginal=Join-Path $Stage $qrHostName
+    $qrBefore=(Get-FileHash -LiteralPath $qrOriginal -Algorithm SHA256).Hash
+    Copy-Item -LiteralPath $qrOriginal -Destination (Join-Path $root $qrHostName)
     # First inventory is intentionally unsigned; signing must invalidate it.
     $inventory=Join-Path $root 'Docs/PE-import-inventory.json'
     python (Join-Path $PSScriptRoot 'pe-import-inventory.py') $root $inventory
@@ -118,6 +122,7 @@ namespace ContourSigningProof {
     }
     # Same order required for a future real, separately approved release:
     # sign + verify both first-party EXEs, then inventory/preflight, ZIP and hashes.
+    # For a real signed QR host, sign it before computing its embedded pin and linking/signing the main EXE.
     python (Join-Path $PSScriptRoot 'pe-import-inventory.py') $root $inventory
     if($LASTEXITCODE){throw 'Signed fixture inventory failed'}
     $fresh=& $ps -NoProfile -NonInteractive -File $check -RequireCore
@@ -128,6 +133,7 @@ namespace ContourSigningProof {
         $actual=Get-AuthenticodeSignature -LiteralPath (Join-Path $Stage $name)
         if($actual.Status -ne 'NotSigned' -or (Get-FileHash -LiteralPath (Join-Path $Stage $name) -Algorithm SHA256).Hash -ne $before[$name]){throw "Unsigned stage modified: $name"}
     }
+    if((Get-FileHash -LiteralPath $qrOriginal -Algorithm SHA256).Hash -ne $qrBefore -or (Get-FileHash -LiteralPath (Join-Path $root $qrHostName) -Algorithm SHA256).Hash -ne $qrBefore){throw 'Unsigned QR host modified'}
     @{scope='disposable CI test signing only';published=$false;public_trust=$false;timestamped=$false;both_signature_digests_verified=$true;deliberately_untrusted=$true;tampered_digests_rejected=$true;stale_inventory_rejected=$true;post_sign_inventory_verified=$true;original_stage_unchanged=$true} | ConvertTo-Json | Set-Content -LiteralPath $OutputReceipt
     Write-Host 'AUTHENTICODE_TEST two test-only untrusted signature digests verified; tampered files rejected; stale hashes rejected; new inventory passed; unsigned package unchanged'
 } finally {
