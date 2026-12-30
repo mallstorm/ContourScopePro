@@ -277,6 +277,7 @@ private fun LiveDeviceSheet(vm:NetViewModel,ip:String){
                     if(service.uri!=null){
                         Text(service.uri,style=MaterialTheme.typography.bodySmall)
                         if(service.protocol in setOf("ONVIF","RDP"))Button(onClick={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")},modifier=Modifier.fillMaxWidth()){Text(if(service.protocol=="ONVIF")"Камера · сведения и профили" else "RDP · параметры подключения")}
+                        if(service.protocol in setOf("HTTP","HTTPS"))OutlinedButton(onClick={if(activity==null||!vm.openLiveService(activity,service,true))toast(context,"Наблюдение устарело")},modifier=Modifier.fillMaxWidth()){Text("Во встроенном браузере")}
                         if(service.protocol!="ONVIF")Button(onClick={if(activity==null||!vm.openLiveService(activity,service))toast(context,"Не удалось открыть текущий адрес")},
                             modifier=Modifier.fillMaxWidth()){Text(when(service.protocol){"RDP"->"Открыть в RDP / Windows App";"HTTP","HTTPS"->"Открыть веб-страницу";else->"Открыть в другом приложении"})}
                         Text("Внешний клиент использует системный маршрут Android. Для встроенного клиента сохраните адрес в «Подключениях»; там выбирается маршрут вручную.",style=MaterialTheme.typography.labelSmall)
@@ -510,6 +511,7 @@ private fun DeviceCardSheet(vm: NetViewModel, card: DeviceRegistryStore.Card) {
                     Text("Выберите записи, которые нужно перенести в отдельную карточку. Остальные останутся здесь.", style = MaterialTheme.typography.bodySmall)
                     Button(onClick = { splitName = true }, enabled = selected.isNotEmpty() && selected.size < card.memberCount) { Text("Отделить выбранные (${selected.size})") }
                 }
+                if(vm.liveSelectedIp!=null)Text("Сохранённые наблюдения; сервисы текущей сети открываются из активной карточки.",style=MaterialTheme.typography.labelSmall)
                 SectionTitle("Источники и сервисы (${card.memberCount})")
             }
             item { CardLeaseLinks(card.id, card.memberCount) }
@@ -522,7 +524,7 @@ private fun DeviceCardSheet(vm: NetViewModel, card: DeviceRegistryStore.Card) {
                             Text("${o.protocol} · ${o.host}${if (o.port > 0) ":${o.port}" else ""}", style = MaterialTheme.typography.titleSmall)
                             Text("${o.sourceLabel()} · ${cardTime(o.seenAt)}", style = MaterialTheme.typography.labelSmall)
                         }
-                        if (!splitting) IconButton(onClick = {
+                        if (!splitting && vm.liveSelectedIp==null) IconButton(onClick = {
                             try {
                                 val endpoint = o.endpoint(context)
                                 if (endpoint != null && activity != null) ProtocolRouter.openActionPanel(activity, endpoint)
@@ -530,7 +532,7 @@ private fun DeviceCardSheet(vm: NetViewModel, card: DeviceRegistryStore.Card) {
                             } catch (e: Exception) { toast(context, "Не удалось открыть сервис") }
                         }) { Icon(Icons.AutoMirrored.Rounded.OpenInNew, "Открыть сервис") }
                     }
-                    if (o.protocol == "ONVIF") TextButton(onClick = {
+                    if (o.protocol == "ONVIF" && vm.liveSelectedIp==null) TextButton(onClick = {
                         try { val endpoint = o.endpoint(context); if (endpoint != null && activity != null) ProtocolRouter.openBuiltIn(activity, endpoint) }
                         catch (e: Exception) { toast(context, "Не удалось открыть центр камеры") }
                     }) { Text("Камера: профили и видео") }

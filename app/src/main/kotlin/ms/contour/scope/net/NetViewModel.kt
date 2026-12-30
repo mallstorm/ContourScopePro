@@ -342,6 +342,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         closeLiveDevice();closeCard();liveSelectedIp=ip;refreshLiveHistory();return true
     }
     internal fun closeLiveDevice(){
+        if(liveSelectedIp!=null){selectedCardId=null;selectedCard=null}
         stopLivePortCheck();liveSelectedIp=null;livePortServices=emptyList();liveDeviceDescription=null;livePortStatus=""
         liveHistoryJob?.cancel();liveHistoryJob=null;liveHistoryCards=emptyList()
     }
@@ -460,6 +461,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         return runCatching{
             if(!owner.valid())return@runCatching false
             if(inContour){
+                if(service.protocol in setOf("HTTP","HTTPS")){ProtocolRouter.openBuiltIn(activity,service.endpoint(NetworkScope.capture(context,target.network)));return@runCatching true}
                 if(service.protocol !in setOf("ONVIF","RDP"))return@runCatching false
                 val scope=NetworkScope.capture(context,target.network);val ep=service.endpoint(scope)
                 val permit=LiveLaunchPermit(service,target,owner,scope);if(!permit.valid(ep))return@runCatching false

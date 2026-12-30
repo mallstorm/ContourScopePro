@@ -67,4 +67,26 @@ class LiveServicePolicyTest {
             server.soTimeout=250;try{server.accept().close();fail("Revoked owner made contact")}catch(expected:java.net.SocketTimeoutException){}
         }
     }
+    @Test fun launchPermitIsSingleUseExactAndSticky(){
+        val net=org.robolectric.shadows.ShadowNetwork.newInstance(221)
+        val local=LocalLan(net,InetAddress.getByName("192.168.188.10"),24,false)
+        val scope=ms.contour.scope.NetworkScope("test:scope","Test",true)
+        val ownerBit=AtomicBoolean(true);val owner=LocalDiscoveryPolicy.Owner{ownerBit.get()}
+        val service=LiveService(host,3390,"RDP",LiveEvidence.CONFIRMED,"rdp://$host:3390")
+        val permit=LiveLaunchPermit(service,local,owner,scope);val ep=service.endpoint(scope)
+        val token=LiveLaunchRegistry.issue(permit);assertSame(permit,LiveLaunchRegistry.take(token,ep));assertNull(LiveLaunchRegistry.take(token,ep))
+        val bad=service.endpoint(scope).apply{port=3389};assertNull(LiveLaunchRegistry.take(LiveLaunchRegistry.issue(permit),bad))
+        ownerBit.set(false);assertFalse(permit.current());ownerBit.set(true);assertFalse(permit.valid(ep))
+        assertNull(LiveLaunchRegistry.take(LiveLaunchRegistry.issue(permit),ep))
+    }
+    @Test fun selectedDescriptionMustBeExactNumericAndUnambiguous(){
+        val net=org.robolectric.shadows.ShadowNetwork.newInstance(222)
+        val local=LocalLan(net,InetAddress.getByName("192.168.188.10"),24,false)
+        val d=Models.DiscoveredDevice().apply{ip=host;protocol="SSDP/UPnP";location="http://$host:8080/desc.xml"}
+        assertEquals(d.location,ScopedLanDiscovery.deviceDescriptionUrl(local,host,listOf(d))?.toString())
+        val bad=Models.DiscoveredDevice().apply{ip=host;protocol="SSDP/UPnP";location="http://192.168.188.23/desc.xml"}
+        assertNull(ScopedLanDiscovery.deviceDescriptionUrl(local,host,listOf(d,bad)))
+        val xml="""<root xmlns="urn:schemas-upnp-org:device-1-0"><device><deviceType>urn:schemas-upnp-org:device:MediaServer:1</deviceType><manufacturer>Owned</manufacturer><modelName>Sample</modelName><presentationURL>/web</presentationURL></device></root>""".toByteArray()
+        assertNull(ScopedLanDiscovery.parseDescription(xml));assertEquals("Sample",ScopedLanDiscovery.parseDescription(xml,false)?.model)
+    }
 }
