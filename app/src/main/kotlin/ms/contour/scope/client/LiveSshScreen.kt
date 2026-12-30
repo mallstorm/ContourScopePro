@@ -39,6 +39,7 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     var busy by remember{mutableStateOf(false)}
     var filesBusy by remember{mutableStateOf(false)}
     var shellStarted by remember{mutableStateOf(false)}
+    var shellTicket by remember{mutableLongStateOf(0)}
     var filesMode by remember{mutableStateOf(ep.protocol=="SFTP")}
     var error by remember{mutableStateOf("")}
     var output by remember{mutableStateOf("")}
@@ -59,7 +60,7 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
         generation=epoch.incrementAndGet();pickerGate.cancelAll();answers?.offer(false);answers=null;prompt=null
         transport?.close();transport=null;pending?.revokeTransport();client?.revokeTransport()
         val oldPending=pending;val oldClient=client;val oldFs=fs
-        pending=null;client=null;fs=null;busy=false;filesBusy=false;shellStarted=false;output="";command="";wipeKey();synchronized(terminalBuffer){terminalBuffer.setLength(0)}
+        pending=null;client=null;fs=null;busy=false;filesBusy=false;shellStarted=false;shellTicket=0;output="";command="";wipeKey();synchronized(terminalBuffer){terminalBuffer.setLength(0)}
         Thread{runCatching{oldFs?.close()};runCatching{oldPending?.close()};if(oldClient!==oldPending)runCatching{oldClient?.close()}}.start()
     }
     LiveClientLifecycle(permit,::stop,pickerGate::suspendOnce)
@@ -96,16 +97,16 @@ internal fun LiveSshScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     fun openShell(c:SshClient,lease:LiveClientSocket,gen:Long){
         if(!current(gen,lease)||shellStarted)return
         val ticket=runCatching{c.reserveShell()}.getOrElse{error="Терминал недоступен";return}
-        shellStarted=true
+        shellTicket=ticket;shellStarted=true
         Thread{
-            val result=runCatching{c.runShell(ticket){chunk->synchronized(terminalBuffer){if(current(gen,lease)){terminalBuffer.append(chunk);if(terminalBuffer.length>60000)terminalBuffer.delete(0,terminalBuffer.length-60000)}}}}
-            scope.launch{if(current(gen,lease)){shellStarted=false;output=synchronized(terminalBuffer){terminalBuffer.toString()}+"\n[терминал закрыт]\n";if(result.isFailure)error="Не удалось открыть терминал"}}
+            val result=runCatching{c.runShell(ticket){chunk->synchronized(terminalBuffer){if(shellTicket==ticket&&current(gen,lease)){terminalBuffer.append(chunk);if(terminalBuffer.length>60000)terminalBuffer.delete(0,terminalBuffer.length-60000)}}}}
+            scope.launch{if(shellTicket==ticket&&current(gen,lease)){shellStarted=false;shellTicket=0;output=synchronized(terminalBuffer){terminalBuffer.toString()}+"\n[терминал закрыт]\n";if(result.isFailure)error="Не удалось открыть терминал"}}
         }.start()
     }
     fun switchFiles(c:SshClient,lease:LiveClientSocket,gen:Long){
         if(pickerPending||!current(gen,lease))return
         filesMode=true
-        if(shellStarted){filesBusy=true;scope.launch{withContext(Dispatchers.IO){c.closeShell()};if(current(gen,lease)){shellStarted=false;filesBusy=false;openFiles(c,lease,gen)}}}
+        if(shellStarted){shellTicket=0;filesBusy=true;scope.launch{withContext(Dispatchers.IO){c.closeShell()};if(current(gen,lease)){shellStarted=false;filesBusy=false;openFiles(c,lease,gen)}}}
         else openFiles(c,lease,gen)
     }
     val c=client;val lease=transport

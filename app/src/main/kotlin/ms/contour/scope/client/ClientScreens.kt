@@ -160,13 +160,16 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier,pickerGate:LiveFileP
         if (reload) { val list = withContext(Dispatchers.IO) { try { fs.list(path) } catch (e: Exception) { null } }; if (list != null) items = list.sortedWith(compareByDescending<RemoteItem> { it.directory }.thenBy { it.name.lowercase() }) }
         note = ""; busy = false
     }}
-    fun open(target: String) = scope.launch {
+    fun open(target: String,initial:Boolean=false) {
+        if(pickerGate!=null&&busy&&!initial)return
+        if(pickerGate!=null)busy=true
+        scope.launch {
         busy = true; note = ""
         val result = withContext(Dispatchers.IO) { try { fs.list(target) } catch (e: Exception) { note = e.message ?: "Папка не открылась"; null } }
         if (result != null) { path = target; items = result.sortedWith(compareByDescending<RemoteItem> { it.directory }.thenBy { it.name.lowercase() }) }
         busy = false
-    }
-    LaunchedEffect(fs) { val home = withContext(Dispatchers.IO) { try { fs.home() } catch (e: Exception) { "/" } }; open(home) }
+    }}
+    LaunchedEffect(fs) { val home = withContext(Dispatchers.IO) { try { fs.home() } catch (e: Exception) { "/" } }; open(home,true) }
 
     fun liveResult(kind:LiveFilePickerGate.Kind,uri:Uri?){
         val gate=pickerGate?:return
@@ -189,7 +192,7 @@ fun FileBrowser(fs: RemoteFs, modifier: Modifier = Modifier,pickerGate:LiveFileP
     LaunchedEffect(pickerTicket,pickerPulse,resumed){
         val gate=pickerGate?:return@LaunchedEffect
         val ticket=pickerTicket?:return@LaunchedEffect
-        val receipt=gate.take(ticket,resumed)?:return@LaunchedEffect
+        val receipt=gate.take(ticket,resumed)?:run{if(!gate.waiting(ticket)){pickerTicket=null;busy=false;note="Выбор файла устарел"};return@LaunchedEffect}
         note=if(ticket.kind==LiveFilePickerGate.Kind.UPLOAD)"Загружаем выбранный файл…" else "Скачиваем выбранный файл…"
         try{
             val result=withContext(Dispatchers.IO){
