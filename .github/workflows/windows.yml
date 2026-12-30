@@ -100,5 +100,6 @@ jobs:
             windows-artifacts/
             windows-build/Testing/
             windows-build/ui-evidence/
+            windows-build/qr-ui-evidence/
           if-no-files-found: warn
           retention-days: 30
