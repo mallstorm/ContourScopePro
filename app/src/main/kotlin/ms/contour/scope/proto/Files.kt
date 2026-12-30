@@ -116,7 +116,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
     }
 
     private class UnsupportedList:java.io.IOException()
-    private fun livePath(path:String):String{require(path.startsWith("/")&&path.length<=4096&&path.none{it.isISOControl()||it=='\\\\'}&&path.split('/').none{it=="."||it==".."});return path}
+    private fun livePath(path:String):String{require(path.startsWith("/")&&path.length<=4096&&path.none{it.isISOControl()||it.code==92}&&path.split('/').none{it=="."||it==".."});return path}
     private fun livePassive():Socket{
         val scope=requireNotNull(live);send("EPSV");var code=reply()
         if(code!=229){if(code !in setOf(500,501,502,504,522))throw java.io.IOException("Пассивный режим недоступен");send("PASV");code=reply()}
@@ -145,7 +145,7 @@ class FtpFs(private val host: String, private val port: Int, private val tls: Bo
         val target=livePath(path);var mlsd=true
         val raw=try{liveData("MLSD $target",true){data->ByteArrayOutputStream().also{liveCopy(data.getInputStream(),it,2097152)}.toByteArray()}}
         catch(_:UnsupportedList){mlsd=false;liveData("LIST $target"){data->ByteArrayOutputStream().also{liveCopy(data.getInputStream(),it,2097152)}.toByteArray()}}
-        return parseListing(raw,mlsd,target).filter{it.name.length in 1..255&&it.name.none{c->c.isISOControl()||c=='/'||c=='\\\\'}}.also{require(it.size<=10000)}
+        return parseListing(raw,mlsd,target).also{list->require(list.size<=10000&&list.all{it.name.length in 1..255&&it.name.none{c->c.isISOControl()||c=='/'||c.code==92||c=='\uFFFD'}})}
     }
     private fun started(code: Int, what: String) { if (code != 150 && code != 125) throw Exception("$what: сервер ответил $code") }
 

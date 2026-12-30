@@ -33,7 +33,7 @@ internal fun LiveFileScreen(ep:ServiceEndpoint,permit:LiveLaunchPermit){
     var error by remember{mutableStateOf("")}
     var root by remember{mutableStateOf("/")}
     val requiredTls=ep.protocol=="FTPS"||ep.uri.startsWith("webdavs://")
-    var tls by remember{mutableStateOf(requiredTls)}
+    var tls by remember{mutableStateOf(requiredTls||ep.protocol=="WEBDAV"&&ep.port in setOf(443,8443))}
     var implicit by remember{mutableStateOf(ep.port==990)}
     var pickerPending by remember{mutableStateOf(false)}
     val gate=remember{LiveFilePickerGate({android.os.SystemClock.elapsedRealtime()},{epoch.get()},
