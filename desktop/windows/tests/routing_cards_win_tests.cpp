@@ -1,4 +1,5 @@
 #include "contour/routing_cards_win.hpp"
+#include "contour/route_check_scope.hpp"
 #include "contour/dns_availability.hpp"
 #include "contour/protected_settings.hpp"
 #include <windows.h>
@@ -10,6 +11,7 @@ namespace {void need(bool yes,const char* msg){if(!yes)throw std::runtime_error(
 struct Temp {std::filesystem::path dir=std::filesystem::temp_directory_path()/(L"contour-cards-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64()));~Temp(){std::error_code ec;std::filesystem::remove_all(dir,ec);}};
 }
 int main(){try{
+    const std::set<std::string> exact={"chatgpt.com","claude.ai","contour-ci.example.com"};const auto plan=route_check_targets({"chatgpt.com","chatgpt.com","claude.ai.evil.test","*.claude.ai","127.0.0.1","router.local","contour-ci.example.com"},exact,8);need(plan.hosts==std::vector<std::string>{"chatgpt.com","contour-ci.example.com"}&&plan.total==6&&plan.skipped==4,"Route check exact known host scope changed");need(!route_check_complete_scope(plan,2,true,false),"Partial route check represented as full");const auto complete=route_check_targets({"chatgpt.com","claude.ai"},exact,8);need(route_check_complete_scope(complete,2,true,false)&&!route_check_complete_scope(complete,1,true,false)&&!route_check_complete_scope(complete,2,false,false)&&!route_check_complete_scope(complete,2,true,true),"Route check freshness/coverage gate changed");need(route_check_http(true,403).response&&!route_check_http(true,403).successful&&route_check_http(true,200).successful&&!route_check_http(false,200).response&&!route_check_http(true,0).response,"Route check HTTP evidence confused response and success");const auto bounded=route_check_targets({"chatgpt.com","claude.ai","contour-ci.example.com"},exact,2);need(bounded.hosts.size()==2&&bounded.skipped==1&&!route_check_complete_scope(bounded,2,true,false),"Route check bound falsely complete");
     Temp t;Store store(t.dir);
     save_profile(store,"socks5://fixture:private-password@127.0.0.1:3128");auto profiles=saved_profiles(store);need(profiles.size()==1,"Missing profile");auto id=profiles[0].id;
     need(profile_id(GatewayProfile::parse("socks5://fixture:private-password@127.0.0.1:3128#renamed"))==id,"Profile identity changed with label");

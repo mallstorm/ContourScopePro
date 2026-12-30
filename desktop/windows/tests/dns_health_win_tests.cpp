@@ -1,6 +1,7 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include "contour/dns_health.hpp"
+#include "contour/route_check_scope.hpp"
 #include "contour/dns_availability.hpp"
 #include "contour/profile_scan_win.hpp"
 #include <iostream>
@@ -143,11 +144,11 @@ int main(int argc,char** argv){try{
         auto a=probe_doh(url,target.host,1);
         if(expected=="access-reject"){
             if(a.state!=DnsHealthState::transport_error)throw std::runtime_error("untrusted resolver accepted");
-            if(probe_dns_address_https_fixture(target,"127.0.0.1").state!=ProfileHealthState::unavailable)throw std::runtime_error("untrusted target accepted");
+            auto denied=probe_dns_address_https_fixture(target,"127.0.0.1");if(denied.state!=ProfileHealthState::unavailable||route_check_http(denied.state==ProfileHealthState::reachable,denied.http_code).response)throw std::runtime_error("untrusted target accepted");
         }else{
             if(a.state!=DnsHealthState::answered||a.values.size()!=1||a.values[0]!="127.0.0.1")throw std::runtime_error("fixture DNS address not received: "+a.detail);
             auto result=probe_dns_address_https_fixture(target,a.values[0]);
-            if(result.state!=ProfileHealthState::reachable||result.http_code!=403)throw std::runtime_error("exact DNS HTTPS HEAD not confirmed: "+result.detail);
+            if(result.state!=ProfileHealthState::reachable||result.http_code!=403)throw std::runtime_error("exact DNS HTTPS HEAD not confirmed: "+result.detail);const auto observed=route_check_http(result.state==ProfileHealthState::reachable,result.http_code);if(!observed.response||observed.successful)throw std::runtime_error("Routing check policy confused actual strict DNS403 with access");std::cout<<"PASS actual owned strict DNS403 is a response, not service success\n";
             if(probe_dns_address_https(target,a.values[0]).state!=ProfileHealthState::unavailable)throw std::runtime_error("production accepted private address");
             std::stop_source stop;stop.request_stop();
             if(probe_dns_address_https_fixture(target,a.values[0],stop.get_token()).state!=ProfileHealthState::cancelled)throw std::runtime_error("cancel ignored");
