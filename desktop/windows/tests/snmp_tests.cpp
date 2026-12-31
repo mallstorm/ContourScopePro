@@ -1,4 +1,5 @@
 #include "contour/snmp.hpp"
+#include "contour/snmp_live_ticket.hpp"
 #include <iostream>
 #include <stdexcept>
 using namespace contour;
@@ -43,5 +44,18 @@ int main(){unsigned n=0;try{auto need=[&](bool good,const char* why){++n;if(!goo
     try{snmp_scoped_response(bytes,"ro",7,root,true);++accepted_scoped;}catch(const std::exception&){}
  }
  need(accepted_scoped==0,"all deterministic malformed datagrams denied in scoped GET and GETNEXT");
+ // Independent exact selected-editor generation/consent publication gates.
+ SnmpLiveTicket live(100);
+ auto idle=live.idle_serial(98);need(idle==2&&live.valid(100),"fixed declaration deadline");
+ auto op=live.begin(idle,99);need(op==3&&live.active(op,100)&&!live.idle_serial(99)&&!live.begin(idle,99),"one operation at a time");
+ need(live.finish(op,100)&&!live.active(op,100)&&live.idle_serial(100)==4,"only exact joined completion");
+ auto op2=live.begin(4,100);need(op2==5&&!live.finish(op,100)&&!live.active(op,100)&&live.active(op2,100),"stale queued result cannot finish newer read");
+ need(!live.active(op2,101)&&!live.finish(op2,101)&&!live.idle_serial(101),"expiry denies late completion and repeat");
+ live.revoke();need(!live.valid(1)&&!live.finish(op2,1)&&!live.begin(4,1),"sticky revoke even observed time returns");
+ SnmpLiveTicket cancelled(100);auto active=cancelled.begin(cancelled.idle_serial(10),10);cancelled.revoke();need(active&&!cancelled.finish(active,11)&&!cancelled.active(active,11)&&!cancelled.idle_serial(11),"hide/stop exact ticket invalid before late finish");
+ need(snmp_live_community_valid("owned")&&snmp_live_community_valid(std::string(128,'a'))&&!snmp_live_community_valid("")&&!snmp_live_community_valid(std::string(129,'x'))&&!snmp_live_community_valid("a\n"),"explicit bounded no-default community");
+ for(unsigned mask=0;mask<64;++mask)need(snmp_live_finish_allowed(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32)==(mask==15),"exact visible owner/report/operation, no stop/native cancellation");
+ for(unsigned mask=0;mask<32;++mask)need(snmp_live_rows_allowed(mask&1,mask&2,mask&4,mask&8,mask&16)==(mask==11||mask==13),"rows only for exact accepted complete XOR capped and current lease");
+ std::cout<<"PASS SNMP editor fixed lifetime one-use operation generation, late/revoke and 96 exact publication predicates\n";
  std::cout<<n<<" SNMP BER checks +4096 malformed datagrams each (legacy, scoped GET, scoped GETNEXT) passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
