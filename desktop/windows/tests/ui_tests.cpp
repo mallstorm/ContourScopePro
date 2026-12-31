@@ -678,7 +678,7 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);if(!until([&]{return child(hwnd,25040)!=nullptr;}))throw std::runtime_error("Actual network adapter selector missing");
         {
             auto lan_text=[&](int id){auto ctl=child(hwnd,id);wchar_t b[512]{};DWORD_PTR got=0;if(!ctl||!SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(b);};
-            auto actual_card=[&]{for(int id=26071;id<=26082;++id)if(child(hwnd,id))return false;for(int id=26100;id<=26111;++id)if(child(hwnd,id))return false;for(int id=26112;id<=26118;++id)if(child(hwnd,id))return false;for(int id=26120;id<=26131;++id)if(child(hwnd,id))return false;for(int id=26138;id<=26161;++id)if(child(hwnd,id))return false;for(int id=26083;id<=26090;++id)if(child(hwnd,id))return false;return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,25041)&&child(hwnd,26044)&&child(hwnd,26046)&&child(hwnd,26047)&&child(hwnd,26048)&&child(hwnd,26049)&&!IsWindowEnabled(child(hwnd,26047))&&!child(hwnd,26050)&&!child(hwnd,26051)&&!child(hwnd,26054)&&!child(hwnd,26055)&&!child(hwnd,26056)&&!child(hwnd,26060)&&!child(hwnd,26069)&&!child(hwnd,26070)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
+            auto actual_card=[&]{for(int id=26071;id<=26082;++id)if(child(hwnd,id))return false;for(int id=26100;id<=26111;++id)if(child(hwnd,id))return false;for(int id=26112;id<=26118;++id)if(child(hwnd,id))return false;for(int id=26120;id<=26131;++id)if(child(hwnd,id))return false;for(int id=26138;id<=26182;++id)if(child(hwnd,id))return false;for(int id=26083;id<=26090;++id)if(child(hwnd,id))return false;return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,25041)&&child(hwnd,26044)&&child(hwnd,26046)&&child(hwnd,26047)&&child(hwnd,26048)&&child(hwnd,26049)&&!IsWindowEnabled(child(hwnd,26047))&&!child(hwnd,26050)&&!child(hwnd,26051)&&!child(hwnd,26054)&&!child(hwnd,26055)&&!child(hwnd,26056)&&!child(hwnd,26060)&&!child(hwnd,26069)&&!child(hwnd,26070)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
             if(!until(actual_card))throw std::runtime_error("Passive gateway/own device card missing or unknown action enabled");
             RECT before{};GetWindowRect(hwnd,&before);const bool maximized=IsZoomed(hwnd)!=FALSE;std::size_t reports_before=0;{contour::Store saved(data,true);reports_before=saved.reports().size();}
             snapshot(hwnd,evidence/L"network-gateway-card-wide.png");ShowWindow(hwnd,SW_RESTORE);
@@ -725,12 +725,17 @@ int wmain(int argc,wchar_t** argv) {
         if(transport_port(4531)!=L"8883"||!(GetWindowLongPtrW(child(hwnd,4534),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("MQTT TLS default or private password field missing");
         snapshot(hwnd,evidence/L"22-mqtt-form.png");
         invoke_name(L"MQTT / 1883");if(!until([&]{return child(hwnd,4531)&&transport_port(4531)==L"1883";}))throw std::runtime_error("MQTT plain selection not applied");
+        std::size_t console_before=0;std::string console_runtime;{contour::Store saved(data,true);console_before=saved.reports().size();console_runtime=saved.get("runtime-intent-v1");}
         invoke_name(L"Назад");invoke_name(L"Telnet / TCP · консоль");
         if(!until([&]{return child(hwnd,4540)&&child(hwnd,4541);}))throw std::runtime_error("Console native form missing");
         if(transport_port(4541)!=L"992")throw std::runtime_error("Console TLS default not applied");
+        if(!transport_port(4540).empty()||(GetWindowLongPtrW(child(hwnd,4540),GWL_STYLE)&ES_READONLY)||child(hwnd,4542))throw std::runtime_error("Ordinary console not blank/editable/idle");
+        for(int id=26162;id<=26182;++id)if(child(hwnd,id))throw std::runtime_error("Selected Telnet action without exact current declaration");
         snapshot(hwnd,evidence/L"23-console-form.png");
         invoke_name(L"Raw TCP");if(!until([&]{return child(hwnd,4541)&&transport_port(4541)==L"443";}))throw std::runtime_error("Raw TLS selection missing");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4541);}))throw std::runtime_error("Overview did not settle after console");
+        {contour::Store saved(data,true);if(saved.reports().size()!=console_before||saved.get("runtime-intent-v1")!=console_runtime)throw std::runtime_error("Opening ordinary console changed reports/runtime intent");}
+        std::ofstream(evidence/L"console-manual-blank.txt")<<"Ordinary blank editable Telnet, TLS992 and Raw TLS443, no scoped selected action, no command/start/report/runtime mutation. No physical positive selected-device UI.\n";
         invoke_id(186);invoke_name(L"UPnP / DLNA · медиасервер");
         if(!until([&]{return child(hwnd,4550)!=nullptr;}))throw std::runtime_error("DLNA native description input missing");
         snapshot(hwnd,evidence/L"24-dlna-form.png");

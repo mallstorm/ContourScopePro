@@ -1,4 +1,5 @@
 #include "contour/telnet_wire.hpp"
+#include "contour/console_live_ticket.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <stdexcept>
@@ -32,5 +33,11 @@ int main(){
  check(line(std::string(4096,static_cast<char>(255))).size()==8194);
  try{line(std::string(4097,'x'));return 1;}catch(const std::runtime_error&){}
  for(unsigned i=0;i<4096;++i){Decoder sensitive;try{sensitive.feed(Bytes{255,static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),255,250},true);}catch(...){}sensitive.clear();}
+ using namespace contour;
+ ConsoleLiveTicket ticket(100);check(ticket.can_probe(100)&&!ticket.can_probe(101)&&ticket.begin_auth(100)&&!ticket.begin_auth(100)&&ticket.finish_auth(100)&&ticket.authenticated()&&ticket.valid(101));ticket.revoke();check(!ticket.valid(1)&&!ticket.finish_auth(1));
+ for(unsigned flags=0;flags<32;++flags){auto bit=[&](unsigned i){return (flags&(1u<<i))!=0;};check(console_live_native_current(bit(0),bit(1),bit(2),bit(3),bit(4))==(!bit(0)||flags==23));}
+ for(unsigned flags=0;flags<256;++flags){auto bit=[&](unsigned i){return (flags&(1u<<i))!=0;};check(console_live_send_allowed(bit(0),bit(1),bit(2),bit(3),bit(4),bit(5),bit(6),bit(7))==(flags==223));}
+ for(unsigned flags=0;flags<32;++flags){auto bit=[&](unsigned i){return (flags&(1u<<i))!=0;};check(console_live_control_matches(bit(0),bit(1),bit(2),bit(3),bit(4))==(flags==31));}
+ std::cout<<"PASS 322 selected-console startup/native-generation/consent/pending/HWND predicates\n";
  std::cout<<"Telnet 27 wire/display checks +4096 malformed cases per mode passed\n";
 }
