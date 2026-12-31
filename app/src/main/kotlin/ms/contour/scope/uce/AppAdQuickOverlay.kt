@@ -2,17 +2,13 @@ package ms.contour.scope.uce
 
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.LinearLayout
-import android.widget.TextView
 import android.widget.Toast
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicLong
@@ -80,50 +76,48 @@ internal class AppAdQuickOverlay(private val context: Context, private val worke
         val pkg = session.scope.pkg
         val name = card.apps.first { it.pkg == pkg }.label.take(40)
         val density = context.resources.displayMetrics.density
-        fun dp(n: Int) = (n * density).toInt()
-        val panel = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            background = GradientDrawable().apply { setColor(Color.rgb(16, 45, 58)); cornerRadius = dp(12).toFloat(); setStroke(dp(1), Color.rgb(78, 180, 222)) }
-        }
-        val title = TextView(context).apply { text = "Контур · " + name; setTextColor(Color.WHITE); textSize = 12f; maxLines = 1 }
-        val detail = TextView(context).apply { text = "Нажмите при показе рекламы"; setTextColor(Color.WHITE); textSize = 11f; maxLines = 3 }
-        val action = Button(context).apply { text = "Реклама сейчас"; isAllCaps = false; contentDescription = "Заблокировать свежие известные рекламные домены " + name }
-        val dismiss = Button(context).apply { text = "×"; textSize = 18f; minWidth = 0; minimumWidth = 0; contentDescription = "Закрыть окно Контур"; setPadding(0,0,0,0) }
-        val header = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            addView(title, LinearLayout.LayoutParams(0, dp(40), 1f))
-            addView(dismiss, LinearLayout.LayoutParams(dp(44), dp(44)))
-        }
-        title.gravity = Gravity.CENTER_VERTICAL
-        panel.addView(header); panel.addView(detail); panel.addView(action)
-        val params = WindowManager.LayoutParams(dp(188), WindowManager.LayoutParams.WRAP_CONTENT,
+        fun dp(n: Int) = (n * density + 0.5f).toInt()
+        val pill = AppAdQuickPill(context, name)
+        val panel = pill.root
+        val params = WindowManager.LayoutParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.END or Gravity.TOP; x = dp(8); y = dp(92) }
-        if (!runCatching { manager.addView(panel, params) }.isSuccess) { close(); toast("Не удалось открыть кнопку поверх приложения"); return }
+            PixelFormat.TRANSLUCENT).apply { gravity = Gravity.END or Gravity.BOTTOM; x = dp(6); y = dp(60) }
+        if (!runCatching { manager.addView(panel, params) }.isSuccess) { close(); toast("Не удалось открыть плашку поверх приложения"); return }
         view = panel
-        // Move only our own window using its label; never consume touches outside the panel.
-        var downX = 0f; var downY = 0f; var initialX = 0; var initialY = 0
-        title.setOnTouchListener { _, event ->
+        // Dock at a selected screen edge instead of covering the centre of the player.
+        var top = false
+        fun dock(atTop: Boolean) {
+            top = atTop
+            params.gravity = Gravity.END or (if (top) Gravity.TOP else Gravity.BOTTOM)
+            params.y = dp(if (top) 12 else 60)
+            runCatching { manager.updateViewLayout(panel, params) }
+        }
+        pill.handle.setOnClickListener { dock(!top) }
+        var downY = 0f
+        pill.handle.setOnTouchListener { _, event ->
             when (event.actionMasked) {
-                android.view.MotionEvent.ACTION_DOWN -> { downX = event.rawX; downY = event.rawY; initialX = params.x; initialY = params.y; true }
-                android.view.MotionEvent.ACTION_MOVE -> {
-                    val metrics = context.resources.displayMetrics
-                    params.x = (initialX - (event.rawX - downX).toInt()).coerceIn(0, (metrics.widthPixels - panel.width).coerceAtLeast(0))
-                    params.y = (initialY + (event.rawY - downY).toInt()).coerceIn(0, (metrics.heightPixels - panel.height - dp(32)).coerceAtLeast(0))
-                    runCatching { manager.updateViewLayout(panel, params) }
+                android.view.MotionEvent.ACTION_DOWN -> { downY = event.rawY; true }
+                android.view.MotionEvent.ACTION_MOVE -> true
+                android.view.MotionEvent.ACTION_UP -> {
+                    if (kotlin.math.abs(event.rawY - downY) < dp(20)) pill.handle.performClick()
+                    else dock(event.rawY < context.resources.displayMetrics.heightPixels / 2f)
                     true
                 }
-                android.view.MotionEvent.ACTION_UP -> { title.performClick(); true }
+                android.view.MotionEvent.ACTION_CANCEL -> true
                 else -> false
             }
         }
-        dismiss.setOnClickListener { close() }
+        pill.dismiss.setOnClickListener { close() }
+
         var busy = false
         var currentApplied = applied
         var currentRoutes = expected
         var currentCard = card
+        pill.info.setOnClickListener {
+            if (!busy && token.get() == t && ready(session.scope, currentApplied) && AppAdQuickEvidence.isCurrent(session))
+                pill.toggle(AppAdQuickEvidence.comparison(session))
+        }
         val check = object : Runnable {
             override fun run() {
                 if (token.get() != t) return
@@ -132,23 +126,33 @@ internal class AppAdQuickOverlay(private val context: Context, private val worke
             }
         }
         handler.postDelayed(check, 750L)
-        action.setOnClickListener {
+        pill.video.setOnClickListener {
             if (busy || token.get() != t) return@setOnClickListener
             if (!ready(session.scope, currentApplied) || !AppAdQuickEvidence.isCurrent(session)) { close(); return@setOnClickListener }
-            busy = true; action.isEnabled = false; detail.text = "Проверяю свежие соединения…"
+            val marked = AppAdQuickEvidence.mark(session, AppAdQuickEvidence.Playback.VIDEO)
+            pill.showReport(marked.comparison)
+            toast(if (marked.accepted) "Видео: " + marked.names + " новых имён, IP: " + marked.ips + ". ⓘ — сравнение"
+                else "Подождите хотя бы 3 секунды между отметками")
+        }
+        pill.ad.setOnClickListener {
+            if (busy || token.get() != t) return@setOnClickListener
+            if (!ready(session.scope, currentApplied) || !AppAdQuickEvidence.isCurrent(session)) { close(); return@setOnClickListener }
+            val tapAt = android.os.SystemClock.elapsedRealtime()
+            val marked = AppAdQuickEvidence.mark(session, AppAdQuickEvidence.Playback.AD, tapAt)
+            pill.showReport(marked.comparison)
+            busy = true; pill.busy(true)
             val prior = currentRoutes
             val priorApplied = currentApplied
             val selectedCard = currentCard
+            val remaining = AppRoutes.MAX_SITES - selectedCard.manualAds(pkg).size
+            val candidates = AppAdQuickEvidence.candidates(session, selectedCard.effectiveAds(pkg), remaining, tapAt)
             runCatching { worker.execute {
                 val active = { token.get() == t && AppAdQuickEvidence.isCurrent(session) && ready(session.scope, priorApplied) && unique(session.scope) }
                 val result = runCatching block@{
                     if (!active()) throw AppRouteSaveQueue.Conflict()
-                    val rules = selectedCard.effectiveAds(pkg)
-                    val remaining = AppRoutes.MAX_SITES - selectedCard.manualAds(pkg).size
                     if (remaining <= 0) return@block Outcome("Лимит ручных правил достигнут")
-                    val candidates = AppAdQuickEvidence.candidates(session, rules, remaining)
                     val next = AppAdQuickEvidence.add(prior, selectedCard.id, session.scope, candidates)
-                    if (next == null) return@block Outcome("Новых известных рекламных узлов нет", retry = true)
+                    if (next == null) return@block Outcome(if (marked.accepted) "Нет новых известных доменов за 30 с. ⓘ — сравнение" else "Нет новых известных доменов; между отметками нужно 3 с", retry = true)
                     val ticket = AppRouteSaveQueue.submitQuick(db, prior, next, active) ?: throw AppRouteSaveQueue.Conflict()
                     val saved = runBlocking { ticket.result.await().getOrThrow() }
                     // A close/revoke after the authorized durable write must never start or change another VPN.
@@ -156,7 +160,7 @@ internal class AppAdQuickOverlay(private val context: Context, private val worke
                     apply()
                     val state = AppRouteService.state.value
                     if (state.phase == AppRoutesPhase.ON && state.applied == AppRoutes.encode(saved) && owns(session.scope))
-                        Outcome("Применены правила: " + candidates.size + ". Реклама может остаться", saved, retry = true, applied = state.applied)
+                        Outcome("Добавлено правил: " + candidates.size + ". Текущая реклама может остаться", saved, retry = true, applied = state.applied)
                     else Outcome("Правила сохранены, но не подтверждено применение")
                 }
                 handler.post {
@@ -168,7 +172,7 @@ internal class AppAdQuickOverlay(private val context: Context, private val worke
                             currentCard = saved.single { it.id == card.id && it.adScope(pkg) == session.scope }
                             currentApplied = outcome.applied
                         }
-                        busy = false; action.isEnabled = true; detail.text = outcome.text
+                        busy = false; pill.busy(false); pill.showReport(AppAdQuickEvidence.comparison(session)); toast(outcome.text)
                     } else { toast(outcome.text); close() }
                 }
             } }.onFailure { close(); toast("Маршрутизация остановлена") }

@@ -91,4 +91,49 @@ class AppAdQuickEvidenceTest {
             assertEquals(listOf("ev.adriver.ru"),AppRoutes.load(db).single().manualAds("water"))
         } finally { db.close() }
     }
+    @Test fun independentAdAndVideoSamplesNeverPromoteUnknownAndExcludeSharedOrigin() {
+        val session = AppAdQuickEvidence.arm(water, 1000)
+        try {
+            // Ad sample has an unknown endpoint, a known ad network, a shared video host, tracker and unverified IP.
+            listOf("separate.example.net","media.rutube.ru","ev.adriver.ru","mc.yandex.ru","8.8.8.8")
+                .forEach { AppAdQuickEvidence.observe(water,it,5000) }
+            AppAdQuickEvidence.observe(other,"other.example.net",5000)
+            assertTrue(AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.AD,7000).accepted)
+            assertFalse(AppAdQuickEvidence.comparison(session,7000).comparable)
+            assertTrue(AppAdQuickEvidence.comparison(session,7000).candidates.isEmpty())
+            assertFalse(AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.VIDEO,8000).accepted)
+            // Video mark cannot reuse the first window. Shared media names are excluded.
+            listOf("media.rutube.ru","ordinary.example.net","8.8.4.4")
+                .forEach { AppAdQuickEvidence.observe(water,it,13000) }
+            val comparison = AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.VIDEO,15000).comparison
+            assertTrue(comparison.comparable)
+            assertEquals(1,comparison.shared)
+            assertEquals(1,comparison.adIps)
+            assertEquals(1,comparison.videoIps)
+            assertEquals(listOf(AppAdQuickEvidence.Candidate("separate.example.net",1)),comparison.candidates)
+            val card = AppRoute("water","RUTUBE",AppRoutes.DIRECT)
+            assertNull(AppAdQuickEvidence.add(listOf(card),card.id,water,comparison.candidates.map { it.host }))
+            assertEquals(listOf("ev.adriver.ru"),AppAdQuickEvidence.candidates(session,emptyList(),100,15000))
+            // A future ordinary observation excludes an earlier ad-only candidate.
+            AppAdQuickEvidence.observe(water,"separate.example.net",21000)
+            assertTrue(AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.VIDEO,24000).comparison.candidates.isEmpty())
+        } finally { AppAdQuickEvidence.close(session) }
+    }
+
+    @Test fun noNameEvidenceDoesNotInventCandidateAndResetClosesSampleScope() {
+        val session = AppAdQuickEvidence.arm(water,1000)
+        try {
+            AppAdQuickEvidence.observe(water,"unknown.example.org",5000)
+            AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.AD,7000)
+            AppAdQuickEvidence.observe(water,"1.1.1.1",11000)
+            val c = AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.VIDEO,13000).comparison
+            assertFalse(c.comparable); assertTrue(c.candidates.isEmpty()); assertEquals(1,c.videoIps)
+            val next = AppAdQuickEvidence.arm(AppAdScope("water",AppAdScope.newEpoch()),14000)
+            try {
+                assertFalse(AppAdQuickEvidence.comparison(session,15000).comparable)
+                assertEquals(0,AppAdQuickEvidence.comparison(next,15000).ads)
+                assertFalse(AppAdQuickEvidence.mark(session,AppAdQuickEvidence.Playback.AD,17000).accepted)
+            } finally { AppAdQuickEvidence.close(next) }
+        } finally { AppAdQuickEvidence.close(session) }
+    }
 }

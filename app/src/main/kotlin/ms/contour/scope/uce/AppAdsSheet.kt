@@ -105,8 +105,8 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, saving:
                         context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it) }
                     }.onFailure { android.widget.Toast.makeText(context, "Не удалось открыть быстрый блокировщик", android.widget.Toast.LENGTH_SHORT).show() }
                 }
-            }, enabled = isApplied && !saving && !saveFailed, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Реклама сейчас · открыть кнопку") }
-            Text("Разрешите показ поверх приложений и снова нажмите кнопку. В течение 3 минут учитываются только свежие известные рекламные домены выбранного приложения. Плеер может переподключиться; встроенная реклама может остаться.", style = MaterialTheme.typography.labelSmall)
+            }, enabled = isApplied && !saving && !saveFailed, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Реклама сейчас · открыть плашку") }
+            Text("В системном списке разрешите показ поверх приложений именно Контуру, не RUTUBE. Нажмите снова. В плашке отмечайте рекламу и обычное видео, ⓘ — сравнение. Только известные свежие рекламные домены блокируются; встроенная реклама может остаться.", style = MaterialTheme.typography.labelSmall)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Известные рекламные сети", style = MaterialTheme.typography.titleSmall)
