@@ -475,7 +475,6 @@ public final class HostsVpnService extends VpnService {
         } }, "ContourScopeXrayHealthProbe");
         healthProbe.start();
     }
-
     void markVerified(String profileId, long delay) {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("uceVerifiedId", profileId)
             .putLong("uceVerifiedDelay", delay).putLong("uceVerifiedAt", System.currentTimeMillis()).apply();
@@ -507,7 +506,8 @@ public final class HostsVpnService extends VpnService {
         }
     }
     private void watchdogLoop(int token) {
-        int cycle = 0;
+        int cycle = 0; final long trafficTicket = sessionTicket; final XrayRuntime initial = xrayRuntime;
+        if (initial != null && isCurrentXraySession(token, initial) && ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(trafficTicket)) VpnBridgeTraffic.sample(trafficTicket, token, initial.trafficSnapshot(), android.os.SystemClock.elapsedRealtime());
         try {
             while (running && token == generation && MODE_XRAY.equals(activeMode)) {
                 Thread.sleep(4000L);
@@ -516,6 +516,8 @@ public final class HostsVpnService extends VpnService {
                 boolean vpnVisible = isVpnNetworkVisible();
                 if (!vpnVisible) { fallbackToBasic(token, "Android VPN-сеть исчезла"); return; }
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong("heartbeatAt", System.currentTimeMillis()).apply();
+                if (isCurrentXraySession(token, runtime) && ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(trafficTicket))
+                    VpnBridgeTraffic.sample(trafficTicket, token, runtime.trafficSnapshot(), android.os.SystemClock.elapsedRealtime());
                 cycle++;
                 if (cycle % 3 == 0) VpnDiagnostics.log(this, "XRAY_HEARTBEAT", runtime.healthSummary() + ", vpnVisible=true");
             }
@@ -629,9 +631,9 @@ public final class HostsVpnService extends VpnService {
             .putString("endpoint", endpoint == null ? "" : endpoint).putString("coreVersion", coreVersion == null ? "" : coreVersion)
             .putLong("changedAt", now).putLong("heartbeatAt", active ? now : 0L)
             .putLong("serviceHeartbeatAt", now).putInt("servicePid", android.os.Process.myPid()).apply();
+        VpnBridgeTraffic.transition(sessionTicket, generation, mode, profileId, active && STATE_ACTIVE.equals(lifecycle), android.os.SystemClock.elapsedRealtime());
         ms.contour.scope.vpn.session.VpnSessionManager.reportHosts(lifecycle == null ? STATE_OFF : lifecycle, mode == null ? "" : mode, message == null ? "" : message, blocker != null, sessionTicket);
     }
-
     private void startBasicHeartbeat(final int token) {
         if (heartbeat != null && heartbeat != Thread.currentThread()) heartbeat.interrupt();
         heartbeat = new Thread(new Runnable() { @Override public void run() {
@@ -644,13 +646,12 @@ public final class HostsVpnService extends VpnService {
         } }, "ContourScopeBasicHeartbeat");
         heartbeat.start();
     }
-
     private synchronized void stopVpn(String message, boolean removeNotification) {
         stopVpn(message, removeNotification, STATE_OFF);
     }
 
     private synchronized void stopVpn(String message, boolean removeNotification, String lifecycle) {
-        generation++; running = false; activeMode = ""; underlyingNetwork = null;
+        VpnBridgeTraffic.clear(sessionTicket, generation); generation++; running = false; activeMode = ""; underlyingNetwork = null;
         if (worker != null) { worker.interrupt(); worker = null; }
         if (watchdog != null && watchdog != Thread.currentThread()) watchdog.interrupt(); watchdog = null;
         if (heartbeat != null && heartbeat != Thread.currentThread()) heartbeat.interrupt(); heartbeat = null;

@@ -34,6 +34,7 @@ public final class XrayRuntime {
     private volatile boolean stopping;
     private volatile boolean started;
     private String lastConfig = "";
+    private long bridgeVersion;
 
     public XrayRuntime(Context context) { this.context = context.getApplicationContext(); }
 
@@ -53,6 +54,7 @@ public final class XrayRuntime {
 
             tunnel = new TProxyService(context, vpnInterface, XrayConfigBuilder.SOCKS_PORT);
             tunnel.startTun2Socks();
+            bridgeVersion++;
             try { Thread.sleep(250L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw e; }
             long[] stats = tunnel.stats();
             VpnDiagnostics.log(context, "HEV_READY", "jni started, stats=" + statsText(stats));
@@ -205,6 +207,7 @@ public final class XrayRuntime {
         try { Thread.sleep(200L); } catch (InterruptedException e) { Thread.currentThread().interrupt(); throw e; }
         tunnel = new TProxyService(context, descriptor, XrayConfigBuilder.SOCKS_PORT);
         tunnel.startTun2Socks();
+        bridgeVersion++;
         VpnDiagnostics.log(context, "HEV_BRIDGE_RESTARTED", reason);
     }
 
@@ -225,6 +228,16 @@ public final class XrayRuntime {
     }
 
     public synchronized long[] stats() { return tunnel == null ? null : tunnel.stats(); }
+
+    /** Per-bridge cumulative counters, not process-wide TrafficStats. The bundled native JNI array
+     * is four longs: tx packets, tx bytes, rx packets, rx bytes (HEV tunnel directions).
+     * A bridge restart is a new epoch even if counters have already exceeded the old values. */
+    public synchronized long[] trafficSnapshot() {
+        if (tunnel == null || !tunnel.isStarted() || stopping || !started) return null;
+        long[] counters = tunnel.stats();
+        return counters == null || counters.length != 4 || counters[1] < 0 || counters[3] < 0
+            ? null : new long[]{bridgeVersion, counters[1], counters[3]};
+    }
 
     public void cancelProbe() {
         Socket socket;

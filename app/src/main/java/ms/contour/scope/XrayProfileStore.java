@@ -19,7 +19,19 @@ public final class XrayProfileStore {
 
     private final SharedPreferences prefs;
     private final SharedPreferences legacyPrefs;
-    private final SecureStore secure;
+    private final SecretAccess secure;
+    private static final Object STORE_LOCK = new Object();
+
+    /** Package-private boundary for deterministic profile-store tests; production uses Android Keystore. */
+    interface SecretAccess { String get(String key); void put(String key, String value) throws Exception; void clear(String key); }
+    private static SecretAccess androidSecrets(Context context) {
+        final SecureStore store = new SecureStore(context);
+        return new SecretAccess() {
+            @Override public String get(String key) { return store.get(key); }
+            @Override public void put(String key, String value) throws Exception { store.put(key, value); }
+            @Override public void clear(String key) { store.clear(key); }
+        };
+    }
 
     public static final class Info {
         public String id = "";
@@ -36,42 +48,47 @@ public final class XrayProfileStore {
         }
     }
 
-    public XrayProfileStore(Context context) {
+    public XrayProfileStore(Context context) { this(context, androidSecrets(context)); }
+
+    XrayProfileStore(Context context, SecretAccess secretAccess) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         legacyPrefs = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
-        secure = new SecureStore(context);
+        secure = secretAccess;
         migrateLegacy();
     }
 
     /** Backward-compatible save: replace selected profile, or create the first one. */
-    public synchronized Info save(String raw) throws Exception {
-        Info selected = info();
-        return selected.configured ? replace(selected.id, raw) : add(raw);
+    public Info save(String raw) throws Exception {
+        synchronized (STORE_LOCK) {
+            Info selected = info();
+            return selected.configured ? replace(selected.id, raw) : add(raw);
+        }
     }
 
-    public synchronized Info add(String raw) throws Exception {
-        return insert(raw, XrayProfileParser.parse(raw), true);
-    }
+    public Info add(String raw) throws Exception { synchronized (STORE_LOCK) { return insert(raw, XrayProfileParser.parse(raw), true); } }
 
     /** Import from the key catalogue without changing which server is currently selected. */
-    public synchronized Info importFromCatalogue(String raw, boolean[] created) throws Exception {
-        XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
-        String key = importIdentity(raw);
-        for (Info profile : profiles()) {
-            if (!parsed.type.equals(profile.type) || !parsed.endpoint.equals(profile.endpoint)) continue;
-            String saved = raw(profile.id);
-            if (key.equals(importIdentity(saved)) || sameOutbound(parsed, saved)) {
-                created[0] = false;
-                return profile;
+    public Info importFromCatalogue(String raw, boolean[] created) throws Exception {
+        synchronized (STORE_LOCK) {
+            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
+            String key = importIdentity(raw);
+            for (Info profile : profiles()) {
+                if (!parsed.type.equals(profile.type) || !parsed.endpoint.equals(profile.endpoint)) continue;
+                String saved = raw(profile.id);
+                if (key.equals(importIdentity(saved)) || sameOutbound(parsed, saved)) {
+                    created[0] = false;
+                    return profile;
+                }
             }
+            Info profile = insert(raw, parsed, ids().isEmpty());
+            created[0] = true;
+            return profile;
         }
-        Info profile = insert(raw, parsed, ids().isEmpty());
-        created[0] = true;
-        return profile;
     }
 
     private static String importIdentity(String raw) {
         String clean = raw.trim();
+        if (clean.startsWith("{")) return clean; // JSON '#' may be part of actual configuration, not a URI label.
         int label = clean.indexOf('#');
         return label < 0 ? clean : clean.substring(0, label);
     }
@@ -97,123 +114,143 @@ public final class XrayProfileStore {
         return info(id);
     }
 
-    public synchronized Info replace(String id, String raw) throws Exception {
-        if (!containsId(id)) throw new IllegalArgumentException("Профиль Xray не найден");
-        XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
-        secure.put(secretKey(id), raw.trim());
-        writeMetadata(id, parsed.name, parsed.type, parsed.endpoint, System.currentTimeMillis());
-        return info(id);
+    public Info replace(String id, String raw) throws Exception {
+        synchronized (STORE_LOCK) {
+            if (!containsId(id)) throw new IllegalArgumentException("Профиль Xray не найден");
+            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
+            secure.put(secretKey(id), raw.trim());
+            writeMetadata(id, parsed.name, parsed.type, parsed.endpoint, System.currentTimeMillis());
+            return info(id);
+        }
     }
 
-    public synchronized void select(String id) {
-        if (!containsId(id) || raw(id).length() == 0) throw new IllegalArgumentException("Профиль Xray недоступен");
-        prefs.edit().putString(KEY_ACTIVE, id).apply();
+    public void select(String id) {
+        synchronized (STORE_LOCK) {
+            if (!containsId(id) || raw(id).length() == 0) throw new IllegalArgumentException("Профиль Xray недоступен");
+            prefs.edit().putString(KEY_ACTIVE, id).apply();
+        }
     }
 
-    public synchronized void rename(String id, String name) {
-        if (!containsId(id)) throw new IllegalArgumentException("Профиль Xray не найден");
-        String clean = name == null ? "" : name.trim();
-        if (clean.length() == 0) throw new IllegalArgumentException("Введите название профиля");
-        prefs.edit().putString(metaKey(id, "name"), clean).putLong(metaKey(id, "updatedAt"), System.currentTimeMillis()).apply();
+    public void rename(String id, String name) {
+        synchronized (STORE_LOCK) {
+            if (!containsId(id)) throw new IllegalArgumentException("Профиль Xray не найден");
+            String clean = name == null ? "" : name.trim();
+            if (clean.length() == 0) throw new IllegalArgumentException("Введите название профиля");
+            prefs.edit().putString(metaKey(id, "name"), clean).putLong(metaKey(id, "updatedAt"), System.currentTimeMillis()).apply();
+        }
     }
 
-    public synchronized void delete(String id) {
-        if (!containsId(id)) return;
-        secure.clear(secretKey(id));
-        SharedPreferences.Editor editor = prefs.edit();
-        editor.remove(metaKey(id, "name")).remove(metaKey(id, "type")).remove(metaKey(id, "endpoint")).remove(metaKey(id, "updatedAt")).remove(metaKey(id, "configured"));
-        List<String> ids = ids();
-        ids.remove(id);
-        String active = prefs.getString(KEY_ACTIVE, "");
-        if (id.equals(active)) active = ids.isEmpty() ? "" : ids.get(0);
-        editor.putString(KEY_IDS, encodeIds(ids)).putString(KEY_ACTIVE, active).apply();
+    public void delete(String id) {
+        synchronized (STORE_LOCK) {
+            if (!containsId(id)) return;
+            secure.clear(secretKey(id));
+            SharedPreferences.Editor editor = prefs.edit();
+            editor.remove(metaKey(id, "name")).remove(metaKey(id, "type")).remove(metaKey(id, "endpoint")).remove(metaKey(id, "updatedAt")).remove(metaKey(id, "configured"));
+            List<String> ids = ids();
+            ids.remove(id);
+            String active = prefs.getString(KEY_ACTIVE, "");
+            if (id.equals(active)) active = ids.isEmpty() ? "" : ids.get(0);
+            editor.putString(KEY_IDS, encodeIds(ids)).putString(KEY_ACTIVE, active).apply();
+        }
     }
 
     /** Backward-compatible clear: removes only the currently selected profile. */
-    public synchronized void clear() {
-        Info selected = info();
-        if (selected.id.length() > 0) delete(selected.id);
+    public void clear() {
+        synchronized (STORE_LOCK) {
+            Info selected = info();
+            if (selected.id.length() > 0) delete(selected.id);
+        }
     }
 
-    public synchronized void clearAll() {
-        List<String> ids = ids();
-        for (String id : ids) secure.clear(secretKey(id));
-        prefs.edit().clear().apply();
+    public void clearAll() {
+        synchronized (STORE_LOCK) {
+            List<String> ids = ids();
+            for (String id : ids) secure.clear(secretKey(id));
+            prefs.edit().clear().apply();
+        }
     }
 
-    public synchronized String raw() {
-        Info selected = info();
-        return selected.id.length() == 0 ? "" : raw(selected.id);
+    public String raw() {
+        synchronized (STORE_LOCK) {
+            Info selected = info();
+            return selected.id.length() == 0 ? "" : raw(selected.id);
+        }
     }
 
-    public synchronized String raw(String id) {
-        return id == null || id.length() == 0 ? "" : secure.get(secretKey(id));
-    }
+    public String raw(String id) { synchronized (STORE_LOCK) { return id == null || id.length() == 0 ? "" : secure.get(secretKey(id)); } }
 
-    public synchronized boolean configured() { return info().configured; }
+    public boolean configured() { synchronized (STORE_LOCK) { return info().configured; } }
 
     /** Selected profile. */
-    public synchronized Info info() {
-        List<Info> all = profiles();
-        if (all.isEmpty()) return new Info();
-        String active = prefs.getString(KEY_ACTIVE, "");
-        for (Info value : all) if (value.id.equals(active) && value.configured) return value;
-        for (Info value : all) if (value.configured) {
-            prefs.edit().putString(KEY_ACTIVE, value.id).apply();
-            value.active = true;
-            return value;
+    public Info info() {
+        synchronized (STORE_LOCK) {
+            List<Info> all = profiles();
+            if (all.isEmpty()) return new Info();
+            String active = prefs.getString(KEY_ACTIVE, "");
+            for (Info value : all) if (value.id.equals(active) && value.configured) return value;
+            for (Info value : all) if (value.configured) {
+                prefs.edit().putString(KEY_ACTIVE, value.id).apply();
+                value.active = true;
+                return value;
+            }
+            return all.get(0);
         }
-        return all.get(0);
     }
 
-    public synchronized Info info(String id) {
-        Info value = new Info();
-        if (id == null || id.length() == 0 || !containsId(id)) return value;
-        value.id = id;
-        value.name = prefs.getString(metaKey(id, "name"), "");
-        value.type = prefs.getString(metaKey(id, "type"), "");
-        value.endpoint = prefs.getString(metaKey(id, "endpoint"), "");
-        value.updatedAt = prefs.getLong(metaKey(id, "updatedAt"), 0L);
-        value.configured = prefs.getBoolean(metaKey(id, "configured"), false);
-        value.active = id.equals(prefs.getString(KEY_ACTIVE, ""));
-        return value;
-    }
-
-    public synchronized List<Info> profiles() {
-        List<Info> result = new ArrayList<Info>();
-        String active = prefs.getString(KEY_ACTIVE, "");
-        for (String id : ids()) {
+    public Info info(String id) {
+        synchronized (STORE_LOCK) {
             Info value = new Info();
+            if (id == null || id.length() == 0 || !containsId(id)) return value;
             value.id = id;
             value.name = prefs.getString(metaKey(id, "name"), "");
             value.type = prefs.getString(metaKey(id, "type"), "");
             value.endpoint = prefs.getString(metaKey(id, "endpoint"), "");
             value.updatedAt = prefs.getLong(metaKey(id, "updatedAt"), 0L);
             value.configured = prefs.getBoolean(metaKey(id, "configured"), false);
-            value.active = id.equals(active);
-            result.add(value);
+            value.active = id.equals(prefs.getString(KEY_ACTIVE, ""));
+            return value;
         }
-        return result;
     }
 
-    private synchronized void migrateLegacy() {
-        if (!ids().isEmpty()) return;
-        String raw = secure.get(LEGACY_SECRET_KEY);
-        if (raw.length() == 0) return;
-        try {
-            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
-            String id = "legacy-" + UUID.randomUUID().toString();
-            secure.put(secretKey(id), raw.trim());
-            String name = legacyPrefs.getString("name", parsed.name);
-            String type = legacyPrefs.getString("type", parsed.type);
-            String endpoint = legacyPrefs.getString("endpoint", parsed.endpoint);
-            long updatedAt = legacyPrefs.getLong("updatedAt", System.currentTimeMillis());
-            writeMetadata(id, name, type, endpoint, updatedAt);
-            prefs.edit().putString(KEY_IDS, id).putString(KEY_ACTIVE, id).apply();
-            secure.clear(LEGACY_SECRET_KEY);
-            legacyPrefs.edit().clear().apply();
-        } catch (Exception ignored) {
-            // Keep the old encrypted profile untouched if migration cannot be completed.
+    public List<Info> profiles() {
+        synchronized (STORE_LOCK) {
+            List<Info> result = new ArrayList<Info>();
+            String active = prefs.getString(KEY_ACTIVE, "");
+            for (String id : ids()) {
+                Info value = new Info();
+                value.id = id;
+                value.name = prefs.getString(metaKey(id, "name"), "");
+                value.type = prefs.getString(metaKey(id, "type"), "");
+                value.endpoint = prefs.getString(metaKey(id, "endpoint"), "");
+                value.updatedAt = prefs.getLong(metaKey(id, "updatedAt"), 0L);
+                value.configured = prefs.getBoolean(metaKey(id, "configured"), false);
+                value.active = id.equals(active);
+                result.add(value);
+            }
+            return result;
+        }
+    }
+
+    private void migrateLegacy() {
+        synchronized (STORE_LOCK) {
+            if (!ids().isEmpty()) return;
+            String raw = secure.get(LEGACY_SECRET_KEY);
+            if (raw.length() == 0) return;
+            try {
+                XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
+                String id = "legacy-" + UUID.randomUUID().toString();
+                secure.put(secretKey(id), raw.trim());
+                String name = legacyPrefs.getString("name", parsed.name);
+                String type = legacyPrefs.getString("type", parsed.type);
+                String endpoint = legacyPrefs.getString("endpoint", parsed.endpoint);
+                long updatedAt = legacyPrefs.getLong("updatedAt", System.currentTimeMillis());
+                writeMetadata(id, name, type, endpoint, updatedAt);
+                prefs.edit().putString(KEY_IDS, id).putString(KEY_ACTIVE, id).apply();
+                secure.clear(LEGACY_SECRET_KEY);
+                legacyPrefs.edit().clear().apply();
+            } catch (Exception ignored) {
+                // Keep the old encrypted profile untouched if migration cannot be completed.
+            }
         }
     }
 
