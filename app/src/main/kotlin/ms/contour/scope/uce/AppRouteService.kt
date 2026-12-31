@@ -800,7 +800,7 @@ class AppRouteService : VpnService() {
         val active: Boolean get() = running || _state.value.phase == AppRoutesPhase.STARTING
 
         fun start(context: Context) = ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context)
-        internal fun quickAd(context: Context, card: String, scope: AppAdScope) { if (active) context.startService(AppAdQuickOverlay.intent(context, card, scope).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, reportTicket)) }
+        internal fun quickAd(context: Context, card: String, scope: AppAdScope) { if (active) context.startService(Intent(context, AppRouteService::class.java).setAction(AppAdQuickOverlay.ACTION).putExtra("card", card).putExtra("package", scope.pkg).putExtra("epoch", scope.epoch).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, reportTicket)) }
 
         /** Команды работающему туннелю: запись и TLS-инспектор. */
         fun command(context: Context, action: String) { if (active) context.startService(Intent(context, AppRouteService::class.java).setAction(action).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, reportTicket)) }

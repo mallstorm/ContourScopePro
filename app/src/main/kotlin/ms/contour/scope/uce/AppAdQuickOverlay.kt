@@ -25,9 +25,6 @@ internal class AppAdQuickOverlay(private val context: Context, private val worke
     private val owns: (AppAdScope) -> Boolean, private val apply: () -> Unit) {
     companion object {
         const val ACTION = "ms.contour.scope.approutes.QUICK_AD"
-        fun intent(context: Context, card: String, scope: AppAdScope) =
-            Intent(context, AppRouteService::class.java).setAction(ACTION)
-                .putExtra("card", card).putExtra("package", scope.pkg).putExtra("epoch", scope.epoch)
     }
     private val handler = Handler(Looper.getMainLooper())
     private val token = AtomicLong()
