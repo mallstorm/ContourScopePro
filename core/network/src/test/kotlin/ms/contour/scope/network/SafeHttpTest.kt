@@ -110,4 +110,47 @@ class SafeHttpTest {
         assertEquals(null, opened[1].getRequestProperty("If-None-Match"))
     }
 
+
+    @Test fun credentialHeadersNeverCrossOriginEvenWhenServerRedirects() {
+        val opened=mutableListOf<Fake>()
+        val http=SafeHttp(resolver={arrayOf(InetAddress.getByName("93.184.216.34"))},open={url->
+            Fake(url,if(url.host=="public.test")302 else 200,"ok",if(url.host=="public.test")"https://other.test/x" else null).also(opened::add)
+        })
+        val headers=mapOf("Authorization" to "Bearer fixture","Cookie" to "fixture=secret","X-API-Key" to "fixture",
+            "Referer" to "https://public.test/?token=fixture","User-Agent" to "owned-test","Host" to "evil.test")
+        assertEquals(true,http.get(request("https://public.test/").copy(headers=headers)).ok)
+        assertEquals("Bearer fixture",opened[0].getRequestProperty("Authorization"))
+        assertEquals(null,opened[0].getRequestProperty("Host"))
+        for(key in listOf("Authorization","Cookie","X-API-Key","Referer"))assertEquals(null,opened[1].getRequestProperty(key))
+        assertEquals("owned-test",opened[1].getRequestProperty("User-Agent"))
+    }
+
+    @Test(timeout=10000) fun realTransportConnectsOnlyToResolvedAddressWithOriginalHost() {
+        val loop=InetAddress.getByName("127.0.0.1")
+        val resolverCalls=java.util.concurrent.atomic.AtomicInteger()
+        java.net.ServerSocket(0,1,loop).use{server->
+            server.soTimeout=4000
+            val worker=java.util.concurrent.Executors.newSingleThreadExecutor()
+            try{
+                val received=worker.submit<String>{
+                    server.accept().use{socket->
+                        socket.soTimeout=3000
+                        val input=socket.getInputStream().bufferedReader()
+                        assertEquals("GET /owned HTTP/1.1",input.readLine())
+                        var host=""
+                        while(true){val line=input.readLine()?:break;if(line.isEmpty())break;if(line.startsWith("Host:",true))host=line.substringAfter(':').trim()}
+                        socket.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
+                        socket.getOutputStream().flush();host
+                    }
+                }
+                val http=SafeHttp(resolver={name->assertEquals("owned.invalid",name);assertEquals(1,resolverCalls.incrementAndGet());arrayOf(loop)})
+                // Test owns the deliberately chosen private destination. No DNS or remote endpoint is contacted.
+                val response=http.get(request("http://owned.invalid:${server.localPort}/owned",true))
+                assertEquals(true,response.ok);assertEquals("ok",String(response.body))
+                assertEquals("owned.invalid:${server.localPort}",received.get(4,java.util.concurrent.TimeUnit.SECONDS))
+                assertEquals(1,resolverCalls.get())
+            }finally{worker.shutdownNow()}
+        }
+    }
+
 }

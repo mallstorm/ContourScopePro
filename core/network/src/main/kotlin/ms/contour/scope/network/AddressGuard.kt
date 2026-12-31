@@ -37,12 +37,14 @@ object AddressGuard {
             (b[0] == 203 && b[1] == 0 && b[2] == 113))
 
     /** Разрешает имя и проверяет каждый полученный адрес; подключаться следует именно к возвращённому. */
-    fun resolve(host: String, userProvided: Boolean, resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName): InetAddress {
+    fun resolve(host: String, userProvided: Boolean, resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName): InetAddress =
+        resolveAll(host,userProvided,resolver).first()
+
+    fun resolveAll(host: String, userProvided: Boolean, resolver: (String) -> Array<InetAddress> = InetAddress::getAllByName): List<InetAddress> {
         val all = resolver(host.trim('[', ']'))
         if (all.isEmpty()) throw java.net.UnknownHostException(host)
         if (!userProvided && all.any { !isPublic(it) }) throw BlockedAddress("Частный или служебный адрес из публичного источника заблокирован")
-        // IPv4 первым: туннель и многие серверы с Reality/gRPC не отвечают по IPv6, а другие клиенты берут именно IPv4.
-        return all.firstOrNull { it is java.net.Inet4Address } ?: all.first()
+        return all.distinct().sortedBy { if(it is Inet4Address)0 else 1 }
     }
 
     /** Защита от циклической маршрутизации: внешний сервер не может быть нашим же локальным шлюзом. */

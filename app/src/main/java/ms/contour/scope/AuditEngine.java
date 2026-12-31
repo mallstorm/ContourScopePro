@@ -34,12 +34,7 @@ public final class AuditEngine {
             URL url = new URL(result.target);
             result.host = url.getHost();
             result.ipAddresses = resolveAddresses(result.host);
-            connection = (HttpURLConnection) ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, url);
-            connection.setConnectTimeout(9000);
-            connection.setReadTimeout(12000);
-            connection.setInstanceFollowRedirects(true);
-            connection.setRequestProperty("User-Agent", UA);
-            connection.setRequestProperty("Accept", "text/html,application/xhtml+xml");
+            connection = CrawlerEngine.openScoped(url,9000,12000,UA,"text/html,application/xhtml+xml","GET");
             result.httpCode = connection.getResponseCode();
             result.finalUrl = connection.getURL().toString();
             result.https = "https".equalsIgnoreCase(connection.getURL().getProtocol());
@@ -274,11 +269,7 @@ public final class AuditEngine {
         HttpURLConnection connection = null;
         try {
             URL url = new URI(base.getProtocol(), null, base.getHost(), base.getPort(), path, null, null).toURL();
-            connection = (HttpURLConnection) ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, url);
-            connection.setConnectTimeout(3500);
-            connection.setReadTimeout(3500);
-            connection.setInstanceFollowRedirects(true);
-            connection.setRequestProperty("User-Agent", UA);
+            connection = CrawlerEngine.openScoped(url,3500,3500,UA,"","GET");
             int code = connection.getResponseCode();
             String type = safe(connection.getContentType()).toLowerCase(Locale.US);
             return code >= 200 && code < 400 && (expected.length() == 0 || type.contains(expected));

@@ -438,7 +438,7 @@ public final class CrawlerEngine {
     }
 
     private static void loadSitemap(String sitemapUrl, String rootOrigin, Config config, Set<String> urls, int level) {
-        if (level > 2 || urls.size() >= MAX_SITEMAP_URLS) return;
+        if (level > 2 || urls.size() >= MAX_SITEMAP_URLS || !sameHost(rootOrigin,sitemapUrl)) return;
         try {
             Fetch fetch = fetch(sitemapUrl, config, MAX_SITEMAP_BYTES);
             if (fetch.status < 200 || fetch.status >= 400) return;
@@ -457,15 +457,34 @@ public final class CrawlerEngine {
         } catch (Exception ignored) { }
     }
 
+    /** Open an exact site-scoped chain, using the existing selected ToolRoutes transport. */
+    public static HttpURLConnection openScoped(java.net.URL scope, int connect, int read, String agent, String accept, String method) throws Exception {
+        java.net.URL current=scope;
+        if(!ms.contour.scope.network.SiteRedirectScope.valid(scope)) throw new java.io.IOException("Некорректный адрес сайта");
+        for(int hop=0;hop<=5;hop++) {
+            HttpURLConnection c=(HttpURLConnection)ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE,current);
+            boolean keep=false;
+            try {
+                c.setConnectTimeout(connect);c.setReadTimeout(read);c.setInstanceFollowRedirects(false);c.setRequestMethod(method);
+                c.setRequestProperty("User-Agent",agent);if(!accept.isEmpty())c.setRequestProperty("Accept",accept);
+                c.setRequestProperty("Accept-Encoding","identity");
+                int status=c.getResponseCode();
+                if(status<300||status>=400||status==304){keep=true;return c;}
+                String location=c.getHeaderField("Location");
+                if(location==null||location.trim().isEmpty()){keep=true;return c;}
+                java.net.URL next=new java.net.URL(current,location.trim());
+                if(!ms.contour.scope.network.SiteRedirectScope.redirect(scope,current,next))
+                    throw new java.io.IOException("Переход за пределы выбранного сайта не выполнен");
+                current=next;
+            } finally { if(!keep)c.disconnect(); }
+        }
+        throw new java.io.IOException("Слишком много перенаправлений");
+    }
+
     private static Fetch fetch(String url, Config config, int limit) throws Exception {
         long started = System.currentTimeMillis();
-        HttpURLConnection connection = (HttpURLConnection) ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, new java.net.URL(url));
-        connection.setConnectTimeout(config.connectTimeoutMs);
-        connection.setReadTimeout(config.readTimeoutMs);
-        connection.setInstanceFollowRedirects(true);
-        connection.setRequestProperty("User-Agent", UA);
-        connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml,text/xml,text/plain,*/*;q=0.3");
-        connection.setRequestProperty("Accept-Encoding", "identity");
+        HttpURLConnection connection = openScoped(new java.net.URL(url),config.connectTimeoutMs, config.readTimeoutMs, UA,
+            "text/html,application/xhtml+xml,application/xml,text/xml,text/plain,*/*;q=0.3","GET");
         Fetch fetch = new Fetch();
         fetch.requestedUrl = url;
         try {
@@ -628,9 +647,7 @@ public final class CrawlerEngine {
 
     private static boolean sameHost(String left, String right) {
         try {
-            String a = new URL(left).getHost().toLowerCase(Locale.US);
-            String b = new URL(right).getHost().toLowerCase(Locale.US);
-            return a.equals(b);
+            return ms.contour.scope.network.SiteRedirectScope.inScope(new URL(left),new URL(right));
         } catch (Exception ignored) { return false; }
     }
 

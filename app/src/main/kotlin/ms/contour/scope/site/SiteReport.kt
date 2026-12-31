@@ -294,6 +294,7 @@ object SiteReportBuilder {
 
     private fun links(a: Models.AuditResult, x: SiteExtras.Data): Section {
         val c = ArrayList<Check>()
+        if (x.linksSkipped > 0) c.add(Check("Ссылки без замера: ${x.linksSkipped}",Level.INFO,"Внешний адрес или перенаправление исключено политикой безопасности; маршруты прокси не заменялись системным выходом."))
         if (x.linksChecked > 0) {
             val broken = x.links.filter { it.code == -1 || it.code == 404 || it.code == 410 || it.code >= 500 }
             if (broken.isEmpty()) c.add(Check("Проверенные ссылки работают", Level.GOOD, "Проверено ссылок: ${x.linksChecked}."))

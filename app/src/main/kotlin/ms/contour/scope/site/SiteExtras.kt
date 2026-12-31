@@ -42,7 +42,7 @@ object SiteExtras {
         var page = PageInfo()
         var securityTxt = false
         val links = ArrayList<LinkCheck>()
-        var linksChecked = 0
+        var linksChecked = 0; var linksSkipped = 0
         var html = ""; var bodyRead = false
         /** Оценка картинок: сколько измерено, общий вес, вес JPEG/PNG (кандидаты на WebP/AVIF) и самая тяжёлая. */
         var imgMeasured = 0; var imgBytes = 0L; var imgLegacyBytes = 0L; var imgLegacyCount = 0
@@ -63,7 +63,7 @@ object SiteExtras {
             InetAddress.getByName(host)
             d.dnsMs = System.currentTimeMillis() - dns0
             fetchMain(target, d)
-            if (cancelled()) return d
+            if (cancelled() || d.error.isNotEmpty()) return d
             val finalUrl = URL(d.finalUrl)
             if (finalUrl.protocol == "https") d.tls = inspectTls(finalUrl.host, if (finalUrl.port > 0) finalUrl.port else 443)
             d.httpUpgrades = checkHttpUpgrade(finalUrl.host)
@@ -83,6 +83,7 @@ object SiteExtras {
         val data = Data()
         try {
             fetchMain(normalize(rawTarget), data)
+            if(data.error.isNotEmpty())return data
             val url = URL(data.finalUrl)
             if (url.protocol == "https") data.tls = inspectTls(url.host, if (url.port > 0) url.port else 443)
         } catch (_: Exception) {
@@ -92,6 +93,8 @@ object SiteExtras {
     }
 
     private fun fetchMain(target: String, d: Data) {
+        val scope=URL(target)
+        if(!ms.contour.scope.network.SiteRedirectScope.valid(scope))throw java.io.IOException("Некорректный адрес сайта")
         var url = target
         var hops = 0
         while (true) {
@@ -110,7 +113,11 @@ object SiteExtras {
                 if (code in 300..399 && code != 304) {
                     val location = c.getHeaderField("Location")
                     if (location.isNullOrBlank() || ++hops > 8) { d.finalUrl = url; d.ttfbMs = ttfb; return }
-                    url = URL(URL(url), location).toString(); continue
+                    val current=URL(url);val next=URL(current,location)
+                    if(!ms.contour.scope.network.SiteRedirectScope.redirect(scope,current,next)){
+                        d.error="Переход за пределы выбранного сайта не выполнен";d.finalUrl=url;d.ttfbMs=ttfb;return
+                    }
+                    url=next.toString();continue
                 }
                 d.finalUrl = url; d.ttfbMs = ttfb
                 var i = 0
@@ -151,7 +158,7 @@ object SiteExtras {
 
     /** Переводит ли сайт посетителя с http:// на https://. null — не удалось проверить. */
     private fun checkHttpUpgrade(host: String): Boolean? = try {
-        var url = "http://$host/"; var result: Boolean? = false
+        var url = "http://$host/"; val scope=URL(url);var result: Boolean? = false
         for (i in 0 until 5) {
             val c = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
             try {
@@ -160,7 +167,9 @@ object SiteExtras {
                 val code = c.responseCode
                 val location = c.getHeaderField("Location")
                 if (code in 300..399 && !location.isNullOrBlank()) {
-                    url = URL(URL(url), location).toString()
+                    val current=URL(url);val next=URL(current,location)
+                    if(!ms.contour.scope.network.SiteRedirectScope.redirect(scope,current,next)){result=null;break}
+                    url=next.toString()
                     if (url.startsWith("https://")) { result = true; break }
                 } else break
             } finally { c.disconnect() }
@@ -258,9 +267,9 @@ object SiteExtras {
             val href = attr(m.groupValues[1], "href").trim()
             if (href.isEmpty() || href.startsWith("#") || href.startsWith("mailto:", true) || href.startsWith("tel:", true) || href.startsWith("javascript:", true)) continue
             val abs = try { URL(base, href) } catch (e: Exception) { continue }
-            if (abs.protocol != "http" && abs.protocol != "https") continue
+            if (!ms.contour.scope.network.SiteRedirectScope.valid(abs)) continue
             val clean = abs.toString().substringBefore('#')
-            if (abs.host.removePrefix("www.").equals(base.host.removePrefix("www."), true)) internal.add(clean) else external.add(clean)
+            if (ms.contour.scope.network.SiteRedirectScope.inScope(base,abs)) internal.add(clean) else external.add(clean)
         }
         val takeInternal = internal.take(max * 2 / 3)
         return takeInternal.map { it to true } + external.take(max - takeInternal.size).map { it to false }
@@ -271,8 +280,8 @@ object SiteExtras {
         if (links.isEmpty()) return
         val pool = Executors.newFixedThreadPool(6)
         try {
-            val futures = links.map { (url, internal) -> pool.submit(Callable { LinkCheck(url, if (cancelled()) 0 else status(url), internal) }) }
-            for (f in futures) try { val r = f.get(15, TimeUnit.SECONDS); if (r.code != 0) { d.linksChecked++; d.links.add(r) } } catch (e: Exception) { }
+            val futures = links.map { (url, internal) -> pool.submit(Callable { LinkCheck(url, if (cancelled()) 0 else status(url,base), internal) }) }
+            for (f in futures) try { val r = f.get(15, TimeUnit.SECONDS); if (r.code != 0) { d.linksChecked++; d.links.add(r) } else d.linksSkipped++ } catch (e: Exception) { }
         } finally { pool.shutdownNow() }
     }
 
@@ -288,7 +297,7 @@ object SiteExtras {
         if (urls.isEmpty()) return
         val pool = Executors.newFixedThreadPool(6)
         try {
-            val futures = urls.map { url -> pool.submit(Callable { headSize(url) }) }
+            val futures = urls.map { url -> pool.submit(Callable { headSize(url,base) }) }
             for ((i, f) in futures.withIndex()) try {
                 val (bytes, type) = f.get(12, TimeUnit.SECONDS)
                 if (bytes <= 0) continue
@@ -299,35 +308,58 @@ object SiteExtras {
         } finally { pool.shutdownNow() }
     }
 
-    private fun headSize(url: String): Pair<Long, String> = try {
-        val c = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
-        try {
-            c.connectTimeout = 5000; c.readTimeout = 5000; c.requestMethod = "HEAD"; c.setRequestProperty("User-Agent", UA)
-            if (c.responseCode in 200..299) c.contentLengthLong to (c.contentType ?: "").lowercase() else 0L to ""
-        } finally { c.disconnect() }
-    } catch (e: Exception) { 0L to "" }
+    private fun external(url:String,method:String):ms.contour.scope.network.SafeHttp.Response? {
+        if(ms.contour.scope.uce.ToolRoutes.route(ms.contour.scope.uce.RoutedArea.SITE)!=ms.contour.scope.uce.NetworkRoute.SYSTEM_DEFAULT)return null
+        return ms.contour.scope.network.SafeHttp().get(ms.contour.scope.network.SafeHttp.Request(url,
+            userProvided=false,maxBytes=1,truncate=true,maxRedirects=3,deadlineMs=10_000,
+            headers=mapOf("User-Agent" to UA),method=method))
+    }
 
-    /** Код ответа: сначала HEAD, при отказе — GET. -1 — нет соединения. */
-    fun status(url: String): Int {
+    private fun headSize(url: String,base:URL): Pair<Long, String> = try {
+        val target=URL(url)
+        if(!ms.contour.scope.network.SiteRedirectScope.inScope(base,target)) {
+            val response=external(url,"HEAD")
+            if(response?.ok==true)response.contentLength to response.contentType.lowercase() else 0L to ""
+        } else {
+            val c=ms.contour.scope.CrawlerEngine.openScoped(target,5000,5000,UA,"","HEAD")
+            try { if(c.responseCode in 200..299)c.contentLengthLong to (c.contentType?:"").lowercase() else 0L to "" }
+            finally{c.disconnect()}
+        }
+    } catch (_: Exception) { 0L to "" }
+
+    /** 0 — intentionally unmeasured (out-of-scope/blocked); -1 — connection failure. */
+    fun status(url:String,base:URL?=null):Int {
+        val target=runCatching{URL(url)}.getOrNull()?:return 0
+        if(!ms.contour.scope.network.SiteRedirectScope.valid(target))return 0
+        if(base!=null&&!ms.contour.scope.network.SiteRedirectScope.inScope(base,target)){
+            for(method in listOf("HEAD","GET")){
+                val r=external(url,method)?:return 0
+                if(r.failure in setOf(ms.contour.scope.network.SafeHttp.Failure.BLOCKED,ms.contour.scope.network.SafeHttp.Failure.BAD_URL,
+                        ms.contour.scope.network.SafeHttp.Failure.INSECURE_REDIRECT))return 0
+                if(method=="HEAD"&&r.status in listOf(405,403,501,400))continue
+                return if(r.status>0)r.status else -1
+            }
+            return -1
+        }
         for (method in listOf("HEAD", "GET")) {
             try {
-                val c = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
+                val c=ms.contour.scope.CrawlerEngine.openScoped(target,6000,6000,UA,"",method)
                 try {
-                    c.connectTimeout = 6000; c.readTimeout = 6000; c.requestMethod = method
-                    c.instanceFollowRedirects = true; c.setRequestProperty("User-Agent", UA)
-                    val code = c.responseCode
-                    if (method == "HEAD" && (code == 405 || code == 403 || code == 501 || code == 400)) continue
+                    val code=c.responseCode
+                    if(method=="HEAD"&&code in listOf(405,403,501,400))continue
                     return code
-                } finally { c.disconnect() }
-            } catch (e: Exception) { if (method == "GET") return -1 }
+                }finally{c.disconnect()}
+            }catch(e:Exception){
+                if(e.message?.contains("Переход за пределы")==true)return 0
+                if(method=="GET")return -1
+            }
         }
         return -1
     }
 
     private fun exists(url: String, mustContain: String): Boolean = try {
-        val c = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.SITE, URL(url)) as HttpURLConnection
+        val c=ms.contour.scope.CrawlerEngine.openScoped(URL(url),5000,5000,UA,"","GET")
         try {
-            c.connectTimeout = 5000; c.readTimeout = 5000; c.setRequestProperty("User-Agent", UA)
             c.responseCode == 200 && String(readAll(c.inputStream, 20000)).contains(mustContain, true)
         } finally { c.disconnect() }
     } catch (e: Exception) { false }
