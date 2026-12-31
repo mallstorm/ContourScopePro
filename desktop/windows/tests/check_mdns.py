@@ -8,7 +8,7 @@ def reply(q,kind):
     if kind==b"_services._dns-sd._udp.local":
         body=rr(b"\xc0\x0c",12,name(b"_contour._tcp.local"))
         return q[:2]+struct.pack("!HHHHH",0x8400,1,1,0,0)+q[12:]+body
-    port=8080 if kind==b"_http._tcp.local" else 3399 if kind==b"_rdp._tcp.local" else 12345
+    port=8080 if kind==b"_http._tcp.local" else 3399 if kind==b"_rdp._tcp.local" else 2222 if kind==b"_ssh._tcp.local" else 12345
     instance=name(b"Fixture."+kind);target=name(b"server.local")
     body=rr(b"\xc0\x0c",12,instance)+rr(instance,33,struct.pack("!HHH",0,0,port)+target)+rr(target,1,socket.inet_aton("127.0.0.1"))+rr(target,1,socket.inet_aton("8.8.8.8"))
     return q[:2]+struct.pack("!HHHHH",0x8400,1,1,0,3)+q[12:]+body
@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET,socket.S
                 assert addr[0]=="127.0.0.1"
                 kind=question(q);seen.add(kind);counts[kind]=counts.get(kind,0)+1
                 if kind==b"_services._dns-sd._udp.local" and counts[kind]==2:receipt.write_text("received")
-                if kind in (b"_services._dns-sd._udp.local",b"_http._tcp.local",b"_rdp._tcp.local",b"_contour._tcp.local"):
+                if kind in (b"_services._dns-sd._udp.local",b"_http._tcp.local",b"_rdp._tcp.local",b"_ssh._tcp.local",b"_contour._tcp.local"):
                     packet=reply(q,kind)
                     if kind==b"_http._tcp.local":
                         bad=bytes([packet[0]^0xff])+packet[1:]
@@ -42,4 +42,4 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_INET,socket.S
     assert not errors,errors
     assert b"_http._tcp.local" in seen and b"_contour._tcp.local" in seen,seen
     assert proc.returncode==0
-    assert counts.get(b"_services._dns-sd._udp.local")==2 and counts.get(b"_http._tcp.local")==1 and counts.get(b"_rdp._tcp.local")==1 and sum(counts.values())==14,counts
+    assert counts.get(b"_services._dns-sd._udp.local")==2 and counts.get(b"_http._tcp.local")==1 and counts.get(b"_rdp._tcp.local")==1 and counts.get(b"_ssh._tcp.local")==1 and sum(counts.values())==14,counts

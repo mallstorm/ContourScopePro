@@ -1,4 +1,5 @@
 #include "contour/ssh_safety.hpp"
+#include "contour/ssh_live_ticket.hpp"
 #include <array>
 #include <iostream>
 #include <stdexcept>
@@ -7,6 +8,13 @@ int main(){unsigned n=0;try{
  auto need=[&](bool ok,const char* why){++n;if(!ok)throw std::runtime_error(why);};auto reject=[&](auto fn,const char* why){bool threw=false;try{fn();}catch(...){threw=true;}need(threw,why);};
  std::array<std::uint8_t,32> digest{};for(unsigned i=0;i<32;++i)digest[i]=i;
  auto changed=digest;changed[31]^=1;need(ssh_scoped_hash_matches(digest,digest)&&!ssh_scoped_hash_matches(digest,changed)&&!ssh_scoped_hash_matches(digest,{})&&!ssh_scoped_hash_matches({},digest)&&!ssh_scoped_hash_matches(digest,std::span<const std::uint8_t>(digest.data(),31)),"scoped rekey exact raw32; changed/missing/truncated denied");
+ SshLiveTicket a(180000),b(180000),expired(1);
+ need(a.can_probe(179999)&&!a.can_probe(180001)&&!expired.begin_auth(0),"declaration expiry");
+ need(a.begin_auth(180000)&&!a.begin_auth(180000)&&!a.can_probe(180000),"one consumed auth start");
+ need(a.finish_auth(180000)&&a.authenticated()&&a.valid(180001)&&!a.begin_auth(180001),"active session beyond declaration deadline; no reconnect");
+ a.revoke();need(!a.valid(0)&&!a.finish_auth(0)&&!a.begin_auth(0)&&b.can_probe(0),"sticky exact revocation, unrelated ticket unchanged");
+ need(b.begin_auth(1),"new ticket");b.revoke();need(!b.finish_auth(2)&&!b.valid(2),"late successful result denied after cancel");
+ SshLiveTicket late(100);need(late.begin_auth(99)&&!late.finish_auth(101)&&!late.valid(101),"expiry during authentication");
  auto pin=ssh_fingerprint(digest);need(pin=="SHA256:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","OpenSSH SHA256 exactly");need(ssh_pin_valid(pin)&&ssh_pin_matches(pin,pin),"pin match");auto diff=pin;diff[8]='B';need(!ssh_pin_matches(diff,pin),"pin mismatch");diff=pin;diff.back()='9';need(!ssh_pin_valid(diff),"noncanonical Base64");need(!ssh_pin_valid(pin+"="),"no padding");
  need(ssh_path("/home/test/")=="/home/test"&&ssh_child("/","hello") == "/hello","canonical path");need(ssh_child("/home","Ева.txt")=="/home/Ева.txt","Unicode path");
  for(auto bad:{"relative","/a/../x","/a//b","/a/./b","/a/\\x","/a/\t"})reject([&]{ssh_path(bad);},"unsafe path");

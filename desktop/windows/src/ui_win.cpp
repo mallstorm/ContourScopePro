@@ -25,6 +25,7 @@
 #include "contour/rfb_win.hpp"
 #include "contour/snmp.hpp"
 #include "contour/ssh_win.hpp"
+#include "contour/ssh_live_ticket.hpp"
 #include "contour/ftp_win.hpp"
 #include "contour/smb_win.hpp"
 #include "contour/mqtt_win.hpp"
@@ -529,11 +530,11 @@ struct App {
         }
     }
     void route_power_suspend(){
-        if(route_sleep_seen)return;route_sleep_seen=true;++route_epoch;route_sleep_was_ready=route_phase==RouteHostPhase::ready&&!route_stop_requested&&!route_recovery_required;route_sleep_was_waiting=route_restore_wait.pending();route_sleep_config=route_sleep_was_ready?route_active_config_identity:route_restore_config;
+        if(route_sleep_seen)return;route_sleep_seen=true;++route_epoch;revoke_guided_ssh();route_sleep_was_ready=route_phase==RouteHostPhase::ready&&!route_stop_requested&&!route_recovery_required;route_sleep_was_waiting=route_restore_wait.pending();route_sleep_config=route_sleep_was_ready?route_active_config_identity:route_restore_config;
         route_restore_wait.cancel();KillTimer(hwnd,route_restore_wait_timer);route_resume_wait.cancel();KillTimer(hwnd,route_resume_timer);route_resume_auto=false;
     }
     void route_power_resume(){
-        if(!route_sleep_seen)return;route_sleep_seen=false;++route_epoch;
+        if(!route_sleep_seen)return;route_sleep_seen=false;++route_epoch;revoke_guided_ssh();
         const bool had_route=std::exchange(route_sleep_was_ready,false),was_waiting=std::exchange(route_sleep_was_waiting,false);
         if(!had_route){if(was_waiting&&!route_sleep_config.empty()&&route_sleep_config==route_restore_config_identity()&&intent.start_routing(false)&&!route_recovery_required&&!route_busy()&&!route_stop_requested)schedule_route_restore("После сна: ожидание физической сети.");else route_restore_update(route_busy()?"После сна: начатая операция маршрутизации продолжается; автоматический повтор не запущен.":"После сна: маршрутизация выключена; автоматический запуск не запрошен.");return;}
         route_resume_auto=intent.start_routing(false)&&!route_stop_requested;route_resume_generation=route_resume_wait.begin(GetTickCount64(),30000);SetTimer(hwnd,route_resume_timer,1500,nullptr);route_restore_update("После сна: проверка действующего туннеля без изменения сети.");
@@ -590,7 +591,7 @@ struct App {
             try{store=std::make_unique<Store>(directory,true);}catch(...){}
         }
     }
-    ~App(){if(router_prepare_worker.joinable()){router_prepare_worker.request_stop();router_prepare_worker.join();}if(network_scope_worker.joinable()){network_scope_worker.request_stop();network_scope_worker.join();}for(auto* cache:{&scan_history_cache,&source_history_cache})if(cache->worker.joinable()){cache->worker.request_stop();cache->worker.join();}if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_check_worker.joinable()){route_check_worker.request_stop();route_check_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
+    ~App(){revoke_guided_ssh();if(router_prepare_worker.joinable()){router_prepare_worker.request_stop();router_prepare_worker.join();}if(network_scope_worker.joinable()){network_scope_worker.request_stop();network_scope_worker.join();}for(auto* cache:{&scan_history_cache,&source_history_cache})if(cache->worker.joinable()){cache->worker.request_stop();cache->worker.join();}if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_check_worker.joinable()){route_check_worker.request_stop();route_check_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}smart_dns_core.request_stop();mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);if(gateway_health_worker.joinable()){gateway_health_worker.request_stop();gateway_health_worker.join();}if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}if(browser)browser->close();route_monitor.select({});route_host.wait_stop();if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}smart_dns_core.stop();tor_core.stop();i2p_core.stop();dpi_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(guided_ssh_cleanup.joinable())guided_ssh_cleanup.join();clear_mask_hits(mask_pending);if(input_font)DeleteObject(input_font);}
     RootState& state(){return roots[static_cast<std::size_t>(root)];}
     std::map<int,std::string>& values(){return state().inputs[state().page];}
     bool& ownership_confirmed(){return state().consents[state().page];}
@@ -786,7 +787,7 @@ struct App {
         if(root==1&&(state().page=="tool:smartdns"||state().page=="dns-custom"||state().page=="dns-catalog-assign"))return "Smart DNS";
         if(root==1&&state().page=="tool:dpi")return "Локальный шлюз · ByeDPI";
         if(root==1&&state().page=="tool:blocking")return "Диагностика сети";
-        if(root==1&&state().page=="tool:devices")return "Моя сеть";
+        if(root==1&&(state().page=="tool:devices"||state().page=="ssh-live"))return "Моя сеть";
         if(root==1&&(state().page=="tool:anon"||state().page=="browser"||state().page=="browser-bookmarks"))return "Браузер и приватные сети";
         if(root==1&&(routing_workspace_page(state().page)||state().page.starts_with("card-")))return "Маршрутизация";
         if(root==1&&state().page.starts_with("tool:")){const auto id=state().page.substr(5);for(const auto& t:tools())if(t.id==id)return t.title;}
@@ -798,6 +799,7 @@ struct App {
         if(root==2)return "Текущие задачи, результаты и история проверок";
         if(root==3)return "Локальное хранилище, проекты и отчёты";
         const auto page=state().page;
+        if(page=="ssh-live")return "SSH / SFTP · точное локальное устройство";
         if(page=="settings")return "Интерфейс, запуск, сеть и компоненты";
         if(page=="profile-scan")return "Проверка сохранённых профилей и источников";
         if(page=="routing-sources")return "Каталог источников · загрузка и проверка выбранных кандидатов";
@@ -924,7 +926,7 @@ struct App {
     }
     void finish() {
         if(!running||!done)return;
-        if(worker.joinable())worker.join();finish_lan_services();finish_gateway_view();finish_device_web_view();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false)){clear_camera();std::lock_guard lock(live_mutex);if(live.target=="local://camera"){live.state=TaskState::cancelled;live.result="onvif_cancelled";live.facts={{"ONVIF","error","Результат отозван при закрытии страницы или окна",0}};}}
+        if(worker.joinable())worker.join();finish_guided_ssh();finish_lan_services();finish_gateway_view();finish_device_web_view();finish_dbip_result();finish_mask_result();wifi_busy=false;wifi_meter=false;radio_busy=false;radio_meter=false;dish_busy=false;finish_dish_cache();if(radio_discard.exchange(false))radio_leave();dav_busy=false;snmp_busy=false;ssh_busy=false;ftp_busy=false;smb_busy=false;if(smb_discard.exchange(false))smb_leave();dlna_busy=false;camera_busy=false;if(camera_discard.exchange(false)){clear_camera();std::lock_guard lock(live_mutex);if(live.target=="local://camera"){live.state=TaskState::cancelled;live.result="onvif_cancelled";live.facts={{"ONVIF","error","Результат отозван при закрытии страницы или окна",0}};}}
         if(live_batch)checkpoint_batch();else{auto r=snapshot();persist(r);if(r.target=="local://adapters")refresh_connection();if(router_saved_result_id&&r.id==router_saved_result_id){
             if(r.state==TaskState::cancelled)router_prepare_status="Чтение сохранённого профиля остановлено. См. локальную историю.";
             else if(r.state==TaskState::completed&&r.result=="router_read")router_prepare_status="Снимок сохранённого профиля получен · №"+std::to_string(r.id)+".";
@@ -933,10 +935,10 @@ struct App {
             router_saved_result_id=0;
         }}blocking_active_report_id=0;running=false;tray();build();
     }
-    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running)worker.request_stop();if(source_running){source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;source_worker.request_stop();}if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
+    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running){if(guided_ssh_work)revoke_guided_ssh();worker.request_stop();}if(source_running){source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;source_worker.request_stop();}if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
     bool cancel_report(const TaskRunIdentity& requested){
         if(!running||!worker.joinable())return false;const auto live_report=snapshot();
-        return stop_matching_job({TaskWorkKind::report,std::to_string(live_report.id),report_generation},requested,worker.get_stop_source());
+        const auto stopped=stop_matching_job({TaskWorkKind::report,std::to_string(live_report.id),report_generation},requested,worker.get_stop_source());if(stopped&&guided_ssh_work)revoke_guided_ssh();return stopped;
     }
     std::function<void()> report_cancel_action(std::optional<std::int64_t> expected={}){
         const auto id=expected.value_or(running?snapshot().id:0);const TaskRunIdentity identity{TaskWorkKind::report,std::to_string(id),report_generation};
@@ -2200,7 +2202,7 @@ struct App {
         float y=542;label("Последние проверки",0,y,w,27,16,true);y+=34;unsigned n=0;
         for(const auto& r:history)if(r.title=="SEO · обход сайта"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,65,[this,id=r.id]{show_report(id);});y+=73;if(++n==5)break;}return y+12;
     }
-    bool network_scope_visible(){return root==1&&(state().page=="tool:devices"||state().page=="tool:myip"||(state().page=="rdp"&&guided_rdp&&guided_rdp->owner.expires_ms>1)||(state().page=="tool:scanner"&&guided_lan_ports&&guided_lan_ports->expires_ms>1)||(lan_service_flow_id&&state().page=="report"&&state().selected==lan_service_flow_id)||(gateway_flow_id&&state().page=="report"&&state().selected==gateway_flow_id)||(device_web_flow_id&&state().page=="report"&&state().selected==device_web_flow_id));}
+    bool network_scope_visible(){return root==1&&(state().page=="tool:devices"||state().page=="tool:myip"||(guided_ssh_view()&&guided_ssh&&guided_ssh->ticket.valid(GetTickCount64()))||(state().page=="rdp"&&guided_rdp&&guided_rdp->owner.expires_ms>1)||(state().page=="tool:scanner"&&guided_lan_ports&&guided_lan_ports->expires_ms>1)||(lan_service_flow_id&&state().page=="report"&&state().selected==lan_service_flow_id)||(gateway_flow_id&&state().page=="report"&&state().selected==gateway_flow_id)||(device_web_flow_id&&state().page=="report"&&state().selected==device_web_flow_id));}
     bool network_scope_needs_repaint(){return state().page=="tool:myip"||state().page=="tool:devices";}
     std::string network_stamp(const std::string& value,std::uint64_t epoch,std::uint64_t generation)const noexcept{
         try{auto material=network_receipt_material(value,network_receipt_session,epoch,generation);if(material.empty())return {};std::array<unsigned char,32> bytes{};if(!sha256_bytes_win(material,bytes))return {};std::string id;for(auto v:bytes){id+="0123456789abcdef"[v>>4];id+="0123456789abcdef"[v&15];}return id;}catch(...){return {};}
@@ -2216,14 +2218,15 @@ struct App {
     }
     void finish_network_scope(){
         if(network_scope_worker.joinable())network_scope_worker.join();network_scope_busy=false;std::optional<std::pair<std::uint64_t,NetworkScopeSnapshot>> result;{std::lock_guard lock(network_scope_mutex);result=std::move(network_scope_pending);network_scope_pending.reset();}
-        if(!result||!network_scope_visible()||!IsWindowVisible(hwnd)||IsIconic(hwnd)||result->first!=route_epoch.load()){if(gateway_open_request)revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();return;}
+        if(!result||!network_scope_visible()||!IsWindowVisible(hwnd)||IsIconic(hwnd)||result->first!=route_epoch.load()){if(gateway_open_request)revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();revoke_guided_ssh();return;}
         const bool changed=network_scope_epoch!=result->first||network_scope_ui.route_digest!=result->second.route_digest||network_scope_ui.lan!=result->second.lan||network_scope_ui.default_interfaces!=result->second.default_interfaces||network_scope_ui.gateway_inventory_complete!=result->second.gateway_inventory_complete||network_scope_ui.gateway_routes!=result->second.gateway_routes||network_scope_ui.adapters.size()!=result->second.adapters.size()||!network_scope_ui.observed_ms||
             !std::equal(network_scope_ui.adapters.begin(),network_scope_ui.adapters.end(),result->second.adapters.begin(),result->second.adapters.end(),[](const auto& a,const auto& b){return a.name==b.name&&a.addresses==b.addresses&&a.dns==b.dns&&a.gateway==b.gateway&&a.up==b.up&&a.index==b.index&&a.ipv6_index==b.ipv6_index;});
         std::string identity=result->second.route_digest;for(const auto& row:result->second.lan)identity+="|"+row.digest;
         const bool drift=network_seen&&identity!=network_last_observed;if(drift)++network_scope_generation;network_seen=true;network_last_observed=std::move(identity);
-        network_scope_epoch=result->first;network_scope_ui=std::move(result->second);if(guided_lan_ports&&guided_lan_ports->expires_ms>1&&!guided_scope_matches(*guided_lan_ports,network_scope_ui))invalidate_service_port_draft();bool gateway_revoked=false;if(gateway_device_state&&!gateway_owner_matches(gateway_device_state->owner,network_scope_ui)){revoke_gateway_view();gateway_revoked=true;}bool declarations_revoked=false;if(lan_service_flow_owner&&!guided_scope_matches(*lan_service_flow_owner,network_scope_ui)){revoke_lan_service_view();declarations_revoked=true;}if(guided_rdp&&guided_rdp->owner.expires_ms>1&&!guided_rdp_current())revoke_guided_rdp();finish_guided_rdp_after_sample(network_scope_serial);if(guided_rdp_view()&&guided_rdp&&guided_rdp->owner.expires_ms>1){if(auto c=GetDlgItem(viewport,26052))EnableWindow(c,guided_rdp_current());}const bool opened=finish_gateway_open_after_sample(network_scope_serial);const bool device_web_revoked=guard_device_web_scope();const bool device_web_opened=finish_device_web_open_after_sample(network_scope_serial);if((changed||drift||declarations_revoked||gateway_revoked||opened||device_web_revoked||device_web_opened)&&network_scope_needs_repaint())build();else if(state().page=="tool:myip"){if(auto c=GetDlgItem(viewport,25605)){const auto timestamp=wide("Локальный снимок · "+network_scope_ui.observed_when);SetWindowTextW(c,timestamp.c_str());InvalidateRect(c,nullptr,FALSE);}}
+        network_scope_epoch=result->first;network_scope_ui=std::move(result->second);if(guided_ssh)guard_guided_ssh();if(guided_lan_ports&&guided_lan_ports->expires_ms>1&&!guided_scope_matches(*guided_lan_ports,network_scope_ui))invalidate_service_port_draft();bool gateway_revoked=false;if(gateway_device_state&&!gateway_owner_matches(gateway_device_state->owner,network_scope_ui)){revoke_gateway_view();gateway_revoked=true;}bool declarations_revoked=false;if(lan_service_flow_owner&&!guided_scope_matches(*lan_service_flow_owner,network_scope_ui)){revoke_lan_service_view();declarations_revoked=true;}if(guided_rdp&&guided_rdp->owner.expires_ms>1&&!guided_rdp_current())revoke_guided_rdp();finish_guided_rdp_after_sample(network_scope_serial);if(guided_rdp_view()&&guided_rdp&&guided_rdp->owner.expires_ms>1){if(auto c=GetDlgItem(viewport,26052))EnableWindow(c,guided_rdp_current());}const bool opened=finish_gateway_open_after_sample(network_scope_serial);const bool device_web_revoked=guard_device_web_scope();const bool device_web_opened=finish_device_web_open_after_sample(network_scope_serial);if((changed||drift||declarations_revoked||gateway_revoked||opened||device_web_revoked||device_web_opened)&&network_scope_needs_repaint())build();else if(state().page=="tool:myip"){if(auto c=GetDlgItem(viewport,25605)){const auto timestamp=wide("Локальный снимок · "+network_scope_ui.observed_when);SetWindowTextW(c,timestamp.c_str());InvalidateRect(c,nullptr,FALSE);}}
     }
     void network_scope_tick(){
+        if(guided_ssh)guard_guided_ssh();
         if(!network_scope_visible()){KillTimer(hwnd,network_scope_timer);network_scope_ui={};return;}
         if(!IsWindowVisible(hwnd)||IsIconic(hwnd)){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();network_scope_ui={};if(network_scope_worker.joinable())network_scope_worker.request_stop();return;}
         if(!network_ui_fresh()&&network_scope_ui.observed_ms){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();network_scope_ui={};if(network_scope_needs_repaint())build();}
@@ -2419,6 +2422,15 @@ struct App {
 
     struct LanDeviceDraft{LanScope scope;std::string target,scope_digest,route_digest,stamp;std::uint64_t epoch=0,generation=0,expires_ms=0;unsigned short exact_port=0;};
     std::optional<LanDeviceDraft> guided_lan_ports,guided_lan_router;
+    struct GuidedSsh {
+        const LanDeviceDraft owner;const unsigned short port;SshLiveTicket ticket;
+        std::mutex mutex;std::shared_ptr<SshScopeLease> lease;std::shared_ptr<SshClient> client;
+        SshHostKey observed;SftpList files;std::string note,output,final_status;std::filesystem::path key_file;std::optional<Report> pending_report;
+        bool file_mode=false,ui_revoked=false;std::size_t page=0;
+        GuidedSsh(LanDeviceDraft scope,unsigned short p):owner(std::move(scope)),port(p),ticket(owner.expires_ms){}
+    };
+    std::shared_ptr<GuidedSsh> guided_ssh,guided_ssh_work;
+    std::atomic_bool guided_ssh_cleanup_done=true;std::jthread guided_ssh_cleanup;
     std::uint64_t lan_exact_port_ticket=0;
     struct GuidedRdp {LanDeviceDraft owner;unsigned short port=0;bool declared=false,started=false;};
     std::optional<GuidedRdp> guided_rdp;
@@ -2790,6 +2802,7 @@ struct App {
         if(declaration){const auto* snapshot=current_service_snapshot(scope);if(!snapshot||!lan_service_selected(*declaration,target,declaration->port)||std::find(snapshot->rows.begin(),snapshot->rows.end(),*declaration)==snapshot->rows.end())return;draft->expires_ms=snapshot->observed_ms+lan_service_max_age_ms;draft->exact_port=declaration->port;}
         state().inputs["tool:scanner"][target_id]=target;state().inputs["tool:scanner"][code_id]=declaration?std::to_string(declaration->port):"21,22,23,80,443,554,631,3389,3390,5900,8080,8443,9100";++lan_exact_port_ticket;guided_lan_ports=std::move(draft);push("tool:scanner");
     }
+#include "ui_ssh_live.inc"
     void open_lan_rdp(const LanScope& scope,const std::string& fact,const std::string& stamp,unsigned short port,std::optional<LanServiceDeclaration> declaration={}){
         const auto host=fact.substr(0,fact.find(" · "));auto owner=current_lan_draft(scope,host);
         const auto now_rows=current_lan_rows(scope,network_scope_ui.scopes);
@@ -2810,10 +2823,10 @@ struct App {
         std::vector<LanServiceDeclaration> rows;if(const auto* snapshot=current_service_snapshot(*scope))for(const auto& row:snapshot->rows)if(row.ip==host)rows.push_back(row);
         if(rows.empty()){label("Нет текущих объявлений этого устройства.",0,y,w,28,12,false,false,palette.muted);y+=32;}
         const unsigned pages=std::max(1u,static_cast<unsigned>((rows.size()+11)/12));lan_service_page=std::min(lan_service_page,pages-1);
-        for(std::size_t n=lan_service_page*12;n<rows.size()&&n<(lan_service_page+1)*12;++n){const auto row=rows[n];const float bw=std::min(112.f,w*.29f);const bool rdp=row.protocol=="RDP"&&row.port;
-            auto desc=row.protocol+(row.port?":"+std::to_string(row.port):" · порт неизвестен");auto text=label(desc,0,y,w-bw*(rdp?2:1)-12,34,13,true);fit_text(text,desc);
-            if(row.port){auto check=dense_button("Проверить TCP "+host+":"+std::to_string(row.port),"TCP порт",w-bw*(rdp?2:1)-(rdp?6:0),y,bw,32,[this,scope,fact,stamp,row]{open_lan_ports(*scope,fact,stamp,row);});EnableWindow(check,!running);}
-            if(rdp){auto draft=dense_button("Параметры RDP "+host+":"+std::to_string(row.port),"RDP",w-bw,y,bw,32,[this,scope,fact,stamp,row]{open_lan_rdp(*scope,fact,stamp,row.port,row);});EnableWindow(draft,!running);}y+=39;
+        for(std::size_t n=lan_service_page*12;n<rows.size()&&n<(lan_service_page+1)*12;++n){const auto row=rows[n];const float bw=std::min(112.f,w*.29f);const bool rdp=row.protocol=="RDP"&&row.port,ssh=lan_ssh_draft_allowed(row,host,row.port);
+            auto desc=row.protocol+(row.port?":"+std::to_string(row.port):" · порт неизвестен");auto text=label(desc,0,y,w-bw*((rdp||ssh)?2:1)-12,34,13,true);fit_text(text,desc);
+            if(row.port){auto check=dense_button("Проверить TCP "+host+":"+std::to_string(row.port),"TCP порт",w-bw*((rdp||ssh)?2:1)-((rdp||ssh)?6:0),y,bw,32,[this,scope,fact,stamp,row]{open_lan_ports(*scope,fact,stamp,row);});EnableWindow(check,!running);}
+            if(rdp){auto draft=dense_button("Параметры RDP "+host+":"+std::to_string(row.port),"RDP",w-bw,y,bw,32,[this,scope,fact,stamp,row]{open_lan_rdp(*scope,fact,stamp,row.port,row);});EnableWindow(draft,!running);}if(ssh){auto draft=dense_button("SSH / SFTP "+host+":"+std::to_string(row.port),"SSH / SFTP",w-bw,y,bw,32,[this,scope,fact,stamp,row]{open_lan_ssh(*scope,fact,stamp,row);},false,26071+static_cast<int>(n%12));EnableWindow(draft,!running);}y+=39;
             const bool http=lan_device_web_allowed(row,host,row.port,false,false),https=lan_device_web_allowed(row,host,row.port,true,false);const float split=(w-8)/2;
             if(http){auto web=dense_button("Проверить HTTP корень "+host+":"+std::to_string(row.port),"Проверить HTTP /",0,y,https?split:w,32,[this,scope,fact,stamp,row]{start_device_web(*scope,fact,stamp,row.port,false,row);});EnableWindow(web,!running&&!router_prepare_busy&&!device_web_open_request&&!gateway_open_request);}
             if(https){auto web=dense_button("Проверить HTTPS корень "+host+":"+std::to_string(row.port),"Проверить HTTPS /",http?split+8:0,y,http?split:w,32,[this,scope,fact,stamp,row]{start_device_web(*scope,fact,stamp,row.port,true,row);});EnableWindow(web,!running&&!router_prepare_busy&&!device_web_open_request&&!gateway_open_request);}
@@ -3660,14 +3673,14 @@ struct App {
         return {host,static_cast<unsigned short>(port)};
     }
     void probe_ssh(){
-        if(!wifi_idle())return;auto [host,port]=ssh_endpoint();
+        if(!wifi_idle()||!guided_ssh_can_enter_manual())return;auto [host,port]=ssh_endpoint();
         launch_ssh("Проверка ключа",[this,host,port](std::stop_token stop){
             auto key=SshClient::probe(host,port,stop);std::lock_guard lock(ssh_mutex);ssh_observed=std::move(key);
             return "Ключ получен без отправки учётных данных. Сверьте отпечаток независимо.";
         });
     }
     void connect_ssh(){
-        if(!wifi_idle())return;auto [host,port]=ssh_endpoint();auto pin=trim(values()[extra_id]);if(!ssh_pin_valid(pin))throw std::invalid_argument("Введите точный SHA256: отпечаток, предварительно проверенный на сервере");
+        if(!wifi_idle()||!guided_ssh_can_enter_manual())return;auto [host,port]=ssh_endpoint();auto pin=trim(values()[extra_id]);if(!ssh_pin_valid(pin))throw std::invalid_argument("Введите точный SHA256: отпечаток, предварительно проверенный на сервере");
         auto auth=std::make_shared<SshAuth>();auth->user=trim(values()[marker_id]);auth->secret=take_gateway_input(4510);auth->private_key=ssh_key_file;
         if(MessageBoxW(hwnd,L"Подключиться к вашему SSH-серверу? Пароль или ключ будут использованы только после совпадения SHA-256 отпечатка.",L"Контур · SSH",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         if(auto field=GetDlgItem(viewport,extra_id))SetWindowTextW(field,L"");values()[extra_id].clear();
@@ -5856,7 +5869,7 @@ struct App {
         if(intent.restore)explanation+=L" Состояние сохраняется до ручного отключения; после нового входа Windows потребуется UAC.";
         if(!restoring&&MessageBoxW(hwnd,explanation.c_str(),L"Контур · системная маршрутизация",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         route_stop_requested=false;route_active_config_identity=route_restore_config_identity();{auto physical=read_physical_route_network();route_active_physical_identity=physical.ready&&!physical.other_route?physical.identity:std::string{};}
-        ++route_epoch;route_pending=true;route_feedback.clear();
+        ++route_epoch;revoke_guided_ssh();route_pending=true;route_feedback.clear();
         SetTimer(hwnd,route_timer,500,nullptr);
         try{if(route_need_dpi){dpi_phase=dpi_core.poll();if(dpi_phase==GatewayPhase::off||dpi_phase==GatewayPhase::error){dpi_running=dpi_selected_options();dpi_core.start(bundled_dpi(),dpi_running);dpi_phase=dpi_core.poll();route_started_dpi=true;}SetTimer(hwnd,dpi_timer,350,nullptr);}
         if(route_need_tor&&tor_core.poll()!=TorPhase::ready){if(tor_phase!=TorPhase::starting&&tor_phase!=TorPhase::bootstrapping){tor_core.start(bundled_tor(),directory/L"Tor",true);route_started_tor=true;}tor_phase=tor_core.poll();SetTimer(hwnd,tor_timer,800,nullptr);}
@@ -5865,7 +5878,7 @@ struct App {
     }
     void stop_route(){
         cancel_route_waits();route_restore_note="Автовосстановление отключено вручную.";
-        ++route_epoch;route_stop_requested=true;intent.user_routing(false);try{save_runtime_intent();}catch(...){MessageBoxW(hwnd,L"Остановка продолжится, но выключенное состояние не сохранено. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);}
+        ++route_epoch;revoke_guided_ssh();route_stop_requested=true;intent.user_routing(false);try{save_runtime_intent();}catch(...){MessageBoxW(hwnd,L"Остановка продолжится, но выключенное состояние не сохранено. Проверьте настройки перед следующим запуском.",L"Контур",MB_ICONWARNING);}
         if(!route_busy()){route_feedback="Восстановление маршрутизации отключено";build();return;}
         if(route_pending){route_pending=false;stop_auto_modules();route_feedback="Подключение отменено";route_phase=RouteHostPhase::off;sync_route_monitor();KillTimer(hwnd,route_timer);tray();build();return;}
         route_host.request_stop();route_monitor.select({});route_feedback="Остановка…";build();
@@ -5881,7 +5894,7 @@ struct App {
             }catch(const std::exception& e){route_pending=false;route_feedback=e.what();stop_auto_modules();if(route_attempted&&route_host.rollback_confirmed())finish_route_attempt();changed=true;}
         }
         auto phase=route_host.phase();
-        if(phase!=route_phase&&!route_pending){++route_epoch;route_phase=phase;changed=true;if(phase==RouteHostPhase::error||phase==RouteHostPhase::off){route_pool_display.clear();route_traffic_names.clear();}if(phase==RouteHostPhase::error||phase==RouteHostPhase::off){auto detail=route_host.error();if(!detail.empty())route_feedback=safe_route_note(detail);save_route_diagnostic();}if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
+        if(phase!=route_phase&&!route_pending){++route_epoch;revoke_guided_ssh();route_phase=phase;changed=true;if(phase==RouteHostPhase::error||phase==RouteHostPhase::off){route_pool_display.clear();route_traffic_names.clear();}if(phase==RouteHostPhase::error||phase==RouteHostPhase::off){auto detail=route_host.error();if(!detail.empty())route_feedback=safe_route_note(detail);save_route_diagnostic();}if(phase==RouteHostPhase::ready&&!route_stop_requested&&!intent.routing){intent.user_routing(true);try{save_runtime_intent();}catch(...){route_feedback="Маршрут включён, но сохранить состояние не удалось";}}}
         if(!route_pending&&(phase==RouteHostPhase::off||phase==RouteHostPhase::error)){if(route_attempted){finish_route_attempt();changed=true;}KillTimer(hwnd,route_timer);}
         sync_route_monitor();if(changed){tray();if(IsWindowVisible(hwnd)&&(root==0||(root==1&&(state().page=="tool:keys"||state().page=="route-monitor"||state().page=="route-pools"||state().page=="route-settings"))))build();else update_route_monitor_widgets();}else update_route_monitor_widgets();
     }
@@ -7721,7 +7734,7 @@ struct App {
     }
     void build() {
         if(!hwnd||!viewport||rebuilding)return;
-        guard_lan_service_view();guard_gateway_view();guard_device_web_view();if(guided_rdp&&!guided_rdp_view()){revoke_guided_rdp();guided_rdp.reset();}
+        guard_lan_service_view();guard_gateway_view();guard_device_web_view();if(guided_ssh)guard_guided_ssh();if(guided_rdp&&!guided_rdp_view()){revoke_guided_rdp();guided_rdp.reset();}
         const bool lan_port_editor=root==1&&state().page=="tool:scanner";if(!lan_port_editor&&guided_lan_ports){if(guided_lan_ports->expires_ms){if(lan_service_draft_after_navigation(guided_lan_ports->expires_ms,lan_port_editor)!=guided_lan_ports->expires_ms)invalidate_service_port_draft();}else guided_lan_ports.reset();}if(root!=1||state().page!="tool:routers")guided_lan_router.reset();
         if(rendered_root==1&&rendered_page=="onvif"&&(root!=1||state().page!="onvif")){
             if(root==1&&state().page=="camera-video")++camera_view_epoch;else camera_privacy_leave();
@@ -7902,7 +7915,7 @@ struct App {
         else if(page=="webdav")end=dav_view(contentw);
         else if(page=="vnc")end=vnc_view(contentw);
         else if(page=="snmp")end=snmp_view(contentw);
-        else if(page=="ssh")end=ssh_view(contentw);
+        else if(page=="ssh")end=ssh_view(contentw);else if(page=="ssh-live")end=guided_ssh_screen(contentw);
         else if(page=="ftp")end=ftp_view(contentw);
         else if(page=="smb")end=smb_view(contentw);
         else if(page=="mqtt")end=mqtt_view(contentw);
@@ -8028,7 +8041,7 @@ struct App {
         ShowWindow(hwnd,SW_SHOW);restore_view();
     }
     void toggle_tray() {
-        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){tray_restore_maximized=IsZoomed(hwnd);camera_privacy_leave();mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
+        if(IsWindowVisible(hwnd)&&!IsIconic(hwnd)){if(tray_registered){tray_restore_maximized=IsZoomed(hwnd);revoke_guided_ssh();camera_privacy_leave();mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);}}
         else show_from_tray();
     }
     void tray_command(int choice){if(choice==tray_open)show_from_tray();else if(choice==tray_stop)cancel();else if(choice==tray_route_stop)stop_route();else if(choice==tray_exit)shutdown();}
@@ -8044,7 +8057,7 @@ struct App {
         SetWindowPos(hwnd,nullptr,left,top,width,height,SWP_NOZORDER);
     }
     void shutdown() {
-        revoke_guided_rdp();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();camera_privacy_leave();
+        revoke_guided_ssh();revoke_guided_rdp();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();camera_privacy_leave();
         KillTimer(hwnd,component_timer);if(component_worker.joinable()){component_worker.request_stop();component_worker.join();}if(route_recovery_worker.joinable()){route_recovery_worker.request_stop();route_recovery_worker.join();}mask_leave();qr_leave();if(qr_worker.joinable())qr_worker.join();clear_qr_result(qr_pending_result);
         if(rdp_client)rdp_stop();
         clear_survey();radio_leave();smb_leave();
@@ -8053,7 +8066,7 @@ struct App {
         if(vnc)vnc->stop();
         KillTimer(hwnd,restore_timer);cancel_route_waits();KillTimer(hwnd,watch_timer);if(watch_worker.joinable()){watch_worker.request_stop();watch_worker.join();}
         if(tv_worker.joinable()){tv_worker.request_stop();tv_worker.join();}
-        exiting=true;smart_dns_core.request_stop();KillTimer(hwnd,smart_dns_timer);KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);smart_dns_core.stop();reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}
+        exiting=true;smart_dns_core.request_stop();KillTimer(hwnd,smart_dns_timer);KillTimer(hwnd,browser_timer);if(browser)browser->close();route_pending=false;route_monitor.select({});route_host.wait_stop();if(route_attempted)finish_route_attempt();KillTimer(hwnd,route_timer);if(dpi_worker.joinable()){dpi_worker.request_stop();dpi_worker.join();}if(dns_worker.joinable()){dns_worker.request_stop();dns_worker.join();}KillTimer(hwnd,gateway_timer);KillTimer(hwnd,dpi_timer);KillTimer(hwnd,tor_timer);KillTimer(hwnd,i2p_timer);smart_dns_core.stop();reset_gateway_health();if(gateway_health_worker.joinable())gateway_health_worker.join();gateway.stop();dpi_core.stop();tor_core.stop();i2p_core.stop();if(source_worker.joinable()){source_worker.request_stop();source_worker.join();}if(scan_worker.joinable()){scan_worker.request_stop();scan_worker.join();}if(subscription_worker.joinable()){subscription_worker.request_stop();subscription_worker.join();}if(connection_worker.joinable()){connection_worker.request_stop();connection_worker.join();}if(worker.joinable()){worker.request_stop();worker.join();}if(guided_ssh_cleanup.joinable())guided_ssh_cleanup.join();finish_guided_ssh();if(guided_ssh_cleanup.joinable())guided_ssh_cleanup.join();
         clear_mask_hits(mask_pending);
         if(running){if(live_batch)checkpoint_batch();else{auto result=snapshot();if(result.result=="device_web_observed"){result.state=TaskState::cancelled;result.result="cancelled";result.units_done=0;result.facts={{"Веб","error","Наблюдение отозвано при закрытии окна",0}};result.finished=utc_now();}if(camera_discard&&result.target=="local://camera"){result.state=TaskState::cancelled;result.result="onvif_cancelled";result.facts={{"ONVIF","error","Результат отозван при закрытии окна",0}};}persist(result);}running=false;}
         if(store&&!store->readonly())try {
@@ -8075,8 +8088,8 @@ struct App {
         case WM_PRINT:{auto result=DefWindowProcW(hwnd,msg,wp,lp);if(lp&PRF_NONCLIENT)paint_native_scrollbar(reinterpret_cast<HDC>(wp));return result;}
         case WM_NCLBUTTONDOWN:case WM_NCLBUTTONUP:case WM_NCMOUSEMOVE:if(wp==HTVSCROLL){auto result=DefWindowProcW(hwnd,msg,wp,lp);paint_native_scrollbar();return result;}break;
         case WM_ERASEBKGND:return 1;
-        case WM_SHOWWINDOW:if(!wp){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();camera_privacy_leave();qr_leave();invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;}else{if(task_activity_page())SetTimer(hwnd,task_activity_timer,750,nullptr);PostMessageW(hwnd,qr_refresh_message,0,0);PostMessageW(hwnd,camera_video_message,0,0);PostMessageW(hwnd,lan_service_refresh_message,0,0);}break;
-        case WM_SIZE:if(wp==SIZE_MINIMIZED){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();camera_privacy_leave();qr_leave();invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);tray_restore_maximized=tray_restore_maximized||(p.flags&WPF_RESTORETOMAXIMIZED)!=0;if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(wp==SIZE_MAXIMIZED)tray_restore_maximized=true;else if(wp==SIZE_RESTORED&&IsWindowVisible(hwnd))tray_restore_maximized=false;if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
+        case WM_SHOWWINDOW:if(!wp){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();revoke_guided_ssh();camera_privacy_leave();qr_leave();invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;}else{if(task_activity_page())SetTimer(hwnd,task_activity_timer,750,nullptr);PostMessageW(hwnd,qr_refresh_message,0,0);PostMessageW(hwnd,camera_video_message,0,0);PostMessageW(hwnd,lan_service_refresh_message,0,0);}break;
+        case WM_SIZE:if(wp==SIZE_MINIMIZED){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();revoke_guided_ssh();camera_privacy_leave();qr_leave();invalidate_router_profile_operation();KillTimer(hwnd,task_activity_timer);rendered_live_activities.clear();live_activity_rendered_valid=false;WINDOWPLACEMENT p{sizeof(p)};GetWindowPlacement(hwnd,&p);tray_restore_maximized=tray_restore_maximized||(p.flags&WPF_RESTORETOMAXIMIZED)!=0;if(tray_registered)ShowWindow(hwnd,SW_HIDE);return 0;}if(wp==SIZE_MAXIMIZED)tray_restore_maximized=true;else if(wp==SIZE_RESTORED&&IsWindowVisible(hwnd))tray_restore_maximized=false;if(background.target)background.target->Resize(D2D1::SizeU(LOWORD(lp),HIWORD(lp)));build();return 0;
         case WM_DPICHANGED:{auto* rect=reinterpret_cast<RECT*>(lp);SetWindowPos(hwnd,nullptr,rect->left,rect->top,rect->right-rect->left,rect->bottom-rect->top,SWP_NOZORDER);colors();build();return 0;}
         case WM_SETTINGCHANGE:refresh_caption_capability();colors();SetWindowPos(hwnd,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);build();return 0;
         case WM_GETMINMAXINFO:{DefWindowProcW(hwnd,msg,wp,lp);auto* limits=reinterpret_cast<MINMAXINFO*>(lp);limits->ptMinTrackSize={px(640),px(480)};return 0;}
@@ -8086,7 +8099,7 @@ struct App {
         case scan_message:finish_scan_update();return 0;
         case scanner_rating_message:finish_scanner_history();return 0;
         case network_scope_message:finish_network_scope();return 0;
-        case lan_service_refresh_message:if(root==1&&(state().page=="tool:devices"||state().page=="rdp")&&IsWindowVisible(hwnd)&&!IsIconic(hwnd))build();return 0;
+        case lan_service_refresh_message:if(root==1&&(state().page=="tool:devices"||state().page=="rdp"||state().page=="ssh-live")&&IsWindowVisible(hwnd)&&!IsIconic(hwnd))build();return 0;
         case router_prepare_message:finish_router_prepare();return 0;
         case route_check_message:finish_route_check();return 0;
         case source_message:finish_source_update();return 0;
@@ -8113,7 +8126,7 @@ struct App {
             return 0;
         }
         case WM_POWERBROADCAST:
-            if(wp==PBT_APMSUSPEND){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();camera_privacy_leave();qr_leave();app_socket_monitor.select({});route_power_suspend();return TRUE;}
+            if(wp==PBT_APMSUSPEND){invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();revoke_guided_ssh();camera_privacy_leave();qr_leave();app_socket_monitor.select({});route_power_suspend();return TRUE;}
             if(wp==PBT_APMRESUMEAUTOMATIC||wp==PBT_APMRESUMESUSPEND){route_power_resume();PostMessageW(hwnd,lan_service_refresh_message,0,0);PostMessageW(hwnd,qr_refresh_message,0,0);PostMessageW(hwnd,camera_video_message,0,0);return TRUE;}
             break;
         case WM_TIMER:
@@ -8192,13 +8205,13 @@ struct App {
                 auto menu=CreatePopupMenu();AppendMenuW(menu,MF_STRING,tray_open,L"Открыть Контур");if(running)AppendMenuW(menu,MF_STRING,tray_stop,L"Остановить задачу");if(route_busy()||route_restore_wait.pending()||route_resume_wait.pending())AppendMenuW(menu,MF_STRING,tray_route_stop,route_busy()?L"Отключить маршрутизацию":L"Отменить восстановление");AppendMenuW(menu,MF_STRING,tray_exit,L"Выход");
                 POINT p;GetCursorPos(&p);SetForegroundWindow(hwnd);int chosen=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_RIGHTBUTTON,p.x,p.y,0,hwnd,nullptr);DestroyMenu(menu);PostMessageW(hwnd,WM_NULL,0,0);tray_command(chosen);
             }return 0;}
-        case WM_QUERYENDSESSION:invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();camera_privacy_leave();qr_leave();cancel();return TRUE;
-        case WM_ENDSESSION:if(wp)shutdown();else {PostMessageW(hwnd,qr_refresh_message,0,0);PostMessageW(hwnd,camera_video_message,0,0);}return 0;
+        case WM_QUERYENDSESSION:invalidate_service_port_draft();revoke_lan_service_view();revoke_gateway_view();revoke_device_web_view();revoke_guided_rdp();revoke_guided_ssh();camera_privacy_leave();qr_leave();cancel();return TRUE;
+        case WM_ENDSESSION:if(wp)shutdown();else {PostMessageW(hwnd,lan_service_refresh_message,0,0);PostMessageW(hwnd,qr_refresh_message,0,0);PostMessageW(hwnd,camera_video_message,0,0);}return 0;
         case WM_CLOSE:
-            invalidate_router_profile_operation();
+            revoke_guided_ssh();invalidate_router_profile_operation();
             if(tray_registered&&close_to_tray){tray_restore_maximized=IsZoomed(hwnd);camera_privacy_leave();mask_leave();qr_leave();clear_survey();radio_leave();smb_leave();if(rdp_client)rdp_stop();if(console)console->stop();if(mqtt)mqtt->stop();if(vnc){vnc->control(false);vnc->stop();}ShowWindow(hwnd,SW_HIDE);return 0;}
             shutdown();return 0;
-        case WM_DESTROY:camera_privacy_leave();if(native_dns_images){if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);ImageList_Destroy(native_dns_images);native_dns_images=nullptr;}PostQuitMessage(0);return 0;
+        case WM_DESTROY:revoke_guided_ssh();camera_privacy_leave();if(native_dns_images){if(native_dns_list)ListView_SetImageList(native_dns_list,nullptr,LVSIL_SMALL);ImageList_Destroy(native_dns_images);native_dns_images=nullptr;}PostQuitMessage(0);return 0;
         }
         return DefWindowProcW(hwnd,msg,wp,lp);
     }

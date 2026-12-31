@@ -11,6 +11,7 @@ inline bool lan_service_receipt_current(std::uint64_t observed,std::uint64_t now
 // credential, history, advertised query/path or implied open-port proof.
 struct LanServiceDeclaration {std::string ip,protocol;unsigned short port=0;bool operator==(const LanServiceDeclaration&)const=default;};
 inline bool lan_service_selected(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return port&&declaration.ip==host&&declaration.port==port;}
+inline bool lan_ssh_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return lan_service_selected(declaration,host,port)&&declaration.protocol=="SSH";}
 inline bool lan_rdp_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port,bool explicit_unconfirmed)noexcept{return explicit_unconfirmed?(port==3389||port==3390):lan_service_selected(declaration,host,port)&&declaration.protocol=="RDP";}
 inline bool lan_device_web_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port,bool https,bool manual)noexcept{
     if(manual)return port==(https?443:80);

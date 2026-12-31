@@ -13,7 +13,7 @@ void require(bool ok,const char* why){if(!ok)throw std::runtime_error(why);}
 int main(int argc,char** argv){
     try{
         if(argc!=3)throw std::runtime_error("fixture port and owned receipt required");auto port=static_cast<unsigned short>(std::stoi(argv[1]));auto found=mdns_loopback_fixture(port);
-        require(found.responses>=3&&found.rejected>=2,"real UDP responses and refusal not observed");require(found.services.size()==3,"service count not confirmed");
+        require(found.responses>=3&&found.rejected>=2,"real UDP responses and refusal not observed");require(found.services.size()==4,"service count not confirmed");
         bool http=false,extra=false;
         for(const auto& item:found.services){require(item.responder=="127.0.0.1"&&item.service.ipv4==std::vector<std::string>{"127.0.0.1"},"foreign address not filtered");
             auto type=mdns_display(item.service.type);if(type=="_http._tcp.local"&&item.service.port==8080)http=true;if(type=="_contour._tcp.local"&&item.service.port==12345)extra=true;}
@@ -21,9 +21,10 @@ int main(int argc,char** argv){
         require(lan_service_receipt_current(1,180001,7,7)&&!lan_service_receipt_current(1,180002,7,7)&&!lan_service_receipt_current(100,99,7,7)&&!lan_service_receipt_current(0,1,7,7)&&!lan_service_receipt_current(1,2,7,8),"transient declaration lifetime/owner gate");
         require(lan_service_draft_current(0,100)&&!lan_service_draft_current(1,1)&&lan_service_draft_current(180001,180001)&&!lan_service_draft_current(180001,180002),"guided draft expiry/revocation never defaults to ordinary");
         require(lan_service_draft_after_navigation(180001,true)==180001&&lan_service_draft_after_navigation(180001,false)==1&&lan_service_draft_after_navigation(1,true)==1&&lan_service_draft_after_navigation(0,false)==0,"exact editor transition/leave cannot resurrect derived draft");
-        auto declarations=lan_service_declarations(found,{},nullptr);require(declarations==std::vector<LanServiceDeclaration>{{"127.0.0.1","HTTP",8080},{"127.0.0.1","RDP",3399},{"127.0.0.1","mDNS",12345}},"actual same-responder typed declarations incorrect");
+        auto declarations=lan_service_declarations(found,{},nullptr);require(declarations==std::vector<LanServiceDeclaration>{{"127.0.0.1","HTTP",8080},{"127.0.0.1","RDP",3399},{"127.0.0.1","SSH",2222},{"127.0.0.1","mDNS",12345}},"actual same-responder typed declarations incorrect");
         require(lan_service_selected(declarations[1],"127.0.0.1",3399)&&!lan_service_selected(declarations[1],"127.0.0.2",3399)&&!lan_service_selected(declarations[1],"127.0.0.1",3389),"exact declared port");
         require(lan_rdp_draft_allowed(declarations[1],"127.0.0.1",3399,false)&&!lan_rdp_draft_allowed(declarations[0],"127.0.0.1",8080,false)&&lan_rdp_draft_allowed({},"192.168.188.22",3390,true)&&!lan_rdp_draft_allowed({},"192.168.188.22",3399,true),"RDP declared vs user chosen unconfirmed");
+        require(lan_ssh_draft_allowed(declarations[2],"127.0.0.1",2222)&&!lan_ssh_draft_allowed(declarations[2],"127.0.0.2",2222)&&!lan_ssh_draft_allowed(declarations[2],"127.0.0.1",22)&&!lan_ssh_draft_allowed(declarations[1],"127.0.0.1",3399),"SSH exact declared nonstandard port, no inference from RDP");
         require(lan_rdp_owner_current(true,true,true,true,1000,1000)&&!lan_rdp_owner_current(false,true,true,true,1000,999)&&!lan_rdp_owner_current(true,false,true,true,1000,999)&&!lan_rdp_owner_current(true,true,false,true,1000,999)&&!lan_rdp_owner_current(true,true,true,false,1000,999)&&!lan_rdp_owner_current(true,true,true,true,1,1)&&!lan_rdp_owner_current(true,true,true,true,1000,1001),"guided RDP scope, consent ticket, expiry, revoked sentinel");
         require(lan_guided_start_available(false,true,true)&&!lan_guided_start_available(true,true,true)&&!lan_guided_start_available(false,false,true)&&!lan_guided_start_available(false,true,false),"one explicit guided start only even if native returns Ready");
         auto foreign=found;for(auto& x:foreign.services)x.service.ipv4={"192.168.188.22"};require(lan_service_declarations(foreign,{},nullptr).empty(),"foreign advertised A becomes a responder endpoint");
