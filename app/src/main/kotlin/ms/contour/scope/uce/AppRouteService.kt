@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit
 /** VPN, в котором каждое приложение идёт через свой сервер. Один туннель Android, несколько выходов Xray. */
 class AppRouteService : VpnService() {
     private val worker = AppRouteRestore.worker()
+    private val quickAds by lazy { AppAdQuickOverlay(this, worker, { scope -> sessionTicket > 0 && sessionTicket == reportTicket && scope in uidAdScopes.values && ms.contour.scope.vpn.session.VpnSessionManager.owns(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket) }, { guarded { apply() } }) }
     private val coreLock = Any()
     @Volatile private var tun: ParcelFileDescriptor? = null
     /** Приложения, с которыми поднят текущий интерфейс. */
@@ -133,6 +134,7 @@ class AppRouteService : VpnService() {
                 val pkg = intent?.getStringExtra(EXTRA_PKG).orEmpty()
                 if (!active) stopSelf() else worker.execute { returnPrimary(pkg) }
             }
+            AppAdQuickOverlay.ACTION -> quickAds.open(intent)
             ACTION_CHECK -> { if (monitor != null) wake.release() else if (tun == null && !AppRouteAutostart.wanted(this)) stopSelf() }
             ACTION_RECORD_START, ACTION_RECORD_STOP, ACTION_INSPECTOR_START, ACTION_INSPECTOR_STOP -> {
                 val action = intent?.action
@@ -740,6 +742,7 @@ class AppRouteService : VpnService() {
     private fun foreground(text: String) = AppRouteNotification.show(this, sessionTicket, text)
 
     override fun onRevoke() {
+        quickAds.close()
         if (ms.contour.scope.vpn.session.VpnSessionManager.owns(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)) {
             AppRouteAutostart.set(this, false)
         }
@@ -748,6 +751,7 @@ class AppRouteService : VpnService() {
     }
 
     override fun onDestroy() {
+        quickAds.close()
         restore.cancel()
         worker.execute {
             stopCore(); closeTunnel(); running = false
@@ -796,6 +800,7 @@ class AppRouteService : VpnService() {
         val active: Boolean get() = running || _state.value.phase == AppRoutesPhase.STARTING
 
         fun start(context: Context) = ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context)
+        internal fun quickAd(context: Context, card: String, scope: AppAdScope) { if (active) context.startService(AppAdQuickOverlay.intent(context, card, scope).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, reportTicket)) }
 
         /** Команды работающему туннелю: запись и TLS-инспектор. */
         fun command(context: Context, action: String) { if (active) context.startService(Intent(context, AppRouteService::class.java).setAction(action).putExtra(ms.contour.scope.vpn.session.VpnContract.SESSION, reportTicket)) }

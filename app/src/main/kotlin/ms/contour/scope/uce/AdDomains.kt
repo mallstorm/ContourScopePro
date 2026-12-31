@@ -184,6 +184,7 @@ object AppDomains {
         synchronized(lock) {
             if (scope in retired) return
             perScope.getOrPut(scope) { Log() }.put(name, 1, now, true)
+            AppAdQuickEvidence.observe(scope, name)
             trimLocked()
             revision++
             scheduleLocked(false)

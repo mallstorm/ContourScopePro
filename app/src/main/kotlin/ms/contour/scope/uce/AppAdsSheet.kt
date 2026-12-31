@@ -84,7 +84,7 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, saving:
                 !uniqueUid -> "Android не выделил приложению отдельный UID. Раздельно наблюдать и блокировать его нельзя."
                 saveFailed -> "Не удалось сохранить настройки. Повторите применение."
                 saving -> "Сохраняю настройки…"
-                !live -> "Маршрутизация выключена. Запустите её, откройте игру и вернитесь сюда."
+                !live -> "Маршрутизация выключена. Запустите её, откройте приложение и вернитесь сюда."
                 !card.enabled || !card.assigned -> "Карточка выключена или не настроена."
                 !isApplied -> "Настройки сохранены, но ещё не применены."
                 else -> "Правила применены к этому приложению."
@@ -93,6 +93,20 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, saving:
             if (live && uniqueUid && card.enabled && card.assigned && !isApplied) {
                 TextButton(onClick = onApply, modifier = Modifier.fillMaxWidth()) { Text("Применить маршруты") }
             }
+            Button(onClick = {
+                if (!android.provider.Settings.canDrawOverlays(context)) {
+                    runCatching { context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        android.net.Uri.parse("package:${context.packageName}"))) }
+                        .onFailure { android.widget.Toast.makeText(context, "Откройте разрешение «Поверх других приложений» в настройках Android", android.widget.Toast.LENGTH_LONG).show() }
+                } else if (adScope != null) {
+                    runCatching {
+                        AppRouteService.quickAd(context, card.id, adScope)
+                        onDismiss()
+                        context.packageManager.getLaunchIntentForPackage(pkg)?.let { context.startActivity(it) }
+                    }.onFailure { android.widget.Toast.makeText(context, "Не удалось открыть быстрый блокировщик", android.widget.Toast.LENGTH_SHORT).show() }
+                }
+            }, enabled = isApplied && !saving && !saveFailed, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Реклама сейчас · открыть кнопку") }
+            Text("Разрешите показ поверх приложений и снова нажмите кнопку. В течение 3 минут учитываются только свежие известные рекламные домены выбранного приложения. Плеер может переподключиться; встроенная реклама может остаться.", style = MaterialTheme.typography.labelSmall)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Известные рекламные сети", style = MaterialTheme.typography.titleSmall)
@@ -125,7 +139,7 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, saving:
                 item {
                     Text(if (loading) "Загружаю наблюдения…" else if (suspects.isEmpty()) "Новых рекламных узлов пока не видно" else "Похоже на рекламу и слежку (${suspects.size})",
                         Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
-                    Text("Учитываются видимые TLS, DNS и HTTP-имена только этой игры. Системный DNS с общим владельцем не приписывается игре.", style = MaterialTheme.typography.labelSmall)
+                    Text("Учитываются видимые TLS, DNS и HTTP-имена только этого приложения. Системный DNS с общим владельцем не приписывается приложению.", style = MaterialTheme.typography.labelSmall)
                 }
                 items(suspects, key = { "s:${it.host}" }) { HostRow(it, it.host in picked, true, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
                 if (others.isNotEmpty()) {

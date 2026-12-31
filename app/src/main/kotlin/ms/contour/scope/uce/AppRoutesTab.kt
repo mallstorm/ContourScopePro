@@ -50,17 +50,31 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val scope = rememberCoroutineScope()
     var pendingWrite by remember(engine.db) { mutableStateOf(AppRouteSaveQueue.pending(engine.db)) }
     var routes by remember(engine.db) { mutableStateOf(pendingWrite?.routes ?: AppRoutes.load(engine.db)) }
+    var persisted by remember(engine.db) { mutableStateOf(routes) }
+    val externalRevision by AppRouteSaveQueue.externalRevision.collectAsStateWithLifecycle()
     var applying by remember { mutableStateOf(false) }
     var applyJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var saveFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(externalRevision) {
+        if (externalRevision > 0 && pendingWrite == null) {
+            val fresh = withContext(Dispatchers.IO) { AppRoutes.load(engine.db) }
+            if (pendingWrite == null && !saveFailed) { routes = fresh; persisted = fresh }
+        }
+    }
     LaunchedEffect(pendingWrite) {
         val ticket = pendingWrite ?: return@LaunchedEffect
         val result = ticket.result.await()
         if (pendingWrite === ticket) {
             pendingWrite = null
-            result.onSuccess { routes = it; saveFailed = false }.onFailure {
-                saveFailed = true
-                toast(context, "Не удалось сохранить маршруты. Нажмите «Применить» для повтора.")
+            result.onSuccess { routes = it; persisted = it; saveFailed = false }.onFailure { failure ->
+                if (failure is AppRouteSaveQueue.Conflict) {
+                    val fresh = withContext(Dispatchers.IO) { AppRoutes.load(engine.db) }
+                    if (pendingWrite == null) { routes = fresh; persisted = fresh; saveFailed = false }
+                    toast(context, "Маршруты изменились. Повторите действие.")
+                } else {
+                    saveFailed = true
+                    toast(context, "Не удалось сохранить маршруты. Нажмите «Применить» для повтора.")
+                }
             }
         }
     }
@@ -83,9 +97,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     }
     fun save(next: List<AppRoute>) {
         // Publish the draft immediately; SQLite normalization/write and journal retirement are serialized off the UI.
+        val expected = if (pendingWrite != null) routes else persisted
         routes = next
         saveFailed = false
-        pendingWrite = AppRouteSaveQueue.submit(engine.db, next)
+        pendingWrite = AppRouteSaveQueue.submit(engine.db, next, expected)
     }
 
     suspend fun awaitSaved(expected: List<AppRoute>): Boolean {
