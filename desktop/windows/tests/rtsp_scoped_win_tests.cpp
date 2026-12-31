@@ -40,7 +40,7 @@ int main(int argc,char** argv){
             reject([&]{RtspSession s(wrong,lease,RtspScopedAuth::digest,provider,stop.get_token());},"foreign peer");
             wrong=uri;wrong.port=port==65535?65534:port+1;
             reject([&]{RtspSession s(wrong,lease,RtspScopedAuth::digest,provider,stop.get_token());},"wrong port");
-            for(auto path:{"/a/../b","/a?secret","/a%20","//other","/a@x"}){wrong=uri;wrong.target=path;reject([&]{RtspSession s(wrong,lease,RtspScopedAuth::digest,provider,stop.get_token());},"unsafe path");}
+            for(auto path:{"/a/../b","/a?secret","/a%20","//other","/a@x","/a<bad","/a[bad]"}){wrong=uri;wrong.target=path;reject([&]{RtspSession s(wrong,lease,RtspScopedAuth::digest,provider,stop.get_token());},"unsafe path");}
             reject([&]{RtspSession s(uri,lease,RtspScopedAuth::none,provider,stop.get_token());},"None provider");
             reject([&]{RtspSession s(uri,lease,RtspScopedAuth::digest,{},stop.get_token());},"missing Digest provider");
             reject([&]{RtspSession s(uri,lease,RtspScopedAuth::none,{},{});},"no owner token");
@@ -52,10 +52,10 @@ int main(int argc,char** argv){
             std::cout<<"PASS scoped RTSP preflight no connection or credential provider\n";return 0;
         }
         auto lease=make();
-        bool use_digest=mode=="digest"||mode=="digest-none"||mode=="rechallenge"||mode=="basic"||mode=="partial-challenge"||mode=="provider-revoke";
+        bool use_digest=mode=="digest"||mode=="digest-late"||mode=="unsupported-algorithm"||mode=="unsupported-qop"||mode=="digest-none"||mode=="rechallenge"||mode=="basic"||mode=="partial-challenge"||mode=="provider-revoke";
         auto auth=use_digest?RtspScopedAuth::digest:RtspScopedAuth::none;
         std::function<RtspCredentials()> credentials;if(use_digest)credentials=provider;
-        const bool positive=mode=="none"||mode=="digest"||mode=="queued-revoke"||mode=="idle-revoke";
+        const bool positive=mode=="none"||mode=="digest"||mode=="digest-late"||mode=="queued-revoke"||mode=="idle-revoke";
         if(!positive){
             std::jthread signal;
             if(mode=="partial-challenge"||mode=="provider-revoke"){

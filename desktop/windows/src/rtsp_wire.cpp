@@ -78,7 +78,7 @@ Uri resolve(const Uri& base,std::string_view ref){
 }
 bool scoped_path(std::string_view path)noexcept{
     if(path.empty()||path.size()>512||path.front()!='/'||path.starts_with("//"))return false;
-    for(unsigned char c:path)if(c<33||c>126||c=='%'||c=='?'||c=='#'||c=='@'||c==92||c=='"')return false;
+    for(unsigned char c:path)if(c<33||c>126||c=='%'||c=='?'||c=='#'||c=='@'||c==92||c=='"'||c=='<'||c=='>'||c=='{'||c=='}'||c=='|'||c=='^'||c=='`'||c=='['||c==']')return false;
     path.remove_prefix(1);while(!path.empty()){auto segment=take(path,'/');if(segment=="."||segment=="..")return false;}
     return true;
 }
