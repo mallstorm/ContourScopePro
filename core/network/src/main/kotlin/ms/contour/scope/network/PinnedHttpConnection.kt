@@ -27,7 +27,10 @@ internal class PinnedHttpConnection(
         val expected=builder.build().url.host
         super.getRequestProperties().forEach{(k,values)->values.forEach{builder.addHeader(k,it)}}
         val client=OkHttpClient.Builder()
-            .dns(Dns{ host-> if(host.equals(expected,true))addresses else throw UnknownHostException("Unexpected DNS lookup") })
+            .dns(object: Dns {
+                override fun lookup(hostname:String):List<InetAddress> =
+                    if(hostname.equals(expected,true)) addresses else throw UnknownHostException("Unexpected DNS lookup")
+            })
             .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
             .connectionPool(ConnectionPool(0,1,TimeUnit.SECONDS))
             .connectTimeout(connectTimeout.toLong().coerceAtLeast(1),TimeUnit.MILLISECONDS)
