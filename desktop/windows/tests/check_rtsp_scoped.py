@@ -30,7 +30,7 @@ def run(mode, markers):
                 raw, peer=listener.accept()
                 assert peer[0]=="127.0.0.1" and peer[1]
                 accepted.append(peer[1])
-                with raw, raw.makefile("rb") as f:
+                with raw, raw.makefile("rb", buffering=0) as f:
                     raw.settimeout(10);seq=0;nc=0
                     while True:
                         req=read_request(f)
@@ -58,7 +58,19 @@ def run(mode, markers):
                                     if mode=="provider-revoke":
                                         wait_marker(markers/"provider");(markers/"revoke").touch()
                                 if mode in ("provider-revoke","partial-challenge","none-challenge","basic","unsupported-algorithm","unsupported-qop"):
-                                    assert read_request(f) is None,"auth/cleanup bytes after refusal"
+                                    if mode=="partial-challenge":
+                                        # The server deliberately left part of its response
+                                        # unread at cancellation; Windows can close with RST.
+                                        # Reader is unbuffered, so even one actual app byte
+                                        # fails; only EOF or exact WSAECONNRESET is valid.
+                                        try:
+                                            assert raw.recv(1)==b"","auth/cleanup byte after partial challenge"
+                                            print("PASS partial challenge zero later bytes, EOF",flush=True)
+                                        except ConnectionResetError as e:
+                                            assert e.winerror==10054,e
+                                            print("PASS partial challenge zero later bytes, WSAECONNRESET 10054",flush=True)
+                                    else:
+                                        assert read_request(f) is None,"auth/cleanup bytes after refusal"
                                     if mode=="provider-revoke":(markers/"release").touch()
                                     break
                             elif mode=="rechallenge":
