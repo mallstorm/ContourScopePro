@@ -51,8 +51,22 @@ int scoped_fixture(unsigned short port,const std::filesystem::path& local,const 
     reject_scope([&]{busy->exec("fixture-command",operation.get_token());},"revoked in-flight lease reused");busy.reset();
     std::cout<<"PASS scoped SSH: exact bound local/peer/port/interface, wrong pin zero credential release, gated same-socket preauth revoke, idle and actual in-flight revoke exact server close, no reuse; actual SFTP list and command\n";return 0;
 }
+int rekey_fixture(unsigned short port,const std::filesystem::path& local,const std::string& pin){
+    auto lease=SshScopeLease::loopback_fixture(port,[]{return true;});std::stop_source operation;
+    auto c=SshClient::connect_scoped(lease,pin,owned_auth,operation.get_token());auto receipt=lease->receipt();
+    require_scope(receipt&&receipt->source=="127.0.0.1"&&receipt->peer=="127.0.0.1"&&receipt->port==port&&receipt->source_port,"rekey exact owned peer");
+    auto result=c->exec("fixture-rekey-command",operation.get_token());std::string expected;for(unsigned i=0;i<2048;++i)expected+="0123456789ABCDEF";
+    require_scope(result.exit_status&&*result.exit_status==0&&result.output==expected&&c->connected()&&!lease->revoked()&&ssh_pin_matches(pin,c->key().fingerprint),"actual same pinned SSH rekey output/session");
+    auto list=c->open_files(std::string("/"),operation.get_token());require_scope(list.entries.size()==2&&c->connected(),"actual same session SFTP after rekey");
+    lease->revoke();await_scope([&]{return std::filesystem::exists(local/("closed-"+std::to_string(receipt->source_port)));},"exact rekey server peer close missing");
+    require_scope(!c->connected(),"rekey scoped revoke not visible");
+    std::cout<<"PASS actual scoped same-pin 32768-byte output and subsequent SFTP on same exact owned connection\n";return 0;
+}
 }
 int main(int argc,char** argv){
+    if(argc==5&&std::string(argv[1])=="rekey"){
+        try{return rekey_fixture(static_cast<unsigned short>(std::stoi(argv[2])),argv[3],argv[4]);}catch(const std::exception& e){std::cerr<<"Scoped SSH rekey fixture: "<<e.what()<<"\n";return 1;}
+    }
     if(argc==5&&std::string(argv[1])=="scoped"){
         try{return scoped_fixture(static_cast<unsigned short>(std::stoi(argv[2])),argv[3],argv[4]);}catch(const std::exception& e){std::cerr<<"Scoped SSH fixture: "<<e.what()<<"\n";return 1;}
     }

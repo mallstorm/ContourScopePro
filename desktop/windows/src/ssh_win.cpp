@@ -155,16 +155,34 @@ struct SshClient::Impl{
     using SendCallback=ssize_t (*)(libssh2_socket_t,const void*,size_t,int,void**);
     using RecvCallback=ssize_t (*)(libssh2_socket_t,void*,size_t,int,void**);
     SendCallback original_send=nullptr;RecvCallback original_recv=nullptr;
+    std::array<std::uint8_t,32> approved_hostkey{};bool hostkey_latched=false;
     explicit Impl(std::shared_ptr<SshScopeLease> lease={}):scope_lease(std::move(lease)){init_library();}
+    // Called only on the owning serialized libssh2 worker. The pinned libssh2
+    // accessor is a direct read of session->server_hostkey_sha256[_valid],
+    // not a reentrant transport operation. Rekey replaces these bytes.
+    bool current_approved_hostkey()noexcept{
+        if(!hostkey_latched)return true;
+        if(!scope_lease||scope_lease->revoked())return false;
+        auto raw=libssh2_hostkey_hash(session,LIBSSH2_HOSTKEY_HASH_SHA256);
+        const auto current=raw?std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(raw),32):std::span<const std::uint8_t>{};
+        if(ssh_scoped_hash_matches(approved_hostkey,current))return true;
+        scope_lease->revoke();usable=false;return false;
+    }
+    void require_approved_hostkey(){if(!current_approved_hostkey())throw Abort("SSH: подтверждённый ключ сеанса изменился или недоступен");}
+    void latch_approved_hostkey(const std::string& pin){
+        auto raw=libssh2_hostkey_hash(session,LIBSSH2_HOSTKEY_HASH_SHA256);
+        if(!scope_lease||hostkey_latched||!raw||!ssh_pin_matches(pin,ssh_fingerprint({reinterpret_cast<const std::uint8_t*>(raw),32})))throw Abort("SSH: точный ключ сеанса не подтверждён");
+        std::copy_n(reinterpret_cast<const std::uint8_t*>(raw),approved_hostkey.size(),approved_hostkey.begin());hostkey_latched=true;require_approved_hostkey();
+    }
     static LIBSSH2_SEND_FUNC(scoped_send){
-        auto* p=abstract?static_cast<Impl*>(*abstract):nullptr;if(!p||!p->scope_lease||!p->original_send||length>INT_MAX)return -EIO;
+        auto* p=abstract?static_cast<Impl*>(*abstract):nullptr;if(!p||!p->scope_lease||!p->original_send||length>INT_MAX||p->scope_lease->revoked()||!p->current_approved_hostkey())return -EIO;
         return p->scope_lease->impl_->io(socket,[&]{return p->original_send(socket,buffer,length,flags,abstract);});
     }
     static LIBSSH2_RECV_FUNC(scoped_recv){
-        auto* p=abstract?static_cast<Impl*>(*abstract):nullptr;if(!p||!p->scope_lease||!p->original_recv||length>INT_MAX)return -EIO;
+        auto* p=abstract?static_cast<Impl*>(*abstract):nullptr;if(!p||!p->scope_lease||!p->original_recv||length>INT_MAX||p->scope_lease->revoked()||!p->current_approved_hostkey())return -EIO;
         return p->scope_lease->impl_->io(socket,[&]{return p->original_recv(socket,buffer,length,flags,abstract);});
     }
-    Deadline make_deadline(std::stop_token stop,int seconds){auto d=deadline(stop,seconds);if(scope_lease)d.guard=[this]{scope_lease->impl_->require();};return d;}
+    Deadline make_deadline(std::stop_token stop,int seconds){auto d=deadline(stop,seconds);if(scope_lease)d.guard=[this]{scope_lease->impl_->require();require_approved_hostkey();};return d;}
     void scoped_abort()noexcept{if(scope_lease)scope_lease->revoke();usable=false;if(socket.h!=INVALID_SOCKET)shutdown(socket.h,SD_BOTH);}
 
     ~Impl(){
@@ -193,9 +211,9 @@ struct SshClient::Impl{
         std::unique_lock lock(operation_mutex,std::defer_lock);if(scope_lease&&!lock.try_lock())throw Abort("SSH: операция уже выполняется");
         std::stop_callback stopped(stop,[lease=scope_lease]{if(lease)lease->revoke();});
         try{
-            if(scope_lease)scope_lease->impl_->require(true);
-            if constexpr(std::is_void_v<std::invoke_result_t<F>>){f();if(scope_lease)scope_lease->impl_->require(true);}
-            else{auto result=f();if(scope_lease)scope_lease->impl_->require(true);return result;}
+            if(scope_lease){scope_lease->impl_->require(true);require_approved_hostkey();}
+            if constexpr(std::is_void_v<std::invoke_result_t<F>>){f();if(scope_lease){scope_lease->impl_->require(true);require_approved_hostkey();}}
+            else{auto result=f();if(scope_lease){scope_lease->impl_->require(true);require_approved_hostkey();}return result;}
         }catch(const Refused&){if(scope_lease&&scope_lease->revoked())scoped_abort();throw;}catch(...){scoped_abort();throw;}
     }
     void handshake(std::string host,unsigned short port,const Deadline& d){
@@ -306,7 +324,7 @@ std::shared_ptr<SshClient> SshClient::connect_scoped(std::shared_ptr<SshScopeLea
         std::stop_callback stopped(stop,[lease]{lease->revoke();});lease->impl_->require(true);auto p=std::make_unique<Impl>(lease);auto d=p->make_deadline(stop,25);
         p->handshake(lease->impl_->peer,lease->impl_->port,d);
         if(!ssh_pin_matches(pin,p->observed.fingerprint))throw Abort("SSH: отпечаток ключа не совпал. Учётные данные не запрошены");
-        d.check();lease->impl_->confirm_socket(p->socket.h);auto auth=release_auth();d.check();lease->impl_->confirm_socket(p->socket.h);p->authenticate(pin,auth,d);
+        d.check();lease->impl_->confirm_socket(p->socket.h);p->latch_approved_hostkey(pin);auto auth=release_auth();d.check();lease->impl_->confirm_socket(p->socket.h);p->authenticate(pin,auth,d);
         return std::shared_ptr<SshClient>(new SshClient(std::move(p)));
     }catch(...){lease->revoke();throw;}
 }
