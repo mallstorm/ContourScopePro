@@ -77,6 +77,8 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                             VpnMode.entries.forEach { mode -> DropdownMenuItem(text={Text(mode.title)},onClick={
                                 tools=false; if(!vm.active && !vm.busy) vm.mode=mode else vm.appliedNote="Сначала выключите VPN для смены режима"
                             }) }
+                            DropdownMenuItem(text={Text("Приложения общего VPN")},onClick={tools=false;page(10)})
+                            DropdownMenuItem(text={Text("Автосмена сервера")},onClick={tools=false;page(6)})
                             DropdownMenuItem(text={Text("Все настройки общего профиля")},onClick={tools=false;page(9)})
                             DropdownMenuItem(text={Text("DNS")},onClick={tools=false;page(2)})
                             DropdownMenuItem(text={Text("Свои адреса")},onClick={tools=false;page(0)})
