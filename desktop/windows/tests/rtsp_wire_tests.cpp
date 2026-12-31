@@ -1,4 +1,5 @@
 #include "contour/rtsp_wire.hpp"
+#include "contour/camera_live_ticket.hpp"
 #include <iostream>
 #include <cstdlib>
 using namespace contour::rtsp;
@@ -31,6 +32,11 @@ int main(){
  auto unsafe=sdp;unsafe.replace(unsafe.find("trackID=1"),9,"../track");reject([&]{parse_scoped_h264_sdp(uri,unsafe);},"scoped SDP raw dot rejected");
  auto ambiguous=sdp+"m=video 0 RTP/AVP 98\r\na=rtpmap:98 H264/90000\r\na=control:trackID=2\r\n";reject([&]{parse_scoped_h264_sdp(uri,ambiguous);},"scoped ambiguous H264 refused");
  Reader sensitive(true);feed(sensitive,"RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n");require(sensitive.next().has_value(),"sensitive reader real response");sensitive.feed(Bytes{'$',0,0});sensitive.clear();require(!sensitive.next(),"sensitive pending clear");
+ using namespace contour;
+ require(camera_live_credentials_valid(CameraLiveMode::none,"","")&&!camera_live_credentials_valid(CameraLiveMode::none,"user","")&&!camera_live_credentials_valid(CameraLiveMode::unspecified,"",""),"explicit None only, no default");
+ require(camera_live_credentials_valid(CameraLiveMode::digest,"user","")&&camera_live_credentials_valid(CameraLiveMode::digest,"user","secret")&&!camera_live_credentials_valid(CameraLiveMode::digest,"","secret")&&!camera_live_credentials_valid(CameraLiveMode::digest,"x:y","secret")&&!camera_live_credentials_valid(CameraLiveMode::digest,"user","x\ny"),"explicit Digest bounded credentials");
+ CameraLiveTicket ticket(100);require(ticket.can_probe(100)&&ticket.begin_auth(100)&&!ticket.begin_auth(100)&&ticket.finish_auth(100)&&ticket.authenticated()&&ticket.valid(101),"exact startup one-use and live observation");ticket.revoke();require(!ticket.valid(1)&&!ticket.finish_auth(1),"sticky revoke");
+ for(unsigned bits=0;bits<512;++bits){auto bit=[&](unsigned i){return (bits&(1u<<i))!=0;};require(camera_live_paint_allowed(bit(0),bit(1),bit(2),bit(3),bit(4),bit(5),bit(6),bit(7),bit(8))==(bits==479),"exact surface/owner/current/generation/lease/native pixel gate");}
  for(unsigned i=0;i<4096;++i){Reader a;try{a.feed(Bytes{static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),0,1,2});a.next();}catch(...){}}
  std::cout<<count<<" RTSP frame/SDP/session checks +4096 malformed passed\n";
 }

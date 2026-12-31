@@ -678,7 +678,7 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);if(!until([&]{return child(hwnd,25040)!=nullptr;}))throw std::runtime_error("Actual network adapter selector missing");
         {
             auto lan_text=[&](int id){auto ctl=child(hwnd,id);wchar_t b[512]{};DWORD_PTR got=0;if(!ctl||!SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(b);};
-            auto actual_card=[&]{for(int id=26071;id<=26082;++id)if(child(hwnd,id))return false;for(int id=26100;id<=26111;++id)if(child(hwnd,id))return false;for(int id=26112;id<=26118;++id)if(child(hwnd,id))return false;for(int id=26120;id<=26131;++id)if(child(hwnd,id))return false;for(int id=26083;id<=26090;++id)if(child(hwnd,id))return false;return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,25041)&&child(hwnd,26044)&&child(hwnd,26046)&&child(hwnd,26047)&&child(hwnd,26048)&&child(hwnd,26049)&&!IsWindowEnabled(child(hwnd,26047))&&!child(hwnd,26050)&&!child(hwnd,26051)&&!child(hwnd,26054)&&!child(hwnd,26055)&&!child(hwnd,26056)&&!child(hwnd,26060)&&!child(hwnd,26069)&&!child(hwnd,26070)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
+            auto actual_card=[&]{for(int id=26071;id<=26082;++id)if(child(hwnd,id))return false;for(int id=26100;id<=26111;++id)if(child(hwnd,id))return false;for(int id=26112;id<=26118;++id)if(child(hwnd,id))return false;for(int id=26120;id<=26131;++id)if(child(hwnd,id))return false;for(int id=26138;id<=26161;++id)if(child(hwnd,id))return false;for(int id=26083;id<=26090;++id)if(child(hwnd,id))return false;return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,25041)&&child(hwnd,26044)&&child(hwnd,26046)&&child(hwnd,26047)&&child(hwnd,26048)&&child(hwnd,26049)&&!IsWindowEnabled(child(hwnd,26047))&&!child(hwnd,26050)&&!child(hwnd,26051)&&!child(hwnd,26054)&&!child(hwnd,26055)&&!child(hwnd,26056)&&!child(hwnd,26060)&&!child(hwnd,26069)&&!child(hwnd,26070)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
             if(!until(actual_card))throw std::runtime_error("Passive gateway/own device card missing or unknown action enabled");
             RECT before{};GetWindowRect(hwnd,&before);const bool maximized=IsZoomed(hwnd)!=FALSE;std::size_t reports_before=0;{contour::Store saved(data,true);reports_before=saved.reports().size();}
             snapshot(hwnd,evidence/L"network-gateway-card-wide.png");ShowWindow(hwnd,SW_RESTORE);
@@ -735,13 +735,15 @@ int wmain(int argc,wchar_t** argv) {
         if(!until([&]{return child(hwnd,4550)!=nullptr;}))throw std::runtime_error("DLNA native description input missing");
         snapshot(hwnd,evidence/L"24-dlna-form.png");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4550);}))throw std::runtime_error("Overview did not settle after DLNA");
+        std::size_t camera_before=0;std::string camera_runtime;{contour::Store saved(data,true);camera_before=saved.reports().size();camera_runtime=saved.get("runtime-intent-v1");}
         invoke_id(186);invoke_name(L"ONVIF · камеры");if(!until([&]{return child(hwnd,4560)&&child(hwnd,4561)&&child(hwnd,4562);}))throw std::runtime_error("ONVIF form missing");if(!(GetWindowLongPtrW(child(hwnd,4562),GWL_STYLE)&ES_PASSWORD))throw std::runtime_error("ONVIF password not masked");
-        auto camera_idle=[&]{return child(hwnd,4560)&&child(hwnd,4561)&&child(hwnd,4562)&&(GetWindowLongPtrW(child(hwnd,4562),GWL_STYLE)&ES_PASSWORD)&&!child(hwnd,4564)&&!child(hwnd,4565)&&!child(hwnd,4566);};
-        if(!camera_idle())throw std::runtime_error("ONVIF idle must not have selected video/start");
+        auto camera_idle=[&]{return child(hwnd,4560)&&child(hwnd,4561)&&child(hwnd,4562)&&(GetWindowLongPtrW(child(hwnd,4562),GWL_STYLE)&ES_PASSWORD)&&!child(hwnd,4564)&&!child(hwnd,4565)&&!child(hwnd,4566)&&!child(hwnd,26150)&&!child(hwnd,26152)&&!child(hwnd,26157)&&!child(hwnd,26158)&&!child(hwnd,26161);};
+        if(!camera_idle())throw std::runtime_error("ONVIF idle must not have guided/selected video/start");
         snapshot(hwnd,evidence/L"25-onvif-form.png");
         auto camera_draft_lengths=[&](bool empty){
             for(int id:{4560,4561,4562}){auto field=child(hwnd,id);DWORD_PTR length=0;if(!field||!SendMessageTimeoutW(field,WM_GETTEXTLENGTH,0,0,SMTO_ABORTIFHUNG,1000,&length)||(empty?length!=0:length==0))return false;}return true;
         };
+        if(!camera_draft_lengths(true))throw std::runtime_error("Ordinary ONVIF initial address/credentials not blank");
         auto type_camera_draft=[&]{
             for(int id:{4560,4561,4562}){auto field=child(hwnd,id);DWORD_PTR written=0;auto draft=id==4560?L"http://127.0.0.1:1/owned-never-submitted":L"owned-never-submitted";if(!field||!SendMessageTimeoutW(field,WM_SETTEXT,0,reinterpret_cast<LPARAM>(draft),SMTO_ABORTIFHUNG,1000,&written)||!written)throw std::runtime_error("ONVIF synthetic draft field write failed");}
             if(!camera_draft_lengths(false))throw std::runtime_error("ONVIF synthetic draft not actually in native edits");
@@ -757,7 +759,8 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4560);}))throw std::runtime_error("Overview did not settle after ONVIF");
         invoke_id(186);invoke_name(L"ONVIF · камеры");if(!until([&]{return camera_idle()&&camera_draft_lengths(true);}))throw std::runtime_error("ONVIF navigation retained draft or selected/active video");
         invoke_id(100);if(!until([&]{return child(hwnd,226)&&!child(hwnd,4560);}))throw std::runtime_error("Overview did not settle after ONVIF idle lifecycle");
-        std::cout<<"PASS actual idle ONVIF hide/show/minimize/restore/navigation, synthetic native address/login/password drafts cleared, masked form, no stream or selected video controls\n";
+        {contour::Store saved(data,true);if(saved.reports().size()!=camera_before||saved.get("runtime-intent-v1")!=camera_runtime)throw std::runtime_error("Idle camera forms created a report or changed route intent");}
+        std::cout<<"PASS actual idle ONVIF blank ordinary form hide/show/minimize/restore/navigation, synthetic native address/login/password drafts cleared, masked form, no selected or guided RTSP video controls, no-selected LAN RTSP actions absent\n";
         std::size_t ssh_before=0;std::string ssh_runtime;{contour::Store saved(data,true);ssh_before=saved.reports().size();ssh_runtime=saved.get("runtime-intent-v1");}
         invoke_id(186);invoke_name(L"Сервер · SSH / SFTP");if(!until([&]{return child(hwnd,10)&&child(hwnd,11)&&child(hwnd,12)&&child(hwnd,13)&&child(hwnd,4510);}))throw std::runtime_error("Ordinary SSH blank form missing");
         if(!transport_port(10).empty()||!transport_port(12).empty()||!transport_port(13).empty()||!transport_port(4510).empty()||(GetWindowLongPtrW(child(hwnd,10),GWL_STYLE)&ES_READONLY)||!(GetWindowLongPtrW(child(hwnd,4510),GWL_STYLE)&ES_PASSWORD)||child(hwnd,26060)||child(hwnd,26069)||child(hwnd,26070))throw std::runtime_error("Ordinary SSH unexpectedly carries selected live scope or credentials");
