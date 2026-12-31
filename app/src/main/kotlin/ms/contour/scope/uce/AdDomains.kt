@@ -20,6 +20,9 @@ object AdDomains {
         "ads.linkedin.com", "ads.pinterest.com", "ads.reddit.com", "ads.msn.com", "an.yandex.ru", "yandexadexchange.net",
         "adfox.ru", "adriver.ru", "ad.mail.ru", "mytarget.ru"
     )
+    /** Только явно известные рекламные сети, без эвристики и общей аналитики. */
+    fun knownAdRoots(): List<String> = ads.sorted()
+
     private val trackers = setOf(
         "google-analytics.com", "googletagmanager.com", "googletagservices.com", "app-measurement.com", "crashlytics.com",
         "appsflyer.com", "adjust.com", "adjust.io", "branch.io", "kochava.com", "singular.net", "mixpanel.com", "amplitude.com",
@@ -64,14 +67,15 @@ object AdDomains {
 }
 
 /**
- * Узлы, к которым приложения карточек обращались через туннель (по имени в TLS-соединении).
+ * Узлы, к которым конкретное приложение обращалось через туннель. Старые смешанные записи не приписываются приложениям.
  * Список хранится в закрытой папке приложения вне резервных копий: перезапуск не стирает то, что уже накопилось.
  */
 object AppDomains {
     class Seen(val host: String, var count: Int, var lastAt: Long)
     private const val LIMIT = 300
+    private const val IP_LIMIT = 120
     private const val SAVE_EVERY_MS = 15_000L
-    private val perCard = ConcurrentHashMap<String, LinkedHashMap<String, Seen>>()
+    private val perPackage = ConcurrentHashMap<String, LinkedHashMap<String, Seen>>()
     @Volatile private var file: java.io.File? = null
     @Volatile private var dirty = false
     @Volatile private var savedAt = 0L
@@ -79,54 +83,62 @@ object AppDomains {
     /** Подключает файл и один раз читает сохранённое; повторные вызовы ничего не делают. */
     @Synchronized fun attach(context: android.content.Context) {
         if (file != null) return
-        val target = java.io.File(context.applicationContext.noBackupFilesDir, "app_domains.json")
+        val target = java.io.File(context.applicationContext.noBackupFilesDir, "app_domains_by_package.json")
         file = target
         runCatching {
             val root = org.json.JSONObject(target.takeIf { it.isFile && it.length() < 2_000_000 }?.readText() ?: return)
             root.keys().forEach { card ->
                 val list = root.getJSONArray(card)
                 val map = LinkedHashMap<String, Seen>()
-                for (i in 0 until minOf(list.length(), LIMIT)) {
+                for (i in 0 until minOf(list.length(), LIMIT + IP_LIMIT)) {
                     val row = list.getJSONArray(i)
-                    val host = AdDomains.normalize(row.getString(0)) ?: continue
+                    val host = normalizeEndpoint(row.getString(0)) ?: continue
                     map[host] = Seen(host, row.getInt(1).coerceAtLeast(1), row.getLong(2))
                 }
-                if (map.isNotEmpty()) perCard.putIfAbsent(card, map)
+                if (map.isNotEmpty()) perPackage.putIfAbsent(card, map)
             }
         }
     }
 
-    fun record(cards: List<String>?, host: String, now: Long = System.currentTimeMillis()) {
-        if (cards.isNullOrEmpty()) return
-        val name = AdDomains.normalize(host) ?: return
-        cards.forEach { card ->
-            val map = perCard.getOrPut(card) { LinkedHashMap() }
+    internal fun normalizeEndpoint(raw: String): String? =
+        AdDomains.normalize(raw) ?: raw.takeIf { it == it.trim() && ProxyClient.isIpLiteral(it) }
+            ?.let { AppRoutes.parseBlocked(it).singleOrNull() }?.takeIf(ProxyClient::isIpLiteral)
+
+    /** Один подтверждённый пакет Android; null/общий UID не атрибутируем. */
+    fun record(pkg: String?, host: String, now: Long = System.currentTimeMillis()) {
+        if (pkg.isNullOrEmpty()) return
+        val name = normalizeEndpoint(host) ?: return
+        val map = perPackage.getOrPut(pkg) { LinkedHashMap() }
             synchronized(map) {
                 val seen = map[name]
-                if (seen != null) { seen.count++; seen.lastAt = now }
+                if (seen != null) { if (seen.count < Int.MAX_VALUE) seen.count++; seen.lastAt = now }
                 else {
-                    if (map.size >= LIMIT) map.entries.minByOrNull { it.value.lastAt }?.let { map.remove(it.key) }
+                    val isIp = ProxyClient.isIpLiteral(name)
+                    val sameKind = map.entries.filter { ProxyClient.isIpLiteral(it.key) == isIp }
+                    if (sameKind.size >= if (isIp) IP_LIMIT else LIMIT) sameKind.minByOrNull { it.value.lastAt }?.let { map.remove(it.key) }
                     map[name] = Seen(name, 1, now)
                 }
             }
-        }
         dirty = true
         if (now - savedAt > SAVE_EVERY_MS) flush(now)
     }
 
-    fun onHello(h: TlsHandshake, cards: List<String>?) = record(cards, h.fingerprint.verifiedClearName)
+    fun onHello(h: TlsHandshake, pkg: String?) {
+        // ECH outer name is not a reliable identity for a protected destination.
+        AdDomains.normalize(h.fingerprint.verifiedClearName)?.let { record(pkg, it) }
+    }
 
-    /** Чаще всего встречающиеся узлы карточки. */
+    /** Чаще всего встречающиеся узлы выбранного приложения. */
     fun snapshot(card: String): List<Seen> {
-        val map = perCard[card] ?: return emptyList()
+        val map = perPackage[card] ?: return emptyList()
         return synchronized(map) { map.values.map { Seen(it.host, it.count, it.lastAt) } }.sortedByDescending { it.count }
     }
 
-    internal fun clearMemoryForTest() { perCard.clear(); file = null }
+    internal fun clearMemoryForTest() { perPackage.clear(); file = null }
     internal fun reloadForTest(context: android.content.Context) = attach(context)
 
-    fun clear(card: String) { perCard.remove(card); dirty = true; flush() }
-    fun clearAll() { perCard.clear(); dirty = true; flush() }
+    fun clear(card: String) { perPackage.remove(card); dirty = true; flush() }
+    fun clearAll() { perPackage.clear(); dirty = true; flush() }
 
     /** Записывает список на диск, если он менялся. Вызывается редко и при остановке службы. */
     @Synchronized fun flush(now: Long = System.currentTimeMillis()) {
@@ -135,14 +147,14 @@ object AppDomains {
         dirty = false; savedAt = now
         runCatching {
             val root = org.json.JSONObject()
-            perCard.forEach { (card, map) ->
+            perPackage.forEach { (card, map) ->
                 val rows = org.json.JSONArray()
                 synchronized(map) { map.values.forEach { rows.put(org.json.JSONArray().put(it.host).put(it.count).put(it.lastAt)) } }
                 if (rows.length() > 0) root.put(card, rows)
             }
             val temp = java.io.File(target.parentFile, target.name + ".tmp")
             temp.writeText(root.toString())
-            if (!temp.renameTo(target)) { target.delete(); temp.renameTo(target) }
-        }
+            check(temp.renameTo(target)) { "Не удалось сохранить узлы приложений" }
+        }.onFailure { dirty = true }
     }
 }

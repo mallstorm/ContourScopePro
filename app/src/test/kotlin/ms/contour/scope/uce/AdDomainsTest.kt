@@ -40,22 +40,111 @@ class AdDomainsTest {
         assertNull(AdDomains.normalize("x"))
     }
 
-    @Test fun domainsAreCountedPerCardAndStayBounded() {
+    @Test fun domainsAreCountedPerPackageAndStayBounded() {
         AppDomains.clearAll()
-        repeat(3) { AppDomains.record(listOf("a"), "ads.example.com") }
-        AppDomains.record(listOf("a", "b"), "other.example.com")
+        repeat(3) { AppDomains.record("a", "ads.example.com") }
+        AppDomains.record("b", "other.example.com")
         AppDomains.record(null, "ignored.example.com")
-        assertEquals(listOf("ads.example.com" to 3, "other.example.com" to 1), AppDomains.snapshot("a").map { it.host to it.count })
-        assertEquals(1, AppDomains.snapshot("b").size)
-        repeat(900) { AppDomains.record(listOf("c"), "h$it.example.com") }
+        assertEquals(listOf("ads.example.com" to 3), AppDomains.snapshot("a").map { it.host to it.count })
+        assertEquals(listOf("other.example.com" to 1), AppDomains.snapshot("b").map { it.host to it.count })
+        repeat(900) { AppDomains.record("c", "h$it.example.com") }
         assertTrue(AppDomains.snapshot("c").size <= 300)
+        AppDomains.clear("a")
+        assertTrue(AppDomains.snapshot("a").isEmpty())
+        assertEquals(1, AppDomains.snapshot("b").size)
     }
 
     @Test fun blockedHostsSurviveStorageAndStayClean() {
-        val card = AppRoute("a", "A", 1).withBlocked(listOf("Ads.Example.com", "ads.example.com", "bad host", "10.0.0.1", "t.example.org"))
-        assertEquals(listOf("ads.example.com", "t.example.org"), card.blocked)
-        assertEquals(card.blocked, AppRoutes.decode(AppRoutes.encode(listOf(card))).single().blocked)
-        assertEquals(emptyList<String>(), AppRoutes.decode("""[{"pkg":"a","label":"A","server":7}]""").single().blocked)
+        val card = AppRoute("a", "A", 1).withBlocked("a", listOf("Ads.Example.com", "ads.example.com", "bad host", "10.0.0.1", "t.example.org"))
+        assertEquals(setOf("ads.example.com", "t.example.org", "10.0.0.1"), card.manualAds("a").toSet())
+        assertEquals(card.manualAds("a"), AppRoutes.decode(AppRoutes.encode(listOf(card))).single().manualAds("a"))
+        assertEquals(emptyList<String>(), AppRoutes.decode("""[{"pkg":"a","label":"A","server":7}]""").single().manualAds("a"))
+    }
+
+    @Test fun sameCardNewGameHasNoOldRulesAndSplitKeepsItsOwnPolicy() {
+        val water = AppRoute("water","Water Sort",AppRoutes.DIRECT,blocked = listOf("rt.applovin.com"))
+        val together = AppRoutes.addApps(listOf(water), water.id, listOf(AppRef("slay","Slay"))).single()
+        assertEquals(listOf("rt.applovin.com"), together.manualAds("water"))
+        assertTrue(together.manualAds("slay").isEmpty())
+        val edited = together.withBlocked("slay", listOf("ads.slay.example")).withKnownAds("slay", true)
+        assertFalse("slay" in edited.knownAdsByApp && "water" in edited.knownAdsByApp)
+        assertEquals(listOf("rt.applovin.com"), edited.effectiveAds("water"))
+        assertTrue("applovin.com" in edited.effectiveAds("slay"))
+        val loaded = AppRoutes.decode(AppRoutes.encode(listOf(edited))).single()
+        assertEquals(edited,loaded)
+        val split = AppRoutes.splitApp(listOf(loaded), loaded.id, "slay")
+        assertEquals(listOf("rt.applovin.com"), split.first().manualAds("water"))
+        assertEquals(listOf("ads.slay.example"), split.last().manualAds("slay"))
+        assertTrue("slay" in split.last().knownAdsByApp)
+        assertFalse("slay" in split.first().knownAdsByApp)
+    }
+
+    @Test fun ambiguousOldCardIsNotAttributedEvenAfterRemovingOneGame() {
+        val old = AppRoutes.decode("""[{"pkg":"a","label":"A","server":-1,"apps":[{"pkg":"b","label":"B"}],"blocked":["ads.example.com"]}]""").single()
+        assertTrue(old.legacyAdsAmbiguous)
+        assertTrue(old.effectiveAds("a").isEmpty())
+        assertTrue(old.effectiveAds("b").isEmpty())
+        val single = AppRoutes.removeApp(listOf(old),old.id,"a").single()
+        assertTrue(single.effectiveAds("b").isEmpty())
+        assertTrue(single.legacyAdsAmbiguous)
+        assertEquals(listOf("ads.example.com"), single.blocked)
+        val assigned = old.assignLegacyAds("a")
+        assertEquals(listOf("ads.example.com"), assigned.manualAds("a"))
+        assertTrue(assigned.manualAds("b").isEmpty())
+        assertTrue(assigned.blocked.isEmpty())
+    }
+
+    @Test fun exactUidOwnershipDoesNotGuessFromSelectedApps() {
+        assertEquals("game.a", AppAdUidPolicy.uniquePackage(listOf("game.a"), listOf("game.a")))
+        assertNull(AppAdUidPolicy.uniquePackage(listOf("game.a"), listOf("game.a","game.b")))
+        assertNull(AppAdUidPolicy.uniquePackage(listOf("game.a","game.b"), listOf("game.a","game.b")))
+        assertNull(AppAdUidPolicy.uniquePackage(listOf("game.a"), null))
+        assertNull(AppAdUidPolicy.uniquePackage(listOf("game.a"), listOf("different")))
+    }
+
+    @Test fun differentUidRulesUnderSameDirectCardHaveNoCrossAppBlock() {
+        val card = AppRoute("water","Water",AppRoutes.DIRECT, extra = listOf(AppRef("slay","Slay")))
+            .withBlocked("water", listOf("ads.water.example")).withBlocked("slay", listOf("ads.slay.example","203.0.113.8"))
+        val exits = card.packages.mapIndexed { index,pkg ->
+            AppRouteConfig.named(AppExit("direct", AppExit.directOutbound(), listOf(10101 + index), blocked = card.effectiveAds(pkg)), "exit")
+        }
+        assertNotEquals(exits[0].tag, exits[1].tag)
+        val rules = JSONObject(AppRouteConfig.build(exits)).getJSONObject("routing").getJSONArray("rules")
+        val scoped = (0 until rules.length()).map { rules.getJSONObject(it) }.filter { it.has("process") && (it.has("domain") || it.has("ip")) && it.optString("outboundTag")==AppRouteConfig.BLOCK }
+        assertEquals(3,scoped.size)
+        for (rule in scoped) {
+            val uid = rule.getJSONArray("process").getString(0)
+            assertEquals(1,rule.getJSONArray("process").length())
+            if(rule.has("domain")) assertEquals(if(uid=="10101") "domain:ads.water.example" else "domain:ads.slay.example",rule.getJSONArray("domain").getString(0))
+            if(rule.has("ip")) { assertEquals("10102",uid); assertEquals("203.0.113.8",rule.getJSONArray("ip").getString(0)) }
+        }
+    }
+
+    private fun outgoing(payload: ByteArray, udp: Boolean, remotePort: Int): ByteArray {
+        val header = if(udp) 28 else 40
+        val p = ByteArray(header+payload.size)
+        p[0]=0x45; p[9]=(if(udp) 17 else 6).toByte()
+        p[2]=(p.size shr 8).toByte(); p[3]=p.size.toByte()
+        byteArrayOf(10,10,16,1).copyInto(p,12); byteArrayOf(10,10,16,2).copyInto(p,16)
+        p[20]=0x33; p[21]=0x44; p[22]=(remotePort shr 8).toByte(); p[23]=remotePort.toByte()
+        if(udp){p[24]=((payload.size+8) shr 8).toByte();p[25]=(payload.size+8).toByte()} else p[32]=0x50
+        payload.copyInto(p,header); return p
+    }
+
+    @Test fun dnsAndHttpEvidenceAreExactAndUnknownOwnerIsNotAttributed() {
+        AppDomains.clearAll()
+        val query = byteArrayOf(0,1,1,0,0,1,0,0,0,0,0,0,3,97,100,115,7,101,120,97,109,112,108,101,3,99,111,109,0,0,1,0,1)
+        val dns = outgoing(query,true,53)
+        val http = outgoing("GET /private/path HTTP/1.1\r\nHost: ads.other.example:80\r\nCookie: private\r\n\r\n".toByteArray(),false,80)
+        AppAdPacketEvidence.observe(dns,dns.size){_,_,_,_,_->null}
+        assertTrue(AppDomains.snapshot("a").isEmpty())
+        AppAdPacketEvidence.observe(dns,dns.size){_,_,_,_,_->"a"}
+        AppAdPacketEvidence.observe(http,http.size){_,_,_,_,_->"b"}
+        assertEquals(listOf("ads.example.com"),AppDomains.snapshot("a").map{it.host})
+        assertEquals(listOf("ads.other.example"),AppDomains.snapshot("b").map{it.host})
+        val malformed = outgoing("GET / HTTP/1.1\r\nHost: a.example.com\r\nHost: b.example.com\r\n\r\n".toByteArray(),false,80)
+        assertNull(AppAdPacketEvidence.extract(malformed,malformed.size))
+        val response=dns.copyOf().also { it[30]=0x81.toByte() }; assertNull(AppAdPacketEvidence.extract(response,response.size))
     }
 
     @Test fun blockedHostsBecomeBlackholeRuleBeforeTheAppRule() {
@@ -97,13 +186,13 @@ class AdDomainsTest {
 
     @Test fun seenHostsSurviveRestartAndAreKeptOutOfBackups() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
-        java.io.File(context.noBackupFilesDir, "app_domains.json").delete()
+        java.io.File(context.noBackupFilesDir, "app_domains_by_package.json").delete()
         AppDomains.clearAll()
         AppDomains.attach(context)
-        repeat(4) { AppDomains.record(listOf("card1"), "ads.example.com") }
-        AppDomains.record(listOf("card1"), "other.example.org")
+        repeat(4) { AppDomains.record("card1", "ads.example.com") }
+        AppDomains.record("card1", "other.example.org")
         AppDomains.flush()
-        assertTrue(java.io.File(context.noBackupFilesDir, "app_domains.json").isFile)
+        assertTrue(java.io.File(context.noBackupFilesDir, "app_domains_by_package.json").isFile)
         // Перезапуск процесса: память пуста, список читается из файла.
         AppDomains.clearMemoryForTest()
         assertTrue(AppDomains.snapshot("card1").isEmpty())

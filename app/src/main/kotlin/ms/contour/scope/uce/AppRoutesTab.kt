@@ -65,7 +65,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
         (routes.flatMap { it.chain() + it.siteServer } + activeIds).filter { it > 0 }.distinct().mapNotNull { server(it) }.associateBy { it.id }
     }
-    fun save(next: List<AppRoute>) { routes = next; AppRoutes.save(engine.db, next) }
+    fun save(next: List<AppRoute>) { routes = AppRoutes.normalize(next); AppRoutes.save(engine.db, routes) }
 
     fun startRoutes() {
         try { ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context) }
@@ -242,7 +242,9 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     if (recordsOpen) RecordsSheet(state, routes, certificateMissing) { recordsOpen = false }
 
     routes.firstOrNull { it.id == adsOf }?.let { card ->
-        AdsSheet(card, live = on && state.tapped, onDismiss = { adsOf = null }, onSave = { next -> save(routes.map { if (it.id == next.id) next else it }) })
+        AdsSheet(card, live = on && state.tapped, applied = appliedRoutes.firstOrNull { it.id == card.id && it.enabled && it.assigned },
+            onApply = { adsOf = null; launch() }, onDismiss = { adsOf = null },
+            onSave = { next -> save(routes.map { if (it.id == next.id) next else it }) })
     }
 
     routes.firstOrNull { it.id == sitesOf }?.let { card ->

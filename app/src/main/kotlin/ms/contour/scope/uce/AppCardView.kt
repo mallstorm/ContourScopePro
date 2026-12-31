@@ -178,8 +178,14 @@ internal fun AppCardView(
                 ActionTile(Icons.Rounded.Language, "Сайты", route.sites.isNotEmpty(), Modifier.weight(1f), enabled = route.smartDns == null, onClick = onSites)
                 ActionTile(Icons.Rounded.Speed, checkTitle, false, Modifier.weight(1f), enabled = onCheck != null) { onCheck?.invoke() }
             }
-            ActionTile(Icons.Rounded.Block, if (route.blocked.isEmpty()) "Реклама и слежка: найти и заблокировать" else "Реклама и слежка · закрыто узлов: ${route.blocked.size}",
-                route.blocked.isNotEmpty(), Modifier.fillMaxWidth(), onClick = onAds)
+            val filtering = route.packages.count { route.effectiveAds(it).isNotEmpty() }
+            val adTitle = when {
+                route.apps.size == 1 && filtering > 0 -> "Реклама и слежка · правил: ${route.effectiveAds(route.pkg).size}"
+                filtering > 0 -> "Реклама и слежка · фильтр: $filtering из ${route.apps.size}"
+                route.blocked.isNotEmpty() -> "Реклама и слежка · есть старые общие правила"
+                else -> "Реклама и слежка: найти и заблокировать"
+            }
+            ActionTile(Icons.Rounded.Block, adTitle, filtering > 0, Modifier.fillMaxWidth(), onClick = onAds)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (spare && onReturnPrimary != null) TextButton(onClick = onReturnPrimary) { Text("Вернуть основной") }
                 Spacer(Modifier.weight(1f))

@@ -56,6 +56,8 @@ class AppRouteService : VpnService() {
     /** Приложение → метка выхода, которым оно идёт сейчас. */
     private var liveApps: Map<Int, String> = emptyMap()
     @Volatile private var uidPackages: Map<Int, List<String>> = emptyMap()
+    /** Только UID, которому Android однозначно сопоставил один установленный пакет. */
+    @Volatile private var uidAdPackages: Map<Int, String> = emptyMap()
     /** Карточки, в счётчики которых идут соединения приложения. */
     @Volatile private var uidCards: Map<Int, List<String>> = emptyMap()
     /** Адреса серверов живут вместе с туннелем: новый ответ DNS не должен пересоздавать неизменный выход. */
@@ -258,9 +260,16 @@ class AppRouteService : VpnService() {
         val descriptor = tun ?: error("Интерфейс VPN закрыт")
         dropTee()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        AppDomains.attach(this); TlsInspectorHub.listener = { h -> AppDomains.onHello(h, uidCards[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]) }
+        AppDomains.attach(this)
+        TlsInspectorHub.listener = { h ->
+            val pkg = uidAdPackages[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]
+            AppDomains.onHello(h, pkg)
+        }
         val next = TunTee(descriptor, this) { packet, length ->
             if (ownCapture) recordFilter?.offer(packet, length, System.currentTimeMillis()) { data, size, time -> CaptureHub.record(data, size, time) }
+            AppAdPacketEvidence.observe(packet, length, { udp, src, sp, dst, dp ->
+                uidAdPackages[owner(cm, udp, src, sp, dst, dp)]
+            })
             TlsInspectorHub.observe(packet, length)
         }
         next.start()
@@ -325,9 +334,17 @@ class AppRouteService : VpnService() {
         }.toMap()
         follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }; AppPreflight.heal(engine, cards, current, failed) { usable(engine, it) }.forEach(::note)
 
-        val groups = cards.filter { uidsOf.getValue(it.id).isNotEmpty() }.groupBy { card ->
+        // A shared UID is inseparable; never attribute its traffic or apply one package's ad list to another.
+        val adPackages = packagesByUid.mapNotNull { (uid, selected) ->
+            AppAdUidPolicy.uniquePackage(selected, runCatching { packageManager.getPackagesForUid(uid)?.toList() }.getOrNull())
+                ?.let { uid to it }
+        }.toMap()
+        // The route/server remains common to a card; ad policy is part of the grouping of each UID.
+        val groups = ownerOf.entries.groupBy { (uid, card) ->
             val server = current.getValue(card.id)
-            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, card.blocked) else SiteKey(emptyList(), 0L, card.blocked, card.smartDns != null, card.smartDns?.copy(automaticDomains = null))
+            val blocks = adPackages[uid]?.let(card::effectiveAds).orEmpty()
+            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, blocks)
+                else SiteKey(emptyList(), 0L, blocks, card.smartDns != null, card.smartDns?.copy(automaticDomains = null))
             Triple(server, card.decrypt, sites)
         }.entries.toList()
         val problems = HashMap<Long, String>()
@@ -363,7 +380,7 @@ class AppRouteService : VpnService() {
         }
         val exits = groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
-            val rawExit = exitFor(serverId, members.flatMap { uidsOf.getValue(it.id) }, decrypt, sites.smartDns)
+            val rawExit = exitFor(serverId, members.map { it.key }, decrypt, sites.smartDns)
             val scoped = sites.smartDnsPolicy?.let { rawExit.copy(tag = "${rawExit.tag}-${AppRouteConfig.digest(it.providerId + "|" + it.domains.joinToString(","))}") }
                 ?: rawExit
             AppRouteConfig.named(scoped.copy(
@@ -371,9 +388,9 @@ class AppRouteService : VpnService() {
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
         }.let { quicProof.apply(this, core.takeIf { coreSettings == AppRouteEnv.runtimeSignature(appliedOptions) }, it) }
         val number = ++generation
-        fun withFollowers(ids: List<String>) = ids + follows.filter { it.value in ids }.keys
-        val exitCards = groups.map { group -> withFollowers(group.value.map { it.id }) }
-        val siteCards = siteIds.map { id -> withFollowers(groups.filter { it.key.third.second == id }.flatMap { g -> g.value.map { it.id } }) }
+        fun withFollowers(ids: List<String>) = (ids + follows.filter { it.value in ids }.keys).distinct()
+        val exitCards = groups.map { group -> withFollowers(group.value.map { it.value.id }) }
+        val siteCards = siteIds.map { id -> withFollowers(groups.filter { it.key.third.second == id }.flatMap { g -> g.value.map { it.value.id } }) }
         fun titles(ids: List<String>) = ids.joinToString("+") { id -> cards.firstOrNull { it.id == id }?.title ?: id }
         sessionState.update { s -> s.copy(siteHealth = siteIds.indices.flatMap { i ->
             val id = siteIds[i]
@@ -413,6 +430,7 @@ class AppRouteService : VpnService() {
             recordSet = recorded to tunnelUids
         }
         uidPackages = packagesByUid
+        uidAdPackages = adPackages
         uidCards = ownerOf.mapValues { entry -> withFollowers(listOf(entry.value.id)) }
         val apps = exits.flatMap { exit -> exit.uids.map { it to exit.tag } }.toMap()
         // DNS и «свои адреса» ядро читает только при запуске.
@@ -500,12 +518,13 @@ class AppRouteService : VpnService() {
             override fun findProcessByConnection(network: String?, sourceIp: String?, sourcePort: Long, destinationIp: String?, destinationPort: Long): Long {
                 val udp = network.orEmpty().startsWith("udp", true)
                 val key = "$udp $sourceIp $sourcePort $destinationIp $destinationPort"
-                synchronized(seen) { seen[key] }?.let { return it.toLong() }
+                // Не используем старый UID из статистического кеша для решения о маршруте:
+                // порт может быть повторно выделен другому приложению, а -1 может стать известным UID.
                 val uid = ms.contour.scope.XrayProcessOwner.find(connectivity, udp, sourceIp, sourcePort, destinationIp, destinationPort)
-                // Правила спрашивают приложение несколько раз: соединение учитывается один раз.
-                val first = synchronized(seen) { seen.put(key, uid) == null }
+                val first = synchronized(seen) { seen.put(key, uid) != uid }
                 if (first && destinationPort != 53L) {
                     val packages = uidPackages[uid]
+                    destinationIp?.let { AppDomains.record(uidAdPackages[uid], it) }
                     count(uidCards[uid])
                     val who = packages?.joinToString("+") ?: "не опознано uid=$uid ${runCatching { packageManager.getPackagesForUid(uid)?.take(3)?.joinToString() }.getOrNull().orEmpty()}"
                     note("$who ${if (udp) "udp" else "tcp"} $destinationIp:$destinationPort")

@@ -134,3 +134,58 @@ object AppRouteEnv {
     fun signature(options: AppRouteOptions) = "${options.hosts.hashCode()}:${options.dns.hashCode()}"
     fun runtimeSignature(options: AppRouteOptions) = signature(options) + ":" + options.smartDns.hashCode()
 }
+
+
+/** Не приписываем UID одному из нескольких пакетов, даже если только один выбран в карточке. */
+internal object AppAdUidPolicy {
+    fun uniquePackage(selected: Collection<String>, installed: Collection<String>?): String? =
+        installed?.distinct()?.singleOrNull()?.takeIf { it in selected }
+}
+
+/** Дополнительные наблюдения: только явный DNS/HTTP Host из исходящего пакета с доказанным UID.
+ * DNS от системного резолвера и совпадение адреса CDN не позволяют приписать имя приложению.
+ * Не сохраняем URL, заголовки, содержимое или сам пакет. */
+internal object AppAdPacketEvidence {
+    fun observe(packet: ByteArray, length: Int, owner: (Boolean, String, Int, String, Int) -> String?) {
+        val evidence = runCatching { extract(packet, length) }.getOrNull() ?: return
+        val (info, host) = evidence
+        val pkg = owner(info.protocol == 17, info.src, info.srcPort, info.dst, info.dstPort) ?: return
+        AppDomains.record(pkg, host)
+    }
+
+    internal fun extract(packet: ByteArray, length: Int): Pair<PacketInfo, String>? {
+        if (length !in 28..packet.size) return null
+        val info = PacketInfo.parse(packet, length) ?: return null
+        // The actual local TUN addresses, not every peer in the subnet.
+        if (info.src != "10.10.16.1" && info.src != "fc00:0:0:0:10:10:16:1" && info.src != "fc00::10:10:16:1") return null
+        val l4 = if (info.version == 4) {
+            if (PacketInfo.u16(packet, 6) and 0x3fff != 0) return null
+            (packet[0].toInt() and 15) * 4
+        } else 40
+        if (info.payloadOffset !in l4..length) return null
+        val raw = when {
+            info.protocol == 17 && info.dstPort == 53 && l4 + 8 <= length -> {
+                val udpLength = PacketInfo.u16(packet, l4 + 4)
+                if (udpLength < 20 || l4 + udpLength > length || info.payloadOffset != l4 + 8) return null
+                DnsMessage.parse(packet, info.payloadOffset, l4 + udpLength)?.takeUnless { it.response }?.name
+            }
+            info.protocol == 6 && l4 + 20 <= length && info.payloadOffset >= l4 + 20 -> {
+                val size = minOf(length - info.payloadOffset, 8192)
+                if (size < 16 || packet[info.payloadOffset].toInt().toChar() !in 'A'..'Z') return null
+                val header = String(packet, info.payloadOffset, size, Charsets.ISO_8859_1)
+                val end = header.indexOf("\r\n\r\n")
+                if (end < 0) return null
+                val lines = header.substring(0, end).split("\r\n")
+                if (lines.firstOrNull()?.matches(Regex("(GET|POST|HEAD|PUT|DELETE|OPTIONS|PATCH|CONNECT) [^ ]+ HTTP/1\\.[01]")) != true) return null
+                val hosts = lines.drop(1).filter { it.substringBefore(':').equals("Host", true) }
+                val value = hosts.singleOrNull()?.substringAfter(':')?.trim() ?: return null
+                val name = value.substringBefore(':')
+                if (value != name && (value.substringAfter(':').toIntOrNull() ?: 0) !in 1..65535) return null
+                name
+            }
+            else -> null
+        } ?: return null
+        val host = AdDomains.normalize(raw) ?: return null
+        return info to host
+    }
+}

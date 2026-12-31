@@ -30,7 +30,12 @@ data class AppRoute(
     val key: String = "",
     /** Узлы, которые приложениям карточки запрещено открывать (реклама, слежка). Поддомены входят. */
     val blocked: List<String> = emptyList(),
-    val smartDns: AppSmartDns? = null
+    val smartDns: AppSmartDns? = null,
+    /** Правила и предустановленный фильтр принадлежат пакету, не карточке. */
+    val blockedByApp: Map<String, List<String>> = emptyMap(),
+    val knownAdsByApp: Set<String> = emptySet(),
+    /** Старый общий список нескольких приложений нельзя автоматически приписать одному из них. */
+    val legacyAdsAmbiguous: Boolean = false
 ) {
     val id: String get() = key.ifEmpty { pkg }
     val apps: List<AppRef> get() = listOf(AppRef(pkg, label)) + extra
@@ -40,11 +45,44 @@ data class AppRoute(
         2 -> "$label, ${extra[0].label}"
         else -> "$label +${n - 1}"
     }
+    /** Старый список одного приложения уже действовал только на него; смешанный остаётся для явного переноса. */
+    fun migrateAds(): AppRoute {
+        val valid = packages.toSet()
+        val clean = blockedByApp.filterKeys { it in valid }.mapValues { (_, hosts) -> AppRoutes.parseBlocked(hosts.joinToString(" ")) }.filterValues { it.isNotEmpty() }
+        val legacy = AppRoutes.parseBlocked(blocked.joinToString(" "))
+        val ambiguous = legacyAdsAmbiguous || packages.size > 1
+        return if (legacy.isNotEmpty() && !ambiguous)
+            copy(blocked = emptyList(), blockedByApp = clean + (pkg to (clean[pkg].orEmpty() + legacy).distinct().take(AppRoutes.MAX_SITES)), knownAdsByApp = knownAdsByApp.intersect(valid), legacyAdsAmbiguous = false)
+        else copy(blocked = legacy, blockedByApp = clean, knownAdsByApp = knownAdsByApp.intersect(valid), legacyAdsAmbiguous = legacy.isNotEmpty() && ambiguous)
+    }
+
+    fun manualAds(pkg: String): List<String> = migrateAds().blockedByApp[pkg].orEmpty()
+    fun effectiveAds(pkg: String): List<String> = (manualAds(pkg) + if (pkg in knownAdsByApp) AdDomains.knownAdRoots() else emptyList()).distinct().sorted()
+    fun withManualAds(pkg: String, hosts: Collection<String>): AppRoute {
+        val current = migrateAds()
+        if (pkg !in current.packages) return current
+        val next = AppRoutes.parseBlocked(hosts.joinToString(" "))
+        return current.copy(blockedByApp = if (next.isEmpty()) current.blockedByApp - pkg else current.blockedByApp + (pkg to next))
+    }
+    fun withKnownAds(pkg: String, enabled: Boolean): AppRoute {
+        val current = migrateAds()
+        if (pkg !in current.packages) return current
+        return current.copy(knownAdsByApp = if (enabled) current.knownAdsByApp + pkg else current.knownAdsByApp - pkg)
+    }
+    fun assignLegacyAds(pkg: String): AppRoute {
+        val current = migrateAds()
+        if (pkg !in current.packages || current.blocked.isEmpty()) return current
+        val merged = (current.manualAds(pkg) + current.blocked).distinct()
+        if (merged.size > AppRoutes.MAX_SITES) return current
+        return current.withManualAds(pkg, merged).copy(blocked = emptyList(), legacyAdsAmbiguous = false)
+    }
+
     /** Та же карточка с другим составом; имя карточки сохраняется. */
     fun withApps(list: List<AppRef>): AppRoute {
         val first = list.first()
-        return copy(pkg = first.pkg, label = first.label, extra = list.drop(1), key = if (id == first.pkg) "" else id,
-            smartDns = smartDns?.forPackages(list.map { it.pkg }))
+        val current = migrateAds()
+        return current.copy(pkg = first.pkg, label = first.label, extra = list.drop(1), key = if (id == first.pkg) "" else id,
+            smartDns = smartDns?.forPackages(list.map { it.pkg })).migrateAds()
     }
 
     val direct: Boolean get() = smartDns != null || serverId == AppRoutes.DIRECT
@@ -64,7 +102,7 @@ object AppRoutes {
         return routes.mapNotNull { card ->
             val apps = card.apps.filter { seen.add(it.pkg) }
             if (apps.isEmpty()) return@mapNotNull null
-            val updated = if (apps.size == card.apps.size) card else card.withApps(apps)
+            val updated = (if (apps.size == card.apps.size) card else card.withApps(apps)).migrateAds()
             val next = updated.copy(smartDns = updated.smartDns?.forPackages(updated.packages))
             if (ids.add(next.id)) next else next.copy(key = freeId(next.pkg, ids).also { ids.add(it) })
         }
@@ -99,8 +137,9 @@ object AppRoutes {
         val app = card.apps.firstOrNull { it.pkg == pkg }
         if (card.id != cardId || app == null || card.apps.size < 2) listOf(card) else {
             val id = freeId(pkg, routes.map { it.id }.toSet())
-            listOf(card.withApps(card.apps - app), card.copy(pkg = app.pkg, label = app.label, extra = emptyList(), key = if (id == pkg) "" else id,
-                smartDns = card.smartDns?.forPackages(listOf(app.pkg))))
+            val current = card.migrateAds()
+            listOf(current.withApps(current.apps - app), current.copy(pkg = app.pkg, label = app.label, extra = emptyList(), key = if (id == pkg) "" else id,
+                smartDns = card.smartDns?.forPackages(listOf(app.pkg)), blocked = emptyList(), legacyAdsAmbiguous = false).migrateAds())
         }
     }
 
@@ -129,9 +168,11 @@ object AppRoutes {
     private const val KEY = "approutes.v1"
 
     fun encode(routes: List<AppRoute>): String = JSONArray().also { a ->
-        routes.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
+        routes.map { it.migrateAds() }.forEach { a.put(JSONObject().put("pkg", it.pkg).put("label", it.label).put("server", it.serverId).put("enabled", it.enabled)
             .put("reserve", JSONArray(it.reserve)).put("auto", it.autoReserve).put("anyCountry", it.anyCountry)
             .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes).put("id", it.key).put("blocked", JSONArray(it.blocked))
+            .put("blockedByApp", JSONObject().also { obj -> it.blockedByApp.toSortedMap().forEach { (pkg, hosts) -> obj.put(pkg, JSONArray(hosts)) } })
+            .put("knownAdsByApp", JSONArray(it.knownAdsByApp.sorted())).put("legacyAdsAmbiguous", it.legacyAdsAmbiguous)
             .put("smartDns", it.smartDns?.let { dns -> JSONObject().put("provider", dns.providerId).put("domains", JSONArray(dns.domains))
                 .also { obj -> dns.automaticDomains?.let { automatic -> obj.put("automatic", automatic) } } })
             .put("apps", JSONArray(it.extra.map { app -> JSONObject().put("pkg", app.pkg).put("label", app.label) }))) }
@@ -159,7 +200,13 @@ object AppRoutes {
                     AppSmartDns.parse(dns.optString("provider"), if (names == null) "" else
                         (0 until names.length()).joinToString(" ") { names.optString(it) },
                         if (dns.has("automatic") && !dns.isNull("automatic")) dns.optBoolean("automatic") else null)
-                })
+                },
+                o.optJSONObject("blockedByApp")?.let { obj ->
+                    obj.keys().asSequence().mapNotNull { name -> obj.optJSONArray(name)?.let { rows ->
+                        name to parseBlocked((0 until rows.length()).joinToString(" ") { rows.optString(it) }) } }.toMap()
+                } ?: emptyMap(),
+                o.optJSONArray("knownAdsByApp")?.let { rows -> (0 until rows.length()).map { rows.optString(it) }.toSet() } ?: emptySet(),
+                o.optBoolean("legacyAdsAmbiguous"))
         }.let(::normalize)
     }.getOrDefault(emptyList())
 

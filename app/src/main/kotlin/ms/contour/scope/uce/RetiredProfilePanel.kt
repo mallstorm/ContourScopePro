@@ -34,7 +34,10 @@ internal data class RetiredProfile(
             routed.copy(sites = (routed.sites + directDomains).distinct().take(AppRoutes.MAX_SITES), siteServer = AppRoutes.DIRECT)
         else routed
         val blocks = AppRoutes.parseBlocked(blocked.joinToString("\n"))
-        return excepted.copy(blocked = (excepted.blocked + blocks).distinct().take(AppRoutes.MAX_SITES))
+        val current = excepted.migrateAds()
+        if (current.packages.size == 1) return current.withManualAds(current.pkg, current.manualAds(current.pkg) + blocks)
+        // A group import is not proof of the package that originally used each rule.
+        return current.copy(blocked = (current.blocked + blocks).distinct().take(AppRoutes.MAX_SITES), legacyAdsAmbiguous = true).migrateAds()
     }
 }
 
