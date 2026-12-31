@@ -22,7 +22,7 @@ class BackupTransferTest {
         val prefs = app.getSharedPreferences("speed_test", Context.MODE_PRIVATE)
         assertTrue(prefs.edit().clear().putString("marker", "Тест до подготовки").putString("token", "do-not-export").commit())
         val prepared = BackupManager.prepareExport(app)
-        assertTrue(prepared.preview.contains("серверы и карточки UCE"))
+        assertTrue(prepared.preview.contains("Карточки маршрутизации") && prepared.preview.contains("ссылки подписок"))
         assertTrue(prepared.preview.contains("Радиоизмерения:"))
         assertTrue(prefs.edit().putString("marker", "Новое значение").commit())
 
@@ -33,7 +33,7 @@ class BackupTransferTest {
             prepared.saveTo(app, uri)
             assertEquals(prepared.sizeBytes, file.length())
             val archive = BackupManager.readBackup(app, uri)
-            assertEquals(14, archive.getInt("schemaVersion"))
+            assertEquals(15, archive.getInt("schemaVersion"))
             assertFalse(archive.toString().contains("do-not-export"))
 
             BackupManager.restore(app, archive)
@@ -51,7 +51,7 @@ class BackupTransferTest {
         BackupManager.prepareExport(app).writeTo(stream)
         val bytes = stream.toByteArray()
         assertTrue(String(bytes, StandardCharsets.UTF_8).length < bytes.size)
-        assertEquals(14, BackupManager.readBackup(ByteArrayInputStream(bytes), bytes.size.toLong()).getInt("schemaVersion"))
+        assertEquals(15, BackupManager.readBackup(ByteArrayInputStream(bytes), bytes.size.toLong()).getInt("schemaVersion"))
         assertThrows(IOException::class.java) {
             BackupManager.readBackup(ByteArrayInputStream(bytes), bytes.size.toLong() - 1L)
         }

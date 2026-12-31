@@ -30,7 +30,7 @@ import java.util.Set;
 
 /** Portable, versioned backup for user-created non-secret application data. */
 public final class BackupManager {
-    public static final int SCHEMA_VERSION = 14;
+    public static final int SCHEMA_VERSION = 15;
     private static final long MAX_IMPORT_BYTES = 64L * 1024L * 1024L;
     private static final String TOOL_ROUTES = ms.contour.scope.data.RestoredState.TOOL_ROUTES_PREFS;
     private static final List<String> PREF_FILES = Arrays.asList(
@@ -65,10 +65,12 @@ public final class BackupManager {
         root.put("package", context.getPackageName());
         root.put("appVersion", context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionName);
         root.put("secretsIncluded", false);
-        root.put("note", "Credentials in URLs and known token fields are redacted. Protected credentials, UCE server/card database, downloaded GeoIP databases, packet captures and TV recordings are excluded. Re-enter credentials after restoring.");
+        root.put("note", "Credentials in URLs and known token fields are redacted. Protected credentials, server keys and subscription URLs, downloaded GeoIP databases, packet captures and TV recordings are excluded. Portable disabled app cards and catalogue metadata are included. Re-enter credentials and reassign server routes after restoring.");
         root.put("database", AppDatabase.get(context).exportPortable());
         root.put("tv", TvStore.INSTANCE.exportState(context));
         root.put("field", ms.contour.scope.radio.FieldBackup.exportState(context));
+        root.put("routing", new JSONObject().put("cards", ms.contour.scope.data.RestoredState.exportRouteCards(context))
+            .put("catalogue", GeneralVpnBackup.export(context)));
 
         JSONObject prefsRoot = new JSONObject();
         for (String file : PREF_FILES) {
@@ -79,6 +81,7 @@ public final class BackupManager {
                 if ("contour_data_v1".equals(file) && ("active_scan_v2".equals(entry.getKey()) || "audits".equals(entry.getKey()) || "projects".equals(entry.getKey()) || "scan_sessions".equals(entry.getKey()) || "iptv_history".equals(entry.getKey()))) continue;
                 if (ConnectionProfileStore.PREFS.equals(file) && "profiles_json".equals(entry.getKey())) continue;
                 if (ConnectionSessionStore.PREFS.equals(file) && "events_json".equals(entry.getKey())) continue;
+                if ("dpi_bypass".equals(file) && "autostart".equals(entry.getKey())) continue;
                 if ("vpn_settings".equals(file) && "basic_upstream".equals(entry.getKey())) continue;   // может содержать адрес с логином
                 if (DeviceInventoryStore.PREFS.equals(file) && ("snapshots_json".equals(entry.getKey()) || "aliases_json".equals(entry.getKey()))) continue;
                 values.put(entry.getKey(), encodeValue(entry.getValue()));
@@ -214,10 +217,22 @@ public final class BackupManager {
             if (names != null) {
                 for (int i = 0; i < names.length(); i++) {
                     String key = names.getString(i);
+                    if ("dpi_bypass".equals(file) && "autostart".equals(key)) continue;
                     item.values.put(key, decodeValue(values.getJSONObject(key)));
                 }
             }
+            if ("dpi_bypass".equals(file)) item.values.put("autostart", false);
             decoded.add(item);
+        }
+        JSONObject routing = root.optJSONObject("routing");
+        var routingRestore = routing == null ? null : ms.contour.scope.data.RestoredState.prepareRouteRestore(context, routing.getJSONArray("cards"));
+        if (routing != null) {
+            DecodedPrefs recovery = new DecodedPrefs(GeneralVpnBackup.PREFS);
+            recovery.values.put(GeneralVpnBackup.KEY, GeneralVpnBackup.validate(routing.getJSONObject("catalogue")).toString());
+            decoded.add(recovery);
+            DecodedPrefs intent = new DecodedPrefs("app_route_autostart");
+            intent.values.put("wanted", false);
+            decoded.add(intent);
         }
 
         // TvStore writes can also update SQLite. Keep the same lock order: TV, then database.
@@ -245,13 +260,16 @@ public final class BackupManager {
                 tvChanged = true;
                 if (root.has("tv")) TvStore.INSTANCE.restoreState(context, root.getJSONObject("tv"));
                 else if (prefsRoot.has("contour_iptv")) TvStore.INSTANCE.restoreLegacy(context);
+                if (routingRestore != null) routingRestore.apply();
                 db.setTransactionSuccessful();
                 try { db.endTransaction(); } finally { open = false; }
                 if (fieldRestore != null) fieldRestore.commit();
+                if (routingRestore != null) routingRestore.commit();
             } catch (Exception failure) {
                 if (open) {
                     try { db.endTransaction(); } catch (Exception rollback) { failure.addSuppressed(rollback); }
                 }
+                if (routingRestore != null) try { routingRestore.rollback(); } catch (Exception rollback) { failure.addSuppressed(rollback); }
                 try { writePreferences(context, before); } catch (Exception rollback) { failure.addSuppressed(rollback); }
                 if (tvChanged) try { TvStore.INSTANCE.restoreState(context, oldTv); } catch (Exception rollback) { failure.addSuppressed(rollback); }
                 throw failure;
@@ -279,9 +297,14 @@ public final class BackupManager {
         JSONObject prefs = root.optJSONObject("preferences");
         JSONObject routes = prefs == null ? null : prefs.optJSONObject(TOOL_ROUTES);
         JSONObject field = root.optJSONObject("field");
+        JSONObject routing = root.optJSONObject("routing");
+        JSONObject catalogue = routing == null ? null : routing.optJSONObject("catalogue");
         String scope = (field == null ? "" : "\nРадиоизмерения: " + itemCount(field, "samples"))
             + "\nМаршруты инструментов: " + (routes == null ? "в этой копии нет" : routes.length() + " настроек")
-            + "\nНе входят: пароли и ключи доступа, серверы и карточки UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
+            + (root.optJSONObject("routing")==null ? "\nКарточки маршрутизации в этой старой копии отсутствуют."
+                : "\nКарточки маршрутизации: " + itemCount(root.optJSONObject("routing"),"cards") + " (без пересечения с текущими; отключены). Метаданные VPN без ключей.")
+            + (catalogue == null ? "" : "\nМетаданные общего VPN: профили " + itemCount(catalogue,"profiles") + ", подписки " + itemCount(catalogue,"sources") + (catalogue.optBoolean("complete") ? "" : " (часть данных недоступна)"))
+            + "\nНе входят: пароли, ключи доступа, ссылки подписок и серверы UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
         if (summary == null) return "Создана: " + date + scope;
         return "Создана: " + date + "\nПроекты: " + summary.optInt("projects") +
             " · SEO-аудиты: " + summary.optInt("audits") +
@@ -302,7 +325,7 @@ public final class BackupManager {
             " · Подключения: " + summary.optInt("connections") +
             " · LAN-снимки: " + summary.optInt("inventorySnapshots") +
             " · Hosts-профили: " + summary.optInt("hostsProfiles")
-            + "\nВключены настройки маршрутов инструментов. Не включены серверы и карточки UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
+            + "\nВключены настройки маршрутов инструментов, карточки без активных серверов и метаданные VPN. Не включены ключи, ссылки подписок, серверы UCE, дампы, ТВ-записи и скачанные GeoIP-базы.";
     }
 
     private static int itemCount(JSONObject obj, String key) {
@@ -336,6 +359,12 @@ public final class BackupManager {
         if (prefs == null) throw new IllegalArgumentException("В резервной копии отсутствуют данные");
         if (root.optJSONObject("field") != null) ms.contour.scope.radio.FieldBackup.validate(root.getJSONObject("field"));
         if (schema >= 14 && root.optJSONObject("field") == null) throw new IllegalArgumentException("В копии отсутствуют радиоизмерения");
+        if (schema >= 15 && root.optJSONObject("routing") == null) throw new IllegalArgumentException("В копии отсутствуют метаданные маршрутизации");
+        if (root.optJSONObject("routing") != null) {
+            JSONObject routing = root.getJSONObject("routing");
+            ms.contour.scope.data.RestoredState.validateRouteCards(routing.getJSONArray("cards"));
+            GeneralVpnBackup.validate(routing.getJSONObject("catalogue"));
+        }
         if (schema >= 5 && root.optJSONObject("database") == null) throw new IllegalArgumentException("В резервной копии отсутствует SQLite-раздел");
         if (root.has("database")) AppDatabase.validatePortable(root.getJSONObject("database"));
         if (schema >= 7 || root.has("tv")) TvStore.INSTANCE.validateState(root.getJSONObject("tv"));

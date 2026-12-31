@@ -64,7 +64,7 @@ class FieldTransferTest {
         context.getSharedPreferences("radio-options", 0).edit().putInt("threshold", -107).commit()
         store.addEvent("Network changed")
         val backup = BackupManager.createBackup(context)
-        assertEquals(14, backup.getInt("schemaVersion"))
+        assertEquals(15, backup.getInt("schemaVersion"))
         assertEquals(1, backup.getJSONObject("field").getJSONArray("events").length())
         assertTrue(backup.getJSONObject("preferences").has("radio-options"))
     }

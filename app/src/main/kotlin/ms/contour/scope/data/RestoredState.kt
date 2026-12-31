@@ -22,6 +22,11 @@ object RestoredState {
     @JvmStatic fun reloadToolRoutes(context: Context) =
         ms.contour.scope.uce.ToolRoutes.reloadPreferences(context)
 
+    @JvmStatic fun exportRouteCards(context:Context) = ms.contour.scope.uce.PortableRouteCards.export(context)
+    @JvmStatic fun validateRouteCards(raw:org.json.JSONArray) { ms.contour.scope.uce.PortableRouteCards.validate(raw) }
+    @JvmStatic fun prepareRouteRestore(context:Context,raw:org.json.JSONArray) =
+        ms.contour.scope.uce.PortableRouteCards.prepare(context,raw)
+
     @JvmStatic fun reload(context: Context) {
         ThemePrefs.load(context)
         ms.contour.scope.design.UiPrefs.load(context)

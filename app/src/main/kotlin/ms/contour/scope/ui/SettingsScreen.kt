@@ -191,7 +191,7 @@ fun SettingsScreen() {
 
     pending?.let { backup ->
         val about = remember(backup) { try { BackupManager.describe(backup) } catch (e: Exception) { "" } }
-        BackupConfirmDialog("Восстановить из копии?", "$about\n\nТекущие данные будут заменены.", "Восстановить", { pending = null }) {
+        BackupConfirmDialog("Восстановить из копии?", "$about\n\nОсновные данные будут заменены. Текущие карточки UCE сохраняются, новые добавляются отключёнными. Перед восстановлением отключите VPN.", "Восстановить", { pending = null }) {
             pending = null
             scope.launch {
                 busy = true
@@ -201,8 +201,8 @@ fun SettingsScreen() {
                     toast(context, "Данные восстановлены")
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    toast(context, "Не удалось восстановить данные")
+                } catch (e: Exception) {
+                    toast(context, if(e.message?.startsWith("Сначала отключите VPN")==true) "Сначала отключите VPN" else "Не удалось восстановить данные")
                 } finally {
                     busy = false
                 }

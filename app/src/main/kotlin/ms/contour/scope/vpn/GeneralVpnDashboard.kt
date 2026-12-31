@@ -4,6 +4,7 @@ package ms.contour.scope.vpn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -35,6 +37,9 @@ internal val GeneralGood = Color(0xFF7AD9AF)
 @Composable
 internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (Int) -> Unit,
                                  qrScanner: @Composable ((String) -> Unit, () -> Unit) -> Unit) {
+    val context = LocalContext.current
+    val recovered = remember(context) { vm.recoveredCatalogue() }
+    var recoveryOpen by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(GeneralVpnFilter.ALL.name) }
     var sort by rememberSaveable { mutableStateOf(GeneralVpnSort.PING.name) }
@@ -60,6 +65,12 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
     val selected = profiles.firstOrNull { it.selected }
     val placeholders = profiles.filter { it.placeholder }
     val usable = profiles.filterNot { it.placeholder }
+    if(recoveryOpen && recovered!=null) AlertDialog(onDismissRequest={recoveryOpen=false},
+        title={Text("Метаданные из резервной копии")},text={
+            Column(Modifier.fillMaxWidth().heightIn(max=380.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                Text(vm.recoveredCatalogueDetails(recovered), style=MaterialTheme.typography.bodySmall)
+            }
+        },confirmButton={TextButton({recoveryOpen=false}){Text("Закрыть")}})
     Column(Modifier.fillMaxSize().background(GeneralBg).padding(horizontal=12.dp)) {
         Spacer(Modifier.height(8.dp))
         Surface(shape=RoundedCornerShape(14.dp),color=GeneralCard,border=BorderStroke(1.dp,GeneralLine)) {
@@ -110,6 +121,8 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
             }
         }
         if(vm.message.isNotBlank())Text(vm.message,Modifier.fillMaxWidth().clickable {page(5)}.padding(vertical=3.dp),fontSize=10.sp,lineHeight=12.sp,color=if(vm.active)statusColor else GeneralMuted,maxLines=3,overflow=TextOverflow.Ellipsis)
+        if(recovered!=null && (recovered.optJSONArray("profiles")?.length()?:0) + (recovered.optJSONArray("sources")?.length()?:0)>0)
+            Text("Метаданные из копии: повторный импорт ключей и подписок необходим ›",Modifier.fillMaxWidth().clickable { recoveryOpen=true }.padding(vertical=4.dp),fontSize=11.sp,lineHeight=13.sp,color=GeneralAccent)
         if(vm.appliedNote.isNotEmpty()) Text(vm.appliedNote,Modifier.fillMaxWidth().clickable { vm.appliedNote="" }.padding(vertical=3.dp),
             fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         if(placeholders.isNotEmpty()) Text("Ошибочных записей: ${placeholders.size}. Обновите подписку или нажмите, чтобы удалить заглушку.",
