@@ -24,6 +24,21 @@ public final class XrayProfileParser {
 
     private XrayProfileParser() { }
 
+    public static final String PLACEHOLDER_ERROR = "Источник вернул «Ошибка импорта ключа» или статус подписки вместо сервера. Проверьте ссылку и состояние подписки.";
+
+    public static boolean isErrorPlaceholder(ParsedProfile parsed) {
+        if (ms.contour.scope.core.SubscriptionProfileSentinel.isError(parsed.name, parsed.endpoint, parsed.type)) return true;
+        if (parsed.fullConfig != null) for (String key : new String[]{"remarks", "ps", "name"}) {
+            if (ms.contour.scope.core.SubscriptionProfileSentinel.isError(parsed.fullConfig.optString(key, ""), parsed.endpoint, parsed.type)) return true;
+        }
+        return false;
+    }
+
+    public static ParsedProfile requireUsable(ParsedProfile parsed) {
+        if (isErrorPlaceholder(parsed)) throw new IllegalArgumentException(PLACEHOLDER_ERROR);
+        return parsed;
+    }
+
     public static ParsedProfile parse(String value) throws Exception {
         String raw = value == null ? "" : value.trim();
         if (raw.length() == 0) throw new IllegalArgumentException("Профиль Xray пуст");

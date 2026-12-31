@@ -109,11 +109,13 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 
+    private var generalPlaceholders by mutableStateOf<Set<String>>(emptySet())
+    fun isGeneralPlaceholder(id: String) = id in generalPlaceholders
     fun generalProfiles(): List<GeneralVpnProfile> {
         val fromSource = generalSources.flatMap { source -> generalMembership[source.id].orEmpty() }.toSet()
         return serverList.map { p -> GeneralVpnProfile(p.id,p.name.ifBlank { p.endpoint },p.type,p.endpoint,
             generalDetails[p.id].orEmpty(),p.id in fromSource,p.id in generalFavorites,serverPings[p.id],
-            p.id == selectedServer,serverActive && p.id == runningProfileId) }
+            p.id == selectedServer,serverActive && p.id == runningProfileId,p.id in generalPlaceholders) }
     }
     private var generalMembership by mutableStateOf<Map<String,Set<String>>>(emptyMap())
     fun chooseGeneralColumns(value: Int) {
@@ -124,15 +126,18 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         generalPrefs.edit().putStringSet("favorites",generalFavorites).apply()
     }
     private fun reloadGeneral() {
-        val sources = generalRepo.sources()
-        generalMembership = sources.associate { it.id to it.members }
-        generalSources = sources.map { GeneralVpnSource(it.id,it.name,it.host,it.members.size,it.updatedAt) }
+        val placeholders=HashSet<String>()
         generalDetails = serverList.associate { p -> p.id to runCatching {
             val parsed = ms.contour.scope.XrayProfileParser.parse(servers.raw(p.id))
+            if(ms.contour.scope.XrayProfileParser.isErrorPlaceholder(parsed))placeholders+=p.id
             val stream = parsed.outbound?.optJSONObject("streamSettings")
             listOfNotNull(stream?.optString("network")?.takeIf { it.isNotBlank() && it != "tcp" },
                 stream?.optString("security")?.takeIf { it.isNotBlank() && it != "none" }).joinToString(" · ")
-        }.getOrDefault("") }
+        }.getOrElse { if(servers.isErrorPlaceholder(p.id))placeholders+=p.id;"" } }
+        generalPlaceholders=placeholders
+        val sources = generalRepo.sources()
+        generalMembership = sources.associate { it.id to it.members }
+        generalSources = sources.map { GeneralVpnSource(it.id,it.name,it.host,it.members.count { member -> member !in placeholders },it.updatedAt) }
     }
     fun importGeneral(raw: String, name: String, done: (String?) -> Unit) {
         if (generalLoading) return
@@ -141,7 +146,9 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             val result = withContext(Dispatchers.IO) { runCatching { generalRepo.importProfiles(raw,name) } }
             withContext(Dispatchers.IO) { reloadData() }
             generalLoading = false
-            result.onSuccess { appliedNote = "Импорт: ${it.found}, новых: ${it.added}, пропущено: ${it.skipped}. Выбранный сервер не изменён"; done(null) }
+            result.onSuccess { appliedNote = "Импорт: ${it.found}, новых: ${it.added}, пропущено: ${it.skipped}"+
+                (if(it.placeholders>0)" (заглушек: ${it.placeholders})" else "")+(if(it.retried)". Совместимый формат" else "")+
+                ". Выбранный сервер не изменён"; done(null) }
                 .onFailure { done(ms.contour.scope.GeneralVpnRepository.failure(it)) }
         }
     }
@@ -163,6 +170,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     fun removeGeneralSource(id: String) = io { if(!generalLoading)generalRepo.remove(id) }
 
     fun selectGeneral(id: String) {
+        if(isGeneralPlaceholder(id)){appliedNote="Это сообщение поставщика, а не сервер. Обновите подписку и удалите заглушку.";return}
         if(!GeneralVpnPresentation.canSelect(generalLoading,generalSelecting,busy,active,serverActive && !VpnSettings.directMode(context))) {
             appliedNote="Дождитесь операции или выключите VPN другого режима";return
         }
@@ -295,6 +303,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- включение и выключение ----------
     fun start() {
+        if(mode==VpnMode.SERVER && isGeneralPlaceholder(selectedServer)){appliedNote="Выбран ошибочный профиль. Обновите подписку и выберите настоящий сервер.";return}
         if(generalSelecting || generalLoading){appliedNote="Дождитесь завершения выбора или импорта";return}
         generalSelectionVersion++
         val service = when (mode) { VpnMode.HOSTS -> HostsVpnService.MODE_BASIC; VpnMode.SINGBOX -> HostsVpnService.MODE_SINGBOX; else -> HostsVpnService.MODE_XRAY }
@@ -320,7 +329,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- серверы ----------
     fun addServer(raw: String, done: (String?) -> Unit) = viewModelScope.launch {
-        val error = withContext(Dispatchers.IO) { try { servers.add(raw.trim()); null } catch (e: Exception) { e.message ?: "Ссылка не распознана" } }
+        val error = withContext(Dispatchers.IO) { try { servers.add(raw.trim()); null } catch (e: Exception) { ms.contour.scope.GeneralVpnRepository.failure(e) } }
         withContext(Dispatchers.IO) { reloadData() }; done(error)
     }
     fun refreshServers() = io { }
@@ -495,6 +504,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private var errorSince = 0L
 
     fun setReserve(id: String) {
+        if(id!=reserveServer && isGeneralPlaceholder(id)){appliedNote="Диагностическую заглушку нельзя использовать как резерв";return}
         reserveServer = if (reserveServer == id) "" else id
         failoverPrefs.edit().putString("reserve", reserveServer).apply()
     }
@@ -509,11 +519,12 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             if (lifecycle != HostsVpnService.STATE_ERROR || !autoFailover || mode != VpnMode.SERVER) { errorSince = 0; continue }
             if (errorSince == 0L) errorSince = System.currentTimeMillis()
             if (System.currentTimeMillis() - errorSince < 4000 || failoverSwitches >= 2) continue
-            val reserve = serverList.firstOrNull { it.id == reserveServer && it.id != selectedServer } ?: continue
+            val reserve = serverList.firstOrNull { it.id == reserveServer && it.id != selectedServer && !isGeneralPlaceholder(it.id) } ?: continue
             val failed = serverList.firstOrNull { it.id == selectedServer }
             failoverSwitches++; errorSince = 0
-            withContext(Dispatchers.IO) { servers.select(reserve.id); reloadData() }
-            reserveServer = failed?.id ?: ""
+            val selected=withContext(Dispatchers.IO) { runCatching { servers.select(reserve.id); reloadData() }.isSuccess }
+            if(!selected)continue
+            reserveServer = failed?.id?.takeUnless(::isGeneralPlaceholder) ?: ""
             failoverPrefs.edit().putString("reserve", reserveServer).apply()
             failoverNote = "Сервер «${failed?.name?.ifEmpty { failed.endpoint } ?: "—"}» не подключился — включён резервный «${reserve.name.ifEmpty { reserve.endpoint }}»"
             mode = VpnMode.SERVER; start()
@@ -530,6 +541,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val results = HashMap<String, Long>()
             for (info in serverList) {
+                if(isGeneralPlaceholder(info.id))continue
                 val target = info.endpoint
                 val host = target.substringBeforeLast(':', target)
                 val port = target.substringAfterLast(':', "").toIntOrNull() ?: 443
@@ -546,7 +558,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Выбирает и, если VPN уже работает через сервер, переключается на самый быстрый из опрошенных. */
     fun switchToFastest() {
-        val best = serverPings.filterValues { it >= 0 }.minByOrNull { it.value } ?: return
+        val best = serverPings.filter { (id,ping) -> ping>=0 && !isGeneralPlaceholder(id) }.minByOrNull { it.value } ?: return
         if (best.key == selectedServer && serverActive) return
         selectServer(best.key)
     }
@@ -785,14 +797,16 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, onSelectServe
         val selected = s.id == vm.selectedServer
         val running = vm.serverActive && vm.runningProfileId == s.id
         val ping = vm.serverPings[s.id]
-        SoftCard(padding = 14.dp, onClick = { if (!selected) vm.selectServer(s.id) }, modifier = Modifier.padding(bottom = 8.dp)) {
+        val placeholder = vm.isGeneralPlaceholder(s.id)
+        SoftCard(padding = 14.dp, onClick = { if(placeholder)menu=s else if (!selected) vm.selectServer(s.id) }, modifier = Modifier.padding(bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = selected, onClick = { if (!selected) vm.selectServer(s.id) })
+                RadioButton(selected = selected, onClick = { if (!selected) vm.selectServer(s.id) },enabled=!placeholder)
                 Column(Modifier.weight(1f)) {
                     Text(s.name.ifEmpty { s.endpoint }, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(s.type.uppercase() + " · " + s.endpoint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (ping != null) Pill(if (ping >= 0) "$ping мс" else "нет ответа", if (ping in 0..150) t.good else if (ping < 0) t.bad else t.warn, if (ping in 0..150) t.goodSoft else if (ping < 0) t.badSoft else t.warnSoft)
+                if (placeholder) Pill("Заглушка",t.bad,t.badSoft)
+                else if (ping != null) Pill(if (ping >= 0) "$ping мс" else "нет ответа", if (ping in 0..150) t.good else if (ping < 0) t.bad else t.warn, if (ping in 0..150) t.goodSoft else if (ping < 0) t.badSoft else t.warnSoft)
                 if (vm.reserveServer == s.id) Pill("Резерв", t.info, t.infoSoft)
                 if (running) Pill("Работает", t.good, t.goodSoft)
                 IconButton(onClick = { menu = s }) { Icon(Icons.Rounded.MoreVert, "Ещё") }
@@ -823,11 +837,13 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, onSelectServe
         AlertDialog(onDismissRequest = { menu = null }, title = { Text(s.name.ifEmpty { s.endpoint }) }, text = {
             Column {
                 Text(s.type.uppercase() + " · " + s.endpoint)
-                if (s.id != vm.selectedServer) TextButton(onClick = { vm.setReserve(s.id); menu = null }) { Text(if (vm.reserveServer == s.id) "Убрать из резерва" else "Сделать резервным") }
+                if(vm.isGeneralPlaceholder(s.id))Text("Поставщик вернул ошибку вместо сервера. Обновите подписку и удалите эту запись.")
+                else if (s.id != vm.selectedServer) TextButton(onClick = { vm.setReserve(s.id); menu = null }) { Text(if (vm.reserveServer == s.id) "Убрать из резерва" else "Сделать резервным") }
             }
         },
-            confirmButton = { TextButton(onClick = { rename = s; menu = null }) { Text("Переименовать") } },
-            dismissButton = { TextButton(onClick = { vm.deleteServer(s.id); menu = null }, colors = ButtonDefaults.textButtonColors(contentColor = t.bad)) { Text("Удалить") } })
+            confirmButton = { if(!vm.isGeneralPlaceholder(s.id))TextButton(onClick = { rename = s; menu = null }) { Text("Переименовать") }
+                else TextButton(onClick={menu=null}){Text("Закрыть")} },
+            dismissButton = { TextButton(onClick = { if(vm.isGeneralPlaceholder(s.id))vm.deleteGeneral(s.id) else vm.deleteServer(s.id); menu = null }, colors = ButtonDefaults.textButtonColors(contentColor = t.bad)) { Text("Удалить") } })
     }
     rename?.let { s -> TextDialog("Название сервера", s.name, "Например: Амстердам", onClose = { rename = null }) { vm.renameServer(s.id, it); rename = null } }
 }

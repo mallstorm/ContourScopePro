@@ -65,16 +65,17 @@ public final class XrayProfileStore {
         }
     }
 
-    public Info add(String raw) throws Exception { synchronized (STORE_LOCK) { return insert(raw, XrayProfileParser.parse(raw), true); } }
+    public Info add(String raw) throws Exception { synchronized (STORE_LOCK) { return insert(raw, XrayProfileParser.requireUsable(XrayProfileParser.parse(raw)), true); } }
 
     /** Import from the key catalogue without changing which server is currently selected. */
     public Info importFromCatalogue(String raw, boolean[] created) throws Exception {
         synchronized (STORE_LOCK) {
-            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
+            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.requireUsable(XrayProfileParser.parse(raw));
             String key = importIdentity(raw);
             for (Info profile : profiles()) {
                 if (!parsed.type.equals(profile.type) || !parsed.endpoint.equals(profile.endpoint)) continue;
                 String saved = raw(profile.id);
+                if (isErrorPlaceholder(profile.id)) continue;
                 if (key.equals(importIdentity(saved)) || sameOutbound(parsed, saved)) {
                     created[0] = false;
                     return profile;
@@ -117,7 +118,7 @@ public final class XrayProfileStore {
     public Info replace(String id, String raw) throws Exception {
         synchronized (STORE_LOCK) {
             if (!containsId(id)) throw new IllegalArgumentException("Профиль Xray не найден");
-            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.parse(raw);
+            XrayProfileParser.ParsedProfile parsed = XrayProfileParser.requireUsable(XrayProfileParser.parse(raw));
             secure.put(secretKey(id), raw.trim());
             writeMetadata(id, parsed.name, parsed.type, parsed.endpoint, System.currentTimeMillis());
             return info(id);
@@ -127,6 +128,7 @@ public final class XrayProfileStore {
     public void select(String id) {
         synchronized (STORE_LOCK) {
             if (!containsId(id) || raw(id).length() == 0) throw new IllegalArgumentException("Профиль Xray недоступен");
+            if (isErrorPlaceholder(id)) throw new IllegalArgumentException(XrayProfileParser.PLACEHOLDER_ERROR);
             prefs.edit().putString(KEY_ACTIVE, id).apply();
         }
     }
@@ -178,6 +180,27 @@ public final class XrayProfileStore {
     }
 
     public String raw(String id) { synchronized (STORE_LOCK) { return id == null || id.length() == 0 ? "" : secure.get(secretKey(id)); } }
+
+    /** Original encrypted caption survives a rename and is authoritative. */
+    public boolean isErrorPlaceholder(String id) {
+        synchronized (STORE_LOCK) {
+            String value = raw(id);
+            try { return XrayProfileParser.isErrorPlaceholder(XrayProfileParser.parse(value)); }
+            catch (Exception unreadable) {
+                Info metadata = info(id);
+                return ms.contour.scope.core.SubscriptionProfileSentinel.isError(metadata.name, metadata.endpoint, metadata.type);
+            }
+        }
+    }
+
+    /** Runtime entry point including automatic restart. */
+    public String rawForConnection(String id) throws Exception {
+        synchronized (STORE_LOCK) {
+            String value = raw(id);
+            if (!value.isEmpty()) XrayProfileParser.requireUsable(XrayProfileParser.parse(value));
+            return value;
+        }
+    }
 
     public boolean configured() { synchronized (STORE_LOCK) { return info().configured; } }
 

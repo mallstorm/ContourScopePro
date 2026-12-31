@@ -731,7 +731,7 @@ public final class HostsVpnService extends VpnService {
         XrayConfigBuilder.ConfigResult config;
         if (direct) config = XrayConfigBuilder.buildDirect(overrides);
         else {
-            String raw = selectedProfile.id.length() == 0 ? "" : profileStore.raw(selectedProfile.id);
+            String raw = selectedProfile.id.length() == 0 ? "" : profileStore.rawForConnection(selectedProfile.id);
             if (raw.length() == 0) throw new IllegalStateException("Сначала выберите профиль Xray");
             config = XrayConfigBuilder.build(raw, overrides);
         }

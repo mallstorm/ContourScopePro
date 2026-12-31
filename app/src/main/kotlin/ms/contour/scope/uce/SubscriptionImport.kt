@@ -21,15 +21,8 @@ object SubscriptionImport {
 
     fun isSubscription(text: String) = urlOf(text) != null
 
-    private val errorNames = setOf("ошибка импорта ключа", "ошибка при импорте ключа", "ошибка импорта подписки",
-        "ошибка подписки", "подписка истекла", "срок действия подписки истек", "key import error", "subscription expired", "expired subscription")
-
-    /** Some panels return a syntactically valid but unusable VLESS profile carrying an error caption. */
-    fun isErrorProfile(server: ServerRecord): Boolean {
-        val name = server.name.lowercase(java.util.Locale.ROOT).replace('ё', 'е')
-            .replace(Regex("[_\\-]+"), " ").replace(Regex("\\s+"), " ").trim().trimEnd('.', '!', ':')
-        return name in errorNames
-    }
+    fun isErrorProfile(server: ServerRecord): Boolean =
+        ms.contour.scope.core.SubscriptionProfileSentinel.isError(server.name, "${server.host}:${server.port}", server.protocol.name)
 
     internal data class Parsed(val profiles: List<ServerRecord>, val rejected: Int)
 

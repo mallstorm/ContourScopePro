@@ -95,4 +95,33 @@ class XrayProfileStoreSubscriptionTest {
             assertEquals(a.id,store.importFromCatalogue(json("first"),created).id); assertFalse(created[0])
         } finally { store.clearAll(); clean() }
     }
+
+    @Test fun oldPersistedSentinelIsNeverSelectedConnectedOrDeduplicatedAsCorrectedProfile() {
+        clean()
+        val secrets=TestSecrets()
+        val store=XrayProfileStore(context,secrets)
+        val bad="vless://$uuid@0.com:288?security=reality&type=grpc#ОШИБКА_ИМПОРТА_КЛЮЧА"
+        val good=bad.substringBefore('#')+"#Europe"
+        try {
+            val manual=store.add(link("manual.example","Manual"))
+            val old=store.importFromCatalogue(good,booleanArrayOf(false))
+            // Reproduce a previously accepted diagnostic entry without bypassing the new public import guard.
+            secrets.put("xray.profile.raw.v2."+old.id,bad)
+            assertTrue(store.isErrorPlaceholder(old.id))
+            store.rename(old.id,"Renamed")
+            assertTrue(store.isErrorPlaceholder(old.id))
+            assertThrows(IllegalArgumentException::class.java){store.select(old.id)}
+            assertThrows(IllegalArgumentException::class.java){store.rawForConnection(old.id)}
+            assertThrows(IllegalArgumentException::class.java){store.add(bad)}
+            assertThrows(IllegalArgumentException::class.java){store.importFromCatalogue(bad,booleanArrayOf(false))}
+            assertThrows(IllegalArgumentException::class.java){store.replace(manual.id,bad)}
+            val created=booleanArrayOf(false)
+            val corrected=store.importFromCatalogue(good,created)
+            assertTrue(created[0]);assertNotEquals(old.id,corrected.id)
+            assertEquals(manual.id,store.info().id)
+            assertEquals(3,store.profiles().size)
+            assertEquals(good,store.rawForConnection(corrected.id))
+            store.delete(old.id);assertEquals(2,store.profiles().size)
+        } finally { store.clearAll(); clean() }
+    }
 }

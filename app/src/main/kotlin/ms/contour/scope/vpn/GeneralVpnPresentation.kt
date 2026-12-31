@@ -2,7 +2,7 @@ package ms.contour.scope.vpn
 
 data class GeneralVpnProfile(val id: String, val name: String, val protocol: String, val endpoint: String,
     val transport: String = "", val source: Boolean = false, val favorite: Boolean = false,
-    val ping: Long? = null, val selected: Boolean = false, val running: Boolean = false)
+    val ping: Long? = null, val selected: Boolean = false, val running: Boolean = false, val placeholder: Boolean = false)
 data class GeneralVpnSource(val id: String, val name: String, val host: String, val count: Int, val updatedAt: Long)
 enum class GeneralVpnFilter(val title: String) { ALL("Все"), SUBSCRIPTIONS("Подписки"), MANUAL("Ручные") }
 enum class GeneralVpnSort(val title: String) { PING("Пинг ↑"), NAME("Название"), RECENT("Исходный порядок") }

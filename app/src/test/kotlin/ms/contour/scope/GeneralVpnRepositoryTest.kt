@@ -129,4 +129,79 @@ class GeneralVpnRepositoryTest {
         assertTrue(vault.data.values.single().contains("never-display"))
         assertFalse(repo.sources().toString().contains("never-display"))
     }
+
+    private fun sentinel(label: String = "ОШИБКА_ИМПОРТА_КЛЮЧА") =
+        "vless://11111111-1111-4111-8111-111111111111@0.com:288?security=reality&type=grpc#"+label
+    private fun response(body:String)=SafeHttp.Response(200,body.toByteArray())
+
+    @Test fun observedSentinelEncodedAndUnicodeFormsAreRejectedWithoutOrdinaryNameFalsePositives() {
+        val labels=listOf("ОШИБКА_ИМПОРТА_КЛЮЧА","ошибка—импорта‐ключа",
+            java.net.URLEncoder.encode("⚠️ Ошибка импорта ключа!","UTF-8"),
+            java.net.URLEncoder.encode(java.net.URLEncoder.encode("ОШИБКА_ИМПОРТА_КЛЮЧА","UTF-8"),"UTF-8"),
+            "ОШИБКА%20ИМПОРТА%20КЛЮЧА%20Provider","Error")
+        for(label in labels) {
+            val batch=GeneralVpnRepository.parseBatch(sentinel(label)+"\n"+link("valid.example","Frankfurt-1"))
+            assertEquals(label,1,batch.placeholders);assertEquals(label,1,batch.profiles.size)
+        }
+        for(label in listOf("Error-Research","Subscription-Expired-Backup","Ошибка-импорта-тестовый-сервер","Error")) {
+            assertEquals(label,1,GeneralVpnRepository.parse(link("valid.example",label)).size)
+        }
+        assertEquals(1,GeneralVpnRepository.parse(sentinel("Europe-1")).size)
+        assertThrows(IllegalArgumentException::class.java){GeneralVpnRepository.parse(sentinel())}
+        assertThrows(IllegalArgumentException::class.java){GeneralVpnRepository.parse("ОШИБКА_ИМПОРТА_КЛЮЧА")}
+    }
+
+    @Test fun subscriptionRetriesEstablishedFormatAfterUnusableSuccessfulResponse() {
+        val profiles=Catalogue();val vault=Vault();val calls=mutableListOf<SafeHttp.Request>()
+        val url="https://sub.example/list?token=fixture-secret"
+        val repo=GeneralVpnRepository.forTest(profiles,vault){request->
+            calls+=request
+            if(calls.size==1)response(sentinel()) else response(link("valid.example","Real"))
+        }
+        val result=repo.importProfiles(url,"Provider")
+        assertEquals(1,result.added);assertTrue(result.retried);assertEquals(2,calls.size)
+        assertEquals(listOf("ContourScope-UCE/1","v2rayNG/1.8.29"),calls.map{it.headers["User-Agent"]})
+        assertTrue(calls.all{it.url==url && it.requireHttps && !it.privateRedirects})
+        assertEquals(1,repo.sources().single().members.size);assertEquals("manual",profiles.selected)
+        assertFalse(profiles.all().any{it.endpoint=="0.com:288"})
+    }
+
+    @Test fun repeatedSentinelManualFailureAndRefreshPreserveCatalogueSelectionAndSecrets() {
+        val profiles=Catalogue();val vault=Vault();var body=link("valid.example");var calls=0
+        val repo=GeneralVpnRepository.forTest(profiles,vault){calls++;response(body)}
+        val url="https://sub.example/list?token=fixture-secret"
+        repo.importProfiles(url,"Provider")
+        val before=profiles.all().map{it.id};val snapshot=vault.data.toMap()
+        body=Base64.encodeToString(sentinel().toByteArray(),Base64.NO_WRAP)
+        val e=assertThrows(IllegalArgumentException::class.java){repo.refresh(repo.sources().single().id)}
+        assertTrue(GeneralVpnRepository.failure(e).contains("Ошибка импорта ключа"))
+        assertFalse(GeneralVpnRepository.failure(e).contains("fixture-secret"))
+        assertEquals(3,calls)
+        assertThrows(IllegalArgumentException::class.java){repo.importProfiles(sentinel(),"")}
+        assertEquals(3,calls);assertEquals(before,profiles.all().map{it.id});assertEquals(snapshot,vault.data);assertEquals("manual",profiles.selected)
+        val e2=assertThrows(IllegalArgumentException::class.java){repo.importProfiles("https://sub.example/new","")}
+        assertTrue(GeneralVpnRepository.failure(e2).contains("Ошибка импорта ключа"))
+        assertEquals(5,calls);assertEquals(snapshot,vault.data)
+    }
+
+    @Test fun mixedSentinelSkippedWithoutRetryAndHttp403DoesNotRetry() {
+        val profiles=Catalogue();val vault=Vault();var calls=0;var auth=false
+        val repo=GeneralVpnRepository.forTest(profiles,vault){calls++
+            if(auth)SafeHttp.Response(403,ByteArray(0),SafeHttp.Failure.HTTP, "fixture-secret")
+            else response(Base64.encodeToString((sentinel()+"\n"+link("valid.example")).toByteArray(),Base64.NO_WRAP))
+        }
+        val result=repo.importProfiles("https://sub.example/list","")
+        assertEquals(1,calls);assertEquals(1,result.added);assertEquals(1,result.skipped);assertEquals(1,result.placeholders);assertFalse(result.retried)
+        auth=true
+        val e=assertThrows(IllegalArgumentException::class.java){repo.refresh(repo.sources().single().id)}
+        assertEquals(2,calls);assertEquals("Подписка недоступна: HTTP 403",GeneralVpnRepository.failure(e))
+        assertEquals(2,profiles.all().size)
+    }
+
+    @Test fun jsonArrayProviderRemarksInspectedWithoutRejectingRealConfigs() {
+        fun config(host:String,remarks:String)="""{"remarks":"$remarks","outbounds":[{"protocol":"vless","settings":{"vnext":[{"address":"$host","port":288,"users":[{"id":"11111111-1111-4111-8111-111111111111"}]}]}}]}"""
+        val batch=GeneralVpnRepository.parseBatch("["+config("0.com","ОШИБКА_ИМПОРТА_КЛЮЧА")+","+config("valid.example","Europe")+"]")
+        assertEquals(1,batch.placeholders);assertEquals(1,batch.profiles.size)
+        assertTrue(batch.profiles.single().contains("valid.example"))
+    }
 }
