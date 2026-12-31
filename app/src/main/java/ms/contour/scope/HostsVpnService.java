@@ -448,13 +448,13 @@ public final class HostsVpnService extends VpnService {
         healthProbe = new Thread(new Runnable() { @Override public void run() {
             VpnDiagnostics.log(HostsVpnService.this, "XRAY_HEALTH_PROBE_START", "non-fatal background verification");
             try {
-                long delay = runtime.probeOutbound();
+                long delay = runtime.probeOutbound(rotationTargets());
                 if (!isCurrentXraySession(token, runtime)) return;
                 if (selectedProfile.id.length() > 0 && ms.contour.scope.vpn.VpnSettings.appThroughTunnel(HostsVpnService.this)) ms.contour.scope.vpn.TunnelProxy.install(HostsVpnService.this);
                 updateNotification("XRAY · " + config.profileName + " · " + delay + " мс");
                 markVerified(selectedProfile.id, delay);
                 updateState(STATE_ACTIVE, true, MODE_XRAY,
-                    "XRAY · Интернет подтверждён · " + delay + " мс",
+                    "XRAY · контрольный HTTPS через выбранный выход подтверждён · " + delay + " мс",
                     config.profileName, selectedProfile.id, config.endpoint, version);
                 VpnDiagnostics.log(HostsVpnService.this, "XRAY_OUTBOUND_CONFIRMED",
                     "endpoint=" + config.endpoint + ", delay=" + delay + "ms");

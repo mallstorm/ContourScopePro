@@ -5,13 +5,9 @@ import android.os.ParcelFileDescriptor;
 
 import com.v2ray.ang.service.TProxyService;
 
-import java.io.EOFException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
@@ -29,11 +25,17 @@ public final class XrayRuntime {
     private TProxyService tunnel;
     private final Context context;
     private final Object probeLock = new Object();
-    private volatile Socket activeProbeSocket;
-    private volatile Thread activeProbeThread;
+    private ProbeAttempt activeProbe;
+    private static final class ProbeAttempt {
+        final XrayHealthEndpoint endpoint;
+        FutureTask<Long> task;
+        Socket socket;
+        ProbeAttempt(XrayHealthEndpoint endpoint) { this.endpoint = endpoint; }
+    }
     private volatile boolean stopping;
     private volatile boolean started;
     private String lastConfig = "";
+    private volatile XrayHealthEndpoint healthEndpoint;
     private long bridgeVersion;
 
     public XrayRuntime(Context context) { this.context = context.getApplicationContext(); }
@@ -47,7 +49,8 @@ public final class XrayRuntime {
         controller = Libv2ray.newCoreController(callbacks());
         try {
             registerFinder(controller);
-            controller.startLoop(config, 0);
+            healthEndpoint = XrayHealthEndpoint.allocate();
+            controller.startLoop(healthEndpoint.attach(config), 0);
             lastConfig = config;
             if (!controller.getIsRunning()) throw new IllegalStateException("Xray core не перешёл в рабочее состояние");
             VpnDiagnostics.log(context, "XRAY_CORE_READY", "embedded core is running");
@@ -75,56 +78,66 @@ public final class XrayRuntime {
      * VpnService in STARTING indefinitely.
      */
     public long probeOutbound() throws Exception {
-        return probeOutbound(new String[]{"www.gstatic.com", "one.one.one.one"});
+        return probeOutbound(XrayHealthEndpoint.HOSTS.clone());
     }
 
     long probeOutbound(final String[] targets) throws Exception {
         if (targets.length == 0) throw new IllegalArgumentException("Нет контрольной цели через Xray");
-        if (!started || stopping) throw new IllegalStateException("Xray core не запущен");
-        VpnDiagnostics.log(context, "XRAY_PROBE_ENTER", "deadline=" + PROBE_TOTAL_TIMEOUT_MS + "ms");
-        cancelProbe();
-        final FutureTask<Long> task = new FutureTask<Long>(new java.util.concurrent.Callable<Long>() {
-            @Override public Long call() throws Exception { return probeOutboundInternal(targets); }
-        });
-        Thread probe = new Thread(task, "ContourScopeXrayOutboundProbe");
-        synchronized (probeLock) {
-            if (stopping) throw new IllegalStateException("Xray runtime останавливается");
-            activeProbeThread = probe;
+        final String[] exact = targets.clone();
+        for (String target : exact) if (!XrayHealthEndpoint.targetAllowed(target)) throw new IllegalArgumentException("Неизвестная контрольная цель");
+        final ProbeAttempt attempt;
+        synchronized (this) {
+            if (!started || stopping || healthEndpoint == null) throw new IllegalStateException("Xray health inlet не запущен");
+            attempt = new ProbeAttempt(healthEndpoint);
+            attempt.task = new FutureTask<>(() -> probeOutboundInternal(attempt, exact));
+            synchronized (probeLock) {
+                if (activeProbe != null) throw new IllegalStateException("Контрольная проверка уже выполняется");
+                activeProbe = attempt;
+            }
         }
-        probe.start();
+        VpnDiagnostics.log(context, "XRAY_PROBE_ENTER", "deadline=" + PROBE_TOTAL_TIMEOUT_MS + "ms");
+        new Thread(attempt.task, "ContourScopeXrayOutboundProbe").start();
         try {
-            return task.get(PROBE_TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            long delay = attempt.task.get(PROBE_TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            checkProbe(attempt);
+            return delay;
         } catch (TimeoutException e) {
             VpnDiagnostics.log(context, "XRAY_OUTBOUND_TIMEOUT", "deadline=" + PROBE_TOTAL_TIMEOUT_MS + "ms");
-            task.cancel(true);
-            cancelProbe();
+            cancelAttempt(attempt);
             throw new SocketTimeoutException("Проверка Xray превысила 30 секунд");
         } catch (InterruptedException e) {
-            task.cancel(true);
-            cancelProbe();
+            cancelAttempt(attempt);
             Thread.currentThread().interrupt();
             throw e;
+        } catch (java.util.concurrent.CancellationException e) {
+            throw new InterruptedException("Xray probe cancelled");
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof Exception) throw (Exception)cause;
             throw new IllegalStateException(safeMessage(cause), cause);
         } finally {
-            synchronized (probeLock) {
-                if (activeProbeThread == probe) activeProbeThread = null;
-            }
+            synchronized (probeLock) { if (activeProbe == attempt) activeProbe = null; }
         }
     }
 
-    private long probeOutboundInternal(String[] targets) throws Exception {
+    private void checkProbe(ProbeAttempt attempt) throws InterruptedException {
+        synchronized (probeLock) {
+            if (activeProbe != attempt || stopping || Thread.currentThread().isInterrupted())
+                throw new InterruptedException("Xray probe cancelled");
+        }
+    }
+
+    private long probeOutboundInternal(ProbeAttempt attempt, String[] targets) throws Exception {
         Exception first = null;
         for (String target : targets) {
-            if (Thread.currentThread().isInterrupted() || stopping) throw new InterruptedException("Xray probe cancelled");
+            checkProbe(attempt);
             try {
-                long delay = socksConnect(target, 443, 12000);
+                long delay = socksConnect(attempt, target, 443, 12000);
+                checkProbe(attempt);
                 VpnDiagnostics.log(context, "XRAY_OUTBOUND_OK", "target=" + target + ":443, delay=" + delay + "ms");
                 return delay;
             } catch (Exception e) {
-                if (Thread.currentThread().isInterrupted() || stopping) throw new InterruptedException("Xray probe cancelled");
+                checkProbe(attempt);
                 if (first == null) first = e;
                 VpnDiagnostics.log(context, "XRAY_OUTBOUND_RETRY", "target=" + target + ":443, error=" + safeMessage(e));
             }
@@ -174,12 +187,13 @@ public final class XrayRuntime {
      */
     public synchronized void reloadCore(String config) throws Exception {
         if (!started || stopping || controller == null) throw new IllegalStateException("Xray core не запущен");
+        cancelProbe();
         String previous = lastConfig;
         try { if (controller.getIsRunning()) controller.stopLoop(); } catch (Throwable ignored) { }
         try {
             controller = Libv2ray.newCoreController(callbacks());
             registerFinder(controller);
-            controller.startLoop(config, 0);
+            controller.startLoop(healthEndpoint.attach(config), 0);
             if (!controller.getIsRunning()) throw new IllegalStateException("Xray core не принял новую конфигурацию");
             lastConfig = config;
             VpnDiagnostics.log(context, "XRAY_CORE_RELOADED", "configuration replaced, TUN and HEV untouched");
@@ -187,7 +201,8 @@ public final class XrayRuntime {
             VpnDiagnostics.log(context, "XRAY_RELOAD_FAILED", safeMessage(e));
             try {
                 controller = Libv2ray.newCoreController(callbacks());
-                controller.startLoop(previous, 0);
+                registerFinder(controller);
+                controller.startLoop(healthEndpoint.attach(previous), 0);
                 VpnDiagnostics.log(context, "XRAY_RELOAD_ROLLBACK", "previous configuration restored");
             } catch (Throwable rollback) {
                 VpnDiagnostics.log(context, "XRAY_RELOAD_ROLLBACK_FAILED", safeMessage(rollback));
@@ -240,21 +255,27 @@ public final class XrayRuntime {
     }
 
     public void cancelProbe() {
+        ProbeAttempt attempt;
+        synchronized (probeLock) { attempt = activeProbe; }
+        if (attempt != null) cancelAttempt(attempt);
+    }
+
+    private void cancelAttempt(ProbeAttempt attempt) {
         Socket socket;
-        Thread thread;
         synchronized (probeLock) {
-            socket = activeProbeSocket;
-            activeProbeSocket = null;
-            thread = activeProbeThread;
+            if (activeProbe == attempt) activeProbe = null;
+            socket = attempt.socket;
+            attempt.socket = null;
         }
+        attempt.task.cancel(true);
         if (socket != null) try { socket.close(); } catch (Exception ignored) { }
-        if (thread != null && thread != Thread.currentThread()) thread.interrupt();
     }
 
     public synchronized void stop() {
         stopping = true;
         started = false;
         cancelProbe();
+        healthEndpoint = null;
         boolean hadRuntime = tunnel != null || controller != null;
         if (tunnel != null) {
             tunnel.stopTun2Socks();
@@ -267,82 +288,26 @@ public final class XrayRuntime {
         if (hadRuntime) VpnDiagnostics.log(context, "XRAY_STOP", "runtime stopped");
     }
 
-    private long socksConnect(String host, int port, int timeoutMs) throws Exception {
+    private long socksConnect(ProbeAttempt attempt, String host, int port, int timeoutMs) throws Exception {
+        XrayHealthEndpoint endpoint = attempt.endpoint;
+        if (endpoint == null || !XrayHealthEndpoint.targetAllowed(host) || port != 443)
+            throw new IllegalStateException("Контрольный выход недоступен");
         Socket socket = new Socket();
-        synchronized (probeLock) {
-            if (stopping || Thread.currentThread().isInterrupted()) throw new InterruptedException("Xray probe cancelled");
-            activeProbeSocket = socket;
-        }
-        long started = System.currentTimeMillis();
+        long started = System.nanoTime();
         try {
-            socket.setSoTimeout(timeoutMs);
-            VpnDiagnostics.log(context, "XRAY_PROBE_LOCAL_CONNECT", "127.0.0.1:" + XrayConfigBuilder.SOCKS_PORT);
-            socket.connect(new InetSocketAddress("127.0.0.1", XrayConfigBuilder.SOCKS_PORT), 3000);
-            VpnDiagnostics.log(context, "XRAY_PROBE_LOCAL_CONNECTED", "local SOCKS socket connected");
-            InputStream in = socket.getInputStream();
-            OutputStream out = socket.getOutputStream();
-
-            out.write(new byte[]{0x05, 0x01, 0x00});
-            out.flush();
-            byte[] greeting = readExact(in, 2);
-            if ((greeting[0] & 0xff) != 5 || (greeting[1] & 0xff) != 0) {
-                throw new IllegalStateException("локальный SOCKS не принял no-auth handshake");
+            synchronized (probeLock) {
+                checkProbe(attempt);
+                attempt.socket = socket;
             }
-            VpnDiagnostics.log(context, "XRAY_PROBE_SOCKS_READY", "no-auth accepted");
-
-            byte[] name = host.getBytes(StandardCharsets.US_ASCII);
-            if (name.length == 0 || name.length > 255) throw new IllegalArgumentException("некорректная probe-цель");
-            byte[] request = new byte[7 + name.length];
-            request[0] = 0x05; request[1] = 0x01; request[2] = 0x00; request[3] = 0x03;
-            request[4] = (byte)name.length;
-            System.arraycopy(name, 0, request, 5, name.length);
-            request[5 + name.length] = (byte)((port >>> 8) & 0xff);
-            request[6 + name.length] = (byte)(port & 0xff);
-            VpnDiagnostics.log(context, "XRAY_PROBE_REMOTE_REQUEST", "target=" + host + ":" + port);
-            out.write(request);
-            out.flush();
-
-            byte[] response = readExact(in, 4);
-            if ((response[0] & 0xff) != 5) throw new IllegalStateException("некорректный SOCKS-ответ");
-            int reply = response[1] & 0xff;
-            int atyp = response[3] & 0xff;
-            if (reply != 0) throw new IllegalStateException("SOCKS reply " + reply + " (" + socksReply(reply) + ")");
-            int addressLength;
-            if (atyp == 1) addressLength = 4;
-            else if (atyp == 4) addressLength = 16;
-            else if (atyp == 3) addressLength = readExact(in, 1)[0] & 0xff;
-            else throw new IllegalStateException("неизвестный SOCKS ATYP " + atyp);
-            readExact(in, addressLength + 2);
-            return System.currentTimeMillis() - started;
+            socket.setSoTimeout(timeoutMs);
+            socket.connect(new InetSocketAddress("127.0.0.1", endpoint.port), 3000);
+            endpoint.socksConnect(socket,host,port);
+            XrayHealthEndpoint.verifyHttps(socket,host,port,
+                (javax.net.ssl.SSLSocketFactory)javax.net.ssl.SSLSocketFactory.getDefault(),timeoutMs);
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
         } finally {
-            synchronized (probeLock) { if (activeProbeSocket == socket) activeProbeSocket = null; }
+            synchronized (probeLock) { if (attempt.socket == socket) attempt.socket = null; }
             try { socket.close(); } catch (Exception ignored) { }
-        }
-    }
-
-    private static byte[] readExact(InputStream in, int length) throws Exception {
-        byte[] value = new byte[length];
-        int offset = 0;
-        while (offset < length) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Xray probe cancelled");
-            int read = in.read(value, offset, length - offset);
-            if (read < 0) throw new EOFException("SOCKS закрыл соединение");
-            offset += read;
-        }
-        return value;
-    }
-
-    private static String socksReply(int code) {
-        switch (code) {
-            case 1: return "general failure";
-            case 2: return "connection not allowed";
-            case 3: return "network unreachable";
-            case 4: return "host unreachable";
-            case 5: return "connection refused";
-            case 6: return "TTL expired";
-            case 7: return "command not supported";
-            case 8: return "address type not supported";
-            default: return "unknown";
         }
     }
 

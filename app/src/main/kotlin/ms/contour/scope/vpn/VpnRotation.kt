@@ -50,7 +50,7 @@ object VpnRotation {
         receipts.finish(id, RotationReceipt.Result(true, message)) { commit.run() }
 
     @JvmStatic fun controlTargets(context: Context, overrides: Collection<String>): Array<String> =
-        rotationControlTargets(VpnSettings.splitRules(context).filter { it.second }.map { it.first }, overrides)
+        rotationControlTargets(VpnSettings.splitRules(context).filter { it.second }.map { it.first }, overrides + VpnSettings.blockedHosts(context))
 
     class Stat(val id: String, var ema: Double = -1.0, var last: Long = -1, var fails: Int = 0, var dropped: Boolean = false, var usedAt: Long = 0, var checkedAt: Long = 0)
     class Event(val time: Long, val text: String)

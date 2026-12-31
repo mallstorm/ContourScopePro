@@ -35,10 +35,10 @@ class RotationReceiptTest {
     }
 
     @Test fun controlTargetsCannotUseDirectOrOverriddenDestinations() {
-        assertArrayEquals(arrayOf("www.gstatic.com", "one.one.one.one"), rotationControlTargets(emptyList(), emptyList()))
-        assertArrayEquals(arrayOf("one.one.one.one"), rotationControlTargets(listOf("HTTPS://*.GSTATIC.COM/"), emptyList()))
-        assertArrayEquals(arrayOf("www.gstatic.com"), rotationControlTargets(emptyList(), listOf("one.one.one.one.")))
-        assertArrayEquals(emptyArray<String>(), rotationControlTargets(listOf("gstatic.com"), listOf("one.one.one.one")))
-        assertArrayEquals(arrayOf("www.gstatic.com", "one.one.one.one"), rotationControlTargets(listOf("notgstatic.com", "not.one.one.one"), emptyList()))
+        assertArrayEquals(arrayOf("www.gstatic.com", "cp.cloudflare.com"), rotationControlTargets(emptyList(), emptyList()))
+        assertArrayEquals(arrayOf("cp.cloudflare.com"), rotationControlTargets(listOf("HTTPS://*.GSTATIC.COM/"), emptyList()))
+        assertArrayEquals(arrayOf("www.gstatic.com"), rotationControlTargets(emptyList(), listOf("cp.cloudflare.com.")))
+        assertArrayEquals(emptyArray<String>(), rotationControlTargets(listOf("gstatic.com"), listOf("cp.cloudflare.com")))
+        assertArrayEquals(arrayOf("www.gstatic.com", "cp.cloudflare.com"), rotationControlTargets(listOf("notgstatic.com", "not.one.one.one"), emptyList()))
     }
 }

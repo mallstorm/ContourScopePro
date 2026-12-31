@@ -67,7 +67,7 @@ final class XrayHotRotation {
                 synchronized (service) {
                     if (!current(service, ticket, token, starting, runtime)) return;
                     final String version = service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("coreVersion", "");
-                    final String message = "Смена Xray подтверждена: " + config.profileName + " · контрольное SOCKS-соединение " + delay + " мс";
+                    final String message = "Смена Xray подтверждена: " + config.profileName + " · контрольный HTTPS через выбранный выход " + delay + " мс";
                     if (!service.confirmRotation(request, message, () -> {
                         store.select(candidate.id);
                         service.markVerified(candidate.id, delay);

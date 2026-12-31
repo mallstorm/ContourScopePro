@@ -174,7 +174,9 @@ data class VpnState(val active: Boolean, val starting: Boolean, val failed: Bool
 internal fun verifiedUceSocksPort(context: Context): Int {
     if (!ms.contour.scope.vpn.session.VpnSessionManager.uceOwnsHostSession()) return 0
     val p = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
-    if (p.getString("uceVerifiedId", "").isNullOrBlank()) return 0
+    val verified = p.getString("uceVerifiedId", "").orEmpty()
+    if (verified.isBlank() || verified != p.getString("profileId", "") ||
+        p.getString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_OFF) != HostsVpnService.STATE_ACTIVE) return 0
     return when (p.getString("mode", "")) {
         HostsVpnService.MODE_XRAY -> XrayConfigBuilder.SOCKS_PORT
         HostsVpnService.MODE_SINGBOX -> p.getInt("uceSingboxPort", 0)

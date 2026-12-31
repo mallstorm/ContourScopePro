@@ -40,6 +40,6 @@ internal fun rotationControlTargets(directDomains: Collection<String>, overridde
         raw.trim().lowercase().removePrefix("http://").removePrefix("https://").substringBefore('/')
             .removePrefix("*.").removePrefix("domain:").trimEnd('.')
     }.filter { it.isNotBlank() }
-    return arrayOf("www.gstatic.com", "one.one.one.one")
+    return arrayOf("www.gstatic.com", "cp.cloudflare.com")
         .filterNot { target -> excluded.any { target == it || target.endsWith(".$it") } }.toTypedArray()
 }
