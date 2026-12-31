@@ -301,7 +301,8 @@ class AdDomainsTest {
 
     @Test fun routeWriteQueuePersistsLatestDraftInOrder() = kotlinx.coroutines.runBlocking {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
-        UceDatabase(context,AesCipher(ByteArray(32)),null).use { db ->
+        val db = UceDatabase(context,AesCipher(ByteArray(32)),null)
+        try {
             val first = AppRoute("water","Water Sort",AppRoutes.DIRECT).withKnownAds("water",true)
             val second = first.resetAds("water")
             val a = AppRouteSaveQueue.submit(db,listOf(first))
@@ -309,7 +310,7 @@ class AdDomainsTest {
             kotlinx.coroutines.withTimeout(20_000) { a.result.await().getOrThrow(); b.result.await().getOrThrow() }
             assertEquals(listOf(second),AppRoutes.load(db))
             assertTrue(AppRoutes.load(db).single().effectiveAds("water").isEmpty())
-        }
+        } finally { db.close() }
     }
 
 }
