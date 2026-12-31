@@ -271,6 +271,7 @@ std::optional<rtp::AccessUnit> RtspSession::receive(std::stop_token stop,std::ch
     try{return impl_->receive(stop,timeout);}catch(...){impl_->close();throw;}
 }
 std::optional<rtp::G711Block> RtspSession::take_audio(std::stop_token stop){return impl_->take_audio(stop);}
+bool RtspSession::scoped_current(std::stop_token stop)noexcept{try{if(!impl_||!impl_->scope||impl_->closed)return false;impl_->current(stop);return true;}catch(...){return false;}}
 unsigned RtspSession::lost()const{return impl_->h264?impl_->h264->lost():0;}
 void RtspSession::close()noexcept{if(impl_)impl_->close();}
 }

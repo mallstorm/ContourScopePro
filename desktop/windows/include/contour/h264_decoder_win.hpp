@@ -8,7 +8,7 @@ struct DecoderUnavailable:std::runtime_error{using std::runtime_error::runtime_e
 class H264Decoder {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:
-    H264Decoder();
+    explicit H264Decoder(bool sensitive=false);
     ~H264Decoder();
     H264Decoder(const H264Decoder&)=delete;H264Decoder& operator=(const H264Decoder&)=delete;
     // Called on a COM-initialized worker thread. Returns only genuinely decoded pixels.

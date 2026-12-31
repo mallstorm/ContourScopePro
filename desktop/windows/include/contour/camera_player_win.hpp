@@ -1,5 +1,6 @@
 #pragma once
 #include "contour/rtsp_wire.hpp"
+#include "contour/rtsp_client_win.hpp"
 #include "contour/video_pixels.hpp"
 #include <memory>
 #include <thread>
@@ -24,6 +25,8 @@ public:
     ~NativeCameraPlayer();
     CameraPlayState state()const;
     void start(rtsp::Uri,std::string user,std::string password);
+    // Scoped video-only, exact one-use transport; no caller UI callback.
+    void start_scoped(rtsp::Uri,std::shared_ptr<RawStreamScopeLease>,RtspScopedAuth,std::function<RtspCredentials()>);
     void request_stop(); // UI: revoke immediately; does not wait or join
     bool poll_cleanup(); // only joins once native thread is actually signalled
     void stop(); // explicit final/test cooperative wait, not UI navigation

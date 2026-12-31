@@ -37,13 +37,16 @@ struct MfRuntime{
     }
     ~MfRuntime(){if(started)shutdown();if(dll)FreeLibrary(dll);}
 };
+struct WipeMemory{std::vector<std::uint8_t>& data;bool sensitive;~WipeMemory(){if(sensitive&&!data.empty())SecureZeroMemory(data.data(),data.size());}};
+void wipe_pixels(std::optional<CameraFrame>& frame,bool sensitive)noexcept{if(sensitive&&frame&&!frame->bgra.empty())SecureZeroMemory(frame->bgra.data(),frame->bgra.size());}
+struct WipeOutput{std::optional<CameraFrame>& frame;bool sensitive;~WipeOutput(){wipe_pixels(frame,sensitive);}};
 struct Locked {IMFMediaBuffer* b=nullptr;~Locked(){if(b)b->Unlock();}};
 constexpr std::size_t max_frame_bytes=16*1024*1024,max_input=4*1024*1024;
 }
 struct H264Decoder::Impl{
     MfRuntime mf;Com<IMFTransform> decoder;DWORD input=0,output=0;
-    std::optional<std::uint32_t> first,previous;unsigned count=0;bool accepted_sps=false,ended=false;
-    Impl(){
+    std::optional<std::uint32_t> first,previous;unsigned count=0;bool accepted_sps=false,ended=false;const bool sensitive;
+    explicit Impl(bool privacy):sensitive(privacy){
         auto hr=CoCreateInstance(__uuidof(CMSH264DecoderMFT),nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(decoder.put()));
         if(hr==REGDB_E_CLASSNOTREG||hr==HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND))throw DecoderUnavailable("Нативный H.264 decoder Windows не установлен");
         check(hr,"Создание H264 decoder");
@@ -92,7 +95,7 @@ struct H264Decoder::Impl{
         Com<IMF2DBuffer> two;auto q=buffer->QueryInterface(IID_PPV_ARGS(two.put()));
         if(SUCCEEDED(q)){
             DWORD length=0;check(two->GetContiguousLength(&length),"NV12 length");if(!length||length>max_frame_bytes)throw std::runtime_error("NV12: превышен предел буфера");
-            std::vector<std::uint8_t> memory(length);check(two->ContiguousCopyTo(memory.data(),length),"NV12 copy");
+            std::vector<std::uint8_t> memory(length);WipeMemory wipe{memory,sensitive};check(two->ContiguousCopyTo(memory.data(),length),"NV12 copy");
             if(length==std::size_t(w)*h*3/2)stride=w;
             return nv12_bgra(memory,w,h,stride,crop,matrix,full);
         }
@@ -102,7 +105,7 @@ struct H264Decoder::Impl{
         return nv12_bgra(std::span<const std::uint8_t>(ptr,len),w,h,stride,crop,matrix,full);
     }
     std::optional<CameraFrame> output_frames(){
-        std::optional<CameraFrame> latest;unsigned changes=0;
+        std::optional<CameraFrame> latest;WipeOutput wipe_latest{latest,sensitive};unsigned changes=0;
         for(unsigned i=0;i<32;++i){
             MFT_OUTPUT_STREAM_INFO info{};check(decoder->GetOutputStreamInfo(output,&info),"H264 output stream");
             Com<IMFSample> provided;MFT_OUTPUT_DATA_BUFFER b{};b.dwStreamID=output;
@@ -111,11 +114,11 @@ struct H264Decoder::Impl{
             }
             DWORD status=0;auto hr=decoder->ProcessOutput(0,1,&b,&status);Com<IMFCollection> events;events.p=b.pEvents;Com<IMFSample> owned;
             if(b.pSample&&b.pSample!=provided.p)owned.p=b.pSample;
-            if(hr==MF_E_TRANSFORM_NEED_MORE_INPUT)return latest;
+            if(hr==MF_E_TRANSFORM_NEED_MORE_INPUT){wipe_latest.sensitive=false;return latest;}
             if(hr==MF_E_TRANSFORM_STREAM_CHANGE){if(++changes>4)throw std::runtime_error("H264: слишком много изменений формата");negotiate();continue;}
             check(hr,"H264 ProcessOutput");
             if(((b.dwStatus&MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)==MFT_OUTPUT_DATA_BUFFER_NO_SAMPLE)||!b.pSample)continue;
-            latest=pixels(b.pSample);++count;
+            wipe_pixels(latest,sensitive);latest=pixels(b.pSample);++count;
         }throw std::runtime_error("H264: превышен предел выходных кадров");
     }
     std::optional<CameraFrame> push(const rtp::AccessUnit& au){
@@ -131,15 +134,15 @@ struct H264Decoder::Impl{
         auto duration=std::int64_t(333333);if(previous){auto diff=static_cast<std::int32_t>(au.timestamp-*previous);if(diff>0&&diff<180000)duration=std::int64_t(diff)*10000000/90000;}previous=au.timestamp;
         check(sample->SetSampleTime(time),"H264 timestamp");check(sample->SetSampleDuration(duration),"H264 duration");
         if(au.idr)check(sample->SetUINT32(MFSampleExtension_CleanPoint,1),"H264 clean point");
-        std::optional<CameraFrame> latest;auto hr=decoder->ProcessInput(input,sample.p,0);
+        std::optional<CameraFrame> latest;WipeOutput wipe_latest{latest,sensitive};auto hr=decoder->ProcessInput(input,sample.p,0);
         if(hr==MF_E_NOTACCEPTING){latest=output_frames();hr=decoder->ProcessInput(input,sample.p,0);}
-        check(hr,"H264 ProcessInput");auto next=output_frames();if(next)latest=std::move(next);return latest;
+        check(hr,"H264 ProcessInput");auto next=output_frames();if(next){wipe_pixels(latest,sensitive);latest=std::move(next);}wipe_latest.sensitive=false;return latest;
     }
     std::optional<CameraFrame> drain(){
         if(ended)return {};ended=true;check(decoder->ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM,input),"H264 end");check(decoder->ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN,0),"H264 drain");return output_frames();
     }
 };
-H264Decoder::H264Decoder():impl_(std::make_unique<Impl>()){}
+H264Decoder::H264Decoder(bool sensitive):impl_(std::make_unique<Impl>(sensitive)){}
 H264Decoder::~H264Decoder()=default;
 std::optional<CameraFrame> H264Decoder::push(const rtp::AccessUnit& au){return impl_->push(au);}
 std::optional<CameraFrame> H264Decoder::drain(){return impl_->drain();}

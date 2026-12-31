@@ -31,6 +31,8 @@ public:
     // owner observes cancellation or closes, not by an asynchronous callback.
     // Returned blocks remain caller-owned and must honor the same stop token.
     std::optional<rtp::G711Block> take_audio(std::stop_token);
+    // Owning worker only; re-observe actual scope before/after native decode.
+    bool scoped_current(std::stop_token)noexcept;
     unsigned lost()const;
     void close()noexcept;
 };
