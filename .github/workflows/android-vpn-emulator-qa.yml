@@ -33,13 +33,14 @@ jobs:
           echo 'b6b5543c352c6f6c7cce9383c047e80b12dcf008b85a6a191d658a8467e4994b  signed/ContourScopePro-1.10.60.apk' | sha256sum -c -
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator
           "$ANDROID_HOME/emulator/emulator" -accel-check | tee qa-evidence/acceleration.txt
       - name: Install and boot real Google APIs Android virtual device
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install 'platform-tools' 'platforms;android-34' 'system-images;android-34;google_apis;x86_64'
-          echo no | avdmanager create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;x86_64' --force
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platform-tools' 'platforms;android-34' 'system-images;android-34;google_apis;x86_64'
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;x86_64' --force
           "$ANDROID_HOME/emulator/emulator" -avd ContourOwnedQA -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 -accel on >qa-evidence/emulator.log 2>&1 &
           timeout 420 adb wait-for-device
           timeout 420 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 4; done'
