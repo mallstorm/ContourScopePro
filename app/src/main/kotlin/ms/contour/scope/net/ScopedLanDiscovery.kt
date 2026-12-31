@@ -1,6 +1,8 @@
 package ms.contour.scope.net
 
 import android.system.ErrnoException
+import android.system.Os
+import android.system.StructPollfd
 import android.system.OsConstants
 import ms.contour.scope.Models
 import org.xmlpull.v1.XmlPullParser
@@ -31,9 +33,9 @@ internal data class LanHttpResponse(val status: Int, val body: ByteArray, val lo
 internal object ScopedLanDiscovery {
     private const val XML_LIMIT = 65536
     private const val TIMEOUT = 850
-    private const val PRESENCE_PORT = 443
-    private const val PRESENCE_TIMEOUT = 450
-    private const val PRESENCE_WORKERS = 12
+    private val PRESENCE_PORTS = listOf(443,80,554,631,3389)
+    private const val PRESENCE_TIMEOUT = 320
+    private const val PRESENCE_WORKERS = 16
 
     /** No DTD, external references, nested-device field borrowing or ambiguous duplicate fields. */
     fun parseDescription(bytes: ByteArray, requireIgd:Boolean = true): RouterDescription? = runCatching {
@@ -290,25 +292,65 @@ internal object ScopedLanDiscovery {
         }
         return false
     }
-    // At most one TCP connect to port 443 per allowed local IPv4. No payload,
-    // banner, credentials, DNS, ICMP/ARP workaround, port scan or prefix expansion.
-    private fun probePresence(lan: LocalLan, ip: String, owner: LocalDiscoveryPolicy.Owner): PresenceProbe {
-        if (!owner.valid() || !LocalDiscoveryPolicy.presenceEligible(lan.ownIp, lan.prefix, lan.gatewayIp, ip))
-            return PresenceProbe(false)
-        return Socket().use { socket ->
-            if (!owner.track(socket)) return@use PresenceProbe(false)
-            var attempted = false
-            try {
-                lan.network.bindSocket(socket); socket.bind(InetSocketAddress(lan.address, 0))
-                if (!owner.valid()) return@use PresenceProbe(false)
-                attempted = true
-                socket.connect(InetSocketAddress(numeric(ip), PRESENCE_PORT), PRESENCE_TIMEOUT)
-                PresenceProbe(true, if (owner.valid()) "TCP 443 · соединение" else null)
-            } catch (e: Exception) {
-                PresenceProbe(attempted, if (attempted && owner.valid() && refused(e)) "TCP 443 · отказ в соединении" else null)
-            } finally { owner.forget(socket) }
-        }
+    internal fun echoMatches(answer:ByteArray,length:Int,nonce:ByteArray):Boolean =
+        nonce.size==16 && length in 24..answer.size && answer[0]==0.toByte() && answer[1]==0.toByte() &&
+            answer.copyOfRange(8,24).contentEquals(nonce)
+
+    /** Android may deny unprivileged ICMP; never evade that restriction. Bind both the
+     * ping socket and source address to the same selected physical Network. */
+    private fun echo(lan:LocalLan,ip:String,owner:LocalDiscoveryPolicy.Owner):PresenceProbe {
+        var attempted=false
+        val fd=runCatching{Os.socket(OsConstants.AF_INET,OsConstants.SOCK_DGRAM,OsConstants.IPPROTO_ICMP)}.getOrNull()
+            ?:return PresenceProbe(false)
+        val close=java.io.Closeable { runCatching{Os.close(fd)} }
+        if(!owner.track(close))return PresenceProbe(false)
+        try {
+            lan.network.bindSocket(fd);Os.bind(fd,lan.address,0)
+            if(!owner.valid())return PresenceProbe(false)
+            Os.connect(fd,numeric(ip),0)
+            val request=ByteArray(24)
+            request[0]=8;request[1]=0
+            val nonce=ByteArray(16).also{java.util.concurrent.ThreadLocalRandom.current().nextBytes(it)}
+            System.arraycopy(nonce,0,request,8,nonce.size)
+            attempted=true
+            if(Os.write(fd,request,0,request.size)!=request.size)return PresenceProbe(true)
+            val poll=StructPollfd().apply{this.fd=fd;events=OsConstants.POLLIN.toShort()}
+            if(Os.poll(arrayOf(poll),PRESENCE_TIMEOUT)<=0||!owner.valid())return PresenceProbe(true)
+            val answer=ByteArray(128);val n=Os.read(fd,answer,0,answer.size)
+            val exact=echoMatches(answer,n,nonce)
+            return PresenceProbe(true,if(exact&&owner.valid())"ICMP · эхо-ответ" else null)
+        }catch(_:Exception){return PresenceProbe(attempted)}
+        finally{owner.forget(close);close.close()}
     }
+
+    /** No credentials or protocol guesses. A successful TCP connect or exact refusal
+     * establishes presence; silence does not establish absence. */
+    private fun tcpPresence(lan:LocalLan,ip:String,port:Int,owner:LocalDiscoveryPolicy.Owner):PresenceProbe =
+        Socket().use { socket ->
+            if(!owner.track(socket))return@use PresenceProbe(false)
+            var attempted=false
+            try {
+                lan.network.bindSocket(socket);socket.bind(InetSocketAddress(lan.address,0))
+                if(!owner.valid())return@use PresenceProbe(false)
+                attempted=true;socket.connect(InetSocketAddress(numeric(ip),port),PRESENCE_TIMEOUT)
+                PresenceProbe(true,if(owner.valid())"TCP $port · соединение" else null)
+            }catch(e:Exception){PresenceProbe(attempted,if(attempted&&owner.valid()&&refused(e))"TCP $port · отказ в соединении" else null)}
+            finally{owner.forget(socket)}
+        }
+
+    private fun probePresence(lan: LocalLan, ip: String, owner: LocalDiscoveryPolicy.Owner): PresenceProbe {
+        if (!owner.valid() || !LocalDiscoveryPolicy.presenceEligible(lan.ownIp, lan.prefix, lan.gatewayIp, ip)) return PresenceProbe(false)
+        val ping=echo(lan,ip,owner)
+        if(ping.response!=null)return ping
+        var attempted=ping.attempted
+        for(port in PRESENCE_PORTS){
+            if(!owner.valid())return PresenceProbe(attempted)
+            val result=tcpPresence(lan,ip,port,owner);attempted=attempted||result.attempted
+            if(result.response!=null)return result
+        }
+        return PresenceProbe(attempted)
+    }
+
     /** Shared bounded dispatch. Production supplies only exact selected-LAN socket
      * transport; an owned test may supply its own loopback connection. */
     fun dispatchPresence(targets: List<String>, owner: LocalDiscoveryPolicy.Owner, probe: (String) -> PresenceProbe): PresenceResult? {

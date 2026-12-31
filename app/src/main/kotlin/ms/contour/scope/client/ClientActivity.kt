@@ -271,16 +271,8 @@ internal fun RdpScreen(ep: ServiceEndpoint,livePermit:LiveLaunchPermit?=null) {
     fun persist() { if(livePermit!=null)return; prefs.edit().putString("user_$id", user.trim()).putString("domain_$id", domain.trim()).putBoolean("full_$id", fullscreen).putBoolean("admin_$id", admin).putBoolean("clip_$id", clipboard).apply() }
     val address = if (ep.host.contains(':') && !ep.host.startsWith("[")) "[${ep.host}]:$port" else "${ep.host}:$port"
     fun singleLine(value: String): String = value.trim().filterNot { it.isISOControl() }
-    fun fileText(): String = buildString {
-        append("full address:s:${singleLine(address)}\n")
-        if (user.isNotBlank()) append("username:s:" + (if (domain.isNotBlank()) singleLine(domain) + "\\" else "") + singleLine(user) + "\n")
-        append("screen mode id:i:" + (if (fullscreen) 2 else 1) + "\n")
-        append("redirectclipboard:i:" + (if (clipboard) 1 else 0) + "\n")
-        append("administrative session:i:" + (if (admin) 1 else 0) + "\n")
-        append("authentication level:i:2\nprompt for credentials:i:1\n")
-    }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/x-rdp")) { uri: Uri? ->
-        if (uri != null&&(livePermit==null||livePermit.valid(ep))) try { context.contentResolver.openOutputStream(uri)!!.use { it.write(fileText().toByteArray(Charsets.UTF_8)) }; toast(context, "Файл сохранён") } catch (e: Exception) { toast(context, "Не удалось сохранить") }
+        if (uri != null&&(livePermit==null||livePermit.valid(ep))) try { context.contentResolver.openOutputStream(uri,"wt")!!.use { it.write(RdpProfileCodec.file(ep.host,port,user,domain,fullscreen,clipboard,admin)) }; toast(context, "Файл сохранён") } catch (e: Exception) { toast(context, "Не удалось сохранить") }
     }
     fun connect() {
         if(livePermit!=null&&!livePermit.valid(ep)){launchStatus="Локальное наблюдение устарело";return}

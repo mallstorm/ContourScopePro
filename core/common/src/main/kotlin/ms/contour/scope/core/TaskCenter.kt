@@ -28,7 +28,7 @@ object TaskCenter {
         UCE_SCAN("Сканер серверов", "keys", 2), KEY_SCAN("Проверка ключей", "keys", 2),
         DPI_SEARCH("Подбор DPI", "dpi"), SPEED("Скорость сети", "network", 3),
         DB_IP("База DB-IP", "ipdb"), DNS_CHECK("Проверка DNS", "smartdns"),
-        RADIO("Радиообследование", "radio", 1), OTHER("Задача", "")
+        RADIO("Радиообследование", "radio", 1), LAN_DISCOVERY("Обнаружение устройств", "network", 0), OTHER("Задача", "")
     }
 
     enum class State { RUNNING, CANCELLING, DONE, FAILED, CANCELLED, INTERRUPTED }

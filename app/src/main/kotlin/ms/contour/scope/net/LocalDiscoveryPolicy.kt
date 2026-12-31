@@ -36,12 +36,13 @@ internal object LocalDiscoveryPolicy {
         return prefix == 31 || (peer != (self and mask(prefix)) && peer != ((self and mask(prefix)) or (0xffffffffL xor mask(prefix))))
     }
     fun presenceEligible(local: String, prefix: Int, gateway: String?, peer: String): Boolean =
-        prefix in 24..30 && peer != local && peer != gateway && sameV4(local, prefix, peer)
+        prefix in 16..30 && peer != local && peer != gateway && sameV4(local, maxOf(24,prefix), peer)
     fun presenceTargets(local: String, prefix: Int, gateway: String?, known: Set<String>): List<String> {
         val ip = ipv4(local) ?: return emptyList()
-        if (!privateV4(ip) || prefix !in 24..30) return emptyList()
-        val start = ip and mask(prefix)
-        val end = start or (0xffffffffL xor mask(prefix))
+        if (!privateV4(ip) || prefix !in 16..30) return emptyList()
+        val boundedPrefix=maxOf(prefix,24)
+        val start = ip and mask(boundedPrefix)
+        val end = start or (0xffffffffL xor mask(boundedPrefix))
         return (start + 1 until end).map(::literal).filter { it != local && it != gateway && it !in known }
     }
     /** Only exact local numeric IPv4, strict safe URL path, no credential/query/fragment/dot traversal. */

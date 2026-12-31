@@ -15,7 +15,8 @@ internal data class LocalLan(val network: Network, val address: InetAddress, val
     val ownIp: String get() = address.hostAddress.orEmpty()
     val gatewayIp: String? get() = gateway?.hostAddress
     val manageableGateway: String? get() = gatewayIp?.takeIf { LocalDiscoveryPolicy.gatewayV4(ownIp, prefix, it) }
-    val extendedSupported get() = address is Inet4Address && prefix in 24..30 && LocalDiscoveryPolicy.ipv4(ownIp)?.let(LocalDiscoveryPolicy::privateV4) == true
+    val extendedSupported get() = address is Inet4Address && prefix in 16..30 && LocalDiscoveryPolicy.ipv4(ownIp)?.let(LocalDiscoveryPolicy::privateV4) == true
+    val extendedScopeDescription get() = if(prefix<24) "только локальный блок /24 внутри сети /$prefix" else "локальная сеть /$prefix"
     fun onLink(raw: String): Boolean {
         if (LocalDiscoveryPolicy.ipv4(raw) != null) return LocalDiscoveryPolicy.sameV4(ownIp, prefix, raw)
         if (':' !in raw || raw.length > 100) return false

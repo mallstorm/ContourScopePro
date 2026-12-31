@@ -129,11 +129,11 @@ private fun CurrentLanTab(vm: NetViewModel,onRouter:(String)->Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (vm.discovering) OutlinedButton(vm::stopDiscovery) { Text("Остановить") }
-            else Button({ vm.startDiscovery() }) { Icon(Icons.Rounded.Radar, null); Spacer(Modifier.width(6.dp)); Text("Обнаружить") }
+            else Button({ vm.startDiscovery(extendedPresence=lan.extendedSupported) }) { Icon(Icons.Rounded.Radar, null); Spacer(Modifier.width(6.dp)); Text("Обнаружить") }
             if (vm.discoveryTime > 0L) Text("Поиск: ${cardTime(vm.discoveryTime)}", style = MaterialTheme.typography.labelSmall)
         }
-        if (!vm.discovering) OutlinedButton(onClick = { vm.startDiscovery(extendedPresence = true) },
-            enabled = lan.extendedSupported, modifier = Modifier.fillMaxWidth()) { Text("Расширенный поиск устройств") }
+        if (!vm.discovering && lan.extendedSupported) OutlinedButton(onClick = { vm.startDiscovery(extendedPresence = false) },
+            modifier = Modifier.fillMaxWidth()) { Text("Быстрый поиск (объявления сервисов)") }
         if (vm.discovering) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (vm.discoveryStatus.isNotBlank()) Text(vm.discoveryStatus, style = MaterialTheme.typography.bodySmall)
         if (vm.discoveryError.isNotBlank()) ErrorCard(vm.discoveryError)
@@ -195,10 +195,10 @@ private fun CurrentLanTab(vm: NetViewModel,onRouter:(String)->Unit) {
             item {
                 Text("Устройства в этой локальной сети", style = MaterialTheme.typography.titleMedium)
                 Text("Ответы и объявления сервисов в этой сети, а не полный список клиентов роутера. Устройства могут не отвечать.", style = MaterialTheme.typography.bodySmall)
-                if (!vm.discovering && vm.presenceResult == null) Text(if (lan.extendedSupported) "Расширенный поиск: один TCP-запрос к порту 443 на адрес, до 254 адресов." else "Расширенный поиск доступен только в частной IPv4 сети /24–/30.", style = MaterialTheme.typography.labelSmall)
+                if (!vm.discovering && vm.presenceResult == null) Text(if (lan.extendedSupported) "«Обнаружить»: ICMP и до 5 TCP-проверок на адрес; ${lan.extendedScopeDescription}, максимум 254 адреса." else "Расширенный поиск доступен в частной IPv4 сети /16–/30.", style = MaterialTheme.typography.labelSmall)
                 vm.presenceResult?.let {
-                    Text("TCP-запросов: ${it.attempted} из ${it.planned} · ответов: ${it.responses.size} · без подтверждения: ${it.planned - it.responses.size}", style = MaterialTheme.typography.labelSmall)
-                    if (it.planned > 0 && it.attempted == 0) Text("Локальные TCP-сокеты недоступны. Проверьте разрешения сети и VPN.", style = MaterialTheme.typography.labelSmall)
+                    Text("Адресов проверено: ${it.attempted} из ${it.planned} · ответов: ${it.responses.size} · без подтверждения: ${it.planned - it.responses.size}", style = MaterialTheme.typography.labelSmall)
+                    if (it.planned > 0 && it.attempted == 0) Text("Локальные сокеты недоступны. Проверьте разрешения сети и VPN.", style = MaterialTheme.typography.labelSmall)
                 }
                 if (other.isNotEmpty() || presence.isNotEmpty()) OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), label = { Text("Фильтр устройств") }, singleLine = true)
             }

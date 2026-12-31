@@ -138,6 +138,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
     var aliasVersion by mutableStateOf(0); private set
     private var task: NetworkDiscoveryEngine.Task? = null
     private var discoveryJob: Job? = null
+    private var discoveryTaskId = 0L
     @Volatile private var discoveryOwner: LocalDiscoveryPolicy.Owner? = null
     @Volatile private var discoveryTarget: LocalLan? = null
     internal var gatewayObservation by mutableStateOf<GatewayObservation?>(null); private set
@@ -214,10 +215,12 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun revokeDiscovery(message: String = "") {
         discoveryGeneration++
+        val runningTask=discoveryTaskId;discoveryTaskId=0
         closeLiveDevice();liveHistoryStamp=0;extraLiveHistory.clear()
         discoveryOwner?.cancel(); discoveryOwner = null; discoveryTarget = null
         task?.cancel(); task = null
         discoveryJob?.cancel(); discoveryJob = null
+        if(runningTask>0)ms.contour.scope.core.TaskCenter.cancel(runningTask)
         discovering = false; live.clear(); gatewayObservation = null; presenceResult = null
         discoveryTime = 0L; discoveryStatus = ""; discoveryError = message
     }
@@ -235,7 +238,7 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         if (extendedPresence && !target.extendedSupported) {
-            discoveryError = "Расширенный поиск только для частной локальной IPv4 сети /24–/30."
+            discoveryError = "Расширенный поиск только для частной локальной IPv4 сети /16–/30 (не более одного /24)."
             return
         }
         revokeDiscovery()
@@ -248,9 +251,14 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
         if (!owner.valid()) { revokeDiscovery("Локальная сеть изменилась."); return }
         discovering = true; discoveryStatus = "Ищем устройства в локальной сети"
         fun current() = generation == discoveryGeneration && discoveryOwner === owner && owner.valid()
-        task = NetworkDiscoveryEngine.start(context, target.network, java.util.function.BooleanSupplier { owner.valid() }, object : NetworkDiscoveryEngine.Listener {
+        val center=ms.contour.scope.core.TaskCenter
+        val workId=center.start(ms.contour.scope.core.TaskCenter.Kind.LAN_DISCOVERY,"Обнаружение устройств",if(extendedPresence)"Расширенный поиск" else "Объявления сервисов"){
+            main.post{if(discoveryOwner===owner)revokeDiscovery("Поиск остановлен") else owner.cancel()}
+        }
+        discoveryTaskId=workId
+        task = try { NetworkDiscoveryEngine.start(context, target.network, java.util.function.BooleanSupplier { owner.valid() }, object : NetworkDiscoveryEngine.Listener {
             override fun onStatus(status: String?) {
-                main.post { if (current()) discoveryStatus = status.orEmpty() }
+                main.post { if (current()) { discoveryStatus = status.orEmpty();center.progress(workId,-1f,discoveryStatus) } }
             }
             override fun onDevice(device: Models.DiscoveredDevice?) {
                 if (device != null && target.onLink(device.ip)) main.post {
@@ -261,18 +269,21 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
                 main.post {
                     updateLan()
                     if (!current() || cancelled) {
+                        center.finish(workId,ms.contour.scope.core.TaskCenter.State.CANCELLED,"Поиск остановлен")
                         if (discoveryOwner === owner) revokeDiscovery("Поиск остановлен или сеть изменилась.")
                         return@post
                     }
                     val localDevices = devices.orEmpty().filter { target.onLink(it.ip) }.distinctBy { it.key() }
                     discoveryStatus = "Проверяем адрес шлюза и веб-интерфейс"
                     discoveryJob = viewModelScope.launch {
+                        var outcome=ms.contour.scope.core.TaskCenter.State.CANCELLED
                         try {
                             val gateway = withContext(Dispatchers.IO) { ScopedLanDiscovery.gateway(target, localDevices, owner) }
                             if (!current()) return@launch
                             gatewayObservation = gateway
                             if (extendedPresence) {
-                                discoveryStatus = "Расширенный поиск: один TCP-запрос на адрес"
+                                discoveryStatus = "Расширенный поиск: ICMP при разрешении Android и ограниченные TCP-проверки"
+                                center.progress(workId,-1f,discoveryStatus)
                                 val result = withContext(Dispatchers.IO) {
                                     ScopedLanDiscovery.presence(target, localDevices.map { it.ip }.toSet(), owner)
                                 }
@@ -295,20 +306,35 @@ class NetViewModel(app: Application) : AndroidViewModel(app) {
                             live.clear(); live.addAll(localDevices)
                             discoveryTime = finishedAt; discoveryStatus = ""
                             loadSnapshots(); refreshCards()
+                            outcome=if(error.isNullOrBlank() && storageError.second.isBlank())ms.contour.scope.core.TaskCenter.State.DONE else ms.contour.scope.core.TaskCenter.State.FAILED
                         } catch (e: CancellationException) { throw e }
                         catch (e: Exception) {
+                            outcome=ms.contour.scope.core.TaskCenter.State.FAILED
                             if (current()) {
                                 discovering = false; task = null; discoveryJob = null
                                 discoveryStatus = ""; discoveryError = "Не удалось завершить локальный поиск"
                                 gatewayObservation = null; presenceResult = null
                             }
                         } finally {
+                            center.finish(workId,outcome,when(outcome){
+                                ms.contour.scope.core.TaskCenter.State.DONE -> "Поиск завершён"
+                                ms.contour.scope.core.TaskCenter.State.FAILED -> "Часть поиска не завершена"
+                                else -> "Поиск остановлен"
+                            })
+                            if(discoveryTaskId==workId)discoveryTaskId=0
                             if (discoveryOwner === owner && !owner.valid()) revokeDiscovery("Локальная сеть изменилась.")
                         }
                     }
+                    discoveryJob?.invokeOnCompletion { cause ->
+                        if(cause is CancellationException) center.finish(workId,ms.contour.scope.core.TaskCenter.State.CANCELLED,"Поиск остановлен")
+                    }
                 }
             }
-        })
+        }) } catch (_:Exception) {
+            center.finish(workId,ms.contour.scope.core.TaskCenter.State.FAILED,"Не удалось запустить поиск")
+            revokeDiscovery("Не удалось запустить локальный поиск")
+            null
+        }
     }
 
     fun stopDiscovery() { revokeDiscovery(); discoveryStatus = "Поиск остановлен" }

@@ -29,7 +29,9 @@ class LocalDiscoveryPolicyTest {
         assertEquals("192.168.188.1", targets.first()); assertEquals("192.168.188.254", targets.last())
         assertFalse(targets.contains(gateway)); assertFalse(targets.contains("192.168.188.13")); assertFalse(targets.contains("192.168.188.7"))
         assertEquals(listOf("192.168.188.14"),LocalDiscoveryPolicy.presenceTargets("192.168.188.13",30,null,emptySet()))
-        assertTrue(LocalDiscoveryPolicy.presenceTargets("192.168.188.13",16,gateway,emptySet()).isEmpty())
+        val bounded=LocalDiscoveryPolicy.presenceTargets("192.168.188.13",16,gateway,emptySet())
+        assertTrue(bounded.isNotEmpty()&&bounded.size<=254&&bounded.all{it.startsWith("192.168.188.")})
+        assertFalse(LocalDiscoveryPolicy.presenceEligible("192.168.188.13",16,gateway,"192.168.189.14"))
         assertTrue(LocalDiscoveryPolicy.presenceTargets("8.8.8.9",24,null,emptySet()).isEmpty())
         assertTrue(LocalDiscoveryPolicy.presenceTargets("fe80::1",64,null,emptySet()).isEmpty())
     }
@@ -165,4 +167,16 @@ class LocalDiscoveryPolicyTest {
         same = true; assertFalse(owner.valid())
         val another = Socket(); assertFalse(owner.track(another)); assertTrue(another.isClosed)
     }
+
+    @Test fun onlyExactEchoReplyCountsAsDevicePresence() {
+        val nonce=ByteArray(16){it.toByte()}
+        val reply=ByteArray(24).apply{System.arraycopy(nonce,0,this,8,16)}
+        assertTrue(ScopedLanDiscovery.echoMatches(reply,24,nonce))
+        assertFalse(ScopedLanDiscovery.echoMatches(reply,23,nonce))
+        assertFalse(ScopedLanDiscovery.echoMatches(reply,25,nonce))
+        assertFalse(ScopedLanDiscovery.echoMatches(reply,24,ByteArray(16){99}))
+        reply[0]=3
+        assertFalse(ScopedLanDiscovery.echoMatches(reply,24,nonce))
+    }
+
 }
