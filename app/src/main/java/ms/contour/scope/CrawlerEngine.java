@@ -123,6 +123,8 @@ public final class CrawlerEngine {
         long started = System.currentTimeMillis();
         Models.AuditResult result = new Models.AuditResult();
         result.fullCrawl = true;
+        result.crawlPageLimit = config.maxPages;
+        result.crawlDepthLimit = config.maxDepth;
         result.timestamp = started;
         result.target = AuditEngine.normalizeTarget(rawTarget);
         Set<String> sitemapUrls = new LinkedHashSet<String>();
@@ -150,6 +152,7 @@ public final class CrawlerEngine {
 
             ArrayDeque<QueueItem> queue = new ArrayDeque<QueueItem>();
             Set<String> queued = new LinkedHashSet<String>();
+            Set<String> depthSkipped = new HashSet<String>();
             String normalizedRoot = canonicalize(result.target);
             queue.add(new QueueItem(normalizedRoot, 0));
             queued.add(normalizedRoot);
@@ -164,7 +167,8 @@ public final class CrawlerEngine {
             while (!queue.isEmpty() && result.pages.size() < config.maxPages) {
                 if (listener != null && listener.isCancelled()) break;
                 QueueItem item = queue.removeFirst();
-                if (item.depth > config.maxDepth || !sameHost(normalizedRoot, item.url)) continue;
+                if (!sameHost(normalizedRoot, item.url)) continue;
+                if (item.depth > config.maxDepth) { depthSkipped.add(item.url); continue; }
                 if (config.respectRobots && !robots.allowed(item.url)) {
                     result.robotsBlockedCount++;
                     continue;
@@ -187,8 +191,11 @@ public final class CrawlerEngine {
                     if (canonicalProblem(page)) result.canonicalProblems++;
                     for (String link : page.discoveredLinks) {
                         linkedUrls.add(link);
-                        if (item.depth < config.maxDepth && sameHost(normalizedRoot, link) && queued.add(link)) {
-                            queue.addLast(new QueueItem(link, item.depth + 1));
+                        if (sameHost(normalizedRoot, link)) {
+                            if (item.depth < config.maxDepth && queued.add(link)) {
+                                depthSkipped.remove(link);
+                                queue.addLast(new QueueItem(link, item.depth + 1));
+                            } else if (item.depth >= config.maxDepth && !queued.contains(link)) depthSkipped.add(link);
                         }
                     }
                 } catch (Exception error) {
@@ -197,6 +204,7 @@ public final class CrawlerEngine {
                     page.finalUrl = item.url;
                     page.depth = item.depth;
                     page.statusCode = 0;
+                    result.crawlFetchErrorCount++;
                     result.pages.add(page);
                     add(result, "CRAWL_FETCH_ERROR", "important", "Не удалось получить страницу",
                         error.getClass().getSimpleName() + ": " + safe(error.getMessage()),
@@ -205,6 +213,9 @@ public final class CrawlerEngine {
                 }
             }
 
+            result.crawlPendingCount = queue.size();
+            result.crawlDepthSkippedCount = depthSkipped.size();
+            result.crawlStopReason = stopReason(listener != null && listener.isCancelled(), result.crawlPendingCount);
             result.pagesCrawled = result.pages.size();
             result.pagesDiscovered = queued.size();
             result.averageResponseMs = result.pages.isEmpty() ? 0 : responseTotal / result.pages.size();
@@ -217,7 +228,7 @@ public final class CrawlerEngine {
             if (result.orphanCandidates > 0) {
                 add(result, "ORPHAN_CANDIDATES", "warning", "Возможные страницы-сироты",
                     result.orphanCandidates + " URL из sitemap не найдены во внутренних ссылках",
-                    "Страницы без внутренних ссылок хуже обнаруживаются и получают меньше внутреннего веса.",
+                    "Это кандидаты по изученной части HTML; ссылки из необойденных или динамических страниц неизвестны.",
                     "Проверьте список URL и добавьте релевантные внутренние ссылки либо удалите устаревшие URL из sitemap.", "links", result.finalUrl);
             }
             if (result.robotsBlockedCount > 0) {
@@ -226,15 +237,16 @@ public final class CrawlerEngine {
                     "Закрытые URL не были проанализированы crawler и могут быть недоступны поисковым системам.",
                     "Проверьте, соответствует ли блокировка вашей стратегии индексации.", "indexing", result.finalUrl);
             }
-            if (result.pagesDiscovered > result.pagesCrawled) {
+            if (result.crawlStopReason.equals("PAGE_LIMIT") || result.crawlDepthSkippedCount > 0) {
                 add(result, "CRAWL_LIMIT_REACHED", "warning", "Обход ограничен настройками",
-                    "Обнаружено " + result.pagesDiscovered + ", проверено " + result.pagesCrawled,
+                    "В очереди: " + result.crawlPendingCount + ", за пределом глубины: " + result.crawlDepthSkippedCount,
                     "Часть сайта не вошла в текущий отчёт.",
                     "Увеличьте лимит страниц или глубину обхода и повторите аудит.", "technical", result.finalUrl);
             }
             result.score = score(result.issues);
             result.passedChecks = Math.max(0, result.pagesCrawled * 12 - result.issues.size());
         } catch (Exception error) {
+            result.crawlStopReason = "FAILED";
             result.error = error.getClass().getSimpleName() + ": " + safe(error.getMessage());
             add(result, "CRAWL_FATAL", "critical", "Обход сайта не запущен", result.error,
                 "Crawler не смог подготовить корневой URL.",
@@ -242,8 +254,14 @@ public final class CrawlerEngine {
             result.score = 0;
         }
         result.durationMs = System.currentTimeMillis() - started;
-        if (listener != null) listener.onProgress(result.pagesCrawled, config.maxPages, result.pagesDiscovered, "Готово");
+        if (listener != null) listener.onProgress(result.pagesCrawled, config.maxPages, result.pagesDiscovered,
+            result.crawlStopReason.equals("CANCELLED") ? "Остановлено" : result.crawlStopReason.equals("FAILED") ? "Ошибка" : "Обход завершён");
         return result;
+    }
+
+    /** Queue exhaustion is bounded discovery, never proof of the entire site. */
+    public static String stopReason(boolean cancelled, int pendingCount) {
+        return cancelled ? "CANCELLED" : pendingCount > 0 ? "PAGE_LIMIT" : "QUEUE_EXHAUSTED";
     }
 
     private static void applyRootInfrastructure(Fetch fetch, Models.AuditResult result) {

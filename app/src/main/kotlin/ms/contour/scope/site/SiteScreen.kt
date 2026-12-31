@@ -116,8 +116,8 @@ private fun Start(vm: SiteViewModel, state: AppState) {
         }
         AnimatedVisibility(vm.fullCrawl) {
             Column {
-                Text("Обойти до ${vm.maxPages} страниц · учитываем robots.txt", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                AppSlider(value = vm.maxPages.toFloat(), onValueChange = { vm.maxPages = it.toInt() }, valueRange = 5f..200f)
+                Text("До ${vm.maxPages.coerceAtMost(100)} страниц HTML · без JavaScript · robots.txt", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AppSlider(value = vm.maxPages.toFloat(), onValueChange = { vm.maxPages = it.toInt() }, valueRange = 5f..100f)
             }
         }
         if (vm.running) LoadingCard(vm.stage, vm.stageDetail, onCancel = { vm.cancel() })

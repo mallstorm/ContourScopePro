@@ -218,9 +218,9 @@ private fun InfoView(vm: IpViewModel, info: IpInfo, state: AppState, openRoute: 
             for (hop in vm.hops) TraceHopRow(hop, vm.hopLocations[hop.address])
         }
         var confirm by remember { mutableStateOf(false) }
-        ToolCard(Icons.Rounded.Lan, "Сервисы на узле", "Сайт, почта, SSH и другие популярные порты", vm.servicesRunning, vm.services != null, { confirm = true }) {
+        ToolCard(Icons.Rounded.Lan, "TCP-порты узла", "Названия протоколов по типовым номерам портов", vm.servicesRunning, vm.services != null, { confirm = true }) {
             val s = vm.services ?: emptyList()
-            if (s.isEmpty()) Text("Популярные порты закрыты или узел их скрывает", style = MaterialTheme.typography.bodyMedium)
+            if (s.isEmpty()) Text("Нет подтверждённых TCP-соединений на проверенных портах", style = MaterialTheme.typography.bodyMedium)
             else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { for ((port, name) in s) Pill("$name · $port", tones.net, tones.netSoft) }
             TextButton(onClick = { runCatching { context.startActivity(ms.contour.scope.core.Screens.tool(context).apply { putExtra("screen", "network"); putExtra("tab", 1); putExtra("targets", info.ip) }) } }, contentPadding = PaddingValues(0.dp)) { Text("Открыть полный сканер") }
         }
@@ -714,9 +714,9 @@ private fun IpDashboard(vm: IpViewModel, info: IpInfo, state: AppState, openRout
     var confirm by remember { mutableStateOf(false) }
     val svc = vm.services
     SoftCard(padding = 10.dp, onClick = if (svc == null && !vm.servicesRunning) { { confirm = true } } else null) {
-        DashHead(Icons.Rounded.Dns, "Сервисы", "Открытые порты и доступные сервисы", when { vm.servicesRunning -> "проверяем…"; svc != null -> "${svc.size} " + openWord(svc.size); else -> "Проверить" })
+        DashHead(Icons.Rounded.Dns, "Сервисы", "TCP-соединения; протокол не проверяется", when { vm.servicesRunning -> "проверяем…"; svc != null -> "${svc.size} " + openWord(svc.size); else -> "Проверить" })
         if (svc != null) {
-            if (svc.isEmpty()) Text("Популярные порты закрыты или узел их скрывает", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
+            if (svc.isEmpty()) Text("Нет подтверждённых TCP-соединений на проверенных портах", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall)
             else FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for ((port, name) in svc) Row(Modifier.clip(RoundedCornerShape(10.dp)).background(tones.goodSoft).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Dot(tones.good, 7.dp); Spacer(Modifier.width(5.dp))
@@ -724,7 +724,7 @@ private fun IpDashboard(vm: IpViewModel, info: IpInfo, state: AppState, openRout
                 }
             }
         } else if (vm.servicesRunning) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-        else Text("Проверка популярных портов (SSH, HTTP, HTTPS, почта, базы данных).", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        else Text("Проверка соединений TCP. Названия SSH, HTTP и других протоколов — предположения по номеру порта.", Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Проверка сервисов") },
         text = { Text("Проверяйте только свои узлы или те, на проверку которых у вас есть разрешение владельца.") },
@@ -760,7 +760,7 @@ private fun summaryText(info: IpInfo, vm: IpViewModel): String = buildString {
     if (info.prefix.isNotEmpty()) appendLine("Префикс: " + info.prefix)
     vm.ping?.takeIf { it.ok }?.let { appendLine("Ping: %.0f мс".format(it.avgMs)) }
     vm.blacklists?.let { l -> appendLine("Чёрные списки: " + IpTools.blacklistSummary(l)) }
-    vm.services?.let { s -> if (s.isNotEmpty()) appendLine("Открытые порты: " + s.joinToString(", ") { "${it.first} ${it.second}" }) }
+    vm.services?.let { s -> if (s.isNotEmpty()) appendLine("TCP-порты (названия по номеру): " + s.joinToString(", ") { "${it.first} ${it.second}" }) }
 }
 
 @Composable

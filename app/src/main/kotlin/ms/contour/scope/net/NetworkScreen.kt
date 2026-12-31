@@ -188,13 +188,13 @@ private fun ScannerTab(vm: NetViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(title, style = MaterialTheme.typography.titleMedium)
-                        Text("Открытых сервисов: ${open.size} · узлов: ${byHost.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Подтверждённых TCP-портов: ${open.size} · узлов: ${byHost.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (s.active) {
                         IconButton(onClick = { vm.scanCommand(if (s.paused) ScanService.ACTION_RESUME else ScanService.ACTION_PAUSE) }) { Icon(if (s.paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, "Пауза") }
                         IconButton(onClick = { vm.scanCommand(ScanService.ACTION_STOP) }) { Icon(Icons.Rounded.Stop, "Стоп") }
                     } else if (open.isNotEmpty()) IconButton(onClick = {
-                        shareText(context, open.joinToString("\n") { r -> r.ip.ifEmpty { r.host } + ":" + r.port + "  " + r.service }, "Результаты проверки сети")
+                        shareText(context, open.joinToString("\n") { r -> r.ip.ifEmpty { r.host } + ":" + r.port + "  " + r.service + " · " + r.evidence }, "Результаты проверки сети")
                     }) { Icon(Icons.Rounded.Share, "Поделиться") }
                 }
                 if (s.totalProbes > 0) {
@@ -206,7 +206,7 @@ private fun ScannerTab(vm: NetViewModel) {
             }
         }
         if (!s.active && s.completed && open.isEmpty()) item {
-            EmptyState(Icons.Rounded.VerifiedUser, "Открытых сервисов нет", "На проверенных адресах ничего не отвечает на выбранных портах.")
+            EmptyState(Icons.Rounded.VerifiedUser, "Нет подтверждённых TCP-соединений", "Недоступность проверенного порта не доказывает отсутствие узла.")
         }
         byHost.forEach { (host, results) ->
             item(key = "h$host") {
@@ -237,7 +237,7 @@ fun PortRow(r: Models.PortResult, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(r.port.toString(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleSmall, modifier = Modifier.width(58.dp))
         Column(Modifier.weight(1f)) {
-            Text(r.service, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (r.confidence == "low" && r.service != "TCP") "${r.service} (предположительно)" else r.service, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (r.identity.isKnown || r.identity.conflicting) Text(r.identity.summary(), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val extra = r.description.ifEmpty { r.banner }
             if (extra.isNotEmpty()) Text(extra, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)

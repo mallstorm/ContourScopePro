@@ -79,6 +79,12 @@ public final class Models {
         public boolean fullCrawl;
         public int pagesCrawled;
         public int pagesDiscovered;
+        public String crawlStopReason = "";
+        public int crawlPageLimit;
+        public int crawlDepthLimit;
+        public int crawlPendingCount;
+        public int crawlDepthSkippedCount;
+        public int crawlFetchErrorCount;
         public int sitemapUrlCount;
         public int robotsBlockedCount;
         public int brokenInternalLinks;
@@ -156,6 +162,12 @@ public final class Models {
                 object.put("fullCrawl", fullCrawl);
                 object.put("pagesCrawled", pagesCrawled);
                 object.put("pagesDiscovered", pagesDiscovered);
+                object.put("crawlStopReason", crawlStopReason);
+                object.put("crawlPageLimit", crawlPageLimit);
+                object.put("crawlDepthLimit", crawlDepthLimit);
+                object.put("crawlPendingCount", crawlPendingCount);
+                object.put("crawlDepthSkippedCount", crawlDepthSkippedCount);
+                object.put("crawlFetchErrorCount", crawlFetchErrorCount);
                 object.put("sitemapUrlCount", sitemapUrlCount);
                 object.put("robotsBlockedCount", robotsBlockedCount);
                 object.put("brokenInternalLinks", brokenInternalLinks);
@@ -237,6 +249,12 @@ public final class Models {
             result.fullCrawl = object.optBoolean("fullCrawl");
             result.pagesCrawled = object.optInt("pagesCrawled");
             result.pagesDiscovered = object.optInt("pagesDiscovered");
+            result.crawlStopReason = object.optString("crawlStopReason");
+            result.crawlPageLimit = object.optInt("crawlPageLimit");
+            result.crawlDepthLimit = object.optInt("crawlDepthLimit");
+            result.crawlPendingCount = object.optInt("crawlPendingCount");
+            result.crawlDepthSkippedCount = object.optInt("crawlDepthSkippedCount");
+            result.crawlFetchErrorCount = object.optInt("crawlFetchErrorCount");
             result.sitemapUrlCount = object.optInt("sitemapUrlCount");
             result.robotsBlockedCount = object.optInt("robotsBlockedCount");
             result.brokenInternalLinks = object.optInt("brokenInternalLinks");

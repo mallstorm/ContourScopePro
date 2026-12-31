@@ -58,7 +58,7 @@ internal fun StationSummary(primary: StationOnMap?, onOpen: () -> Unit) {
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val detail = primary?.let { item ->
                     listOfNotNull(item.label(), item.cell?.dbm?.let { "$it dBm" },
-                        when { item.position == null -> "Координат нет"; item.position.online -> "Оценка OpenCelliD"; else -> "На карте" }).joinToString(" · ")
+                        when { item.position == null -> "Координат нет"; item.position.online -> "Оценка OpenCelliD"; else -> "Точка из справочника" }).joinToString(" · ")
                 } ?: "Android пока не передал данные о соединении"
                 Text(detail, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -129,7 +129,7 @@ internal fun StationDetails(row: StationOnMap, dataSim: String?, network: String
             fields.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
             Text(when {
                 p?.online == true -> "Оценочная позиция соты · OpenCelliD"
-                p != null -> "Источник координат · локальный справочник"
+                p != null -> "Оценочная позиция соты · локальный справочник (актуальность координат не подтверждена)"
                 else -> "Координаты соты пока неизвестны"
             }, style = MaterialTheme.typography.bodySmall)
             if (notice.isNotBlank()) Text(notice, style = MaterialTheme.typography.bodySmall)

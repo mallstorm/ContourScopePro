@@ -306,11 +306,19 @@ object SiteReportBuilder {
             }
         }
         if (a.fullCrawl) {
-            c.add(Check("Обойдено страниц: ${a.pagesCrawled}", Level.INFO, "Найдено адресов: ${a.pagesDiscovered}, в карте сайта: ${a.sitemapUrlCount}. Средний ответ: ${fmtMs(a.averageResponseMs)}."))
+            val reason = when (a.crawlStopReason) {
+                "QUEUE_EXHAUSTED" -> "Очередь известных URL исчерпана"
+                "PAGE_LIMIT" -> "Достигнут лимит страниц"
+                "CANCELLED" -> "Обход остановлен"
+                "FAILED" -> "Обход завершился ошибкой"
+                else -> "Причина остановки не сохранена в старом отчёте"
+            }
+            val bounds = if (a.crawlPageLimit > 0) " Лимит: ${a.crawlPageLimit}, глубина: ${a.crawlDepthLimit}. В очереди: ${a.crawlPendingCount}, вне глубины: ${a.crawlDepthSkippedCount}, robots.txt: ${a.robotsBlockedCount}, ошибок загрузки: ${a.crawlFetchErrorCount}." else ""
+            c.add(Check("Обход: ${a.pagesCrawled} попыток", Level.INFO, "$reason.$bounds Адресов в очереди всего: ${a.pagesDiscovered}, в sitemap: ${a.sitemapUrlCount}. Только полученный HTML, без JavaScript; не весь сайт."))
             if (a.brokenInternalLinks > 0) c.add(Check("Неработающие страницы: ${a.brokenInternalLinks}", Level.BAD, "Внутренние ссылки ведут на страницы с ошибкой.", "Исправьте ссылки или верните страницы."))
             if (a.duplicateTitles > 0) c.add(Check("Одинаковые заголовки: ${a.duplicateTitles}", Level.WARN, "Поисковику сложнее различать страницы.", "Сделайте заголовки уникальными."))
             if (a.duplicateContentGroups > 0) c.add(Check("Страницы-двойники: ${a.duplicateContentGroups} групп", Level.WARN, "Одинаковый текст на разных адресах.", "Объедините дубли или укажите canonical."))
-            if (a.orphanCandidates > 0) c.add(Check("Страницы без входящих ссылок: ${a.orphanCandidates}", Level.WARN, "Есть в карте сайта, но на них никто не ссылается.", "Добавьте ссылки на эти страницы."))
+            if (a.orphanCandidates > 0) c.add(Check("Возможные страницы-сироты: ${a.orphanCandidates}", Level.WARN, "В sitemap есть URL, ссылки на которые не найдены в исследованном HTML.", "Проверьте необойдённые и динамические страницы перед изменениями."))
             if (a.noindexPages > 0) c.add(Check("Скрыто от поиска: ${a.noindexPages}", Level.INFO, "Страницы с запретом индексации."))
             if (a.redirectPages > 0) c.add(Check("Страниц с переадресацией: ${a.redirectPages}", Level.INFO, "Внутренние ссылки лучше вести сразу на конечный адрес."))
         }

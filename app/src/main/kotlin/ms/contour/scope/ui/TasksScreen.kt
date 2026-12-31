@@ -80,7 +80,7 @@ fun TasksScreen(state: AppState) {
                         TaskCenter.State.INTERRUPTED -> "прервано" to BadgeKind.NEUTRAL
                         else -> "отменено" to BadgeKind.NEUTRAL
                     }
-                    TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail, whenText(t.finishedAt)).filter { it.isNotBlank() }.joinToString(" · "), -1f, word, kind, null) {
+                    TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail, whenText(t.finishedAt), if (t.resultRef.isNotBlank()) "Сохранённый отчёт" else if (t.kind.route.isNotEmpty()) "К разделу (не снимок результата)" else "").filter { it.isNotBlank() }.joinToString(" · "), -1f, word, kind, null) {
                         if (t.kind.route.isNotEmpty()) {
                             if(t.kind.route=="site" && t.resultRef.isNotBlank()) state.siteReportRequest=t.resultRef
                             state.openRoute(t.kind.route, t.kind.tab)
