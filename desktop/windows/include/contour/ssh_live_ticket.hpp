@@ -2,6 +2,16 @@
 #include <atomic>
 #include <cstdint>
 namespace contour {
+// Transient HWND input may cross a synchronous rebuild, never context,
+// visibility, active-operation or revoke boundaries.
+inline bool ssh_live_preserve_draft(bool same_context,bool same_page,bool visible_current,bool operation)noexcept{
+    return same_context&&same_page&&visible_current&&!operation;
+}
+// Only an already-authenticated ticket demands an actual live native
+// client/lease; the preauth/probe phase has no client yet.
+inline bool ssh_live_native_current(bool authenticated,bool client_present,bool lease_present,bool lease_revoked,bool connected)noexcept{
+    return !authenticated||(client_present&&lease_present&&!lease_revoked&&connected);
+}
 // One immutable declaration deadline. Only successful authentication can
 // transition the single consumed start to an active session. Revocation is sticky.
 class SshLiveTicket {
