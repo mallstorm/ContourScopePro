@@ -29,10 +29,11 @@ internal fun RoutesHero(title: String, message: String, running: Boolean, health
         }
         Text(message, color = if (alarm) Color(0xFFFFD0C9) else Color.White.copy(alpha = 0.86f), style = MaterialTheme.typography.bodySmall)
         Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (running) OutlinedButton(onClick = onStop, modifier = Modifier.weight(1f),
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            val actionSize = Modifier.weight(1f).height(44.dp)
+            if (running) OutlinedButton(onClick = onStop, modifier = actionSize,
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)) { Text("Выключить") }
-            if (primary != null) Button(onClick = onPrimary, enabled = primaryEnabled, modifier = Modifier.weight(1f).height(44.dp),
+            if (primary != null) Button(onClick = onPrimary, enabled = primaryEnabled, modifier = actionSize,
                 colors = ButtonDefaults.buttonColors(containerColor = t.aqua, contentColor = t.onAqua,
                     disabledContainerColor = Color.White.copy(alpha = 0.16f), disabledContentColor = Color.White.copy(alpha = 0.7f))) { Text(primary) }
         }
