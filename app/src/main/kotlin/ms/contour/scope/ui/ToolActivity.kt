@@ -126,7 +126,8 @@ private fun RoutingContent(start: Int, vpnTab: Int, requestedServer: String?, st
             else ms.contour.scope.vpn.DeviceRoutingPanel(page, importLink = state?.serverRequest,
                 onImportDone = { state?.serverRequest = null },
                 requestedServer = requestedServer?.takeUnless { it == "sing-box:selected" }, deviceProfile = device,
-                selectSingBox = requestedServer == "sing-box:selected", onScanner = { legacy = true }, onPage = selectPage)
+                selectSingBox = requestedServer == "sing-box:selected", onScanner = { legacy = true }, onPage = selectPage,
+                qrScanner = { onResult, onClose -> ms.contour.scope.scan.QrScannerDialog(onResult = onResult, onClose = onClose) })
         }
     }
 }

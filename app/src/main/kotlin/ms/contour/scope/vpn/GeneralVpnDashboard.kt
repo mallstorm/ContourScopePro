@@ -33,7 +33,8 @@ internal val GeneralAccent = Color(0xFF65CBE6)
 internal val GeneralGood = Color(0xFF7AD9AF)
 
 @Composable
-internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (Int) -> Unit) {
+internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (Int) -> Unit,
+                                 qrScanner: @Composable ((String) -> Unit, () -> Unit) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(GeneralVpnFilter.ALL.name) }
     var sort by rememberSaveable { mutableStateOf(GeneralVpnSort.PING.name) }
@@ -173,7 +174,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
             }
         }
     }
-    if(importing) GeneralVpnImportSheet(vm) { importing=false }
+    if(importing) GeneralVpnImportSheet(vm, qrScanner) { importing=false }
     if(sources) GeneralVpnSourcesSheet(vm,{sources=false}) { sources=false;importing=true }
     menu?.let { p ->
         AlertDialog(onDismissRequest={menu=null},title={Text(p.name)},text={

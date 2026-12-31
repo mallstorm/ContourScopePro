@@ -23,13 +23,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun GeneralVpnImportSheet(vm: VpnViewModel, close: () -> Unit) {
+internal fun GeneralVpnImportSheet(vm: VpnViewModel,
+                                  qrScanner: @Composable ((String) -> Unit, () -> Unit) -> Unit,
+                                  close: () -> Unit) {
     val context = LocalContext.current
     var raw by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var qr by remember { mutableStateOf(false) }
-    if(qr)ms.contour.scope.scan.QrScannerDialog(onResult={raw=it;qr=false},onClose={qr=false})
+    if(qr) qrScanner({ raw=it; error=""; qr=false }, { qr=false })
     val scope = rememberCoroutineScope()
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null)scope.launch {

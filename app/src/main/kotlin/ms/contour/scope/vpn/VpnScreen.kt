@@ -556,6 +556,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: () -> Unit,
                                 requestedServer: String?, deviceProfile: Boolean,
                                 selectSingBox: Boolean, onScanner: () -> Unit, onPage: (Int) -> Unit,
+                                qrScanner: @Composable ((String) -> Unit, () -> Unit) -> Unit,
                                 vm: VpnViewModel = viewModel()) {
     val context = LocalContext.current
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -581,7 +582,7 @@ internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: ()
         }
     }
     if (deviceProfile && page == 8) {
-        GeneralVpnDashboard(vm, ::connect, onPage)
+        GeneralVpnDashboard(vm, ::connect, onPage, qrScanner)
         return
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
