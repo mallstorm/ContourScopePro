@@ -1,4 +1,5 @@
 #include "contour/rfb.hpp"
+#include "contour/rfb_live_ticket.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -21,5 +22,14 @@ int main(){unsigned n=0;try{
  need(rfb_update_request(512,768,true)==B({3,1,0,0,0,0,2,0,3,0}),"Request");need(rfb_pointer(12,15,1)==B({5,1,0,12,0,15}),"Pointer");
  need(rfb_key(0xff0d,true)==B({4,1,0,0,0,0,255,13}),"Key press");need(rfb_reverse_bits(0x12)==0x48,"DES key bit reversal");
  auto r=rfb_rect(B{0,1,0,2,0,3,0,4,255,255,255,33});need(r.x==1&&r.y==2&&r.width==3&&r.height==4&&r.encoding==-223,"Signed encoding");
- reject([]{rfb_rect(B{1,2,3});},"Truncated rect");std::cout<<n<<" RFB checks passed\n";return 0;
+ reject([]{rfb_rect(B{1,2,3});},"Truncated rect");// Explicit no-default mode, password only for the selected classic mode.
+ need(!rfb_live_credentials_valid(RfbLiveMode::unspecified,"")&&!rfb_live_credentials_valid(RfbLiveMode::unspecified,"secret"),"Unspecified mode refuses");
+ need(rfb_live_credentials_valid(RfbLiveMode::none,"")&&!rfb_live_credentials_valid(RfbLiveMode::none,"x"),"None has no credential");
+ need(rfb_live_credentials_valid(RfbLiveMode::classic,"x")&&rfb_live_credentials_valid(RfbLiveMode::classic,"12345678")&&!rfb_live_credentials_valid(RfbLiveMode::classic,"")&&!rfb_live_credentials_valid(RfbLiveMode::classic,"123456789")&&!rfb_live_credentials_valid(RfbLiveMode::classic,"a\n")&&!rfb_live_credentials_valid(RfbLiveMode::classic,"\xC3\xA9"),"Classic exact bounded printable ASCII");
+ RfbLiveTicket draft(100);need(draft.can_probe(99)&&draft.begin_auth(100)&&!draft.begin_auth(100)&&!draft.can_probe(100)&&draft.finish_auth(100)&&draft.authenticated()&&draft.valid(101),"One-use active session");
+ draft.revoke();need(!draft.valid(1)&&!draft.finish_auth(1)&&!draft.begin_auth(1),"Sticky revoke no reconnect");
+ RfbLiveTicket late(100);need(late.begin_auth(99)&&!late.finish_auth(101)&&!late.valid(101),"Late native completion denied");
+ RfbLiveTicket closed(100);need(closed.begin_auth(99),"Consumed start");closed.revoke();need(!closed.finish_auth(100),"Late completion after owner close denied");
+ for(unsigned mask=0;mask<128;++mask)need(rfb_live_paint_allowed(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32,mask&64)==(mask==55),"Exact visible active lease/ready frame and no control");
+ std::cout<<n<<" RFB checks passed; live one-use mode and 128 paint gates\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
