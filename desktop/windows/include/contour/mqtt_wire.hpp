@@ -18,9 +18,24 @@ Bytes unsubscribe(std::uint16_t id,std::string_view filter);
 Bytes publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain);
 Bytes ping();
 Bytes disconnect();
+// Scoped transport local limits. Manual packet APIs remain unchanged.
+constexpr std::size_t scoped_topic_cap=512,scoped_payload_cap=65536;
+bool filter_matches(std::string_view filter,std::string_view topic);
+bool scoped_client_id(std::string_view client);
+Bytes scoped_connect(std::string_view client,bool credentials,std::string_view user,std::string_view password);
+Bytes scoped_subscribe(std::uint16_t id,std::string_view filter);
+Bytes scoped_unsubscribe(std::uint16_t id,std::string_view filter);
+Bytes scoped_publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain);
+Message scoped_message(const Packet& packet);
+void clear(Bytes&)noexcept;
+void clear(std::string&)noexcept;
+void clear(Message&)noexcept;
 class Reader {
-    Bytes pending_;
+    Bytes pending_;bool sensitive_=false;
 public:
+    explicit Reader(bool sensitive=false);
+    ~Reader();
+    void clear()noexcept;
     void feed(std::span<const std::uint8_t> bytes);
     std::optional<Packet> next();
 };

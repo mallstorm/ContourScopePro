@@ -41,6 +41,123 @@ std::optional<MqttEvent> MqttClient::poll(std::stop_token stop,std::chrono::mill
 }
 void MqttClient::close(std::stop_token stop){if(!closed_){send(mqtt::disconnect(),stop);closed_=true;}}
 namespace {
+std::shared_ptr<RawStreamScopeLease> exact_mqtt_scope(const std::shared_ptr<RawStreamScopeLease>& lease,const std::string& host,unsigned short port,ScopedMqttTransport mode,bool required_tls,std::string_view client,ScopedMqttAuth auth,bool provider){
+    if(!lease||!lease->matches_endpoint(host,port)||!scoped_mqtt_transport_allowed(mode,required_tls)||!mqtt::scoped_client_id(client)||(auth!=ScopedMqttAuth::none&&auth!=ScopedMqttAuth::credentials)||provider!=(auth==ScopedMqttAuth::credentials))
+        throw std::invalid_argument("MQTT: точный локальный контекст или параметры входа не подтверждены");
+    return lease;
+}
+struct ScopedRxWipe{std::array<std::uint8_t,8192>& b;~ScopedRxWipe(){SecureZeroMemory(b.data(),b.size());}};
+struct ScopedMessageWipe{mqtt::Message& m;bool release=false;~ScopedMessageWipe(){if(!release)mqtt::clear(m);}};
+constexpr std::uint64_t scoped_mqtt_session_rx=16ull*1024*1024;
+}
+ScopedMqttClient::ScopedMqttClient(std::string host,unsigned short port,ScopedMqttTransport mode,bool required_tls,std::string_view client,ScopedMqttAuth auth,std::function<ScopedMqttCredentials()> provider,std::shared_ptr<RawStreamScopeLease> lease,std::stop_token stop):
+    lease_(std::move(lease)),token_(stop),stream_(exact_mqtt_scope(lease_,host,port,mode,required_tls,client,auth,bool(provider)),mode==ScopedMqttTransport::tls,stop){
+    try{
+        pending_filter_.reserve(mqtt::scoped_topic_cap);for(auto& filter:filters_)filter.reserve(mqtt::scoped_topic_cap);
+        current();
+        if(auth==ScopedMqttAuth::credentials){
+            auto credentials=provider(); // only after G1 actual bound socket and TLS proof
+            current();send(mqtt::scoped_connect(client,true,credentials.user,credentials.password));current();
+        }else{send(mqtt::scoped_connect(client,false,{},{}));current();}
+        auto p=packet(std::chrono::seconds(8));if(!p)throw std::runtime_error("MQTT: CONNACK отсутствует");
+        PacketSecret wipe_packet{p->body,true};current();mqtt::connack(*p);current();
+    }catch(...){clear_owned();throw;}
+}
+ScopedMqttClient::~ScopedMqttClient(){clear_owned();}
+void ScopedMqttClient::token(std::stop_token stop)const{if(stop!=token_)throw std::invalid_argument("MQTT: неверный токен сеанса");}
+void ScopedMqttClient::clear_owned()noexcept{
+    closed_=true;lease_->revoke();reader_.clear();mqtt::clear(pending_filter_);
+    for(auto& f:filters_)mqtt::clear(f);pending_=Pending::none;pending_id_=0;ping_wait_=false;
+}
+bool ScopedMqttClient::scoped_current(std::stop_token stop)noexcept{
+    if(stop!=token_)return false; // foreign caller cannot revoke the active owner
+    if(!closed_&&!token_.stop_requested()&&stream_.scoped_current())return true;
+    clear_owned();return false;
+}
+void ScopedMqttClient::current(){if(!scoped_current(token_))throw std::runtime_error("MQTT: разрешение сеанса отозвано");}
+void ScopedMqttClient::send(mqtt::Bytes bytes){
+    PacketSecret wipe_packet{bytes,true};current();stream_.send(bytes,token_);current();last_sent_=Clock::now();
+}
+std::optional<mqtt::Packet> ScopedMqttClient::packet(std::chrono::milliseconds timeout){
+    auto deadline=Clock::now()+timeout;std::array<std::uint8_t,8192> b{};ScopedRxWipe wipe_rx{b};
+    auto next=[&]()->std::optional<mqtt::Packet>{
+        current();auto p=reader_.next();
+        if(p){PacketSecret wipe_packet{p->body,true};current();wipe_packet.active=false;}
+        return p;
+    };
+    do{
+        if(auto p=next())return p;
+        current();auto t=std::max(std::chrono::milliseconds(0),std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()));
+        auto n=stream_.receive(b,token_,t);current();if(!n)return {};
+        received_+=n;if(received_>scoped_mqtt_session_rx)throw std::runtime_error("MQTT: предел данных сеанса");
+        reader_.feed(std::span(b.data(),n));SecureZeroMemory(b.data(),n);current();
+    }while(Clock::now()<deadline);
+    return next();
+}
+std::uint16_t ScopedMqttClient::allocate_id(){
+    if(next_id_==65535)throw std::runtime_error("MQTT: исчерпаны идентификаторы сеанса");
+    return static_cast<std::uint16_t>(++next_id_);
+}
+std::uint16_t ScopedMqttClient::subscribe(std::string_view filter,std::stop_token stop){
+    token(stop);current();
+    if(filter.size()>mqtt::scoped_topic_cap||!mqtt::valid_topic(filter,true)||pending_!=Pending::none||
+       std::find(filters_.begin(),filters_.end(),filter)!=filters_.end()||std::none_of(filters_.begin(),filters_.end(),[](const auto& f){return f.empty();}))
+        throw std::invalid_argument("MQTT: неверная, повторная или ожидающая подписка");
+    try{
+        auto n=allocate_id();pending_filter_.assign(filter);pending_=Pending::subscribe;pending_id_=n;pending_since_=Clock::now();
+        current();send(mqtt::scoped_subscribe(n,pending_filter_));current();return n;
+    }catch(...){clear_owned();throw;}
+}
+std::uint16_t ScopedMqttClient::unsubscribe(std::string_view filter,std::stop_token stop){
+    token(stop);current();auto at=std::find(filters_.begin(),filters_.end(),filter);
+    if(!mqtt::valid_topic(filter,true)||filter.size()>mqtt::scoped_topic_cap||pending_!=Pending::none||at==filters_.end())
+        throw std::invalid_argument("MQTT: нет подтверждённой подписки или операция ожидает ответа");
+    try{
+        auto n=allocate_id();pending_filter_.assign(filter);pending_=Pending::unsubscribe;pending_id_=n;pending_since_=Clock::now();
+        // Suppress immediately, even before UNSUBACK. An overlapping still
+        // confirmed filter may continue to authorize the same topic.
+        mqtt::clear(*at);current();send(mqtt::scoped_unsubscribe(n,pending_filter_));current();return n;
+    }catch(...){clear_owned();throw;}
+}
+void ScopedMqttClient::publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain,std::stop_token stop){
+    token(stop);current();
+    if(topic.size()>mqtt::scoped_topic_cap||!mqtt::valid_topic(topic,false)||payload.size()>mqtt::scoped_payload_cap||pending_!=Pending::none)
+        throw std::invalid_argument("MQTT: неверная тема/размер или операция ожидает ответа");
+    try{current();send(mqtt::scoped_publish(topic,payload,retain));current();}catch(...){clear_owned();throw;}
+}
+std::optional<MqttEvent> ScopedMqttClient::poll(std::stop_token stop,std::chrono::milliseconds timeout){
+    token(stop);
+    try{
+        current();auto now=Clock::now();
+        if(pending_!=Pending::none&&now-pending_since_>=std::chrono::seconds(10))throw std::runtime_error("MQTT: нет подтверждения операции");
+        if(ping_wait_&&now-ping_sent_>=std::chrono::seconds(10))throw std::runtime_error("MQTT: нет PINGRESP");
+        if(!ping_wait_&&now-last_sent_>=std::chrono::seconds(20)){send(mqtt::ping());ping_wait_=true;ping_sent_=Clock::now();}
+        auto p=packet(std::clamp(timeout,std::chrono::milliseconds(0),std::chrono::milliseconds(250)));if(!p)return {};
+        PacketSecret wipe_packet{p->body,true};current();
+        if((p->header>>4)==3){
+            auto m=mqtt::scoped_message(*p);ScopedMessageWipe wipe_message{m};current();
+            if(std::none_of(filters_.begin(),filters_.end(),[&](const auto& f){return !f.empty()&&mqtt::filter_matches(f,m.topic);})){current();return {};}
+            MqttEvent result{MqttEvent::Kind::message,std::move(m),0};ScopedMessageWipe wipe_result{*result.message};
+            current();wipe_result.release=true;return result;
+        }
+        if(p->header==0x90||p->header==0xb0){
+            const auto subscribe=p->header==0x90;
+            const auto id=subscribe?mqtt::suback(*p):mqtt::unsuback(*p);
+            if(id!=pending_id_||pending_!=(subscribe?Pending::subscribe:Pending::unsubscribe)||Clock::now()-pending_since_>=std::chrono::seconds(10))throw std::runtime_error("MQTT: неизвестное подтверждение");
+            current();
+            if(subscribe){
+                auto at=std::find_if(filters_.begin(),filters_.end(),[](const auto& f){return f.empty();});
+                if(at==filters_.end())throw std::runtime_error("MQTT: предел подписок");at->assign(pending_filter_);
+            }
+            mqtt::clear(pending_filter_);pending_=Pending::none;pending_id_=0;current();
+            return MqttEvent{subscribe?MqttEvent::Kind::subscribed:MqttEvent::Kind::unsubscribed,{},id};
+        }
+        if(mqtt::pingresp(*p)&&ping_wait_&&Clock::now()-ping_sent_<std::chrono::seconds(10)){ping_wait_=false;current();return MqttEvent{MqttEvent::Kind::ping,{},0};}
+        throw std::runtime_error("MQTT: неожиданный пакет брокера");
+    }catch(...){clear_owned();throw;}
+}
+void ScopedMqttClient::close(std::stop_token stop){token(stop);clear_owned();} // never a scoped DISCONNECT
+namespace {
 std::string display_payload(const mqtt::Bytes& b){
     constexpr std::size_t limit=512;auto n=std::min(b.size(),limit);std::string out(b.begin(),b.begin()+n);
     if(!mqtt::valid_utf8(out)){const char* hex="0123456789abcdef";out="HEX ";for(std::size_t i=0;i<n;++i){out.push_back(hex[b[i]>>4]);out.push_back(hex[b[i]&15]);out.push_back(' ');}}

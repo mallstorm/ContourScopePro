@@ -21,5 +21,15 @@ int main(){
     reject([]{Reader a;a.feed(Bytes{0x30,0x80,0});a.next();},"overlong length");reject([]{Reader a;a.feed(Bytes{0x30,0xff,0xff,0x7f});a.next();},"body cap");
     check(ping()==Bytes({0xc0,0})&&disconnect()==Bytes({0xe0,0}),"control packets");
     for(unsigned i=0;i<4096;++i){Reader a;Bytes b{0x30,static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),0,1,'t'};try{a.feed(b);if(auto p=a.next()){try{message(*p);}catch(...){}}}catch(...){}}
-    std::cout<<count<<" MQTT wire checks + 4096 malformed cases passed\n";
+    check(filter_matches("sport/#","sport")&&filter_matches("sport/#","sport/")&&filter_matches("sport/+","sport/")&&!filter_matches("sport/+","sport")&&filter_matches("+/+","/")&&!filter_matches("#","$SYS/status")&&!filter_matches("+/#","$SYS/status")&&filter_matches("$SYS/#","$SYS/status")&&!filter_matches("a/#","ab/x")&&filter_matches("a/+/x","a//x")&&!filter_matches("a/+/x","a/xx/x/y"),"scoped exact levels and $");
+    check(scoped_connect("c",false,"","")==connect("c","","")&&scoped_connect("c",true,"u","p")==connect("c","u","p"),"scoped clean session exact");
+    auto empty_password=scoped_connect("c",true,"u","");check(empty_password[9]==0xc2&&empty_password[empty_password.size()-1]==0&&empty_password[empty_password.size()-2]==0,"explicit zero-length password flag");
+    reject([]{scoped_connect("c",false,"u","");},"none with credentials");reject([]{scoped_connect("c",true,"","");},"credential mode needs user");
+    check(scoped_subscribe(1,"a/#")==subscribe(1,"a/#")&&scoped_unsubscribe(1,"a/#")==unsubscribe(1,"a/#")&&scoped_publish("a",payload,false)==publish("a",payload,false),"scoped explicit packets");
+    reject([]{scoped_publish("a",Bytes(65537,1),false);},"scoped payload cap");reject([]{scoped_subscribe(1,std::string(513,'a'));},"scoped filter cap");
+    Reader sensitive(true);sensitive.feed(Bytes{0x30,5,0,1,'t','a','b',0xd0,0});auto sp=sensitive.next();check(sp&&scoped_message(*sp).topic=="t"&&scoped_message(*sp).payload==Bytes({'a','b'})&&pingresp(*sensitive.next())&&!sensitive.next(),"sensitive reader coalesced exact");sensitive.feed(Bytes{0x30,0x80});sensitive.clear();check(!sensitive.next(),"sensitive partial clear");
+    reject([]{Reader a(true);a.feed(Bytes(max_body+5+65537,1));},"sensitive cumulative Reader bound");
+    reject([]{scoped_message({0x38,{0,1,'x'}});},"scoped DUP QoS0 rejected");reject([]{scoped_message({0x30,{0,1,0}});},"scoped malformed topic");
+    for(unsigned i=0;i<4096;++i){Reader a(true);Bytes b{0x30,static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),0,1,'t'};try{a.feed(b);if(auto p=a.next()){try{auto m=scoped_message(*p);clear(m);}catch(...){}clear(p->body);}}catch(...){ }a.clear();}
+    std::cout<<count<<" MQTT wire checks + 4096 malformed cases per mode passed\n";
 }

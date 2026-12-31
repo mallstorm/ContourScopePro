@@ -8,6 +8,7 @@
 #include <functional>
 #include <mutex>
 #include <condition_variable>
+#include <array>
 #include <thread>
 namespace contour {
 struct MqttEvent {
@@ -32,6 +33,40 @@ public:
     void publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain,std::stop_token);
     // QoS0 transmit is not a broker/destination acknowledgement.
     std::optional<MqttEvent> poll(std::stop_token,std::chrono::milliseconds timeout);
+    void close(std::stop_token);
+};
+enum class ScopedMqttTransport {unspecified,plain,tls};
+enum class ScopedMqttAuth {unspecified,none,credentials};
+struct ScopedMqttCredentials{std::string user,password;~ScopedMqttCredentials(){mqtt::clear(user);mqtt::clear(password);}};
+inline bool scoped_mqtt_transport_allowed(ScopedMqttTransport mode,bool required_tls)noexcept{
+    return mode==ScopedMqttTransport::tls||(!required_tls&&mode==ScopedMqttTransport::plain);
+}
+// Worker only. Exact immutable transport/lease/token; no automatic app
+// operation/reconnect/DISCONNECT. Events returned are caller-owned, wipe after use.
+class ScopedMqttClient{
+    using Clock=std::chrono::steady_clock;
+    const std::shared_ptr<RawStreamScopeLease> lease_;
+    const std::stop_token token_;
+    RawStream stream_;mqtt::Reader reader_{true};
+    enum class Pending {none,subscribe,unsubscribe};
+    Pending pending_=Pending::none;std::string pending_filter_;std::uint16_t pending_id_=0;
+    Clock::time_point pending_since_{},last_sent_{},ping_sent_{};
+    std::array<std::string,16> filters_{};
+    std::uint32_t next_id_=0;std::uint64_t received_=0;bool ping_wait_=false,closed_=false;
+    void token(std::stop_token)const;
+    void current();
+    void clear_owned()noexcept;
+    void send(mqtt::Bytes);
+    std::optional<mqtt::Packet> packet(std::chrono::milliseconds);
+    std::uint16_t allocate_id();
+public:
+    ScopedMqttClient(std::string host,unsigned short port,ScopedMqttTransport mode,bool required_tls,std::string_view client,ScopedMqttAuth auth,std::function<ScopedMqttCredentials()> provider,std::shared_ptr<RawStreamScopeLease>,std::stop_token);
+    ~ScopedMqttClient();
+    bool scoped_current(std::stop_token)noexcept;
+    std::uint16_t subscribe(std::string_view filter,std::stop_token);
+    std::uint16_t unsubscribe(std::string_view filter,std::stop_token);
+    void publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain,std::stop_token);
+    std::optional<MqttEvent> poll(std::stop_token,std::chrono::milliseconds);
     void close(std::stop_token);
 };
 struct MqttState{

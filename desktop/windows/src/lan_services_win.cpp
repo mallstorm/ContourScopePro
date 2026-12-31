@@ -18,8 +18,11 @@ std::vector<LanServiceDeclaration> lan_service_declarations(const MdnsDiscovery&
         const auto key=mdns_key(item.service.type);try{if(item.service.type.size()!=3||mdns_key(mdns_type(mdns_display(item.service.type)))!=key)continue;}catch(const std::invalid_argument&){continue;}
         std::string protocol="mDNS";
         const auto transport=item.service.type.size()==3&&mdns_key({item.service.type[1]})==mdns_key({"_tcp"})?LanServiceTransport::tcp:item.service.type.size()==3&&mdns_key({item.service.type[1]})==mdns_key({"_udp"})?LanServiceTransport::udp:LanServiceTransport::unknown;
-        for(const auto& pair:std::array<std::pair<const char*,const char*>,15>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_rfb._tcp.local","VNC"},{"_vnc._tcp.local","VNC"},{"_rdp._tcp.local","RDP"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_telnet._tcp.local","Telnet"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"},{"_snmp._udp.local","SNMP"}}})
+        for(const auto& pair:std::array<std::pair<const char*,const char*>,18>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_rfb._tcp.local","VNC"},{"_vnc._tcp.local","VNC"},{"_rdp._tcp.local","RDP"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_telnet._tcp.local","Telnet"},{"_mqtt._tcp.local","MQTT"},{"_mqtts._tcp.local","MQTT TLS"},{"_secure-mqtt._tcp.local","MQTT TLS"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"},{"_snmp._udp.local","SNMP"}}})
             if(key==mdns_key(mdns_type(pair.first))){protocol=pair.second;break;}
+        // Secure advertisement dominates a plain alias at the same exact peer/port.
+        if(protocol=="MQTT TLS")keys.erase({item.responder,"MQTT",item.service.port,LanServiceTransport::tcp});
+        if(protocol=="MQTT"&&keys.contains({item.responder,"MQTT TLS",item.service.port,LanServiceTransport::tcp}))continue;
         add(item.responder,protocol,item.service.port,transport);
     }
     for(const auto& item:ws.devices){if(!allowed(item.responder))continue;bool address=false;

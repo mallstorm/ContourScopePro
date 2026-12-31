@@ -1,5 +1,6 @@
 #include "contour/mqtt_wire.hpp"
 #include <algorithm>
+#include <cstring>
 #include <stdexcept>
 namespace contour::mqtt {
 namespace {
@@ -38,13 +39,77 @@ Bytes subscribe(std::uint16_t id,std::string_view filter){require(id&&valid_topi
 Bytes unsubscribe(std::uint16_t id,std::string_view filter){require(id&&valid_topic(filter,true),"MQTT: неверная подписка");Bytes b;u16(b,id);utf(b,filter);return packet(0xA2,std::move(b));}
 Bytes publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain){require(valid_topic(topic,false)&&payload.size()<=max_body-2-topic.size(),"MQTT: неверная тема или размер");Bytes b;utf(b,topic);b.insert(b.end(),payload.begin(),payload.end());return packet(retain?0x31:0x30,std::move(b));}
 Bytes ping(){return{0xc0,0};}Bytes disconnect(){return{0xe0,0};}
+void clear(Bytes& b)noexcept{for(auto& x:b){volatile auto* p=&x;*p=0;}b.clear();}
+void clear(std::string& b)noexcept{for(auto& x:b){volatile auto* p=&x;*p=0;}b.clear();}
+void clear(Message& m)noexcept{clear(m.topic);clear(m.payload);m.retained=false;}
+namespace {
+struct SecretBytes{Bytes& b;bool release=false;~SecretBytes(){if(!release)clear(b);}};
+struct SecretMessage{Message& m;bool release=false;~SecretMessage(){if(!release)clear(m);}};
+void scoped_prefix(Bytes& b,std::uint8_t h){
+    require(b.size()<=max_body,"MQTT: ограничение пакета");
+    // All scoped builders reserve body plus entire fixed header first.
+    std::uint8_t prefix[5]{h};std::size_t n=b.size(),i=1;
+    do{auto v=static_cast<std::uint8_t>(n%128);n/=128;prefix[i++]=v|(n?128:0);}while(n);
+    b.insert(b.begin(),prefix,prefix+i);
+}
+}
+bool scoped_client_id(std::string_view s){return !s.empty()&&s.size()<=128&&valid_utf8(s);}
+bool filter_matches(std::string_view f,std::string_view t){
+    if(f.size()>scoped_topic_cap||t.size()>scoped_topic_cap||!valid_topic(f,true)||!valid_topic(t,false))return false;
+    if(t.front()=='$'&&(f.front()=='#'||f.front()=='+'))return false;
+    for(;;){
+        auto slash=f.find('/'),ts=t.find('/');auto level=f.substr(0,slash),actual=t.substr(0,ts);
+        if(level=="#")return true;
+        if(level!="+"&&level!=actual)return false;
+        if(slash==std::string_view::npos)return ts==std::string_view::npos;
+        f.remove_prefix(slash+1);
+        if(ts==std::string_view::npos)return f=="#"; // sport/# includes sport
+        t.remove_prefix(ts+1);
+    }
+}
+Bytes scoped_connect(std::string_view client,bool credentials,std::string_view user,std::string_view password){
+    require(scoped_client_id(client)&&(!credentials?(user.empty()&&password.empty()):(!user.empty()&&user.size()<=1024&&valid_utf8(user)&&password.size()<=4096)),"MQTT: явные параметры входа не подтверждены");
+    Bytes b;b.reserve(client.size()+user.size()+password.size()+40);SecretBytes guard{b};
+    utf(b,"MQTT");b.push_back(4);b.push_back(credentials?0xc2:0x02);u16(b,30);utf(b,client);
+    if(credentials){utf(b,user);binary(b,password);}
+    scoped_prefix(b,0x10);guard.release=true;return b;
+}
+Bytes scoped_subscribe(std::uint16_t id,std::string_view filter){
+    require(id&&filter.size()<=scoped_topic_cap&&valid_topic(filter,true),"MQTT: неверная подписка");
+    Bytes b;b.reserve(filter.size()+10);SecretBytes guard{b};u16(b,id);utf(b,filter);b.push_back(0);scoped_prefix(b,0x82);guard.release=true;return b;
+}
+Bytes scoped_unsubscribe(std::uint16_t id,std::string_view filter){
+    require(id&&filter.size()<=scoped_topic_cap&&valid_topic(filter,true),"MQTT: неверная отписка");
+    Bytes b;b.reserve(filter.size()+9);SecretBytes guard{b};u16(b,id);utf(b,filter);scoped_prefix(b,0xa2);guard.release=true;return b;
+}
+Bytes scoped_publish(std::string_view topic,std::span<const std::uint8_t> payload,bool retain){
+    require(topic.size()<=scoped_topic_cap&&valid_topic(topic,false)&&payload.size()<=scoped_payload_cap,"MQTT: неверная тема или размер");
+    Bytes b;b.reserve(topic.size()+payload.size()+7);SecretBytes guard{b};utf(b,topic);b.insert(b.end(),payload.begin(),payload.end());scoped_prefix(b,retain?0x31:0x30);guard.release=true;return b;
+}
+Message scoped_message(const Packet& p){
+    require((p.header&0xfe)==0x30,"MQTT: ожидался PUBLISH QoS0");
+    auto len=read16(p.body,0);require(len&&len<=scoped_topic_cap&&len<=p.body.size()-2&&p.body.size()-2-len<=scoped_payload_cap,"MQTT: неверная тема или размер");
+    std::string_view topic(reinterpret_cast<const char*>(p.body.data()+2),len);
+    require(valid_topic(topic,false),"MQTT: неверная тема сообщения");
+    Message m;SecretMessage guard{m};m.topic.assign(topic);m.payload.assign(p.body.begin()+2+len,p.body.end());m.retained=bool(p.header&1);guard.release=true;return m;
+}
+Reader::Reader(bool sensitive):sensitive_(sensitive){if(sensitive_)pending_.reserve(max_body+5+65536);}
+Reader::~Reader(){if(sensitive_)clear();}
+void Reader::clear()noexcept{mqtt::clear(pending_);}
 void Reader::feed(std::span<const std::uint8_t> b){require(b.size()<=max_body+5+65536-pending_.size(),"MQTT: предел входного буфера");pending_.insert(pending_.end(),b.begin(),b.end());}
 std::optional<Packet> Reader::next(){
     if(pending_.size()<2)return std::nullopt;
     std::size_t n=0,factor=1,pos=1;bool ended=false;
     for(unsigned i=0;i<4;++i){if(pos==pending_.size())return std::nullopt;auto d=pending_[pos++];n+=(d&127)*factor;require(n<=max_body,"MQTT: пакет превышает предел");if(!(d&128)){require(i==0||(d&127)!=0,"MQTT: неканоническая длина");ended=true;break;}factor*=128;}
     require(ended,"MQTT: повреждённая длина");if(pending_.size()-pos<n)return std::nullopt;
-    Packet r{pending_.front(),Bytes(pending_.begin()+pos,pending_.begin()+pos+n)};pending_.erase(pending_.begin(),pending_.begin()+pos+n);return r;
+    Packet r{pending_.front(),Bytes(pending_.begin()+pos,pending_.begin()+pos+n)};
+    if(sensitive_){
+        const auto consumed=pos+n,remain=pending_.size()-consumed;
+        std::memmove(pending_.data(),pending_.data()+consumed,remain);
+        for(std::size_t i=remain;i<pending_.size();++i){volatile auto* p=&pending_[i];*p=0;}
+        pending_.resize(remain);
+    }else pending_.erase(pending_.begin(),pending_.begin()+pos+n);
+    return r;
 }
 void connack(const Packet& p){
     require(p.header==0x20&&p.body.size()==2&&p.body[0]==0&&p.body[1]<=5,"MQTT: неверный CONNACK");

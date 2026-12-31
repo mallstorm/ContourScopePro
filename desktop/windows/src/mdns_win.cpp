@@ -21,7 +21,7 @@ sockaddr_in ipv4(std::string_view host,unsigned short port){
     if(InetPtonA(AF_INET,copy.c_str(),&a.sin_addr)!=1||ip_text(a)!=copy)throw std::invalid_argument("mDNS: неверный IPv4");return a;
 }
 std::vector<DnsName> query_types(){
-    std::vector<DnsName> out;for(auto type:{"_services._dns-sd._udp.local","_http._tcp.local","_https._tcp.local","_ssh._tcp.local","_rfb._tcp.local","_vnc._tcp.local","_rdp._tcp.local","_smb._tcp.local","_rtsp._tcp.local","_telnet._tcp.local","_ipp._tcp.local","_ipps._tcp.local","_googlecast._tcp.local","_airplay._tcp.local","_raop._tcp.local","_snmp._udp.local"})out.push_back(mdns_type(type));
+    std::vector<DnsName> out;for(auto type:{"_services._dns-sd._udp.local","_http._tcp.local","_https._tcp.local","_ssh._tcp.local","_rfb._tcp.local","_vnc._tcp.local","_rdp._tcp.local","_smb._tcp.local","_rtsp._tcp.local","_telnet._tcp.local","_mqtt._tcp.local","_mqtts._tcp.local","_secure-mqtt._tcp.local","_ipp._tcp.local","_ipps._tcp.local","_googlecast._tcp.local","_airplay._tcp.local","_raop._tcp.local","_snmp._udp.local"})out.push_back(mdns_type(type));
     return out;
 }
 MdnsDiscovery collect(const LanScope& scope,unsigned short port,bool fixture,std::stop_token stop,const std::function<bool()>& owner){
