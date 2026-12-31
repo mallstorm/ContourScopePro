@@ -53,6 +53,24 @@ void scoped_prefix(Bytes& b,std::uint8_t h){
     b.insert(b.begin(),prefix,prefix+i);
 }
 }
+std::string scoped_preview(std::string_view bytes,std::size_t limit){
+    limit=std::min<std::size_t>(limit,512);const auto n=std::min(bytes.size(),limit);const auto view=bytes.substr(0,n);
+    std::string out;out.reserve(n*4+32);
+    struct Guard{std::string& value;bool release=false;~Guard(){if(!release)clear(value);}} guard{out};
+    auto escape=[&](unsigned char b){const char* hex="0123456789ABCDEF";out+="\\x";out.push_back(hex[b>>4]);out.push_back(hex[b&15]);};
+    if(!valid_utf8(view)){out="HEX ";for(unsigned char b:view)escape(b);}
+    else for(std::size_t i=0;i<view.size();){
+        auto first=static_cast<unsigned char>(view[i]);unsigned width=first<128?1:first<0xe0?2:first<0xf0?3:4;
+        std::uint32_t cp=width==1?first:first&((1u<<(7-width))-1);
+        for(unsigned j=1;j<width;++j)cp=(cp<<6)|(static_cast<unsigned char>(view[i+j])&63);
+        const bool invisible=cp==0x061c||cp==0x00ad||cp==0x034f||cp==0x180e||(cp>=0x200b&&cp<=0x200f)||(cp>=0x2028&&cp<=0x202e)||(cp>=0x2060&&cp<=0x206f)||cp==0xfeff;
+        if(invisible)for(unsigned j=0;j<width;++j)escape(static_cast<unsigned char>(view[i+j]));
+        else out.append(view.substr(i,width));
+        i+=width;
+    }
+    if(n<bytes.size())out+=" … ("+std::to_string(bytes.size())+" bytes)";
+    guard.release=true;return out;
+}
 bool scoped_client_id(std::string_view s){return !s.empty()&&s.size()<=128&&valid_utf8(s);}
 bool filter_matches(std::string_view f,std::string_view t){
     if(f.size()>scoped_topic_cap||t.size()>scoped_topic_cap||!valid_topic(f,true)||!valid_topic(t,false))return false;

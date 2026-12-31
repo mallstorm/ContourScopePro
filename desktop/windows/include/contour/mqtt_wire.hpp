@@ -20,6 +20,8 @@ Bytes ping();
 Bytes disconnect();
 // Scoped transport local limits. Manual packet APIs remain unchanged.
 constexpr std::size_t scoped_topic_cap=512,scoped_payload_cap=65536;
+// Bounded safe UI preview; raw binary/invisible directional controls escaped.
+std::string scoped_preview(std::string_view bytes,std::size_t limit=512);
 bool filter_matches(std::string_view filter,std::string_view topic);
 bool scoped_client_id(std::string_view client);
 Bytes scoped_connect(std::string_view client,bool credentials,std::string_view user,std::string_view password);

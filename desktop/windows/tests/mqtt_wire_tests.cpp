@@ -31,5 +31,9 @@ int main(){
     reject([]{Reader a(true);a.feed(Bytes(max_body+5+65537,1));},"sensitive cumulative Reader bound");
     reject([]{scoped_message({0x38,{0,1,'x'}});},"scoped DUP QoS0 rejected");reject([]{scoped_message({0x30,{0,1,0}});},"scoped malformed topic");
     for(unsigned i=0;i<4096;++i){Reader a(true);Bytes b{0x30,static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),0,1,'t'};try{a.feed(b);if(auto p=a.next()){try{auto m=scoped_message(*p);clear(m);}catch(...){}clear(p->body);}}catch(...){ }a.clear();}
+    check(scoped_preview("hello")=="hello"&&scoped_preview("\xd0\xa2")=="\xd0\xa2","safe text");
+    check(scoped_preview(std::string("\x00\xff",2))=="HEX \\x00\\xFF"&&scoped_preview("x\xe2\x80\xae")=="x\\xE2\\x80\\xAE","binary/bidi escaped");
+    check(scoped_preview(std::string(513,'a'))==std::string(512,'a')+" … (513 bytes)"&&scoped_preview("abcdef",3)=="abc … (6 bytes)","preview limit");
+    check(scoped_preview("\xd0\xa2",1)=="HEX \\xD0 … (2 bytes)","partial utf8 escaped");
     std::cout<<count<<" MQTT wire checks + 4096 malformed cases per mode passed\n";
 }

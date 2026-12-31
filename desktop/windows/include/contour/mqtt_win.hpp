@@ -98,4 +98,36 @@ public:
     bool publish(std::string topic,std::string payload,bool retain);
     void stop();
 };
+enum class ScopedMqttOperation{none,subscribe,unsubscribe,publish};
+enum class ScopedMqttOperationResult{idle,queued,waiting_ack,confirmed,sent_qos0,rejected};
+inline bool scoped_mqtt_slot_allowed(bool exact_generation,bool revoked,bool lease_revoked,bool connected,bool occupied)noexcept{
+    return exact_generation&&!revoked&&!lease_revoked&&connected&&!occupied;
+}
+inline bool scoped_mqtt_ack_matches(ScopedMqttOperation operation,ScopedMqttOperationResult result,std::uint16_t pending_id,MqttEvent::Kind kind,std::uint16_t received_id)noexcept{
+    return result==ScopedMqttOperationResult::waiting_ack&&pending_id&&pending_id==received_id&&
+        ((operation==ScopedMqttOperation::subscribe&&kind==MqttEvent::Kind::subscribed)||(operation==ScopedMqttOperation::unsubscribe&&kind==MqttEvent::Kind::unsubscribed));
+}
+struct ScopedMqttState {
+    MqttState::Phase phase=MqttState::Phase::off;std::string note="Отключено",text;
+    std::uint64_t generation=0,operation_serial=0;
+    ScopedMqttOperation operation=ScopedMqttOperation::none;
+    ScopedMqttOperationResult result=ScopedMqttOperationResult::idle;
+    std::uint16_t pending_id=0,last_ack_id=0;
+    unsigned confirmed_filters=0,received=0;
+    bool operation_pending=false,cleanup_pending=false;
+};
+// All owner methods on one thread; worker exclusively accesses scoped broker.
+// Snapshots contain private ephemeral preview; caller must wipe its copies.
+class ScopedNativeMqtt {
+    struct Shared;std::shared_ptr<Shared> shared_;std::jthread worker_;std::uint64_t next_generation_=0;
+public:
+    ~ScopedNativeMqtt();
+    ScopedMqttState state()const;
+    std::uint64_t start(std::string host,unsigned short port,ScopedMqttTransport mode,bool required_tls,std::string client,ScopedMqttAuth auth,std::function<ScopedMqttCredentials()> provider,std::shared_ptr<RawStreamScopeLease>);
+    std::optional<std::uint64_t> submit(std::uint64_t generation,ScopedMqttOperation,std::string topic,std::string payload={},bool retain=false);
+    void request_stop(std::uint64_t generation);
+    bool poll_cleanup();
+    void stop();
+};
+
 }
