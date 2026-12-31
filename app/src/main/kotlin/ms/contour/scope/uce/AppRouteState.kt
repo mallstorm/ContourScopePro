@@ -30,7 +30,8 @@ data class AppRoutesState(
     /** Состояние серверов для сайтов-исключений по приложениям. */
     val siteHealth: Map<String, CardHealth> = emptyMap(),
     /** Рабочий сервер из любой страны для карточки, которой замены нет: применяется только по кнопке. */
-    val suggest: Map<String, Long> = emptyMap()
+    val suggest: Map<String, Long> = emptyMap(),
+    val applying: Boolean = false
 )
 
 /** Ключ группы выхода: сайты по другому пути и запрещённые узлы. */

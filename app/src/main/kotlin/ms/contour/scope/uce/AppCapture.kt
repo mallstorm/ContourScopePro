@@ -168,7 +168,7 @@ internal object AppAdUidPolicy {
  * DNS от системного резолвера и совпадение адреса CDN не позволяют приписать имя приложению.
  * Не сохраняем URL, заголовки, содержимое или сам пакет. */
 internal object AppAdPacketEvidence {
-    fun observe(packet: ByteArray, length: Int, owner: (Boolean, String, Int, String, Int) -> String?) {
+    fun observe(packet: ByteArray, length: Int, owner: (Boolean, String, Int, String, Int) -> AppAdScope?) {
         val evidence = runCatching { extract(packet, length) }.getOrNull() ?: return
         val (info, host) = evidence
         val pkg = owner(info.protocol == 17, info.src, info.srcPort, info.dst, info.dstPort) ?: return
@@ -177,6 +177,23 @@ internal object AppAdPacketEvidence {
 
     internal fun extract(packet: ByteArray, length: Int): Pair<PacketInfo, String>? {
         if (length !in 28..packet.size) return null
+        // The ordinary data path exits before allocating IP strings or inspecting payload.
+        val version = (packet[0].toInt() and 255) shr 4
+        val offset = when (version) {
+            4 -> (packet[0].toInt() and 15) * 4
+            6 -> 40
+            else -> return null
+        }
+        if (offset < 20 || offset + 8 > length) return null
+        val protocol = packet[if (version == 4) 9 else 6].toInt() and 255
+        if (protocol == 17) {
+            if (PacketInfo.u16(packet, offset + 2) != 53) return null
+        } else if (protocol == 6) {
+            if (offset + 20 > length) return null
+            val payload = offset + ((packet[offset + 12].toInt() and 0xf0) shr 4) * 4
+            if (payload < offset + 20 || payload + 16 > length ||
+                packet[payload].toInt().toChar() !in 'A'..'Z') return null
+        } else return null
         val info = PacketInfo.parse(packet, length) ?: return null
         // The actual local TUN addresses, not every peer in the subnet.
         if (info.src != "10.10.16.1" && info.src != "fc00:0:0:0:10:10:16:1" && info.src != "fc00::10:10:16:1") return null

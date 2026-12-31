@@ -35,7 +35,9 @@ data class AppRoute(
     val blockedByApp: Map<String, List<String>> = emptyMap(),
     val knownAdsByApp: Set<String> = emptySet(),
     /** Старый общий список нескольких приложений нельзя автоматически приписать одному из них. */
-    val legacyAdsAmbiguous: Boolean = false
+    val legacyAdsAmbiguous: Boolean = false,
+    /** Fresh identity for each added application or explicit reset; legacy existing cards use a stable scope. */
+    val adSessions: Map<String, String> = emptyMap()
 ) {
     val id: String get() = key.ifEmpty { pkg }
     val apps: List<AppRef> get() = listOf(AppRef(pkg, label)) + extra
@@ -48,15 +50,28 @@ data class AppRoute(
     /** Старый список одного приложения уже действовал только на него; смешанный остаётся для явного переноса. */
     fun migrateAds(): AppRoute {
         val valid = packages.toSet()
+        val sessions = adSessions.filterKeys { it in valid }
         val clean = blockedByApp.filterKeys { it in valid }.mapValues { (_, hosts) -> AppRoutes.parseBlocked(hosts.joinToString(" ")) }.filterValues { it.isNotEmpty() }
         val legacy = AppRoutes.parseBlocked(blocked.joinToString(" "))
         val ambiguous = legacyAdsAmbiguous || packages.size > 1
         return if (legacy.isNotEmpty() && !ambiguous)
-            copy(blocked = emptyList(), blockedByApp = clean + (pkg to (clean[pkg].orEmpty() + legacy).distinct().take(AppRoutes.MAX_SITES)), knownAdsByApp = knownAdsByApp.intersect(valid), legacyAdsAmbiguous = false)
-        else copy(blocked = legacy, blockedByApp = clean, knownAdsByApp = knownAdsByApp.intersect(valid), legacyAdsAmbiguous = legacy.isNotEmpty() && ambiguous)
+            copy(blocked = emptyList(), blockedByApp = clean + (pkg to (clean[pkg].orEmpty() + legacy).distinct().take(AppRoutes.MAX_SITES)), knownAdsByApp = knownAdsByApp.intersect(valid), legacyAdsAmbiguous = false, adSessions = sessions)
+        else copy(blocked = legacy, blockedByApp = clean, knownAdsByApp = knownAdsByApp.intersect(valid), legacyAdsAmbiguous = legacy.isNotEmpty() && ambiguous, adSessions = sessions)
     }
 
-    fun manualAds(pkg: String): List<String> = migrateAds().blockedByApp[pkg].orEmpty()
+    fun adScope(pkg: String): AppAdScope? = pkg.takeIf { it in packages }?.let { AppAdScope(it, adSessions[it] ?: "legacy") }
+    // Stored/decoded models are already normalized; rendering a frame must not parse every rule.
+    fun manualAds(pkg: String): List<String> =
+        if (blocked.isNotEmpty() && !legacyAdsAmbiguous && packages.size == 1) migrateAds().blockedByApp[pkg].orEmpty()
+        else blockedByApp[pkg].orEmpty()
+    fun resetAds(pkg: String): AppRoute {
+        val current = migrateAds()
+        if (pkg !in current.packages) return current
+        return current.copy(blockedByApp = current.blockedByApp - pkg, knownAdsByApp = current.knownAdsByApp - pkg,
+            adSessions = current.adSessions + (pkg to AppAdScope.newEpoch()),
+            blocked = if (current.packages.size == 1) emptyList() else current.blocked,
+            legacyAdsAmbiguous = current.packages.size > 1 && current.legacyAdsAmbiguous)
+    }
     fun effectiveAds(pkg: String): List<String> = (manualAds(pkg) + if (pkg in knownAdsByApp) AdDomains.knownAdRoots() else emptyList()).distinct().sorted()
     fun withManualAds(pkg: String, hosts: Collection<String>): AppRoute {
         val current = migrateAds()
@@ -81,8 +96,11 @@ data class AppRoute(
     fun withApps(list: List<AppRef>): AppRoute {
         val first = list.first()
         val current = migrateAds()
+        val nextPackages = list.map { it.pkg }
+        val added = nextPackages.filter { it !in current.packages }
         return current.copy(pkg = first.pkg, label = first.label, extra = list.drop(1), key = if (id == first.pkg) "" else id,
-            smartDns = smartDns?.forPackages(list.map { it.pkg })).migrateAds()
+            smartDns = smartDns?.forPackages(nextPackages),
+            adSessions = current.adSessions.filterKeys { it in nextPackages } + added.associateWith { AppAdScope.newEpoch() }).migrateAds()
     }
 
     val direct: Boolean get() = smartDns != null || serverId == AppRoutes.DIRECT
@@ -123,13 +141,18 @@ object AppRoutes {
         val ids = routes.map { it.id }.toMutableSet()
         return (if (together && fresh.isNotEmpty()) listOf(fresh) else fresh.map { listOf(it) }).map { group ->
             val id = freeId(group.first().pkg, ids).also { ids.add(it) }
-            AppRoute(group.first().pkg, group.first().label, extra = group.drop(1), key = if (id == group.first().pkg) "" else id)
+            AppRoute(group.first().pkg, group.first().label, extra = group.drop(1), key = if (id == group.first().pkg) "" else id,
+                adSessions = group.associate { it.pkg to AppAdScope.newEpoch() })
         }
     }
 
     /** Убирает приложение из карточки; карточка без приложений удаляется. */
     fun removeApp(routes: List<AppRoute>, cardId: String, pkg: String): List<AppRoute> = routes.mapNotNull { card ->
-        if (card.id != cardId) card else card.apps.filter { it.pkg != pkg }.takeIf { it.isNotEmpty() }?.let { card.withApps(it) }
+        if (card.id != cardId || pkg !in card.packages) card else card.apps.filter { it.pkg != pkg }.takeIf { it.isNotEmpty() }?.let {
+            // The old ambiguous shared list cannot be attributed once a member was removed.
+            val current = card.migrateAds()
+            current.withApps(it).copy(blocked = emptyList(), legacyAdsAmbiguous = false)
+        }
     }
 
     /** Выносит приложение в отдельную карточку с теми же настройками, сразу после прежней. */
@@ -173,6 +196,7 @@ object AppRoutes {
             .put("record", it.record).put("decrypt", it.decrypt).put("sites", JSONArray(it.sites)).put("siteServer", it.siteServer).put("rotate", it.rotateMinutes).put("id", it.key).put("blocked", JSONArray(it.blocked))
             .put("blockedByApp", JSONObject().also { obj -> it.blockedByApp.toSortedMap().forEach { (pkg, hosts) -> obj.put(pkg, JSONArray(hosts)) } })
             .put("knownAdsByApp", JSONArray(it.knownAdsByApp.sorted())).put("legacyAdsAmbiguous", it.legacyAdsAmbiguous)
+            .put("adSessions", JSONObject(it.adSessions.toSortedMap()))
             .put("smartDns", it.smartDns?.let { dns -> JSONObject().put("provider", dns.providerId).put("domains", JSONArray(dns.domains))
                 .also { obj -> dns.automaticDomains?.let { automatic -> obj.put("automatic", automatic) } } })
             .put("apps", JSONArray(it.extra.map { app -> JSONObject().put("pkg", app.pkg).put("label", app.label) }))) }
@@ -206,7 +230,9 @@ object AppRoutes {
                         name to parseBlocked((0 until rows.length()).joinToString(" ") { rows.optString(it) }) } }.toMap()
                 } ?: emptyMap(),
                 o.optJSONArray("knownAdsByApp")?.let { rows -> (0 until rows.length()).map { rows.optString(it) }.toSet() } ?: emptySet(),
-                o.optBoolean("legacyAdsAmbiguous"))
+                o.optBoolean("legacyAdsAmbiguous"),
+                o.optJSONObject("adSessions")?.let { obj -> obj.keys().asSequence().mapNotNull { name ->
+                    obj.optString(name).takeIf { AppAdScope.validEpoch(it) }?.let { name to it } }.toMap() } ?: emptyMap())
         }.let(::normalize)
     }.getOrDefault(emptyList())
 
@@ -216,7 +242,16 @@ object AppRoutes {
     fun setProtect(db: UceDatabase, value: Boolean) = db.putSetting(PROTECT, if (value) "1" else "0")
 
     fun load(db: UceDatabase) = decode(db.setting(KEY))
-    fun save(db: UceDatabase, routes: List<AppRoute>) = db.putSetting(KEY, encode(normalize(routes)))
+    fun save(db: UceDatabase, routes: List<AppRoute>) {
+        val previous = load(db)
+        val next = normalize(routes)
+        db.putSetting(KEY, encode(next))
+        AppDomains.retire(removedAdScopes(previous, next))
+    }
+    internal fun removedAdScopes(previous: List<AppRoute>, next: List<AppRoute>): Set<AppAdScope> {
+        fun scopes(cards: List<AppRoute>) = cards.flatMap { card -> card.packages.mapNotNull(card::adScope) }.toSet()
+        return scopes(previous) - scopes(next)
+    }
 
     private val secrets = listOf(
         Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}") to "••••",

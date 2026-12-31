@@ -57,7 +57,7 @@ class AppRouteService : VpnService() {
     private var liveApps: Map<Int, String> = emptyMap()
     @Volatile private var uidPackages: Map<Int, List<String>> = emptyMap()
     /** Только UID, которому Android однозначно сопоставил один установленный пакет. */
-    @Volatile private var uidAdPackages: Map<Int, String> = emptyMap()
+    @Volatile private var uidAdScopes: Map<Int, AppAdScope> = emptyMap()
     /** Карточки, в счётчики которых идут соединения приложения. */
     @Volatile private var uidCards: Map<Int, List<String>> = emptyMap()
     /** Адреса серверов живут вместе с туннелем: новый ответ DNS не должен пересоздавать неизменный выход. */
@@ -66,6 +66,7 @@ class AppRouteService : VpnService() {
     private val relays = AppRelays(this); private val quicProof = RemoteQuicEvidence()
     private val mitmPorts = HashMap<String, Pair<Int, Int>>()
     private var recordSet: Pair<Set<Int>, Set<Int>>? = null
+    private val trafficBatch = AppRouteTrafficBatch()
     private var poller: Thread? = null
     private var monitor: Thread? = null
     private val wake = Semaphore(0)
@@ -121,9 +122,12 @@ class AppRouteService : VpnService() {
                 val sequence = restore.newRequest()
                 val automatic = intent.getBooleanExtra(ms.contour.scope.vpn.session.VpnContract.AUTOMATIC_RESTORE, false)
                 // Применение на ходу не должно выглядеть как перезапуск.
-                sessionState.update { when { tun == null -> AppRoutesState(AppRoutesPhase.STARTING); it.phase == AppRoutesPhase.ON -> it
-                    else -> it.copy(phase = AppRoutesPhase.STARTING) } }
-                worker.execute { if (automatic) restore.run(sequence, 0) else guarded { apply() } }
+                sessionState.update { when { tun == null -> AppRoutesState(AppRoutesPhase.STARTING, applying = true); it.phase == AppRoutesPhase.ON -> it.copy(applying = true)
+                    else -> it.copy(phase = AppRoutesPhase.STARTING, applying = true) } }
+                worker.execute {
+                    try { if (automatic) restore.run(sequence, 0) else guarded { apply() } }
+                    finally { sessionState.update { if (it.applying) it.copy(applying = false) else it } }
+                }
             }
             ACTION_RETURN -> {
                 val pkg = intent?.getStringExtra(EXTRA_PKG).orEmpty()
@@ -219,11 +223,11 @@ class AppRouteService : VpnService() {
             since[card.id] = (if (keep) started[old!!.id] else null) ?: SystemClock.elapsedRealtime()
         }
         if (fresh) {
-            synchronized(events) { events.clear() }
-            sessionState.update { AppRoutesState(AppRoutesPhase.STARTING, applied = AppRoutes.encode(applied), directIp = it.directIp, recording = it.recording) }
+            synchronized(events) { events.clear() }; trafficBatch.reset()
+            sessionState.update { AppRoutesState(AppRoutesPhase.STARTING, directIp = it.directIp, recording = it.recording, applying = true) }
         } else {
             val kept = cards.map { it.id }.toSet()
-            sessionState.update { s -> s.copy(applied = AppRoutes.encode(applied), traffic = s.traffic.filterKeys { it in kept },
+            sessionState.update { s -> s.copy(applying = true, traffic = s.traffic.filterKeys { it in kept },
                 health = s.health.filterKeys { id -> id in kept && previous.firstOrNull { it.id == id }?.smartDns == cards.first { it.id == id }.smartDns }) }
         }
 
@@ -237,6 +241,7 @@ class AppRouteService : VpnService() {
         if (fresh) AppDpiStartup.awaitIfNeeded(this, engine, cards)?.let(::note)
         appliedOptions = AppRouteEnv.load(this, engine.db).copy(smartDns = resolved.getOrThrow())
         sync()
+        sessionState.update { it.copy(applied = AppRoutes.encode(applied), applying = false) }
     }
 
     private fun installed(pkg: String) = try { packageManager.getPackageUid(pkg, 0); true }
@@ -262,13 +267,13 @@ class AppRouteService : VpnService() {
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         AppDomains.attach(this)
         TlsInspectorHub.listener = { h ->
-            val pkg = uidAdPackages[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]
+            val pkg = uidAdScopes[owner(cm, h.transport.startsWith("UDP"), h.source, h.sourcePort, h.remote, h.remotePort)]
             AppDomains.onHello(h, pkg)
         }
         val next = TunTee(descriptor, this) { packet, length ->
             if (ownCapture) recordFilter?.offer(packet, length, System.currentTimeMillis()) { data, size, time -> CaptureHub.record(data, size, time) }
             AppAdPacketEvidence.observe(packet, length, { udp, src, sp, dst, dp ->
-                uidAdPackages[owner(cm, udp, src, sp, dst, dp)]
+                uidAdScopes[owner(cm, udp, src, sp, dst, dp)]
             })
             TlsInspectorHub.observe(packet, length)
         }
@@ -423,7 +428,7 @@ class AppRouteService : VpnService() {
             recordSet = recorded to tunnelUids
         }
         uidPackages = packagesByUid
-        uidAdPackages = adPackages
+        uidAdScopes = adPackages.mapNotNull { (uid, pkg) -> ownerOf[uid]?.adScope(pkg)?.let { uid to it } }.toMap()
         uidCards = ownerOf.mapValues { entry -> withFollowers(listOf(entry.value.id)) }
         val apps = exits.flatMap { exit -> exit.uids.map { it to exit.tag } }.toMap()
         // DNS и «свои адреса» ядро читает только при запуске.
@@ -517,7 +522,7 @@ class AppRouteService : VpnService() {
                 val first = synchronized(seen) { seen.put(key, uid) != uid }
                 if (first && destinationPort != 53L) {
                     val packages = uidPackages[uid]
-                    destinationIp?.let { AppDomains.record(uidAdPackages[uid], it) }
+                    destinationIp?.let { AppDomains.record(uidAdScopes[uid], it) }
                     count(uidCards[uid])
                     val who = packages?.joinToString("+") ?: "не опознано uid=$uid ${runCatching { packageManager.getPackagesForUid(uid)?.take(3)?.joinToString() }.getOrNull().orEmpty()}"
                     note("$who ${if (udp) "udp" else "tcp"} $destinationIp:$destinationPort")
@@ -532,10 +537,8 @@ class AppRouteService : VpnService() {
             try {
                 while (number == generation) {
                     Thread.sleep(2000)
-                    if (ownCapture) CaptureHub.session?.let { session ->
-                        session.flush()
-                        sessionState.update { it.copy(recording = AppRecording(true, session.written, session.writtenBytes)) }
-                    }
+                    val recording = if (ownCapture) CaptureHub.session?.let { it.flush(); AppRecording(true, it.written, it.writtenBytes) } else null
+                    val bytes = HashMap<String, Pair<Long, Long>>()
                     exitPackages.forEach { (tag, packages) ->
                         // Счётчики Xray отдаются приращениями. Если сервер общий, объём общий для его приложений.
                         val used = synchronized(coreLock) {
@@ -543,11 +546,13 @@ class AppRouteService : VpnService() {
                             else controller.queryStats(tag, "uplink") to controller.queryStats(tag, "downlink")
                         } ?: return@forEach
                         val (up, down) = used
-                        if (up > 0 || down > 0) sessionState.update { s -> s.copy(traffic = s.traffic + packages.associateWith { p ->
-                            val old = s.traffic[p] ?: AppTraffic()
-                            old.copy(up = old.up + up, down = old.down + down)
-                        }) }
+                        if (up > 0 || down > 0) packages.forEach { id ->
+                            val old = bytes[id]; bytes[id] = ((old?.first ?: 0L) + up) to ((old?.second ?: 0L) + down)
+                        }
                     }
+                    if (number != generation) return@Thread
+                    val delta = trafficBatch.drain(); val valid = exitPackages.values.flatten().toSet()
+                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, bytes, recording) else s }
                 }
             } catch (_: InterruptedException) { }
         }, "ContourScopeAppRouteStats").also { it.start() }
@@ -692,13 +697,7 @@ class AppRouteService : VpnService() {
 
     private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
 
-    private fun count(packages: List<String>?) = sessionState.update { s ->
-        if (packages == null) s.copy(unknown = s.unknown + 1)
-        else s.copy(traffic = s.traffic + packages.associateWith { p ->
-            val old = s.traffic[p] ?: AppTraffic()
-            old.copy(connections = old.connections + 1)
-        })
-    }
+    private fun count(packages: List<String>?) = trafficBatch.record(packages)
 
     /** Останавливает проверки и счётчики прежнего набора карточек. Ядро и соединения не трогаются. */
     private fun pauseWatch() {

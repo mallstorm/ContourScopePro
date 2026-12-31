@@ -91,7 +91,8 @@ object ProxyClient {
         return ssl
     }
 
-    fun isIpLiteral(host: String) = host.contains(':') || Regex("^\\d{1,3}(\\.\\d{1,3}){3}$").matches(host)
+    private val IPV4_LITERAL = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+    fun isIpLiteral(host: String) = host.contains(':') || IPV4_LITERAL.matches(host)
 
     private fun hostHeader(host: String, port: Int) = (if (host.contains(':')) "[$host]" else host) + ":" + port
 

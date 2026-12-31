@@ -11,6 +11,7 @@ import android.app.Application
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], application = Application::class)
 class AdDomainsTest {
+    private fun scope(pkg: String) = AppAdScope(pkg, "legacy")
     @Test fun knownAdAndTrackerHostsAreRecognised() {
         assertEquals(AdDomains.Kind.AD, AdDomains.classify("googleads.g.doubleclick.net"))
         assertEquals(AdDomains.Kind.AD, AdDomains.classify("pagead2.googlesyndication.com"))
@@ -42,16 +43,16 @@ class AdDomainsTest {
 
     @Test fun domainsAreCountedPerPackageAndStayBounded() {
         AppDomains.clearAll()
-        repeat(3) { AppDomains.record("a", "ads.example.com") }
-        AppDomains.record("b", "other.example.com")
+        repeat(3) { AppDomains.record(scope("a"), "ads.example.com") }
+        AppDomains.record(scope("b"), "other.example.com")
         AppDomains.record(null, "ignored.example.com")
-        assertEquals(listOf("ads.example.com" to 3), AppDomains.snapshot("a").map { it.host to it.count })
-        assertEquals(listOf("other.example.com" to 1), AppDomains.snapshot("b").map { it.host to it.count })
-        repeat(900) { AppDomains.record("c", "h$it.example.com") }
-        assertTrue(AppDomains.snapshot("c").size <= 300)
-        AppDomains.clear("a")
-        assertTrue(AppDomains.snapshot("a").isEmpty())
-        assertEquals(1, AppDomains.snapshot("b").size)
+        assertEquals(listOf("ads.example.com" to 3), AppDomains.snapshot(scope("a")).map { it.host to it.count })
+        assertEquals(listOf("other.example.com" to 1), AppDomains.snapshot(scope("b")).map { it.host to it.count })
+        repeat(900) { AppDomains.record(scope("c"), "h$it.example.com") }
+        assertTrue(AppDomains.snapshot(scope("c")).size <= 300)
+        AppDomains.clear(scope("a"))
+        assertTrue(AppDomains.snapshot(scope("a")).isEmpty())
+        assertEquals(1, AppDomains.snapshot(scope("b")).size)
     }
 
     @Test fun blockedHostsSurviveStorageAndStayClean() {
@@ -86,8 +87,8 @@ class AdDomainsTest {
         assertTrue(old.effectiveAds("b").isEmpty())
         val single = AppRoutes.removeApp(listOf(old),old.id,"a").single()
         assertTrue(single.effectiveAds("b").isEmpty())
-        assertTrue(single.legacyAdsAmbiguous)
-        assertEquals(listOf("ads.example.com"), single.blocked)
+        assertFalse(single.legacyAdsAmbiguous)
+        assertTrue(single.blocked.isEmpty())
         val assigned = old.assignLegacyAds("a")
         assertEquals(listOf("ads.example.com"), assigned.manualAds("a"))
         assertTrue(assigned.manualAds("b").isEmpty())
@@ -150,11 +151,11 @@ class AdDomainsTest {
         val dns = outgoing(query,true,53)
         val http = outgoing("GET /private/path HTTP/1.1\r\nHost: ads.other.example:80\r\nCookie: private\r\n\r\n".toByteArray(),false,80)
         AppAdPacketEvidence.observe(dns,dns.size){_,_,_,_,_->null}
-        assertTrue(AppDomains.snapshot("a").isEmpty())
-        AppAdPacketEvidence.observe(dns,dns.size){_,_,_,_,_->"a"}
-        AppAdPacketEvidence.observe(http,http.size){_,_,_,_,_->"b"}
-        assertEquals(listOf("ads.example.com"),AppDomains.snapshot("a").map{it.host})
-        assertEquals(listOf("ads.other.example"),AppDomains.snapshot("b").map{it.host})
+        assertTrue(AppDomains.snapshot(scope("a")).isEmpty())
+        AppAdPacketEvidence.observe(dns,dns.size){_,_,_,_,_->scope("a")}
+        AppAdPacketEvidence.observe(http,http.size){_,_,_,_,_->scope("b")}
+        assertEquals(listOf("ads.example.com"),AppDomains.snapshot(scope("a")).map{it.host})
+        assertEquals(listOf("ads.other.example"),AppDomains.snapshot(scope("b")).map{it.host})
         val malformed = outgoing("GET / HTTP/1.1\r\nHost: a.example.com\r\nHost: b.example.com\r\n\r\n".toByteArray(),false,80)
         assertNull(AppAdPacketEvidence.extract(malformed,malformed.size))
         val response=dns.copyOf().also { it[30]=0x81.toByte() }; assertNull(AppAdPacketEvidence.extract(response,response.size))
@@ -199,20 +200,116 @@ class AdDomainsTest {
 
     @Test fun seenHostsSurviveRestartAndAreKeptOutOfBackups() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
-        java.io.File(context.noBackupFilesDir, "app_domains_by_package.json").delete()
+        java.io.File(context.noBackupFilesDir, "app_domains_by_scope.json").delete()
         AppDomains.clearAll()
         AppDomains.attach(context)
-        repeat(4) { AppDomains.record("card1", "ads.example.com") }
-        AppDomains.record("card1", "other.example.org")
+        repeat(4) { AppDomains.record(scope("card1"), "ads.example.com") }
+        AppDomains.record(scope("card1"), "other.example.org")
         AppDomains.flush()
-        assertTrue(java.io.File(context.noBackupFilesDir, "app_domains_by_package.json").isFile)
+        assertTrue(java.io.File(context.noBackupFilesDir, "app_domains_by_scope.json").isFile)
         // Перезапуск процесса: память пуста, список читается из файла.
         AppDomains.clearMemoryForTest()
-        assertTrue(AppDomains.snapshot("card1").isEmpty())
+        assertTrue(AppDomains.snapshot(scope("card1")).isEmpty())
         AppDomains.reloadForTest(context)
-        assertEquals(listOf("ads.example.com" to 4, "other.example.org" to 1), AppDomains.snapshot("card1").map { it.host to it.count })
-        AppDomains.clear("card1")
+        assertEquals(listOf("ads.example.com" to 4, "other.example.org" to 1), AppDomains.snapshot(scope("card1")).map { it.host to it.count })
+        AppDomains.clear(scope("card1"))
+        AppDomains.flush()
         AppDomains.clearMemoryForTest(); AppDomains.reloadForTest(context)
-        assertTrue(AppDomains.snapshot("card1").isEmpty())
+        assertTrue(AppDomains.snapshot(scope("card1")).isEmpty())
     }
+
+    @Test fun removeReaddAndResetHaveFreshJournalEvenWithOldTunnelCallbacks() {
+        AppDomains.clearMemoryForTest()
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        java.io.File(context.noBackupFilesDir, "app_domains_by_scope.json").delete()
+        AppDomains.attach(context)
+        val original = AppRoutes.newCards(emptyList(),listOf(AppRef("water","Water Sort"),AppRef("slay","Slay")),true).single()
+            .withBlocked("water",listOf("ads.old.example")).withKnownAds("water",true)
+            .withBlocked("slay",listOf("ads.friend.example"))
+        val old = original.adScope("water")!!
+        val other = original.adScope("slay")!!
+        AppDomains.record(old,"ads.old.example")
+        AppDomains.record(other,"ads.friend.example")
+        val removed = AppRoutes.removeApp(listOf(original),original.id,"water")
+        val readded = AppRoutes.addApps(removed,removed.single().id,listOf(AppRef("water","Water Sort"))).single()
+        val fresh = readded.adScope("water")!!
+        assertNotEquals(old,fresh)
+        assertTrue(readded.manualAds("water").isEmpty())
+        assertFalse("water" in readded.knownAdsByApp)
+        assertTrue(AppDomains.snapshot(fresh).isEmpty())
+        assertEquals(other,readded.adScope("slay"))
+        AppDomains.retire(AppRoutes.removedAdScopes(listOf(original),listOf(readded)))
+        repeat(50) { AppDomains.record(old,"late.example") }
+        AppDomains.record(fresh,"new.example")
+        assertTrue(AppDomains.snapshot(old).isEmpty())
+        assertEquals(listOf("new.example"),AppDomains.snapshot(fresh).map{it.host})
+        assertEquals(listOf("ads.friend.example"),AppDomains.snapshot(other).map{it.host})
+        val reset = readded.withBlocked("water",listOf("new.example")).withKnownAds("water",true).resetAds("water")
+        assertNotEquals(fresh,reset.adScope("water"))
+        assertTrue(reset.effectiveAds("water").isEmpty())
+        assertEquals(readded.manualAds("slay"),reset.manualAds("slay"))
+        assertEquals(reset,AppRoutes.decode(AppRoutes.encode(listOf(reset))).single())
+        AppDomains.retire(AppRoutes.removedAdScopes(listOf(readded),listOf(reset)))
+        AppDomains.flush()
+        AppDomains.clearMemoryForTest(); AppDomains.reloadForTest(context)
+        assertTrue(AppDomains.snapshot(old).isEmpty())
+        assertTrue(AppDomains.snapshot(fresh).isEmpty())
+        assertTrue(AppDomains.snapshot(reset.adScope("water")).isEmpty())
+        assertEquals(listOf("ads.friend.example"),AppDomains.snapshot(other).map{it.host})
+        AppDomains.clearAll(); AppDomains.flush(); AppDomains.clearMemoryForTest()
+    }
+
+    @Test fun splitKeepsMembershipTokenRatherThanErasingAnotherGame() {
+        val card = AppRoutes.newCards(emptyList(),listOf(AppRef("water","Water"),AppRef("slay","Slay")),true).single()
+        val split = AppRoutes.splitApp(listOf(card),card.id,"slay")
+        assertEquals(card.adScope("water"),split.first().adScope("water"))
+        assertEquals(card.adScope("slay"),split.last().adScope("slay"))
+        assertTrue(AppRoutes.removedAdScopes(listOf(card),split).isEmpty())
+    }
+
+    @Test fun largeMenuProjectsOnlyOnceAndHasExactSuffixCoverage() {
+        val current = scope("water")
+        val rules = (0 until 100).map{"ad$it.example.com"} + "203.0.113.1"
+        val seen = (0 until 300).map{AppDomains.Seen("sub.ad$it.example.com",it+1,0)} +
+            (0 until 120).map{AppDomains.Seen("203.0.113.$it",1,0)}
+        val begin = System.nanoTime()
+        val view = AppAdMenuProjection.build(current,rules,seen)
+        assertEquals(420,view.observed); assertEquals(101,view.matching)
+        assertEquals(319,view.selectable.size); assertEquals(119,view.addresses.size)
+        assertFalse("sub.ad9.example.com" in view.selectable)
+        assertTrue("sub.ad109.example.com" in view.selectable)
+        val ipOnly = AppAdMenuProjection.build(current,listOf("203.0.113.1"),listOf(AppDomains.Seen("name.203.0.113.1",1,0)))
+        assertEquals(0,ipOnly.matching)
+        var picked = emptySet<String>()
+        repeat(500){val host = "sub.ad${100+it%200}.example.com"; if(host in view.selectable) picked = if (host in picked) picked-host else picked+host}
+        assertTrue(picked.all { it in view.selectable })
+        println("420 observations, 101 rules, 500 selections: ${(System.nanoTime()-begin)/1_000_000} ms on JVM fixture")
+    }
+
+    @Test fun trafficCountsAreBatchedAndDoNotRepublishPerConnection() {
+        val batch = AppRouteTrafficBatch()
+        val before = AppRoutesState()
+        repeat(30_000){batch.record(listOf("water"))}; repeat(400){batch.record(listOf("slay"))}
+        batch.record(null)
+        assertEquals(emptyMap<String,AppTraffic>(),before.traffic)
+        val one = batch.drain().merge(before,setOf("water","slay"),mapOf("water" to (20L to 40L)),null)
+        assertEquals(AppTraffic(30_000,20,40),one.traffic["water"])
+        assertEquals(400,one.traffic["slay"]?.connections)
+        assertEquals(1,one.unknown)
+        assertEquals(one,batch.drain().merge(one,setOf("water","slay"),emptyMap(),null))
+    }
+
+    @Test fun routeWriteQueuePersistsLatestDraftInOrder() = kotlinx.coroutines.runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        UceDatabase(context,AesCipher(ByteArray(32)),null).use { db ->
+            val first = AppRoute("water","Water Sort",AppRoutes.DIRECT).withKnownAds("water",true)
+            val second = first.resetAds("water")
+            val a = AppRouteSaveQueue.submit(db,listOf(first))
+            val b = AppRouteSaveQueue.submit(db,listOf(second))
+            kotlinx.coroutines.withTimeout(20_000) { a.result.await().getOrThrow(); b.result.await().getOrThrow() }
+            assertEquals(listOf(second),AppRoutes.load(db))
+            assertTrue(AppRoutes.load(db).single().effectiveAds("water").isEmpty())
+        }
+    }
+
 }

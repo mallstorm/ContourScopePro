@@ -47,7 +47,23 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         runtimePort = dpiRuntime.port.takeIf { dpiRuntime.mode == "proxy" && it > 0 },
         phase = dpiRuntime.phase
     )
-    var routes by remember { mutableStateOf(AppRoutes.load(engine.db)) }
+    val scope = rememberCoroutineScope()
+    var pendingWrite by remember(engine.db) { mutableStateOf(AppRouteSaveQueue.pending(engine.db)) }
+    var routes by remember(engine.db) { mutableStateOf(pendingWrite?.routes ?: AppRoutes.load(engine.db)) }
+    var applying by remember { mutableStateOf(false) }
+    var applyJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var saveFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingWrite) {
+        val ticket = pendingWrite ?: return@LaunchedEffect
+        val result = ticket.result.await()
+        if (pendingWrite === ticket) {
+            pendingWrite = null
+            result.onSuccess { routes = it; saveFailed = false }.onFailure {
+                saveFailed = true
+                toast(context, "Не удалось сохранить маршруты. Нажмите «Применить» для повтора.")
+            }
+        }
+    }
     var addApp by remember { mutableStateOf(false) }
     /** Карточка, в которую добавляются приложения; null — создаются новые. */
     var addInto by remember { mutableStateOf<String?>(null) }
@@ -65,7 +81,28 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     val servers by engine.query(emptyMap<Long, ServerRecord>(), routes, activeIds) {
         (routes.flatMap { it.chain() + it.siteServer } + activeIds).filter { it > 0 }.distinct().mapNotNull { server(it) }.associateBy { it.id }
     }
-    fun save(next: List<AppRoute>) { routes = AppRoutes.normalize(next); AppRoutes.save(engine.db, routes) }
+    fun save(next: List<AppRoute>) {
+        // Publish the draft immediately; SQLite normalization/write and journal retirement are serialized off the UI.
+        routes = next
+        saveFailed = false
+        pendingWrite = AppRouteSaveQueue.submit(engine.db, next)
+    }
+
+    suspend fun awaitSaved(expected: List<AppRoute>): Boolean {
+        if (saveFailed) save(expected)
+        val ticket = pendingWrite
+        if (ticket != null && ticket.result.await().isFailure) return false
+        if (routes != expected) {
+            toast(context, "Настройки изменились. Повторите действие.")
+            return false
+        }
+        return true
+    }
+
+    fun pickSaved(id: String, sites: Boolean) {
+        val expected = routes
+        scope.launch { if (awaitSaved(expected)) onPick(id, sites) }
+    }
 
     fun startRoutes() {
         try { ms.contour.scope.vpn.session.VpnSessionManager.startAppRoutes(context) }
@@ -75,23 +112,34 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         if (it.resultCode == Activity.RESULT_OK) startRoutes() else { ms.contour.scope.vpn.session.VpnSessionManager.consentDenied(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES); toast(context, "Разрешение VPN не предоставлено") }
     }
     fun launch() {
-        AppSmartDns.conflict(routes)?.let { toast(context, it); return }
-        // Подключение «одним сервером» выключается: иначе на соседней вкладке остаётся посторонний сервер.
-        if (engine.connectionActive) { toast(context, "Сначала выключите локальный прокси и дождитесь остановки"); return }
-        val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
-        if (request != null) permission.launch(request) else startRoutes()
+        if (applying || state.applying) return
+        val expected = routes
+        applying = true
+        applyJob = scope.launch applyRequest@{
+            try {
+                if (!awaitSaved(expected)) return@applyRequest
+                val conflict = withContext(Dispatchers.Default) { AppSmartDns.conflict(expected) }
+                if (routes != expected) { toast(context, "Настройки изменились. Нажмите «Применить» снова."); return@applyRequest }
+                if (conflict != null) { toast(context, conflict); return@applyRequest }
+                if (engine.connectionActive) { toast(context, "Сначала выключите локальный прокси и дождитесь остановки"); return@applyRequest }
+                val request = runCatching { ms.contour.scope.vpn.session.VpnSessionManager.consentIntent(context, ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES) }.getOrNull()
+                if (request != null) permission.launch(request) else startRoutes()
+            } finally { applying = false }
+        }
     }
-
-    val scope = rememberCoroutineScope()
     val blockedNow = state.phase == AppRoutesPhase.BLOCKED
     val on = state.phase == AppRoutesPhase.ON || blockedNow
-    val smartConflict = AppSmartDns.conflict(routes)
+    val smartConflict = remember(routes) { AppSmartDns.conflict(routes) }
     val ready = routes.any { it.enabled && it.assigned }
     // «Свои адреса» и DNS меняются в разделе VPN: туннель с прежними надо применить заново.
     val signature by produceState("", state.settings, inheritDnsHosts) {
         value = withContext(Dispatchers.IO) { AppRouteEnv.signature(AppRouteEnv.load(context, engine.db)) }
     }
-    val changed = on && (state.applied != AppRoutes.encode(routes) || state.settings.isNotEmpty() && signature.isNotEmpty() && signature != state.settings)
+    val encoded by produceState<Pair<List<AppRoute>, String>?>(null, routes) {
+        val snapshot = routes
+        value = snapshot to withContext(Dispatchers.Default) { AppRoutes.encode(snapshot) }
+    }
+    val changed = on && (encoded?.first != routes || encoded?.second != state.applied || state.settings.isNotEmpty() && signature.isNotEmpty() && signature != state.settings)
     val decrypts = routes.any { it.enabled && it.decrypt }
     val certificateMissing by produceState(false, decrypts, recordsOpen) {
         while (decrypts) {
@@ -100,7 +148,11 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         }
         value = false
     }
-    val appliedRoutes = remember(state.applied) { AppRoutes.decode(state.applied) }
+    val appliedSnapshot by produceState<Pair<String, List<AppRoute>>?>(null, state.applied) {
+        val encoded = state.applied
+        value = encoded to withContext(Dispatchers.Default) { AppRoutes.decode(encoded) }
+    }
+    val appliedRoutes = appliedSnapshot?.takeIf { it.first == state.applied }?.second.orEmpty()
 
     val list = rememberLazyListState()
     LaunchedEffect(openCard) { routes.indexOfFirst { it.id == openCard }.takeIf { it >= 0 }?.let { list.animateScrollToItem(it) } }
@@ -112,6 +164,9 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
                 state.phase == AppRoutesPhase.ERROR || blockedNow -> state.message
                 smartConflict != null -> smartConflict
+                applying || state.applying -> "Применяю настройки…"
+                pendingWrite != null -> "Сохраняю настройки…"
+                saveFailed -> "Не удалось сохранить настройки"
                 changed -> "Изменения ещё не применены"
                 on -> state.message + if (state.unknown > 0) " · не опознано и заблокировано: ${state.unknown}" else ""
                 state.message.isNotEmpty() -> state.message
@@ -120,12 +175,13 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
             running = on || state.phase == AppRoutesPhase.STARTING, healthy = state.phase == AppRoutesPhase.ON,
             alarm = state.phase == AppRoutesPhase.ERROR || blockedNow,
             primary = when {
-                on || state.phase == AppRoutesPhase.STARTING -> if (changed || blockedNow) "Применить" else null
+                applying || state.applying -> "Применяю…"
+                on || state.phase == AppRoutesPhase.STARTING -> if (changed || blockedNow || saveFailed) "Применить" else null
                 else -> "Включить"
             },
-            primaryEnabled = if (on || state.phase == AppRoutesPhase.STARTING) true else ready && Build.VERSION.SDK_INT >= 29,
+            primaryEnabled = !applying && !state.applying && (if (on || state.phase == AppRoutesPhase.STARTING) true else ready && Build.VERSION.SDK_INT >= 29),
             onPrimary = { if ((on || state.phase == AppRoutesPhase.STARTING) && !ready) ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) else launch() },
-            onStop = { ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) },
+            onStop = { applyJob?.cancel(); applying = false; ms.contour.scope.vpn.session.VpnSessionManager.stopAppRoutes(context) },
             onRecords = { recordsOpen = true },
             menu = {
                 Box {
@@ -194,7 +250,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onToggle = { onOpenCard(if (openCard == route.id) "" else route.id) },
                     onEnabled = { v -> change { it.copy(enabled = v) } },
                     onDelete = { save(routes.filter { it.id != route.id }) },
-                    onServers = { onPick(route.id, false) },
+                    onServers = { pickSaved(route.id, false) },
                     onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList(), smartDns = null) } },
                     onSmartDns = { smartDnsOf = route.id },
                     onRecord = { change { it.copy(record = !it.record) } },
@@ -250,7 +306,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     routes.firstOrNull { it.id == sitesOf }?.let { card ->
         SitesSheet(card, servers[card.siteServer], onDismiss = { sitesOf = null },
             onSave = { next -> save(routes.map { if (it.id == next.id) next else it }) },
-            onPick = { next -> save(routes.map { if (it.id == next.id) next else it }); sitesOf = null; onPick(next.id, true) })
+            onPick = { next -> save(routes.map { if (it.id == next.id) next else it }); sitesOf = null; pickSaved(next.id, true) })
     }
 
 }

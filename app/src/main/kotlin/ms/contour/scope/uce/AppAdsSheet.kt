@@ -16,6 +16,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal fun AppRoute.withBlocked(pkg: String, hosts: Collection<String>): AppRoute =
     withManualAds(pkg, manualAds(pkg) + hosts.mapNotNull(AppDomains::normalizeEndpoint))
@@ -28,30 +30,45 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, onApply
     var selected by remember(card.id) { mutableStateOf(card.pkg) }
     val app = card.apps.firstOrNull { it.pkg == selected } ?: card.apps.first()
     val pkg = app.pkg
-    val uniqueUid = remember(pkg) { runCatching {
-        val uid = context.packageManager.getPackageUid(pkg, 0)
-        AppAdUidPolicy.uniquePackage(listOf(pkg), context.packageManager.getPackagesForUid(uid)?.toList()) == pkg
-    }.getOrDefault(false) }
-    var seen by remember(pkg) { mutableStateOf(AppDomains.snapshot(pkg)) }
-    var picked by remember(pkg) { mutableStateOf(emptySet<String>()) }
-    var all by remember(pkg) { mutableStateOf(false) }
-    var ips by remember(pkg) { mutableStateOf(false) }
+    val adScope = card.adScope(pkg)
+    val confirmedUid by produceState<Pair<String, Boolean>?>(null, pkg) {
+        val unique = withContext(Dispatchers.IO) {
+            runCatching {
+                val uid = context.packageManager.getPackageUid(pkg, 0)
+                AppAdUidPolicy.uniquePackage(listOf(pkg), context.packageManager.getPackagesForUid(uid)?.toList()) == pkg
+            }.getOrDefault(false)
+        }
+        value = pkg to unique
+    }
+    val checkingUid = confirmedUid?.first != pkg
+    val uniqueUid = confirmedUid == (pkg to true)
+    var picked by remember(adScope) { mutableStateOf(emptySet<String>()) }
+    var all by remember(adScope) { mutableStateOf(false) }
+    var ips by remember(adScope) { mutableStateOf(false) }
     var legacyOpen by remember(card.id) { mutableStateOf(false) }
-    var confirmLegacy by remember(pkg) { mutableStateOf(false) }
-    var confirmIp by remember(pkg) { mutableStateOf(false) }
-    LaunchedEffect(pkg) { AppDomains.attach(context); while (true) { seen = AppDomains.snapshot(pkg); delay(1500) } }
-    val manual = card.manualAds(pkg)
-    val effective = card.effectiveAds(pkg)
-    val activeRules = applied?.takeIf { pkg in it.packages }?.effectiveAds(pkg)
-    val isApplied = live && uniqueUid && card.enabled && card.assigned && activeRules == effective
-    fun covered(host: String) = effective.any { host == it || !ProxyClient.isIpLiteral(host) && !ProxyClient.isIpLiteral(it) && host.endsWith(".$it") }
-    val fresh = seen.filterNot { covered(it.host) }
-    val addresses = fresh.filter { ProxyClient.isIpLiteral(it.host) }
-    val domains = fresh - addresses.toSet()
-    val suspects = domains.filter { AdDomains.classify(it.host) != null }
-    val others = domains - suspects.toSet()
+    var confirmLegacy by remember(adScope) { mutableStateOf(false) }
+    var confirmIp by remember(adScope) { mutableStateOf(false) }
+    var confirmReset by remember(adScope) { mutableStateOf(false) }
+    val manual = remember(card, pkg) { card.manualAds(pkg) }
+    val effective = remember(card, pkg) { card.effectiveAds(pkg) }
+    val activeRules = remember(applied, pkg) { applied?.takeIf { pkg in it.packages }?.effectiveAds(pkg) }
+    val isApplied = live && uniqueUid && card.enabled && card.assigned && applied?.adScope(pkg) == adScope && activeRules == effective
+    val journal by produceState(AppAdMenuProjection.empty(), adScope, effective) {
+        withContext(Dispatchers.IO) { AppDomains.attach(context) }
+        while (true) {
+            val snapshot = withContext(Dispatchers.Default) { AppAdMenuProjection.build(adScope, effective, AppDomains.snapshot(adScope)) }
+            value = snapshot
+            delay(1500)
+        }
+    }
+    // produceState may still hold a previous package/rule snapshot for one frame; never show it under the new selection.
+    val loading = journal.scope != adScope || journal.rules != effective
+    val projection = if (loading) AppAdMenuProjection.empty(adScope, effective) else journal
+    val suspects = projection.suspects
+    val others = projection.others
+    val addresses = projection.addresses
     val remaining = (AppRoutes.MAX_SITES - manual.size).coerceAtLeast(0)
-    val eligible = picked.filter { it !in manual && !covered(it) }.take(remaining)
+    val eligible = remember(picked, projection, remaining) { picked.filter { it in projection.selectable }.take(remaining) }
     fun savePicked() { if (eligible.isNotEmpty()) { onSave(card.withBlocked(pkg, eligible)); picked = emptySet() } }
     ContourSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).padding(horizontal = 16.dp).padding(bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -63,6 +80,7 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, onApply
                 }
             }
             Text(when {
+                checkingUid -> "Проверяю пакет приложения…"
                 !uniqueUid -> "Android не выделил приложению отдельный UID. Раздельно наблюдать и блокировать его нельзя."
                 !live -> "Маршрутизация выключена. Запустите её, откройте игру и вернитесь сюда."
                 !card.enabled || !card.assigned -> "Карточка выключена или не настроена."
@@ -94,7 +112,7 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, onApply
                 }
                 item {
                     Text("Ручные правила (${manual.size}) · всего ${effective.size}", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.titleSmall)
-                    Text("Наблюдалось узлов: ${seen.size} · совпадают с правилами: ${seen.count { covered(it.host) }}. Это не счётчик заблокированных соединений.", style = MaterialTheme.typography.labelSmall)
+                    Text(if (loading) "Загружаю журнал…" else "Наблюдалось узлов: ${projection.observed} · совпадают с правилами: ${projection.matching}. Это не счётчик заблокированных соединений.", style = MaterialTheme.typography.labelSmall)
                 }
                 items(manual, key = { "b:$it" }) { host ->
                     Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -103,36 +121,41 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, onApply
                     }
                 }
                 item {
-                    Text(if (suspects.isEmpty()) "Новых рекламных узлов пока не видно" else "Похоже на рекламу и слежку (${suspects.size})",
+                    Text(if (loading) "Загружаю наблюдения…" else if (suspects.isEmpty()) "Новых рекламных узлов пока не видно" else "Похоже на рекламу и слежку (${suspects.size})",
                         Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleSmall)
                     Text("Учитываются видимые TLS, DNS и HTTP-имена только этой игры. Системный DNS с общим владельцем не приписывается игре.", style = MaterialTheme.typography.labelSmall)
                 }
-                items(suspects, key = { "s:${it.host}" }) { HostRow(it, picked, true, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
+                items(suspects, key = { "s:${it.host}" }) { HostRow(it, it.host in picked, true, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
                 if (others.isNotEmpty()) {
                     item { SectionToggle("Другие имена (${others.size})", all) { all = !all } }
-                    if (all) items(others, key = { "o:${it.host}" }) { HostRow(it, picked, false, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
+                    if (all) items(others, key = { "o:${it.host}" }) { HostRow(it, it.host in picked, false, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
                 }
                 if (addresses.isNotEmpty()) {
                     item {
                         SectionToggle("IP-адреса без проверки имени (${addresses.size})", ips) { ips = !ips }
                         if (ips) Text("IP может использоваться несколькими сервисами. Блокируйте вручную только после проверки.", style = MaterialTheme.typography.labelSmall)
                     }
-                    if (ips) items(addresses, key = { "ip:${it.host}" }) { HostRow(it, picked, false, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
+                    if (ips) items(addresses, key = { "ip:${it.host}" }) { HostRow(it, it.host in picked, false, uniqueUid) { host -> picked = if (host in picked) picked - host else picked + host } }
                 }
             }
             Text("Реклама внутри основного сервиса или уже загруженная в игру может остаться. Удаление ручного правила не отключает готовый список.",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 val padding = PaddingValues(horizontal = 5.dp, vertical = 0.dp)
-                OutlinedButton(onClick = { AppDomains.clear(pkg); seen = emptyList(); picked = emptySet() }, enabled = seen.isNotEmpty(),
-                    modifier = Modifier.weight(1f).height(48.dp), contentPadding = padding) { Text("Очистить", maxLines = 1, softWrap = false) }
+                OutlinedButton(onClick = { confirmReset = true }, enabled = uniqueUid && (projection.observed > 0 || effective.isNotEmpty() || card.blocked.isNotEmpty()),
+                    modifier = Modifier.weight(1f).height(48.dp), contentPadding = padding) { Text("Сбросить", maxLines = 1, softWrap = false) }
                 OutlinedButton(onClick = { picked = suspects.map { it.host }.take(remaining).toSet() }, enabled = uniqueUid && suspects.isNotEmpty() && remaining > 0,
                     modifier = Modifier.weight(1f).height(48.dp), contentPadding = padding) { Text("Все похожие", maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
-                Button(onClick = { if (eligible.any(ProxyClient::isIpLiteral)) confirmIp = true else savePicked() }, enabled = uniqueUid && eligible.isNotEmpty(),
+                Button(onClick = { if (eligible.any { it in projection.addressSet }) confirmIp = true else savePicked() }, enabled = uniqueUid && eligible.isNotEmpty(),
                     modifier = Modifier.weight(1f).height(48.dp), contentPadding = padding) { Text("Блок (${eligible.size})", maxLines = 1, softWrap = false) }
             }
         }
     }
+    if (confirmReset) AlertDialog(onDismissRequest = { confirmReset = false },
+        title = { Text("Начать с нуля?") },
+        text = { Text("Для ${app.label} будут удалены наблюдения и ручные правила, а список известных сетей выключен. Остальные игры не затрагиваются.") },
+        confirmButton = { TextButton(onClick = { confirmReset = false; picked = emptySet(); onSave(card.resetAds(pkg)) }) { Text("Сбросить") } },
+        dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Отмена") } })
     if (confirmLegacy) AlertDialog(onDismissRequest = { confirmLegacy = false },
         title = { Text("Перенести общие правила?") },
         text = { Text("Только для ${app.label}. Для остальных игр правила не копируются.") },
@@ -154,15 +177,13 @@ private fun SectionToggle(title: String, open: Boolean, toggle: () -> Unit) {
 }
 
 @Composable
-private fun HostRow(seen: AppDomains.Seen, picked: Set<String>, suspect: Boolean, uniqueUid: Boolean, toggle: (String) -> Unit) {
-    val kind = AdDomains.classify(seen.host)
-    val essential = AdDomains.essential(seen.host)
-    val enabled = uniqueUid && !essential
+private fun HostRow(seen: AdMenuRow, selected: Boolean, suspect: Boolean, uniqueUid: Boolean, toggle: (String) -> Unit) {
+    val enabled = uniqueUid && !seen.essential
     Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { toggle(seen.host) }, verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(seen.host in picked, { toggle(seen.host) }, enabled = enabled)
+        Checkbox(selected, { toggle(seen.host) }, enabled = enabled)
         Column(Modifier.weight(1f)) {
             Text(seen.host, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-            Text(listOfNotNull(kind?.title, if (essential) "нужен приложению" else null, if (ProxyClient.isIpLiteral(seen.host)) "IP" else null, "наблюдений: ${seen.count}").joinToString(" · "),
+            Text(listOfNotNull(seen.kind?.title, if (seen.essential) "нужен приложению" else null, if (seen.ip) "IP" else null, "наблюдений: ${seen.count}").joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall, color = if (suspect) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
