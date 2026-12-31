@@ -339,23 +339,23 @@ public final class HostsVpnService extends VpnService {
         healthProbe = new Thread(new Runnable() { @Override public void run() {
             try {
                 long delay = healthRuntime.probeOutbound();
-                if (!running || token != generation || MODE_SINGBOX.equals(activeMode) == false || singBoxRuntime != healthRuntime) return;
+                synchronized (HostsVpnService.this) { if (!running || token != generation || !MODE_SINGBOX.equals(activeMode) || singBoxRuntime != healthRuntime) return;
                 updateNotification("sing-box · " + profileName + " · " + delay + " мс");
                 markVerified(profileId, delay);
                 updateState(STATE_ACTIVE, true, MODE_SINGBOX,
-                    "sing-box · Интернет подтверждён · " + delay + " мс",
+                    "sing-box · контрольный HTTPS подтверждён · " + delay + " мс",
                     profileName, profileId, profileEndpoint, "sing-box 1.14.4");
                 VpnDiagnostics.log(HostsVpnService.this, "SINGBOX_OUTBOUND_CONFIRMED",
-                    "protocol verified, delay=" + delay + "ms");
+                    "protocol verified, delay=" + delay + "ms"); }
             } catch (Throwable error) {
-                if (!running || token != generation || !MODE_SINGBOX.equals(activeMode) || singBoxRuntime != healthRuntime) return;
-                updateNotification("sing-box · Интернет НЕ подтверждён");
+                synchronized (HostsVpnService.this) { if (!running || token != generation || !MODE_SINGBOX.equals(activeMode) || singBoxRuntime != healthRuntime) return;
+                VpnControlHealth.reset(HostsVpnService.this, VpnControlHealth.FAILED); updateNotification("sing-box · Интернет НЕ подтверждён");
                 updateState(STATE_ACTIVE, true, MODE_SINGBOX,
                     "sing-box · туннель поднят, Интернет не подтверждён: " + safeMessage(error),
                     profileName, profileId, profileEndpoint, "sing-box 1.14.4");
-                VpnDiagnostics.log(HostsVpnService.this, "SINGBOX_OUTBOUND_FAILED", safeMessage(error));
+                VpnDiagnostics.log(HostsVpnService.this, "SINGBOX_OUTBOUND_FAILED", safeMessage(error)); }
             } finally {
-                if (healthProbe == Thread.currentThread()) healthProbe = null;
+                synchronized (HostsVpnService.this) { if (healthProbe == Thread.currentThread()) healthProbe = null; }
             }
         } }, "ContourScopeSingBoxHealthProbe");
         healthProbe.start();
@@ -449,7 +449,7 @@ public final class HostsVpnService extends VpnService {
             VpnDiagnostics.log(HostsVpnService.this, "XRAY_HEALTH_PROBE_START", "non-fatal background verification");
             try {
                 long delay = runtime.probeOutbound(rotationTargets());
-                if (!isCurrentXraySession(token, runtime)) return;
+                synchronized (HostsVpnService.this) { if (!isCurrentXraySession(token, runtime)) return;
                 if (selectedProfile.id.length() > 0 && ms.contour.scope.vpn.VpnSettings.appThroughTunnel(HostsVpnService.this)) ms.contour.scope.vpn.TunnelProxy.install(HostsVpnService.this);
                 updateNotification("XRAY · " + config.profileName + " · " + delay + " мс");
                 markVerified(selectedProfile.id, delay);
@@ -457,27 +457,26 @@ public final class HostsVpnService extends VpnService {
                     "XRAY · контрольный HTTPS через выбранный выход подтверждён · " + delay + " мс",
                     config.profileName, selectedProfile.id, config.endpoint, version);
                 VpnDiagnostics.log(HostsVpnService.this, "XRAY_OUTBOUND_CONFIRMED",
-                    "endpoint=" + config.endpoint + ", delay=" + delay + "ms");
+                    "endpoint=" + config.endpoint + ", delay=" + delay + "ms"); }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 VpnDiagnostics.log(HostsVpnService.this, "XRAY_HEALTH_PROBE_CANCELLED", "session changed or VPN stopped");
             } catch (Throwable e) {
-                if (!isCurrentXraySession(token, runtime)) return;
-                String warning = safeMessage(e);
+                synchronized (HostsVpnService.this) { if (!isCurrentXraySession(token, runtime)) return;
+                String warning = safeMessage(e); VpnControlHealth.reset(HostsVpnService.this, VpnControlHealth.FAILED);
                 updateNotification("XRAY активен · Интернет не подтверждён");
                 updateState(STATE_ACTIVE, true, MODE_XRAY,
                     "XRAY · туннель активен · проверка Интернета не прошла: " + warning,
                     config.profileName, selectedProfile.id, config.endpoint, version);
-                VpnDiagnostics.log(HostsVpnService.this, "XRAY_HEALTH_WARNING", warning);
+                VpnDiagnostics.log(HostsVpnService.this, "XRAY_HEALTH_WARNING", warning); }
             } finally {
-                if (healthProbe == Thread.currentThread()) healthProbe = null;
+                synchronized (HostsVpnService.this) { if (healthProbe == Thread.currentThread()) healthProbe = null; }
             }
         } }, "ContourScopeXrayHealthProbe");
         healthProbe.start();
     }
     void markVerified(String profileId, long delay) {
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("uceVerifiedId", profileId)
-            .putLong("uceVerifiedDelay", delay).putLong("uceVerifiedAt", System.currentTimeMillis()).apply();
+        VpnControlHealth.verified(this, profileId, delay);
     }
 
     boolean isCurrentXraySession(int token, XrayRuntime runtime) {
@@ -623,7 +622,7 @@ public final class HostsVpnService extends VpnService {
     void updateState(String lifecycle, boolean active, String mode, String message, String profile, String profileId, String endpoint, String coreVersion) {
         if (sessionTicket <= 0 || !ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(sessionTicket)) return;
         if (internalRestart && STATE_OFF.equals(lifecycle) || STATE_ACTIVE.equals(lifecycle) && !ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(sessionTicket)) return;
-        long now = System.currentTimeMillis();
+        long now = System.currentTimeMillis(); if (!active) VpnControlHealth.reset(this, STATE_STARTING.equals(lifecycle) ? VpnControlHealth.PENDING : VpnControlHealth.NONE);
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(KEY_STATE, lifecycle == null ? STATE_OFF : lifecycle)
             .putBoolean("active", active).putString("mode", mode == null ? "" : mode)
             .putString("message", message == null ? "" : message).putString("profile", profile == null ? "" : profile)

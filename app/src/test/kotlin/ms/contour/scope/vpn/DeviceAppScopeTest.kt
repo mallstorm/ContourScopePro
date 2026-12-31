@@ -21,4 +21,11 @@ class DeviceAppScopeTest {
         assertNull(DeviceAppScope(DeviceAppMode.EXCEPT, emptySet()).savedSelection())
         assertEquals(setOf("example.new") to true, DeviceAppScope(DeviceAppMode.EXCEPT, setOf("example.new")).savedSelection())
     }
+
+    @Test fun dashboardScopeLabelShowsActualSavedChoice() {
+        assertEquals("Все",DeviceAppScope.fromStored(emptySet(),false).compactLabel())
+        assertEquals("Только: 2",DeviceAppScope.fromStored(setOf("a","b"),false).compactLabel())
+        assertEquals("Кроме: 1",DeviceAppScope.fromStored(setOf("a"),true).compactLabel())
+    }
+
 }

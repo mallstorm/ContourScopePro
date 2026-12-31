@@ -51,6 +51,11 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
     val shown = remember(profiles,query,filter,favorites,sort) {
         GeneralVpnPresentation.visible(profiles,query,GeneralVpnFilter.valueOf(filter),favorites,GeneralVpnSort.valueOf(sort))
     }
+    val statusColor = when(vm.generalControlHealth) {
+        ms.contour.scope.VpnControlHealth.VERIFIED -> GeneralGood
+        ms.contour.scope.VpnControlHealth.FAILED -> Color(0xFFE99A91)
+        else -> GeneralAccent
+    }
     val running = profiles.firstOrNull { it.running }
     val selected = profiles.firstOrNull { it.selected }
     val placeholders = profiles.filter { it.placeholder }
@@ -60,10 +65,10 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
         Surface(shape=RoundedCornerShape(14.dp),color=GeneralCard,border=BorderStroke(1.dp,GeneralLine)) {
             Column(Modifier.fillMaxWidth().padding(13.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Shield,null,tint=if(vm.active) GeneralGood else GeneralAccent,modifier=Modifier.size(28.dp))
+                    Icon(Icons.Rounded.Shield,null,tint=if(vm.active) statusColor else GeneralAccent,modifier=Modifier.size(28.dp))
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(vm.generalStatusTitle(),fontSize=12.sp,lineHeight=14.sp,color=if(vm.active) GeneralGood else GeneralMuted,fontWeight=FontWeight.Bold)
+                        Text(vm.generalStatusTitle(),fontSize=12.sp,lineHeight=14.sp,color=if(vm.active) statusColor else GeneralMuted,fontWeight=FontWeight.Bold)
                         Text(running?.name ?: if(vm.active) vm.runningProfile.ifBlank { vm.mode.title } else selected?.name ?: "Выберите профиль",
                             fontSize=17.sp,lineHeight=19.sp,fontWeight=FontWeight.Bold,color=GeneralText,maxLines=1,overflow=TextOverflow.Ellipsis)
                     }
@@ -90,6 +95,13 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical=8.dp),color=GeneralLine)
+                val scope = DeviceAppScope.fromStored(vm.targets, vm.targetsExcluded)
+                Row(Modifier.fillMaxWidth().clickable { page(10) }.padding(bottom=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Apps,null,tint=GeneralAccent,modifier=Modifier.size(16.dp))
+                    Text("Приложения VPN",Modifier.padding(start=5.dp).weight(1f),fontSize=11.sp,lineHeight=13.sp,color=GeneralMuted)
+                    Text(scope.compactLabel(),fontSize=10.sp,lineHeight=12.sp,color=GeneralAccent)
+                    Icon(Icons.Rounded.ChevronRight,null,tint=GeneralAccent,modifier=Modifier.size(15.dp))
+                }
                 Row(Modifier.fillMaxWidth().clickable { page(3) },verticalAlignment=Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Shield,null,tint=GeneralAccent,modifier=Modifier.size(16.dp))
                     Text("Маршруты",Modifier.padding(start=5.dp).weight(1f),fontSize=11.sp,lineHeight=13.sp,color=GeneralMuted)
@@ -97,7 +109,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                 }
             }
         }
-        if(vm.message.isNotBlank() && !vm.active)Text(vm.message,Modifier.fillMaxWidth().clickable {page(5)}.padding(vertical=3.dp),fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
+        if(vm.message.isNotBlank())Text(vm.message,Modifier.fillMaxWidth().clickable {page(5)}.padding(vertical=3.dp),fontSize=10.sp,lineHeight=12.sp,color=if(vm.active)statusColor else GeneralMuted,maxLines=3,overflow=TextOverflow.Ellipsis)
         if(vm.appliedNote.isNotEmpty()) Text(vm.appliedNote,Modifier.fillMaxWidth().clickable { vm.appliedNote="" }.padding(vertical=3.dp),
             fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         if(placeholders.isNotEmpty()) Text("Ошибочных записей: ${placeholders.size}. Обновите подписку или нажмите, чтобы удалить заглушку.",

@@ -104,10 +104,16 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     var generalUpRate by mutableStateOf(0L); private set
     var generalDownRate by mutableStateOf(0L); private set
     var generalConnectedForMillis by mutableStateOf(-1L); private set
+    var generalControlHealth by mutableStateOf(ms.contour.scope.VpnControlHealth.NONE); private set
     fun generalStatusTitle() = when {
         generalSelecting && active -> "Проверяем новый сервер…"
         busy -> if(lifecycle == HostsVpnService.STATE_STOPPING) "Отключаемся…" else "Подключаемся…"
-        active -> "VPN подключён"
+        active -> when(generalControlHealth) {
+            ms.contour.scope.VpnControlHealth.VERIFIED -> "HTTPS подтверждён"
+            ms.contour.scope.VpnControlHealth.PENDING -> "Туннель активен · проверяем"
+            ms.contour.scope.VpnControlHealth.FAILED -> "Туннель активен · выход не подтверждён"
+            else -> "Туннель активен · выход не проверен"
+        }
         lifecycle == HostsVpnService.STATE_ERROR -> "Ошибка подключения"
         else -> "VPN выключен"
     }
@@ -284,6 +290,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         val p = state
         lifecycle = p.getString(HostsVpnService.KEY_STATE, HostsVpnService.STATE_OFF) ?: HostsVpnService.STATE_OFF
         runningMode = p.getString("mode", "") ?: ""; message = p.getString("message", "") ?: ""
+        generalControlHealth = ms.contour.scope.VpnControlHealth.read(p)
         runningProfile = p.getString("profile", "") ?: ""
         val actualId = p.getString("profileId", "").orEmpty()
         if (actualId.isNotBlank() && actualId != runningProfileId && lifecycle == HostsVpnService.STATE_ACTIVE &&

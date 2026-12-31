@@ -50,6 +50,12 @@ internal data class DeviceAppScope(val mode: DeviceAppMode, val apps: Set<String
         else -> apps.toSet() to (mode == DeviceAppMode.EXCEPT)
     }
 
+    fun compactLabel(): String = when(mode) {
+        DeviceAppMode.ALL -> "Все"
+        DeviceAppMode.ONLY -> "Только: ${apps.size}"
+        DeviceAppMode.EXCEPT -> "Кроме: ${apps.size}"
+    }
+
     companion object {
         fun fromStored(apps: Set<String>, excluded: Boolean) =
             DeviceAppScope(when {
