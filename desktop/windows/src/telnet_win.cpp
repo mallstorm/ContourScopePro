@@ -211,7 +211,7 @@ bool ScopedNativeConsole::send(std::uint64_t generation,std::string line){
     if(!shared_)return false;
     try{auto data=telnet::line(line);ByteWipe wipe_wire{data};}catch(...){return false;}
     std::lock_guard lock(shared_->mutex);
-    if(shared_->state.generation!=generation||shared_->revoked||shared_->lease->revoked()||shared_->state.phase!=ConsoleState::Phase::connected||shared_->state.line_pending)return false;
+    if(!scoped_console_line_allowed(shared_->state.generation==generation,shared_->revoked,shared_->lease->revoked(),shared_->state.phase==ConsoleState::Phase::connected,shared_->state.line_pending))return false;
     shared_->pending.assign(line);shared_->state.line_pending=true;
     if(shared_->lease->revoked()){shared_->halt_locked(false);return false;}
     return true;

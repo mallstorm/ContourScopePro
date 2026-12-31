@@ -1,6 +1,7 @@
 #include "contour/telnet_win.hpp"
 #include <atomic>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 using namespace contour;using namespace std::chrono_literals;
@@ -15,6 +16,14 @@ int main(int argc,char** argv){
         std::atomic_bool owner=true;auto make=[&]{return RawStreamScopeLease::loopback_fixture(port,[&]{return owner.load();});};
         auto lease=make();ScopedNativeConsole console;
         if(scenario=="preflight"){
+            unsigned accepted=0;
+            for(unsigned flags=0;flags<32;++flags){
+                const bool allowed=scoped_console_line_allowed(flags&1,flags&2,flags&4,flags&8,flags&16);
+                require(allowed==(flags==9),"single pending slot truth table");
+                accepted+=allowed;
+            }
+            require(accepted==1,"only exact current idle slot");
+            std::cout<<"PASS 32 scoped console generation/one-slot predicates\n";
             reject([&]{console.start("127.0.0.2",port,false,lease);},"wrong peer");
             require(!lease->receipt()&&!lease->revoked(),"invalid owner touched lease");
             owner=false;auto generation=console.start("127.0.0.1",port,false,lease);
@@ -57,6 +66,17 @@ int main(int argc,char** argv){
         until([&]{return lease->revoked();},"owner revoke not sticky");owner=true;
         require(console.state().text.empty()&&!console.state().line_pending,"stale output/pending published");
         require(!console.send(generation,"late"),"late line admitted");
+        // Independent peer may send only after native owner sees sticky revoke
+        // and empty state. Wait for its actual late-attempt receipt before
+        // accepting cleanup, and inspect this same generation on both sides.
+        auto revoked_marker=marker;revoked_marker+=L".revoked";
+        auto late_marker=marker;late_marker+=L".late";
+        {std::ofstream receipt(revoked_marker);receipt<<"revoked";require(bool(receipt),"native revoke marker");}
+        until([&]{
+            auto s=console.state();require(s.generation==generation&&s.text.empty()&&!s.line_pending,"late state while peer gated");
+            return std::filesystem::exists(late_marker);
+        },"no actual post-revoke peer attempt");
+        auto late=console.state();require(late.generation==generation&&late.text.empty()&&!late.line_pending,"late output after peer attempt");
         until([&]{return console.poll_cleanup();},"native thread not signalled");
         auto end=console.state();require(end.text.empty()&&!end.line_pending&&!end.cleanup_pending&&end.generation==generation,"cleanup stale state");
         reject([&]{console.start("127.0.0.1",port,tls,lease);},"revoked lease reuse");

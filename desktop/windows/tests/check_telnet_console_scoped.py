@@ -35,6 +35,10 @@ def cert(root, tag, ip):
 def run(root, scenario, context=None):
     marker = root / "signal"
     marker.unlink(missing_ok=True)
+    revoked = root / "signal.revoked"
+    late = root / "signal.late"
+    revoked.unlink(missing_ok=True)
+    late.unlink(missing_ok=True)
     events, errors = [], []
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -77,11 +81,17 @@ def run(root, scenario, context=None):
                         else:
                             assert sock.recv(1) == b"", "unexpected late reply/command"
                         events.append("abrupt-eof")
+                        deadline = time.monotonic() + 8
+                        while not revoked.exists():
+                            assert time.monotonic() < deadline, "native sticky revoke receipt absent"
+                            time.sleep(.005)
+                        events.append("native-revoked")
                         try:
                             sock.sendall(b"late\r\n")
                         except (OSError, ssl.SSLError):
                             pass
                         events.append("late-attempt")
+                        late.write_text("attempted")
                     except (ssl.SSLError, ConnectionResetError) as e:
                         if scenario != "reject":
                             raise
@@ -115,7 +125,7 @@ def run(root, scenario, context=None):
             assert not events
         else:
             assert f"source port={events[0][1]}" in result.stdout, (events, result.stdout)
-            expected = ["tls-reject"] if scenario == "reject" else ["refusal-only", "line", "abrupt-eof", "late-attempt"]
+            expected = ["tls-reject"] if scenario == "reject" else ["refusal-only", "line", "abrupt-eof", "native-revoked", "late-attempt"]
             assert events[1:] == expected, (scenario, events)
         print("PASS independent Telnet", scenario, "TLS" if context else "plain", events, flush=True)
 

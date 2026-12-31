@@ -46,6 +46,9 @@ struct ScopedConsoleState {
     std::uint64_t generation=0;
     bool line_pending=false,cleanup_pending=false;
 };
+inline bool scoped_console_line_allowed(bool exact_generation,bool revoked,bool lease_revoked,bool connected,bool occupied)noexcept{
+    return exact_generation&&!revoked&&!lease_revoked&&connected&&!occupied;
+}
 // Owner-thread methods only; native worker never captures App/HWND. State
 // snapshots are caller-owned (wipe after use); no passive network calls on UI.
 class ScopedNativeConsole {
