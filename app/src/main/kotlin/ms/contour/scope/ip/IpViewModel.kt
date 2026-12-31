@@ -79,6 +79,8 @@ class IpViewModel(app: Application) : AndroidViewModel(app) {
     var subnetInput by mutableStateOf("192.168.1.0/24")
     var aclInput by mutableStateOf("")
 
+    private var blacklistJob: Job? = null
+    private var blacklistGeneration = 0L
     private var traceJob: Job? = null
     private var traceGeneration = 0
     private var mineJob: Job? = null
@@ -99,6 +101,7 @@ class IpViewModel(app: Application) : AndroidViewModel(app) {
         val q = text.trim()
         if (q.isEmpty() || searching) return
         query = q; searching = true; info = null; hits = emptyList(); searchError = ""
+        blacklistGeneration++; blacklistJob?.cancel(); blacklistRunning = false
         blacklists = null; ping = null; services = null
         stopTrace()
         hops = emptyList(); hopLocations = emptyMap(); traceOrigin = null; traceNote = ""
@@ -174,10 +177,18 @@ class IpViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun runBlacklists() {
-        val ip = info?.ip ?: return
-        if (blacklistRunning) return
+        val selected = info ?: return
+        if (blacklistRunning || !Subnet.isIpv4(selected.ip)) return
         blacklistRunning = true
-        viewModelScope.launch(Dispatchers.IO) { blacklists = IpTools.blacklists(ip); blacklistRunning = false }
+        val generation = ++blacklistGeneration
+        blacklistJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { IpTools.blacklists(selected.ip) }
+                if (generation == blacklistGeneration && info === selected) blacklists = result
+            } finally {
+                if (generation == blacklistGeneration) blacklistRunning = false
+            }
+        }
     }
 
     fun runPing() {

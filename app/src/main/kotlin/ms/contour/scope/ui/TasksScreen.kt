@@ -68,7 +68,7 @@ fun TasksScreen(state: AppState) {
                     TaskRow(Icons.Rounded.Shield, s.title, s.detail, -1f, "работает", BadgeKind.GOOD, null) { state.openRoute(s.route, s.tab) }
                 }
                 items(active, key = { "task-" + it.id }) { t ->
-                    TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail).filter { it.isNotBlank() }.joinToString(" · "), t.progress, "идёт", BadgeKind.INFO,
+                    TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail).filter { it.isNotBlank() }.joinToString(" · "), t.progress, if (t.state == TaskCenter.State.CANCELLING) "останавливается" else "идёт", BadgeKind.INFO,
                         if (t.cancellable) ({ TaskCenter.cancel(t.id) }) else null) { if (t.kind.route.isNotEmpty()) state.openRoute(t.kind.route) }
                 }
                 if (services.isEmpty() && active.isEmpty()) item { EmptyHint("Активных задач нет", "Здесь появятся проверки сайтов, обходы, сканирования, проверка потоков и работающие службы VPN, DPI, Tor и I2P.") }

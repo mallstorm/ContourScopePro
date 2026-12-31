@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ms.contour.scope.AuditEngine
@@ -35,83 +36,131 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
     var psi by mutableStateOf<SearchMetricsEngine.PageSpeed?>(null)
     var psiLoading by mutableStateOf(false)
     private var psiFor = ""
+    private var psiJob: Job? = null
+    private val psiGate = SiteOperationGate()
+    private val auditGate = SiteOperationGate()
+    private var historyRequest = 0L
 
-    fun loadSpeed(r: Report, force: Boolean = false) {
-        val key = r.target + "@" + r.timestamp
-        if (psiLoading || (!force && psiFor == key)) return
-        psiFor = key; psi = null; psiLoading = true
-        viewModelScope.launch(Dispatchers.IO) {
-            val apiKey = try { SecureStore(getApplication<Application>()).get("pagespeed_key") ?: "" } catch (e: Exception) { "" }
-            val p = try { SearchMetricsEngine.pageSpeed(SearchMetricsEngine.normalizeUrl(r.target), "mobile", apiKey) } catch (e: Throwable) { null }
-            withContext(Dispatchers.Main) { psi = p; psiLoading = false }
-        }
+    private fun clearSpeed() {
+        psiGate.invalidate()
+        psiJob?.cancel()
+        psi = null; psiLoading = false; psiFor = ""
     }
 
-    @Volatile private var cancelled = false
-    private var job: Job? = null
-    @Volatile private var taskId = 0L
+    fun loadSpeed(r: Report, force: Boolean = false) {
+        if (report !== r) return
+        val key = r.target + "@" + r.timestamp
+        if (!force && psiFor == key) return
+        clearSpeed()
+        val ticket = psiGate.begin(key)
+        psiFor = key; psiLoading = true
+        psiJob = viewModelScope.launch {
+            val p = withContext(Dispatchers.IO) {
+                val apiKey = try { SecureStore(getApplication<Application>()).get("pagespeed_key") ?: "" } catch (_: Exception) { "" }
+                try { SearchMetricsEngine.pageSpeed(SearchMetricsEngine.normalizeUrl(r.target), "mobile", apiKey) }
+                catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+            }
+            if (report === r && psiGate.finish(ticket)) { psi = p; psiLoading = false }
+        }
+    }
 
     init { refreshHistory(); monitored = SiteMonitor.targets(app) }
 
     fun refreshHistory() {
+        val request = ++historyRequest
         viewModelScope.launch(Dispatchers.IO) {
             val list = try {
                 val seen = HashSet<String>()
                 DataStore(getApplication<Application>()).audits().filter { it.host.isNotEmpty() && seen.add(it.host + it.fullCrawl) }.take(30)
                     .map { SiteHistoryItem(it.target, it.host, it.score, it.timestamp, it.fullCrawl) }
             } catch (e: Exception) { emptyList() }
-            withContext(Dispatchers.Main) { history = list }
+            withContext(Dispatchers.Main) { if (historyRequest == request) history = list }
         }
     }
 
     fun run(target: String = input) {
         val text = target.trim()
         if (text.isEmpty() || running) return
-        input = text; running = true; cancelled = false; report = null
+        clearSpeed()
+        input = text; running = true; report = null
         stage = "Открываем сайт"; stageDetail = SiteExtras.normalize(text)
         val full = fullCrawl; val pages = maxPages
-        taskId = TaskCenter.start(if (full) TaskCenter.Kind.CRAWL else TaskCenter.Kind.SITE_AUDIT, if (full) "Обход сайта" else "Проверка сайта", text) { cancel() }
-        val myTask = taskId
-        job = viewModelScope.launch(Dispatchers.IO) {
-            val result = try {
-                val store = DataStore(getApplication<Application>())
-                val audit: Models.AuditResult = if (full) {
-                    post("Обходим страницы", "")
-                    val config = CrawlerEngine.Config().apply { maxPages = pages }
-                    CrawlerEngine.crawl(text, config, object : CrawlerEngine.ProgressListener {
-                        override fun onProgress(crawled: Int, maxPages: Int, discovered: Int, currentUrl: String?) {
-                            post("Обходим страницы: $crawled из $maxPages", currentUrl ?: "")
-                        }
-                        override fun isCancelled(): Boolean = cancelled
-                    })
-                } else {
-                    post("Проверяем страницу, домен и почту", "HTTP · DNS · сертификат · технологии")
-                    AuditEngine.run(text)
+        val operation = auditGate.begin(text)
+        val task = TaskCenter.start(if (full) TaskCenter.Kind.CRAWL else TaskCenter.Kind.SITE_AUDIT, if (full) "Обход сайта" else "Проверка сайта", text) { requestCancel(operation) }
+        operation.taskId = task
+        viewModelScope.launch {
+            var result: Report? = null
+            try {
+                result = withContext(Dispatchers.IO) {
+                    val store = DataStore(getApplication<Application>())
+                    val audit: Models.AuditResult = if (full) {
+                        post(operation, "Обходим страницы", "")
+                        val config = CrawlerEngine.Config().apply { maxPages = pages }
+                        CrawlerEngine.crawl(text, config, object : CrawlerEngine.ProgressListener {
+                            override fun onProgress(crawled: Int, maxPages: Int, discovered: Int, currentUrl: String?) {
+                                post(operation, "Обходим страницы: $crawled из $maxPages", currentUrl ?: "")
+                            }
+                            override fun isCancelled(): Boolean = operation.cancelled
+                        })
+                    } else {
+                        post(operation,"Проверяем страницу, домен и почту", "HTTP · DNS · сертификат · технологии")
+                        AuditEngine.run(text)
+                    }
+                    if (operation.cancelled) null else {
+                        post(operation,"Замеряем скорость и защиту", "Цепочка переходов · заголовки · ссылки")
+                        val extras = SiteExtras.collect(text, checkLinks = true, maxLinks = 30) { operation.cancelled }
+                        if (operation.cancelled) return@withContext null
+                        val previous = try { store.audits().firstOrNull { it.host == audit.host && it.timestamp < audit.timestamp }?.score } catch (_: Exception) { null }
+                        val built = SiteReportBuilder.build(audit, extras, previous)
+                        audit.score = built.score
+                        if (!auditGate.current(operation) || !operation.claimSave()) return@withContext null
+                        try { store.saveAudit(audit) } catch (_: Exception) {}
+                        built.takeUnless { operation.cancelled }
+                    }
                 }
-                if (cancelled) null else {
-                    post("Замеряем скорость и защиту", "Цепочка переходов · заголовки · ссылки")
-                    val extras = SiteExtras.collect(text, checkLinks = true, maxLinks = 30) { cancelled }
-                    val previous = try { store.audits().firstOrNull { it.host == audit.host && it.timestamp < audit.timestamp }?.score } catch (e: Exception) { null }
-                    val built = SiteReportBuilder.build(audit, extras, previous)
-                    audit.score = built.score
-                    try { store.saveAudit(audit) } catch (e: Exception) { }
-                    built
+            } catch (e: CancellationException) {
+                auditGate.cancel(operation)
+                throw e
+            } catch (_: Exception) { /* Exact task is failed below. */ }
+            finally {
+                val current = auditGate.finish(operation)
+                val state = when {
+                    operation.cancelled -> TaskCenter.State.CANCELLED
+                    result != null && current -> TaskCenter.State.DONE
+                    else -> TaskCenter.State.FAILED
                 }
-            } catch (e: Throwable) { null }
-            withContext(Dispatchers.Main) {
-                running = false
-                if (!cancelled) {
-                    report = result; refreshHistory()
-                    if (result != null) TaskCenter.finish(myTask, TaskCenter.State.DONE, "Оценка ${result.score}") else TaskCenter.finish(myTask, TaskCenter.State.FAILED, "Не удалось выполнить проверку")
-                }
+                TaskCenter.finish(task, state, when (state) {
+                    TaskCenter.State.CANCELLED -> "Остановлено"
+                    TaskCenter.State.DONE -> "Оценка ${result?.score}"
+                    else -> "Не удалось выполнить проверку"
+                })
+                if (current) { running = false; if (!operation.cancelled) { report = result; refreshHistory() } }
             }
         }
     }
 
-    private fun post(title: String, detail: String) { stage = title; stageDetail = detail; TaskCenter.progress(taskId, -1f, title) }
+    private fun post(operation: SiteOperationGate.Ticket, title: String, detail: String) {
+        if (!auditGate.current(operation)) return
+        TaskCenter.progress(operation.taskId, -1f, title)
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (auditGate.current(operation)) { stage = title; stageDetail = detail }
+        }
+    }
 
-    fun cancel() { cancelled = true; running = false; job?.cancel(); TaskCenter.finish(taskId, TaskCenter.State.CANCELLED, "Остановлено") }
-    fun clear() { report = null }
+    private fun requestCancel(operation: SiteOperationGate.Ticket) {
+        val wasCurrent = auditGate.current(operation)
+        auditGate.cancel(operation)
+        viewModelScope.launch(Dispatchers.Main.immediate) {
+            if (wasCurrent && auditGate.ticket() == null) { running = false; stage = ""; stageDetail = "" }
+        }
+    }
+
+    fun cancel() { auditGate.ticket()?.let { TaskCenter.cancel(it.taskId) } }
+    fun clear() { clearSpeed(); report = null }
+    override fun onCleared() {
+        clearSpeed(); auditGate.invalidate()
+        super.onCleared()
+    }
 
     fun toggleMonitor(target: String) {
         monitored = SiteMonitor.toggle(getApplication<Application>(), target)

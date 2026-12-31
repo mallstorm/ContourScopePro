@@ -42,25 +42,26 @@ object IpTools {
         try {
             val futures = zones.map { (zone, title) ->
                 pool.submit(Callable {
-                    try {
-                        val answers = InetAddress.getAllByName("$reversed.$zone").map { it.hostAddress ?: "" }
-                        val codes = answers.joinToString(", ")
-                        // 127.255.255.x у Spamhaus означает «запрос отклонён», а не попадание в список
-                        when {
-                            answers.any { it.startsWith("127.255.255.") } -> BlacklistEntry(zone, title, null, codes)
-                            answers.any { it.startsWith("127.") } -> BlacklistEntry(zone, title, true, codes)
-                            else -> BlacklistEntry(zone, title, null, codes)
-                        }
-                    } catch (e: java.net.UnknownHostException) { BlacklistEntry(zone, title, false, "") }
-                    catch (e: Exception) { BlacklistEntry(zone, title, null, "") }
+                    DnsblLookup.classify(zone, title, DnsblLookup.query("$reversed.$zone",timeoutMs))
                 })
             }
-            val deadline = System.currentTimeMillis() + timeoutMs
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
             return futures.mapIndexed { i, f ->
-                try { f.get(maxOf(1L, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS) }
-                catch (e: Exception) { BlacklistEntry(zones[i].first, zones[i].second, null, "") }
+                try { f.get(maxOf(1L, deadline - System.nanoTime()), TimeUnit.NANOSECONDS) }
+                catch (e: Exception) { BlacklistEntry(zones[i].first, zones[i].second, null, "Таймаут или ошибка DNS") }
             }
         } finally { pool.shutdownNow() }
+    }
+
+    fun blacklistSummary(list: List<BlacklistEntry>): String {
+        val listed = list.count { it.listed == true }
+        val unknown = list.count { it.listed == null }
+        return when {
+            list.isEmpty() -> "Результат недоступен"
+            listed > 0 -> "В списках: $listed" + if (unknown > 0) " · неизвестно: $unknown" else ""
+            unknown > 0 -> "Не найден в проверенных: ${list.size - unknown}/${list.size}; неизвестно: $unknown"
+            else -> "Не найден в ${list.size} проверенных списках"
+        }
     }
 
     fun ping(host: String, count: Int = 4, timeoutSec: Int = 2): PingResult {

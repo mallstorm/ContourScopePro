@@ -18,7 +18,7 @@ object TaskCenter {
         TV_RECORD("Запись канала", "tv"), METRICS("Метрики поиска", "metrics"), OTHER("Задача", "")
     }
 
-    enum class State { RUNNING, DONE, FAILED, CANCELLED }
+    enum class State { RUNNING, CANCELLING, DONE, FAILED, CANCELLED }
 
     data class Task(
         val id: Long,
@@ -32,7 +32,7 @@ object TaskCenter {
         val startedAt: Long = System.currentTimeMillis(),
         val finishedAt: Long = 0L,
         val cancellable: Boolean = false
-    ) { val active: Boolean get() = state == State.RUNNING }
+    ) { val active: Boolean get() = state == State.RUNNING || state == State.CANCELLING }
 
     private const val KEEP_FINISHED = 40
     private val ids = AtomicLong(1)
@@ -41,27 +41,37 @@ object TaskCenter {
     val tasks: StateFlow<List<Task>> = _tasks.asStateFlow()
 
     /** Регистрирует начатую операцию и возвращает её номер. [onCancel] вызывается по кнопке «Остановить». */
-    fun start(kind: Kind, title: String, target: String = "", onCancel: (() -> Unit)? = null): Long {
+    @Synchronized fun start(kind: Kind, title: String, target: String = "", onCancel: (() -> Unit)? = null): Long {
         val id = ids.getAndIncrement()
         if (onCancel != null) cancels[id] = onCancel
         _tasks.update { list -> trim(listOf(Task(id, kind, title, target, cancellable = onCancel != null)) + list) }
         return id
     }
 
-    fun progress(id: Long, progress: Float, detail: String = "") {
-        _tasks.update { list -> list.map { if (it.id == id && it.active) it.copy(progress = progress.coerceAtMost(1f), detail = detail.ifEmpty { it.detail }) else it } }
+    @Synchronized fun progress(id: Long, progress: Float, detail: String = "") {
+        _tasks.update { list -> list.map { if (it.id == id && it.state == State.RUNNING) it.copy(progress = progress.coerceAtMost(1f), detail = detail.ifEmpty { it.detail }) else it } }
     }
 
-    fun finish(id: Long, state: State = State.DONE, detail: String = "") {
+    @Synchronized fun finish(id: Long, state: State = State.DONE, detail: String = "") {
+        require(state != State.RUNNING && state != State.CANCELLING)
         cancels.remove(id)
         _tasks.update { list -> list.map { if (it.id == id && it.active) it.copy(state = state, finishedAt = System.currentTimeMillis(), progress = if (state == State.DONE) 1f else it.progress, detail = detail.ifEmpty { it.detail }, cancellable = false) else it } }
     }
 
     /** Останавливает операцию через сохранённый обработчик отмены. */
     fun cancel(id: Long) {
-        val action = cancels.remove(id)
-        try { action?.invoke() } catch (_: Exception) { }
-        finish(id, State.CANCELLED, "Остановлено")
+        val action = synchronized(this) {
+            val callback = cancels.remove(id) ?: return
+            if (_tasks.value.none { it.id == id && it.state == State.RUNNING }) return
+            _tasks.update { list -> list.map { if (it.id == id) it.copy(state = State.CANCELLING, detail = "Останавливаю…", cancellable = false) else it } }
+            callback
+        }
+        // Do not mark finished until the exact worker acknowledges its cleanup.
+        try { action() } catch (_: Exception) {
+            synchronized(this) {
+                _tasks.update { list -> list.map { if (it.id == id && it.state == State.CANCELLING) it.copy(detail = "Не удалось запросить остановку; ожидаю завершения операции") else it } }
+            }
+        }
     }
 
     fun clearFinished() { _tasks.update { list -> list.filter { it.active } } }

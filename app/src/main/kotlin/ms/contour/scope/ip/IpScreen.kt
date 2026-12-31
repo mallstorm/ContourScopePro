@@ -195,12 +195,13 @@ private fun InfoView(vm: IpViewModel, info: IpInfo, state: AppState, openRoute: 
         if (Subnet.isIpv4(info.ip) && info.kind.startsWith("Публичный")) ToolCard(Icons.Rounded.GppMaybe, "Чёрные списки", "Не считают ли адрес источником спама", vm.blacklistRunning, vm.blacklists != null, { vm.runBlacklists() }) {
             val list = vm.blacklists ?: emptyList()
             val listed = list.count { it.listed == true }
-            Text(if (listed == 0) "В списках не найден" else "Найден в списках: $listed", style = MaterialTheme.typography.titleSmall, color = if (listed == 0) tones.good else tones.bad)
+            Text(IpTools.blacklistSummary(list), style = MaterialTheme.typography.titleSmall,
+                color = if (listed > 0) tones.bad else if (list.isNotEmpty() && list.all { it.listed == false }) tones.good else tones.warn)
             for (e in list) Row(Modifier.padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 Dot(when (e.listed) { true -> tones.bad; false -> tones.good; null -> MaterialTheme.colorScheme.outline })
                 Spacer(Modifier.width(10.dp))
                 Text(e.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                Text(when (e.listed) { true -> "в списке"; false -> "чисто"; null -> "нет ответа" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(when (e.listed) { true -> "в списке"; false -> "NXDOMAIN"; null -> e.code.ifBlank { "неизвестно" } }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         ToolCard(Icons.Rounded.NetworkPing, "Связь с адресом", "Отвечает ли узел и как быстро", vm.pingRunning, vm.ping != null, { vm.runPing() }) {
@@ -636,8 +637,9 @@ private fun IpDashboard(vm: IpViewModel, info: IpInfo, state: AppState, openRout
                 if (info.kind.isNotEmpty()) Pill(info.kind.removeSuffix(" адрес").let { if (publicIp) "Публичный IP" else it }, if (publicIp) tones.good else tones.info, if (publicIp) tones.goodSoft else tones.infoSoft, icon = if (publicIp) Icons.Rounded.Check else null)
                 when {
                     bl == null && vm.blacklistRunning -> Pill("Проверяем списки…", tones.info, tones.infoSoft)
-                    bl != null && listed == 0 -> Pill("Не в чёрных списках", tones.good, tones.goodSoft, Modifier.clickable { showBl = !showBl }, icon = Icons.Rounded.VerifiedUser)
-                    bl != null -> Pill("В списках: $listed", tones.bad, tones.badSoft, Modifier.clickable { showBl = !showBl }, icon = Icons.Rounded.GppMaybe)
+                    bl != null && bl.isNotEmpty() && bl.all { it.listed == false } -> Pill("Не найден: ${bl.size}/${bl.size}", tones.good, tones.goodSoft, Modifier.clickable { showBl = !showBl }, icon = Icons.Rounded.VerifiedUser)
+                    bl != null && listed > 0 -> Pill("В списках: $listed", tones.bad, tones.badSoft, Modifier.clickable { showBl = !showBl }, icon = Icons.Rounded.GppMaybe)
+                    bl != null -> Pill("Проверено: ${bl.count { it.listed != null }}/${bl.size}", tones.warn, tones.warnSoft, Modifier.clickable { showBl = !showBl })
                     publicIp && Subnet.isIpv4(info.ip) -> Pill("Проверить списки", tones.info, tones.infoSoft, Modifier.clickable { vm.runBlacklists() })
                 }
             }
@@ -645,7 +647,7 @@ private fun IpDashboard(vm: IpViewModel, info: IpInfo, state: AppState, openRout
         if (showBl && bl != null) for (e in bl) Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Dot(when (e.listed) { true -> tones.bad; false -> tones.good; null -> MaterialTheme.colorScheme.outline })
             Spacer(Modifier.width(8.dp)); Text(e.title, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-            Text(when (e.listed) { true -> "в списке"; false -> "чисто"; null -> "нет ответа" }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(when (e.listed) { true -> "в списке"; false -> "NXDOMAIN"; null -> e.code.ifBlank { "неизвестно" } }, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
         val (rdapName, rdapLink) = rdapUrl(info)
@@ -757,7 +759,7 @@ private fun summaryText(info: IpInfo, vm: IpViewModel): String = buildString {
     if (info.asn.isNotEmpty()) appendLine("ASN: " + info.asn)
     if (info.prefix.isNotEmpty()) appendLine("Префикс: " + info.prefix)
     vm.ping?.takeIf { it.ok }?.let { appendLine("Ping: %.0f мс".format(it.avgMs)) }
-    vm.blacklists?.let { l -> appendLine("Чёрные списки: " + (l.count { it.listed == true }.let { if (it == 0) "не найден" else "найден в $it" })) }
+    vm.blacklists?.let { l -> appendLine("Чёрные списки: " + IpTools.blacklistSummary(l)) }
     vm.services?.let { s -> if (s.isNotEmpty()) appendLine("Открытые порты: " + s.joinToString(", ") { "${it.first} ${it.second}" }) }
 }
 
