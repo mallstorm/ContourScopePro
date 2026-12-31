@@ -18,9 +18,11 @@ int main(int argc,char** argv){
         std::atomic_bool owner=true;std::stop_source stop;
         auto make=[&]{return RawStreamScopeLease::loopback_fixture(port,[&]{return owner.load();});};
         if(scenario=="preflight"){
-            auto lease=make();reject([&]{RawStream stream(lease,false,{});},"uncancellable accepted");require(!lease->receipt(),"uncancellable socket");
-            stop.request_stop();reject([&]{RawStream stream(lease,false,stop.get_token());},"prestop accepted");require(!lease->receipt(),"prestop socket");
-            std::stop_source fresh;owner=false;reject([&]{RawStream stream(lease,false,fresh.get_token());},"wrong owner accepted");require(lease->revoked()&&!lease->receipt(),"wrong owner socket");
+            auto no_token=make();reject([&]{RawStream stream(no_token,false,{});},"uncancellable accepted");require(!no_token->receipt()&&!no_token->revoked(),"uncancellable socket/claim");
+            auto prestopped=make();stop.request_stop();reject([&]{RawStream stream(prestopped,false,stop.get_token());},"prestop accepted");require(prestopped->revoked()&&!prestopped->receipt(),"prestop not sticky or got socket");
+            std::stop_source fresh;reject([&]{RawStream stream(prestopped,false,fresh.get_token());},"prestop reused");
+            auto false_owner=make();owner=false;reject([&]{RawStream stream(false_owner,false,fresh.get_token());},"wrong owner accepted");require(false_owner->revoked()&&!false_owner->receipt(),"wrong owner socket");
+            owner=true;reject([&]{RawStream stream(false_owner,false,fresh.get_token());},"false owner reused after restored owner");
             LanScope foreign{"fixture invalid","192.168.188.21",24,1};foreign.guid="{fixture}";foreign.hardware=true;
             reject([&]{(void)RawStreamScopeLease::for_lan(foreign,"127.0.0.1",port,std::string(64,'a'),std::string(64,'b'),[]{return true;});},"foreign peer accepted");
             auto wrong=RawStreamScopeLease::for_lan(foreign,"192.168.188.22",port,std::string(64,'a'),std::string(64,'b'),[]{return true;});
@@ -39,7 +41,10 @@ int main(int argc,char** argv){
         {
             RawStream stream(lease,tls,stop.get_token());
             auto receipt=lease->receipt();require(receipt&&receipt->source=="127.0.0.1"&&receipt->peer=="127.0.0.1"&&receipt->port==port&&receipt->source_port&&receipt->interface_index,"exact source/peer/index");
-            reject([&]{RawStream duplicate(lease,tls,stop.get_token());},"reused lease accepted");require(stream.scoped_current(),"duplicate revoked live lease");
+            reject([&]{RawStream duplicate(lease,tls,stop.get_token());},"reused lease accepted");
+            std::stop_source duplicate_stop;duplicate_stop.request_stop();
+            reject([&]{RawStream duplicate(lease,tls,duplicate_stop.get_token());},"prestopped duplicate accepted");
+            require(stream.scoped_current()&&!lease->revoked(),"duplicate revoked live lease");
             stream.send(request,stop.get_token());std::array<std::uint8_t,5> data{};size_t pos=0;
             while(pos<data.size()){auto n=stream.receive(std::span(data).subspan(pos),stop.get_token(),2s);require(n>0,"echo timeout");pos+=n;}
             require(data==reply&&stream.scoped_current(),"exact echo");

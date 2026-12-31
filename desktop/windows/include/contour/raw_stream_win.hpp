@@ -32,6 +32,8 @@ public:
     // platform trust and numeric IP identity; no application fallback.
     RawStream(std::shared_ptr<RawStreamScopeLease>,bool tls,std::stop_token stop);
     ~RawStream();
+    // Worker only: may passively observe the physical interface. UI must use
+    // its live owner ticket and lease revoked() without synchronous sampling.
     // Check before consuming caller-owned returned bytes. Revocation cannot
     // retract data already returned to a caller or already sent on the wire.
     bool scoped_current()const noexcept;

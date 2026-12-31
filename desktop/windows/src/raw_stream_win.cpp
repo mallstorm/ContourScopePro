@@ -136,7 +136,10 @@ struct RawStream::Impl{
     }
     void scoped_connect(std::shared_ptr<RawStreamScopeLease> lease,bool tls,std::stop_token stop){
         if(!lease||!stop.stop_possible())throw std::invalid_argument("TCP/TLS: отсутствует локальный контекст или отмена");
-        ensure(stop);lease->impl_->claim();scope=std::move(lease);
+        // Claim before installing the callback: a pre-requested stop must
+        // consume and revoke this new lease, but a duplicate (including a
+        // pre-requested duplicate) must never touch a different active owner.
+        lease->impl_->claim();scope=std::move(lease);
         auto& owned=*scope->impl_;
         stopped=std::make_unique<std::stop_callback<std::function<void()>>>(stop,[lease=scope]{lease->revoke();});
         owned.require(true);
