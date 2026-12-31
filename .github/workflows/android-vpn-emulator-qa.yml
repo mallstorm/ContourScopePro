@@ -1,0 +1,74 @@
+name: Android VPN controlled emulator QA
+on:
+  push:
+    branches: ['qa/android-vpn-emulator']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: contour-vpn-emulator-qa
+  cancel-in-progress: true
+jobs:
+  owned-vpn-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/download-artifact@v4
+        with:
+          name: ContourScopePro-apk
+          run-id: 53049075869
+          github-token: ${{ github.token }}
+          path: signed
+      - name: Verify signed input and enable emulator acceleration
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p qa-evidence
+          echo 'b6b5543c352c6f6c7cce9383c047e80b12dcf008b85a6a191d658a8467e4994b  signed/ContourScopePro-1.10.60.apk' | sha256sum -c -
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check | tee qa-evidence/acceleration.txt
+      - name: Install and boot real Google APIs Android virtual device
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install 'platform-tools' 'platforms;android-34' 'system-images;android-34;google_apis;x86_64'
+          echo no | avdmanager create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;x86_64' --force
+          "$ANDROID_HOME/emulator/emulator" -avd ContourOwnedQA -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 -accel on >qa-evidence/emulator.log 2>&1 &
+          timeout 420 adb wait-for-device
+          timeout 420 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 4; done'
+          adb shell getprop ro.product.cpu.abilist | tee qa-evidence/abi.txt
+          adb shell getprop ro.build.version.sdk | tee qa-evidence/sdk.txt
+          adb shell getprop ro.dalvik.vm.native.bridge | tee qa-evidence/native-bridge.txt
+          adb shell input keyevent 82
+          adb shell settings put global window_animation_scale 0
+          adb shell settings put global transition_animation_scale 0
+          adb shell settings put global animator_duration_scale 0
+      - name: Exercise verified production APK with controlled TCP UDP and app scope
+        shell: bash
+        run: |
+          set -euo pipefail
+          adb install signed/ContourScopePro-1.10.60.apk
+          adb shell dumpsys package ms.contour.scope | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee qa-evidence/package.txt
+          python3 qa/android-vpn-owned.py
+      - name: Collect device logs and screenshot
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p qa-evidence
+          adb logcat -d -v threadtime >qa-evidence/logcat.txt || true
+          adb shell dumpsys connectivity >qa-evidence/connectivity.txt || true
+          adb exec-out screencap -p >qa-evidence/last.png || true
+          adb emu kill || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-vpn-qa-evidence
+          path: qa-evidence
+          retention-days: 7
