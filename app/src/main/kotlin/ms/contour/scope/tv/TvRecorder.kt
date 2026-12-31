@@ -20,6 +20,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import ms.contour.scope.core.TaskCenter
 
 /** Records clear MPEG-TS without transcoding. An interrupted capture is never published as a complete recording. */
 object TvRecorder {
@@ -34,6 +35,7 @@ object TvRecorder {
 
     @Volatile private var stopRequested = AtomicBoolean(false)
     @Volatile private var activePath: String? = null
+    @Volatile private var taskId = 0L
 
     fun outputDir(context: Context): File {
         val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
@@ -79,6 +81,8 @@ object TvRecorder {
         recording = true
         stopRequested = AtomicBoolean(false)
         val stopFlag = stopRequested
+        val id = TaskCenter.start(TaskCenter.Kind.TV_RECORD,"Запись ТВ",channel.name.take(80)) { stopFlag.set(true) }
+        taskId = id
         val endNanos = if (durationMinutes > 0) System.nanoTime() + durationMinutes.coerceAtMost(1440) * 60_000_000_000L else null
         val done = { stopFlag.get() || (endNanos != null && System.nanoTime() - endNanos >= 0) }
 
@@ -136,14 +140,23 @@ object TvRecorder {
                     error = "Не удалось завершить сохранение. Данные остались во временном файле."
                 }
             }
-            activePath = null
-            recording = false
-            finished = true
+            synchronized(this) {
+                activePath = null
+                recording = false
+                finished = true
+                if(taskId==id) taskId=0L
+                TaskCenter.finish(id,when {
+                    error.isNotEmpty() && !stopFlag.get() -> TaskCenter.State.FAILED
+                    stopFlag.get() -> TaskCenter.State.CANCELLED
+                    else -> TaskCenter.State.DONE
+                },if(bytesWritten>0) "Сохранено ${bytesWritten/1024} КБ" else "Запись не получена")
+            }
         }, "ContourScope-TvRecord").start()
     }
 
     fun stop(context: Context? = null) {
-        stopRequested.set(true)
+        val id = taskId
+        if(id>0) TaskCenter.cancel(id) else stopRequested.set(true)
         if (context != null) TvRecordService.stop(context)
     }
 
@@ -170,6 +183,7 @@ object TvRecorder {
                 if (!TsRecordingFormat.completeTs(buf, aligned)) throw TvRecordingException("Повреждённый MPEG-TS поток")
                 out.write(buf, 0, aligned)
                 bytesWritten += aligned
+                if(bytesWritten/(1024*1024) != (bytesWritten-aligned)/(1024*1024)) TaskCenter.progress(taskId,-1f,"Записано ${bytesWritten/1024} КБ")
             }
             remainder = buffered - aligned
             if (remainder > 0) buf.copyInto(buf, 0, aligned, buffered)
@@ -204,6 +218,7 @@ object TvRecorder {
                 if (!TsRecordingFormat.completeTs(segment)) throw TvRecordingException("HLS-сегмент не является полным MPEG-TS")
                 out.write(segment)
                 bytesWritten += segment.size
+                TaskCenter.progress(taskId,-1f,"Записано ${bytesWritten/1024} КБ")
                 next = playlist.sequence + i + 1
             }
             if (playlist.ended || done()) return

@@ -31,6 +31,7 @@ import ms.contour.scope.diagnostics.Service
 import ms.contour.scope.diagnostics.ServiceCatalog
 import ms.contour.scope.diagnostics.Stage
 import ms.contour.scope.diagnostics.Reading
+import ms.contour.scope.core.TaskCenter
 
 private data class DnsMeasurement(val service: String, val host: HostProbe, val source: String, val dnsDetail: String)
 
@@ -54,7 +55,7 @@ internal fun SmartDnsScreen() {
     var privateDns by remember { mutableStateOf("") }
     var preferDot by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var action by remember { mutableStateOf<Job?>(null) }
+    var action by remember { mutableStateOf<TaskCenter.Tracked?>(null) }
     var message by remember { mutableStateOf("") }
     var providerStatus by remember { mutableStateOf("") }
     var results by remember { mutableStateOf(emptyList<DnsMeasurement>()) }
@@ -133,8 +134,9 @@ internal fun SmartDnsScreen() {
         busy = true
         message = ""
         val source = if (system) privateDns else "${resolver?.name} · ${if (resolver?.doh != null) "DoH" else "DoT"} · тест Контура"
-        action = scope.launch {
+        action = TaskCenter.launchTracked(scope,TaskCenter.Kind.DNS_CHECK,"Проверка Smart DNS",if(system)"Системный DNS" else "Выбранный DNS") { task ->
             try {
+                val total = chosenTargets.sumOf { it.targets.size }
                 if (!system) {
                     providerStatus = "$source · проверяю DNS-провайдера…"
                     val started = android.os.SystemClock.elapsedRealtime()
@@ -142,13 +144,15 @@ internal fun SmartDnsScreen() {
                     if (manager.activeNetwork != net) {
                         providerStatus = ""
                         message = "Сеть сменилась. Повторите замер."
-                        return@launch
+                        task.failed("Сеть сменилась")
+                        return@launchTracked
                     }
                     val elapsed = android.os.SystemClock.elapsedRealtime() - started
                     providerStatus = "$source · ${check.detail} · $elapsed мс"
                     if (!check.ok) {
                         message = "Сервисы не проверялись: контрольный DNS-запрос не прошёл."
-                        return@launch
+                        task.failed("Контроль DNS не прошёл")
+                        return@launchTracked
                     }
                     providerStatus += " · проверяю сервисы"
                 }
@@ -171,16 +175,18 @@ internal fun SmartDnsScreen() {
                                 }
                             }
                             results = results + result
+                            task.progress(if(total>0) results.size.toFloat()/total else -1f,"Проверено ${results.size} из $total")
                         }
                     } }.awaitAll()
                 }
                 providerStatus = providerStatus.removeSuffix(" · проверяю сервисы")
-                if (manager.activeNetwork != net) message = "Сеть сменилась. Повторите замер."
+                if (manager.activeNetwork != net) { message = "Сеть сменилась. Повторите замер."; task.failed("Сеть сменилась") }
+                else task.done("Проверено ${results.size} целей")
             } catch (e: CancellationException) {
                 providerStatus = if (providerStatus.endsWith("…")) "" else providerStatus.removeSuffix(" · проверяю сервисы")
                 message = "Проверка остановлена. Показаны завершённые замеры."
                 throw e
-            } catch (_: Exception) { message = "Проверка прервалась." }
+            } catch (_: Exception) { message = "Проверка прервалась."; task.failed("Проверка прервана") }
             finally { busy = false }
         }
     }
@@ -194,18 +200,19 @@ internal fun SmartDnsScreen() {
         if (attempts.isEmpty() || chosenTargets.isEmpty() || (customTarget.isNotBlank() && entry == null)) return
         busy = true; comparison = emptyList(); comparisonTotal = attempts.size; results = emptyList()
         providerStatus = ""; message = "Проверяю DNS, TLS и публичные HTTPS-ответы."
-        action = scope.launch {
+        action = TaskCenter.launchTracked(scope,TaskCenter.Kind.DNS_CHECK,"Сравнение Smart DNS","Подключений: ${attempts.size}") { task ->
             try {
                 SmartDnsMatrix.run(ctx, net, attempts, chosenTargets, {
                     manager.activeNetwork == net &&
                         manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
-                }) { row -> comparison = SmartDnsMatrix.rank(comparison + row) }
+                }) { row -> comparison = SmartDnsMatrix.rank(comparison + row);task.progress(comparison.size.toFloat()/comparisonTotal,"Проверено ${comparison.size} из $comparisonTotal") }
                 message = "Проверено ${comparison.size} из $comparisonTotal подключений. Вход в аккаунт не проверялся."
+                task.done("Проверено ${comparison.size} подключений")
             } catch (e: CancellationException) {
                 message = "Подбор остановлен или сеть изменилась. Показаны завершённые замеры."
                 throw e
             } catch (e: Exception) {
-                message = "Подбор прерван: " + (e.message ?: e.javaClass.simpleName)
+                message = "Подбор прерван: " + (e.message ?: e.javaClass.simpleName);task.failed("Подбор прерван")
             } finally { busy = false }
         }
     }
@@ -215,22 +222,23 @@ internal fun SmartDnsScreen() {
         val active = catalog?.providers.orEmpty()
         if (active.isEmpty()) { message = "Отметьте хотя бы один DNS для проверки."; return }
         busy = true; message = "Проверяю доступность DNS-провайдеров."; healthTotal = active.size; healthDone = 0; comparisonTotal = 0
-        action = scope.launch {
+        action = TaskCenter.launchTracked(scope,TaskCenter.Kind.DNS_CHECK,"Проверка каталога DNS","Провайдеров: ${active.size}") { task ->
             try {
                 val unchanged = {
                     manager.activeNetwork == net && manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == false
                 }
-                val (rows, controlOk) = DnsAvailability.scan(net, active, unchanged) { healthDone++ }
+                val (rows, controlOk) = DnsAvailability.scan(net, active, unchanged) { healthDone++;task.progress(if(healthTotal>0)healthDone.toFloat()/healthTotal else -1f,"Проверено $healthDone из $healthTotal") }
                 if (!unchanged()) throw CancellationException("Сеть сменилась")
                 val disabled = DnsAvailability.record(ctx, rows, controlOk)
                 catalog = SmartDnsClient.offline(ctx)
                 message = if (controlOk) "Проверено ${rows.size}; отключено ${disabled.size}. Снятые отметки сохраняются до ручного включения."
                     else "Контроль сети не прошёл. Ни один провайдер не отключён."
                 if (profileId in disabled) { profileId = ""; prefs.edit().remove("id").apply() }
+                if(controlOk) task.done("Проверено ${rows.size}") else task.failed("Контроль сети не прошёл")
             } catch (e: CancellationException) {
                 message = "Проверка отменена или сеть сменилась. Отметки не изменены."
                 throw e
-            } catch (_: Exception) { message = "Проверка прервана. Отметки не изменены." }
+            } catch (_: Exception) { message = "Проверка прервана. Отметки не изменены.";task.failed("Проверка прервана") }
             finally { busy = false; healthTotal = 0 }
         }
     }
@@ -245,9 +253,9 @@ internal fun SmartDnsScreen() {
             color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("Smart DNS", style = MaterialTheme.typography.headlineSmall)
-                Text(profile?.name ?: "Выбери провайдера", style = MaterialTheme.typography.titleMedium,
+                Text("Выбрано для проверки: " + (profile?.name ?: "не выбрано"), style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.primary)
-                Text("DNS для выбранных сервисов · HTTPS без расшифровки", style = MaterialTheme.typography.bodySmall)
+                Text("Выбор здесь не меняет системный DNS и не включает карточку маршрутизации.", style = MaterialTheme.typography.bodySmall)
                 Text(privateDns, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (busy) {
                     if (healthTotal > 0) {
@@ -356,13 +364,13 @@ internal fun SmartDnsScreen() {
                     OutlinedButton(onClick = {
                         val net = directNetwork() ?: return@OutlinedButton
                         busy = true; message = ""; comparisonTotal = 0
-                        action = scope.launch {
+                        action = TaskCenter.launchTracked(scope,TaskCenter.Kind.DNS_CHECK,"Обновление каталога DNS") { task ->
                             try {
                                 catalog = withContext(Dispatchers.IO) { SmartDnsClient.refresh(ctx, net) }
                                 prefs.edit().putBoolean("remote_only_initialized", true).putLong("last_refresh", System.currentTimeMillis()).apply()
-                                message = "Каталог обновлён."
+                                message = "Каталог обновлён.";task.done("Каталог обновлён")
                             } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { message = "Каталог недоступен. Оставлена последняя проверенная копия." }
+                            catch (_: Exception) { message = "Каталог недоступен. Оставлена последняя проверенная копия.";task.failed("Каталог недоступен") }
                             finally { busy = false }
                         }
                     }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Обновить из GitHub") }

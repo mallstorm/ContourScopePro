@@ -57,6 +57,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import ms.contour.scope.core.TaskCenter
 import java.util.zip.GZIPInputStream
 
 private fun human(bytes: Long): String = when {
@@ -74,35 +75,60 @@ private fun grouped(value: Long): String = value.toString().reversed().chunked(3
  */
 object IpDbWork {
     var running by mutableStateOf(false); private set
+    var canCancel by mutableStateOf(false); private set
     var message by mutableStateOf(""); private set
     var progress by mutableFloatStateOf(-1f); private set
     var status by mutableStateOf<IpDataStore.Status?>(null); private set
-    private val cancel = AtomicBoolean(false)
+    @Volatile private var cancel = AtomicBoolean(false)
+    @Volatile private var taskId = 0L
     private const val UA = "ContourScopePro/1.0 IP-Intelligence"
     private const val BASE = "https://download.db-ip.com/free/"
 
     fun refresh(context: Context) {
         val app = context.applicationContext
-        Thread { val s = try { IpDataStore(app).status() } catch (e: Exception) { null }; status = s }.start()
+        Thread { val s = try { val db=IpDataStore(app); try { db.status() } finally { db.close() } } catch (_: Exception) { null }; if (!running) status = s }.start()
     }
 
-    fun stop() { cancel.set(true); message = "Останавливаем…" }
+    fun stop() { val id=taskId; if(id>0) TaskCenter.cancel(id) }
 
     private fun listener() = object : IpDataStore.Progress {
-        override fun onProgress(rows: Long, stage: String?) { progress = -1f; message = (stage ?: "Обработка") + ": " + grouped(rows) + " строк" }
+        override fun onProgress(rows: Long, stage: String?) { progress = -1f; message = (stage ?: "Обработка") + ": " + grouped(rows) + " строк"; if(rows % 20000L == 0L) TaskCenter.progress(taskId,-1f,message) }
         override fun isCancelled(): Boolean = cancel.get()
     }
 
-    private fun start(context: Context, first: String, body: (Context, IpDataStore) -> String) {
+    @Synchronized
+    private fun start(context: Context, first: String, cancellable: Boolean = true, body: (Context, IpDataStore) -> String) {
         if (running) return
         val app = context.applicationContext
-        running = true; cancel.set(false); message = first; progress = -1f
-        Thread {
-            val db = IpDataStore(app)
-            val result = try { body(app, db) } catch (e: Exception) { "Не получилось: " + (e.message ?: e.javaClass.simpleName) }
-            status = try { db.status() } catch (e: Exception) { status }
-            message = result; progress = -1f; running = false
-        }.start()
+        val exact = AtomicBoolean(false)
+        cancel = exact; running = true; canCancel=cancellable; message = first; progress = -1f
+        val id = TaskCenter.start(TaskCenter.Kind.DB_IP,"База DB-IP",first,
+            if(cancellable) ({ exact.set(true); if(cancel === exact) message = "Останавливаем…" }) else null)
+        taskId=id
+        Thread({
+            var db: IpDataStore? = null
+            var failed = false
+            var result = ""
+            try {
+                if(exact.get()) throw InterruptedException()
+                val opened=IpDataStore(app);db=opened
+                result=body(app,opened)
+                if (result.startsWith("Найдены проблемы")) failed=true
+            } catch (e: Exception) {
+                failed=true
+                result=if(exact.get())"Остановлено" else "Не получилось: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                db?.let { opened ->
+                    status=try { opened.status() } catch (_: Exception) { status }
+                    runCatching { opened.close() }
+                }
+                synchronized(this) {
+                    if(taskId==id){ message=result; progress=-1f; running=false; canCancel=false; taskId=0L }
+                    TaskCenter.finish(id,when { exact.get() -> TaskCenter.State.CANCELLED; failed -> TaskCenter.State.FAILED; else -> TaskCenter.State.DONE },
+                        if(exact.get())"Операция остановлена; состояние базы обновлено" else if(failed)"Не удалось завершить операцию" else "Операция завершена")
+                }
+            }
+        },"ContourScope-DBIP").start()
     }
 
     fun download(context: Context, city: Boolean) = start(context, "Ищем свежую версию…") { app, db ->
@@ -127,11 +153,11 @@ object IpDbWork {
         "Готово: установлено " + grouped(count) + " диапазонов"
     }
 
-    fun validate(context: Context) = start(context, "Проверяем целостность базы…") { _, db ->
+    fun validate(context: Context) = start(context, "Проверяем целостность базы…",cancellable=false) { _, db ->
         val s = db.validate(true); if (s.overallValid) "База в порядке" else "Найдены проблемы — переустановите повреждённую часть"
     }
 
-    fun clear(context: Context, city: Boolean) = start(context, "Удаляем…") { _, db -> if (city) db.clearCity() else db.clearAsn(); "Удалено" }
+    fun clear(context: Context, city: Boolean) = start(context, "Удаляем…",cancellable=false) { _, db -> if (city) db.clearCity() else db.clearAsn(); "Удалено" }
 
     /** Проверяет, вышла ли версия новее установленной. Возвращает её номер (ГГГГ-ММ) или пустую строку. */
     fun newerVersion(city: Boolean, installed: String): String {
@@ -188,6 +214,7 @@ object IpDbWork {
                             out.write(buffer, 0, n); loaded += n
                             progress = if (total > 0) (loaded.toFloat() / total).coerceIn(0f, 1f) else -1f
                             message = "Загружено " + human(loaded) + (if (total > 0) " из " + human(total) else "")
+                            if(loaded / (1024*1024) != (loaded - n)/(1024*1024)) TaskCenter.progress(taskId,progress,message)
                         }
                     }
                 }
@@ -258,7 +285,7 @@ private fun DatabaseTab() {
         SoftCard(color = if (IpDbWork.running) tones.ipSoft else MaterialTheme.colorScheme.surfaceContainerLowest) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(IpDbWork.message, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                if (IpDbWork.running) TextButton(onClick = { IpDbWork.stop() }) { Text("Стоп") }
+                if (IpDbWork.running && IpDbWork.canCancel) TextButton(onClick = { IpDbWork.stop() }) { Text("Стоп") }
             }
             if (IpDbWork.running) {
                 val p = IpDbWork.progress

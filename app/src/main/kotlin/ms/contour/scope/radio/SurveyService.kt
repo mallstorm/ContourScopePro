@@ -24,6 +24,7 @@ class SurveyService:Service() {
     }
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var job:Job?=null
+    private var tracked: ms.contour.scope.core.TaskCenter.Tracked? = null
     private var session:Long?=null
     private var recordRequested = false
     private val cancelSpeed = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -48,7 +49,7 @@ class SurveyService:Service() {
 
     @SuppressLint("MissingPermission")
     override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int {
-        if(intent?.action==STOP){stopSelf();return START_NOT_STICKY}
+        if(intent?.action==STOP){tracked?.cancel() ?: stopSelf();return START_NOT_STICKY}
         if(job!=null) {
             if (intent?.getBooleanExtra("record", true) != false) recordRequested = true
             return START_NOT_STICKY
@@ -63,7 +64,8 @@ class SurveyService:Service() {
         catch(e:RuntimeException) { failure.value="Не удалось начать запись: ${e.localizedMessage}";stopSelf();return START_NOT_STICKY }
         running.value = true
         recordRequested = intent?.getBooleanExtra("record", true) != false
-        job=scope.launch {
+        tracked=ms.contour.scope.core.TaskCenter.launchTracked(scope,ms.contour.scope.core.TaskCenter.Kind.RADIO,
+            "Радиомонитор / запись маршрута",beforeCancel={ cancelSpeed.set(true); closing.value=true }) { task ->
             try {
                 val store=SurveyStore.get(this@SurveyService)
                 failure.value = ""
@@ -90,22 +92,24 @@ class SurveyService:Service() {
                     RadioWidget.publish(this@SurveyService,frame)
                     val summary=frame.cells.firstOrNull {it.registered && it.dbm!=null}?.let{"${it.sim} ${it.rat} ${it.dbm} dBm"} ?: frame.wifi?.let{"Wi-Fi ${it.dbm} dBm"} ?: "Ожидание данных сети"
                     mgr.notify(8791,notice(summary))
+                    task.progress(-1f, if(session!=null)"Идёт запись маршрута" else "Мониторинг сигнала")
                     alert(frame)
                     delay(prefs.getInt("interval",15).coerceIn(5,300)*1000L)
                 }
             } catch(e:CancellationException){throw e}
-            catch(e:Exception){failure.value="Запись завершена: ${e.localizedMessage}";stopSelf()}
+            catch(e:Exception){failure.value="Запись завершена: ${e.localizedMessage}";task.failed("Ошибка радиообследования")}
             finally {
                 withContext(NonCancellable + Dispatchers.IO) {
                     session?.let { id ->
                         runCatching { SurveyStore.get(this@SurveyService).finish(id) }
-                            .onFailure { failure.value = "Не удалось завершить сессию: ${it.localizedMessage}" }
+                            .onFailure { failure.value = "Не удалось завершить сессию: ${it.localizedMessage}"; task.failed("Не удалось завершить сессию") }
                         if (active.value == id) active.value = null
                     }
                 }
             }
         }
-        job?.invokeOnCompletion { closing.value = false }
+        job=tracked?.job
+        job?.invokeOnCompletion { closing.value = false; if(running.value) stopSelf() }
         return START_NOT_STICKY
     }
     private suspend fun alert(frame:RadioFrame) {
