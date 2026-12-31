@@ -12,11 +12,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.Executors
+import android.content.Context
 
 /**
  * Единый реестр длительных операций приложения: проверки сайтов, обходы, сканирования, проверка потоков.
  * Экран «Задачи» и пилюля «Задачи: N» в шапке читают его вместе с живыми службами (VPN, DPI, Tor, I2P, сканер).
- * Реестр хранит только состояние текущего запуска приложения; долговременная история лежит в хранилищах разделов.
+ * Реестр хранит активные операции и безопасную локальную историю; подробные результаты остаются в разделах.
  */
 object TaskCenter {
     enum class Kind(val title: String, val route: String, val tab: Int = 0) {
@@ -29,7 +31,7 @@ object TaskCenter {
         RADIO("Радиообследование", "radio", 1), OTHER("Задача", "")
     }
 
-    enum class State { RUNNING, CANCELLING, DONE, FAILED, CANCELLED }
+    enum class State { RUNNING, CANCELLING, DONE, FAILED, CANCELLED, INTERRUPTED }
 
     data class Task(
         val id: Long,
@@ -42,11 +44,41 @@ object TaskCenter {
         val detail: String = "",
         val startedAt: Long = System.currentTimeMillis(),
         val finishedAt: Long = 0L,
-        val cancellable: Boolean = false
+        val cancellable: Boolean = false,
+        val resultRef: String = ""
     ) { val active: Boolean get() = state == State.RUNNING || state == State.CANCELLING }
 
-    private const val KEEP_FINISHED = 40
-    private val ids = AtomicLong(1)
+    private const val KEEP_FINISHED = 100
+    private val ids = AtomicLong(System.currentTimeMillis()*1000)
+    private val disk = Executors.newSingleThreadExecutor { r -> Thread(r,"contour-task-history").apply { isDaemon=true } }
+    private var history: TaskHistoryStore? = null
+    private var historyReady=false
+    private var historyEpoch=0L
+
+    @Synchronized fun initialize(context:Context) {
+        if(history!=null)return
+        val store=TaskHistoryStore(context.applicationContext)
+        history=store
+        val epoch=historyEpoch
+        disk.execute {
+            val restored=store.read()
+            synchronized(this) {
+                if(epoch==historyEpoch) {
+                    _tasks.update { list -> trim((list+restored).distinctBy{it.id}.sortedByDescending{it.startedAt}) }
+                    ids.updateAndGet { old -> maxOf(old, (restored.maxOfOrNull{it.id}?:0L)+1) }
+                }
+                historyReady=true
+                persistLocked()
+            }
+        }
+    }
+
+    private fun persistLocked() {
+        val store=history?:return
+        if(!historyReady)return
+        val snapshot=_tasks.value
+        disk.execute { store.write(snapshot) }
+    }
     private val cancels = java.util.concurrent.ConcurrentHashMap<Long, () -> Unit>()
     private val _tasks = MutableStateFlow<List<Task>>(emptyList())
     val tasks: StateFlow<List<Task>> = _tasks.asStateFlow()
@@ -56,6 +88,7 @@ object TaskCenter {
         val id = ids.getAndIncrement()
         if (onCancel != null) cancels[id] = onCancel
         _tasks.update { list -> trim(listOf(Task(id, kind, title, target, cancellable = onCancel != null)) + list) }
+        persistLocked()
         return id
     }
 
@@ -63,10 +96,11 @@ object TaskCenter {
         _tasks.update { list -> list.map { if (it.id == id && it.state == State.RUNNING) it.copy(progress = progress.coerceAtMost(1f), detail = detail.ifEmpty { it.detail }) else it } }
     }
 
-    @Synchronized fun finish(id: Long, state: State = State.DONE, detail: String = "") {
+    @Synchronized fun finish(id: Long, state: State = State.DONE, detail: String = "", resultRef: String = "") {
         require(state != State.RUNNING && state != State.CANCELLING)
         cancels.remove(id)
-        _tasks.update { list -> trim(list.map { if (it.id == id && it.active) it.copy(state = state, finishedAt = System.currentTimeMillis(), progress = if (state == State.DONE) 1f else it.progress, detail = detail.ifEmpty { it.detail }, cancellable = false) else it }) }
+        _tasks.update { list -> trim(list.map { if (it.id == id && it.active) it.copy(state = state, finishedAt = System.currentTimeMillis(), progress = if (state == State.DONE) 1f else it.progress, detail = detail.ifEmpty { it.detail }, cancellable = false, resultRef = if(state==State.DONE) TaskHistoryCodec.ref(resultRef) else "") else it }) }
+        persistLocked()
     }
 
     /** Останавливает операцию через сохранённый обработчик отмены. */
@@ -75,6 +109,7 @@ object TaskCenter {
             val callback = cancels.remove(id) ?: return
             if (_tasks.value.none { it.id == id && it.state == State.RUNNING }) return
             _tasks.update { list -> list.map { if (it.id == id) it.copy(state = State.CANCELLING, detail = "Останавливаю…", cancellable = false) else it } }
+            persistLocked()
             callback
         }
         // Do not mark finished until the exact worker acknowledges its cleanup.
@@ -122,7 +157,7 @@ object TaskCenter {
         return Tracked(job,id)
     }
 
-    fun clearFinished() { _tasks.update { list -> list.filter { it.active } } }
+    @Synchronized fun clearFinished() { historyEpoch++; _tasks.update { list -> list.filter { it.active } }; persistLocked() }
 
     private fun trim(list: List<Task>): List<Task> {
         var finished = 0

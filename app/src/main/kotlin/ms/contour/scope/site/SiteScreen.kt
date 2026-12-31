@@ -71,6 +71,13 @@ import java.util.Locale
 
 @Composable
 fun SiteScreen(state: AppState, vm: SiteViewModel = viewModel()) {
+    val archiveContext=LocalContext.current
+    LaunchedEffect(state.siteReportRequest) {
+        state.siteReportRequest?.let{ref ->
+            state.siteReportRequest=null
+            if(!vm.openArchived(ref))toast(archiveContext,if(vm.running)"Сначала завершите текущую проверку" else "Сохранённый отчёт больше недоступен")
+        }
+    }
     LaunchedEffect(state.siteCrawlRequest) {
         state.siteCrawlRequest?.let { full ->
             state.siteCrawlRequest = null

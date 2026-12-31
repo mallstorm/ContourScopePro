@@ -29,6 +29,8 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
     var stage by mutableStateOf("")
     var stageDetail by mutableStateOf("")
     var report by mutableStateOf<Report?>(null)
+    var archived by mutableStateOf(false); private set
+    private var resultRef = ""
     var history by mutableStateOf(listOf<SiteHistoryItem>())
     var monitored by mutableStateOf(setOf<String>())
     var watchChanges by mutableStateOf(false)
@@ -48,11 +50,13 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadSpeed(r: Report, force: Boolean = false) {
-        if (report !== r) return
+        if (report !== r || archived) return
         val key = r.target + "@" + r.timestamp
         if (!force && psiFor == key) return
         clearSpeed()
         val ticket = psiGate.begin(key)
+        val exactRef=resultRef
+        val measuredAt=System.currentTimeMillis()
         psiFor = key; psiLoading = true
         psiJob = viewModelScope.launch {
             val p = withContext(Dispatchers.IO) {
@@ -60,7 +64,12 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
                 try { SearchMetricsEngine.pageSpeed(SearchMetricsEngine.normalizeUrl(r.target), "mobile", apiKey) }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
-            if (report === r && psiGate.finish(ticket)) { psi = p; psiLoading = false }
+            if (report === r && psiGate.finish(ticket)) {
+                psi = p; psiLoading = false
+                if(p!=null && exactRef.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
+                    SiteReportArchive.updateSpeed(getApplication<Application>(),exactRef,r.timestamp,p,measuredAt)
+                }
+            }
         }
     }
 
@@ -81,7 +90,7 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
     fun run(target: String = input) {
         val text = target.trim()
         if (text.isEmpty() || running) return
-        clearSpeed()
+        clearSpeed();archived=false;resultRef=""
         input = text; running = true; report = null
         stage = "Открываем сайт"; stageDetail = SiteExtras.normalize(text)
         val full = fullCrawl; val pages = maxPages
@@ -90,6 +99,7 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
         operation.taskId = task
         viewModelScope.launch {
             var result: Report? = null
+            var savedRef=""
             try {
                 result = withContext(Dispatchers.IO) {
                     val store = DataStore(getApplication<Application>())
@@ -115,6 +125,10 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
                         audit.score = built.score
                         if (!auditGate.current(operation) || !operation.claimSave()) return@withContext null
                         try { store.saveAudit(audit) } catch (_: Exception) {}
+                        if(!operation.cancelled) {
+                            val ref="site:$task"
+                            if(SiteReportArchive.save(getApplication<Application>(),ref,SiteReportArchive.Snapshot(built,full))) savedRef=ref
+                        }
                         built.takeUnless { operation.cancelled }
                     }
                 }
@@ -133,8 +147,8 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
                     TaskCenter.State.CANCELLED -> "Остановлено"
                     TaskCenter.State.DONE -> "Оценка ${result?.score}"
                     else -> "Не удалось выполнить проверку"
-                })
-                if (current) { running = false; if (!operation.cancelled) { report = result; refreshHistory() } }
+                },resultRef=savedRef)
+                if (current) { running = false; if (!operation.cancelled) { resultRef=savedRef;report = result; refreshHistory() } }
             }
         }
     }
@@ -156,7 +170,15 @@ class SiteViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancel() { auditGate.ticket()?.let { TaskCenter.cancel(it.taskId) } }
-    fun clear() { clearSpeed(); report = null }
+    suspend fun openArchived(ref:String):Boolean {
+        if(running)return false
+        val snapshot=withContext(Dispatchers.IO){SiteReportArchive.load(getApplication<Application>(),ref)}?:return false
+        if(running)return false
+        clearSpeed();archived=true;resultRef=ref
+        fullCrawl=snapshot.full;input=snapshot.report.target;report=snapshot.report;psi=snapshot.speed
+        return true
+    }
+    fun clear() { clearSpeed(); report = null;archived=false;resultRef="" }
     override fun onCleared() {
         clearSpeed(); auditGate.invalidate()
         super.onCleared()

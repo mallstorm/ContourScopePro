@@ -80,6 +80,7 @@ fun ColumnScope.SiteDashboard(
         }
         if (vm.running) LoadingCard(vm.stage, vm.stageDetail, onCancel = { vm.cancel() })
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 10.dp)) {
+            if(vm.archived)item { Text("Сохранённый отчёт · без новой сетевой проверки",style=MaterialTheme.typography.labelMedium,color=tones.info) }
             item { Summary(r, vm.psi, vm.psiLoading) }
             item { Trend(vm, r) }
             item {
@@ -88,7 +89,7 @@ fun ColumnScope.SiteDashboard(
             }
             item {
                 CompactTitle("Метрики", action = "Подробнее ›") { state.openRoute("metrics", 0, r.target) }
-                Vitals(vm.psi, vm.psiLoading) { vm.loadSpeed(r, force = true) }
+                Vitals(vm.psi, vm.psiLoading, if(vm.archived)null else ({ vm.loadSpeed(r, force = true) }))
             }
             item {
                 CompactTitle("Технологии сайта", action = "Подробнее ›") { onDetails("tech") }
@@ -190,7 +191,7 @@ private fun Tasks(r: Report, onDetails: (String?) -> Unit) {
 }
 
 @Composable
-private fun Vitals(psi: SearchMetricsEngine.PageSpeed?, loading: Boolean, retry: () -> Unit) {
+private fun Vitals(psi: SearchMetricsEngine.PageSpeed?, loading: Boolean, retry: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         VitalCard(Icons.Rounded.WebAsset, "LCP", psi?.takeIf { it.available }?.lcpMs ?: -1.0, 2500.0, 4000.0, true, loading, Modifier.weight(1f), retry)
         VitalCard(Icons.Rounded.TouchApp, "INP", psi?.takeIf { it.available }?.inpMs ?: -1.0, 200.0, 500.0, true, loading, Modifier.weight(1f), retry)
@@ -199,7 +200,7 @@ private fun Vitals(psi: SearchMetricsEngine.PageSpeed?, loading: Boolean, retry:
 }
 
 @Composable
-private fun VitalCard(icon: ImageVector, name: String, value: Double, good: Double, bad: Double, millis: Boolean, loading: Boolean, modifier: Modifier, retry: () -> Unit) {
+private fun VitalCard(icon: ImageVector, name: String, value: Double, good: Double, bad: Double, millis: Boolean, loading: Boolean, modifier: Modifier, retry: (() -> Unit)?) {
     val has = value >= 0
     val c = when { !has -> MaterialTheme.colorScheme.onSurfaceVariant; value <= good -> tones.good; value <= bad -> tones.warn; else -> tones.bad }
     val soft = when { !has -> MaterialTheme.colorScheme.surfaceContainerHigh; value <= good -> tones.goodSoft; value <= bad -> tones.warnSoft; else -> tones.badSoft }

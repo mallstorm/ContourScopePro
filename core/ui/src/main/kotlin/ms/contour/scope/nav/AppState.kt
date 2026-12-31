@@ -34,6 +34,7 @@ class AppState : ViewModel() {
     var dataTab by mutableIntStateOf(0)
     var dataNonce by mutableIntStateOf(0)
     var siteRequest by mutableStateOf<String?>(null)
+    var siteReportRequest by mutableStateOf<String?>(null)
     var siteCrawlRequest by mutableStateOf<Boolean?>(null)
     var tvSourcesRequest by mutableStateOf(false)
     var tvCheckRequest by mutableStateOf(false)

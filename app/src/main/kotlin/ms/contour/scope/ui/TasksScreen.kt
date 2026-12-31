@@ -77,13 +77,17 @@ fun TasksScreen(state: AppState) {
                     val (word, kind) = when (t.state) {
                         TaskCenter.State.DONE -> "готово" to BadgeKind.GOOD
                         TaskCenter.State.FAILED -> "ошибка" to BadgeKind.BAD
+                        TaskCenter.State.INTERRUPTED -> "прервано" to BadgeKind.NEUTRAL
                         else -> "отменено" to BadgeKind.NEUTRAL
                     }
                     TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail, whenText(t.finishedAt)).filter { it.isNotBlank() }.joinToString(" · "), -1f, word, kind, null) {
-                        if (t.kind.route.isNotEmpty()) state.openRoute(t.kind.route, t.kind.tab)
+                        if (t.kind.route.isNotEmpty()) {
+                            if(t.kind.route=="site" && t.resultRef.isNotBlank()) state.siteReportRequest=t.resultRef
+                            state.openRoute(t.kind.route, t.kind.tab)
+                        }
                     }
                 }
-                if (finished.isEmpty()) item { EmptyHint("История пуста", "Завершённые за этот запуск операции будут показаны здесь.") }
+                if (finished.isEmpty()) item { EmptyHint("История пуста", "Завершённые операции сохраняются локально в истории.") }
             }
         }
     }
