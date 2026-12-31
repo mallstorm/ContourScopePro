@@ -100,6 +100,9 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
     var catalog by remember { mutableStateOf<List<DishEntry>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var locating by remember { mutableStateOf(false) }
+    var locationStatus by remember { mutableStateOf("") }
+    var locateTicket by remember { mutableIntStateOf(0) }
+    var locateJob by remember { mutableStateOf<Job?>(null) }
     var geocoding by remember { mutableStateOf(false) }
     val cache=remember { AtomicFile(File(ctx.filesDir,"dish-catalog.txt")) }
     val site=point(lat,lon)
@@ -133,23 +136,39 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri != null) import { requireNotNull(ctx.contentResolver.openInputStream(uri)) }
     }
+    fun cancelLocate() {
+        locateTicket++
+        locateJob?.cancel()
+        locateJob = null
+        locating = false
+        locationStatus = ""
+    }
     fun locate() {
-        if (locating) return
+        if (locating || geocoding) return
+        val ticket = ++locateTicket
         locating = true
-        scope.launch {
+        locationStatus = "Ищу текущие координаты телефона…"
+        locateJob = scope.launch {
             try {
-                status = "Ищу местоположение…"
-                val fix = currentFix(ctx)
-                if (fix == null) status = "Нет свежих координат. Проверьте геолокацию или введите точку вручную."
-                else {
+                val fix = currentFix(ctx, requireNew = true)
+                if (ticket != locateTicket) return@launch
+                if (fix == null) {
+                    locationStatus = "Свежие координаты не получены. Проверьте геолокацию." + if(point(lat,lon)!=null) " Прежняя точка сохранена." else " Укажите точку вручную."
+                } else {
                     lat = fix.latitude.toString()
                     lon = fix.longitude.toString()
-                    status = "${clock(fix.time)} · ±${fix.accuracy.toInt()} м"
+                    centerRequest++
+                    val precision = if(fix.hasAccuracy()) " · ±${fix.accuracy.toInt()} м" else " · точность неизвестна"
+                    locationStatus = "Положение телефона · ${clock(fix.time)}$precision"
                 }
-            } finally { locating = false }
+            } finally { if(ticket == locateTicket) { locating = false; locateJob = null } }
         }
     }
-    val location=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if(it.values.any { ok -> ok }) locate() else status="Можно указать точку вручную" }
+    val location=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if(it.values.any { ok -> ok }) locate() else locationStatus="Доступ к геолокации не предоставлен. Можно выбрать точку вручную." }
+    fun requestCurrentLocation() {
+        if (locating || geocoding) return
+        if (locationPermissions.any(ctx::allowed)) locate() else location.launch(locationPermissions)
+    }
     val cameraPerm=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { camera=it; if(!it) status="Для визира нужен доступ к камере" }
     var discovered by remember { mutableStateOf<List<SatellitePage>>(emptyList()) }
     LaunchedEffect(aired) {
@@ -245,9 +264,8 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
                         Text("Расстояние $distance · от точки установки, по орбитальной позиции",
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    TextButton({
-                        if (locationPermissions.any(ctx::allowed)) locate() else location.launch(locationPermissions)
-                    }, enabled = !locating) { Text("Рассчитать от моего GPS") }
+                    TextButton(::requestCurrentLocation, enabled = !locating && !geocoding) { Text(if(locating) "Определяю положение…" else "Рассчитать от моего GPS") }
+                    if(locationStatus.isNotBlank()) Text(locationStatus, style = MaterialTheme.typography.bodySmall)
                     TextButton({ radioMode = "Каналы"; aired = true }) {
                         Icon(Icons.Rounded.Search, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
@@ -290,9 +308,13 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
                         Icon(Icons.Rounded.Explore, if (follow) "Север сверху" else "Вращать по компасу",
                             tint = if (follow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    IconButton({ if (site == null) locationOpen = true else centerRequest++ },
-                        modifier = Modifier) { Icon(Icons.Rounded.MyLocation, "К точке установки") }
+                    IconButton(::requestCurrentLocation, enabled = !locating && !geocoding) {
+                        if(locating) CircularProgressIndicator(Modifier.size(23.dp), strokeWidth=2.dp)
+                        else Icon(Icons.Rounded.MyLocation, "Определить текущее положение телефона")
+                    }
                 }
+                Text(locationStatus.ifBlank { if(site != null) "Сохранённая точка · нажмите значок GPS для обновления" else "Нажмите значок GPS для определения местоположения" },
+                    Modifier.padding(horizontal=12.dp,vertical=2.dp),style=MaterialTheme.typography.labelSmall)
                 FieldMapLayers(layer) { layer = it }
                 val origin = site?.let { Pin(it.lat, it.lon, "Точка установки", isLocation = true) } ?: Pin(18.0, 0.0, "")
                 val azimuth = angles?.azimuth
@@ -305,7 +327,7 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
                 }
                 FieldMap(
                     origin, if (site == null) emptyList() else listOf(origin), ray,
-                    onPick = { lat = it.lat.toString(); lon = it.lon.toString() },
+                    onPick = { cancelLocate(); lat = it.lat.toString(); lon = it.lon.toString(); locationStatus = "Точка выбрана вручную" },
                     orientation = if (follow) -(heading?.heading ?: 0.0).toInt().toFloat() else 0f,
                     modifier = Modifier.fillMaxWidth().weight(1f), layer = layer, recenter = centerRequest,
                     initialZoom = if (site == null) 2.0 else 15.0,
@@ -375,24 +397,25 @@ fun DishScreen(onFullscreen: (Boolean) -> Unit = {}) {
     if(locationOpen)ContourSheet(onDismissRequest={locationOpen=false}) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
             Text("Точка установки",style=MaterialTheme.typography.titleLarge)
-            Button({if(locationPermissions.any(ctx::allowed))locate() else location.launch(locationPermissions)},Modifier.fillMaxWidth()) {Icon(Icons.Rounded.MyLocation,null);Spacer(Modifier.width(8.dp));Text("Получить координаты GPS")}
+            Button(::requestCurrentLocation,Modifier.fillMaxWidth(),enabled=!locating && !geocoding) {Icon(Icons.Rounded.MyLocation,null);Spacer(Modifier.width(8.dp));Text(if(locating)"Определяю положение…" else "Получить координаты GPS")}
+            if(locationStatus.isNotBlank())Text(locationStatus,style=MaterialTheme.typography.bodySmall)
             if(status.isNotBlank())Text(status,style=MaterialTheme.typography.bodySmall)
             OutlinedTextField(address,{address=it},Modifier.fillMaxWidth(),label={Text("Город, улица или адрес")},singleLine=true)
-            TextButton({scope.launch {
+            TextButton({cancelLocate();scope.launch {
                 geocoding=true
                 status="Поиск адреса…"
                 try {
                     @Suppress("DEPRECATION")
                     val found=withTimeoutOrNull(12000){withContext(Dispatchers.IO){Geocoder(ctx).getFromLocationName(address.trim(),1)?.firstOrNull()}}
                     if(found==null)status="Адрес не найден. Введите координаты или используйте GPS."
-                    else {lat=found.latitude.toString();lon=found.longitude.toString();status=found.getAddressLine(0) ?: "Точка найдена"}
+                    else {lat=found.latitude.toString();lon=found.longitude.toString();locationStatus="Точка найдена по адресу";status=found.getAddressLine(0) ?: "Точка найдена"}
                 } catch(e:CancellationException){throw e}
                 catch(e:Exception){status="Служба поиска адресов недоступна. Можно ввести координаты вручную."}
                 finally {geocoding=false}
             }},enabled=address.isNotBlank() && !geocoding){Text(if(geocoding)"Поиск…" else "Найти адрес")}
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(lat,{lat=it},Modifier.weight(1f),label={Text("Широта")},singleLine=true,isError=lat.isNotBlank() && (lat.replace(',','.').toDoubleOrNull()?.let{it !in -90.0..90.0} ?: true))
-                OutlinedTextField(lon,{lon=it},Modifier.weight(1f),label={Text("Долгота")},singleLine=true,isError=lon.isNotBlank() && (lon.replace(',','.').toDoubleOrNull()?.let{it !in -180.0..180.0} ?: true))
+                OutlinedTextField(lat,{cancelLocate();lat=it;locationStatus="Точка введена вручную"},Modifier.weight(1f),label={Text("Широта")},singleLine=true,isError=lat.isNotBlank() && (lat.replace(',','.').toDoubleOrNull()?.let{it !in -90.0..90.0} ?: true))
+                OutlinedTextField(lon,{cancelLocate();lon=it;locationStatus="Точка введена вручную"},Modifier.weight(1f),label={Text("Долгота")},singleLine=true,isError=lon.isNotBlank() && (lon.replace(',','.').toDoubleOrNull()?.let{it !in -180.0..180.0} ?: true))
             }
             FilledTonalButton({locationOpen=false},Modifier.fillMaxWidth(),enabled=site!=null){Text("Готово")}
         }

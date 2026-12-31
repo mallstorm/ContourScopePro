@@ -8,6 +8,17 @@ import ms.contour.scope.satellite.*
 import ms.contour.scope.radio.*
 
 class RadioSatelliteTest {
+    @Test fun explicitDishGpsRefreshRejectsPreviouslyCachedFixAndAcceptsNewFix() {
+        val request = 120_000_000_000L
+        val now = request + 2_000_000_000L
+        assertTrue(validFixTime(request - 1_000_000_000L, now, null))
+        assertFalse(validFixTime(request - 1_000_000_000L, now, request))
+        assertTrue(validFixTime(request + 1_000_000_000L, now, request))
+        assertTrue(validFixTime(request, now, request))
+        assertFalse(validFixTime(now + 1L, now, request))
+        assertFalse(validFixTime(0L, now, request))
+        assertFalse(validFixTime(now - 31_000_000_000L, now, null))
+    }
     @Test fun visorAimingUsesCameraAxesDeclinationAndDisplayRotation() {
         val cameraNorth = floatArrayOf(1f, 0f, 0f, 0f, 0f, -1f, 0f, 1f, 0f)
         val target = DishAngles(17.0, 1.0, null, 42000.0)
