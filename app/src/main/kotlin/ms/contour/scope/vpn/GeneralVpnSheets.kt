@@ -110,7 +110,13 @@ internal fun GeneralVpnSourcesSheet(vm: VpnViewModel, close: () -> Unit, add: ()
         }
     }
     remove?.let { s -> AlertDialog(onDismissRequest={remove=null},title={Text("Удалить подписку?")},
-        text={Text("Удалится только ссылка на «"+s.name+"». Все импортированные профили сохранятся.")},
+        text={Column {
+            Text("По умолчанию удалится только ссылка на «"+s.name+"». Все импортированные профили сохранятся.")
+            TextButton(onClick={vm.removeGeneralSource(s.id,true);remove=null},enabled=!vm.active&&!vm.busy){
+                Text("Удалить также непересекающиеся профили")
+            }
+            Text("Выбранный профиль, резерв, избранные и общие с другими подписками останутся.",style=MaterialTheme.typography.bodySmall)
+        }},
         confirmButton={TextButton(onClick={vm.removeGeneralSource(s.id);remove=null}){Text("Удалить")}},
         dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}}) }
 }

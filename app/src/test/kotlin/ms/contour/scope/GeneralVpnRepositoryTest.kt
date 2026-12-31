@@ -28,6 +28,7 @@ class GeneralVpnRepositoryTest {
             data["manual"]="manual" to info
         }
         override fun all()=data.values.map {it.second}
+        override fun delete(id:String)=data.remove(id)!=null
         override fun insert(raw: String): Pair<String,Boolean> {
             val parsed=XrayProfileParser.parse(raw)
             val key=parsed.type+"|"+parsed.endpoint+"|"+(parsed.outbound?.toString()?:parsed.fullConfig?.toString())
@@ -204,4 +205,34 @@ class GeneralVpnRepositoryTest {
         assertEquals(1,batch.placeholders);assertEquals(1,batch.profiles.size)
         assertTrue(batch.profiles.single().contains("valid.example"))
     }
+
+    @Test fun mixedGeneralSubscriptionRecognizesRealSingBoxAndXrayUris() {
+        val hy="hysteria2://pass123@h.example:443?sni=real.example&obfs=salamander&obfs-password=obfs123#Hy"
+        val tuic="tuic://00000000-0000-4000-8000-000000000001@tuic.example:443?password=pw123&sni=cert.example"
+        val body=link("x.example")+"\n"+hy+"\n"+tuic+"\n"+hy+"\nnot a key"
+        val parsed=GeneralVpnRepository.parseBatch(body)
+        assertEquals(3,parsed.profiles.size);assertEquals(1,parsed.skipped)
+        assertTrue(hy in parsed.profiles);assertTrue(tuic in parsed.profiles)
+        val json=org.json.JSONArray().put(link("x.example")).put(hy)
+        assertEquals(2,GeneralVpnRepository.parse(json.toString()).size)
+    }
+
+    @Test fun removalCleanupOnlyRemovesIsolatedUnprotectedMembership() {
+        val vault=Vault();val profiles=Catalogue()
+        val shared=link("same.example");val alone=link("alone.example");val selected=link("selected.example")
+        val repo=GeneralVpnRepository.forTest(profiles,vault){req->
+            val body=if(req.url.endsWith("/a"))listOf(shared,alone,selected).joinToString("\n") else shared
+            SafeHttp.Response(200,body.toByteArray())
+        }
+        repo.importProfiles("https://feed.example/a","A")
+        repo.importProfiles("https://feed.example/b","B")
+        val keep=profiles.all().single{it.endpoint=="selected.example:443"}.id
+        val a=repo.sources().single{it.name=="A"}
+        assertEquals(1,repo.removeWithCleanup(a.id,true,setOf(keep)){true})
+        assertTrue(profiles.all().any{it.endpoint=="same.example:443"})
+        assertTrue(profiles.all().any{it.endpoint=="selected.example:443"})
+        assertTrue(profiles.all().any{it.id=="manual"})
+        assertFalse(profiles.all().any{it.endpoint=="alone.example:443"})
+    }
+
 }

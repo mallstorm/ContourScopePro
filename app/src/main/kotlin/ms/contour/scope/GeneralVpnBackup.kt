@@ -21,7 +21,7 @@ object GeneralVpnBackup {
     private fun protocol(value:String)=value.lowercase().takeIf{it.matches(Regex("[a-z0-9_-]{1,24}"))}.orEmpty()
 
     @JvmStatic fun export(context:Context):JSONObject {
-        val profiles=runCatching{XrayProfileStore(context).profiles()}
+        val profiles=runCatching{GeneralVpnRepository(context).catalogue()}
         val sources=runCatching{GeneralVpnRepository(context).sources()}
         val p=JSONArray()
         profiles.getOrDefault(emptyList()).forEach{p.put(JSONObject().put("name",name(it.name,"Профиль")).put("type",protocol(it.type)).put("endpoint",endpoint(it.endpoint)))}

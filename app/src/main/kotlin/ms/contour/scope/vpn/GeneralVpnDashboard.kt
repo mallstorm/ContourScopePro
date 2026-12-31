@@ -196,6 +196,8 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                     Text("ТРАФИК VPN",fontSize=9.sp,lineHeight=11.sp,color=GeneralMuted,fontWeight=FontWeight.Bold)
                     Text(if(vm.generalTrafficAvailable)"↓ "+GeneralVpnPresentation.rate(vm.generalDownRate)+"   ↑ "+GeneralVpnPresentation.rate(vm.generalUpRate) else "↓ —   ↑ —",
                         fontSize=11.sp,lineHeight=13.sp,color=if(vm.generalTrafficAvailable)GeneralGood else GeneralMuted)
+                    if(vm.active) Text(vm.generalBridgeTotals?.let { (down,up) -> "TUN с замера: ↓ "+GeneralVpnPresentation.rate(down).removeSuffix("/с")+" ↑ "+GeneralVpnPresentation.rate(up).removeSuffix("/с") } ?: "TUN: ожидаем счётчики",
+                        fontSize=9.sp,lineHeight=11.sp,color=GeneralMuted,maxLines=2)
                 }
                 OutlinedButton(onClick={if(vm.active || vm.busy)vm.stop() else connect()},enabled=vm.active || vm.busy || !vm.generalLoading && !vm.generalSelecting && !(vm.mode==VpnMode.SERVER && selected?.placeholder==true),shape=RoundedCornerShape(9.dp),
                     contentPadding=PaddingValues(horizontal=12.dp),modifier=Modifier.height(34.dp),border=BorderStroke(1.dp,GeneralAccent)) {
@@ -216,8 +218,10 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                     TextButton(onClick={menu=null;sources=true}){Text("Управление подписками")}
                 } else {
                     TextButton(onClick={vm.toggleGeneralFavorite(p.id);menu=null}) { Text(if(p.favorite)"Убрать из избранных" else "В избранные") }
-                    TextButton(onClick={vm.setReserve(p.id);menu=null}) { Text(if(vm.reserveServer==p.id)"Убрать резерв" else "Сделать резервным") }
-                    TextButton(onClick={menu=null;page(1)}) { Text("Подробности / резервное переключение") }
+                    if(!p.id.startsWith("uce:")) {
+                        TextButton(onClick={vm.setReserve(p.id);menu=null}) { Text(if(vm.reserveServer==p.id)"Убрать резерв" else "Сделать резервным") }
+                        TextButton(onClick={menu=null;page(1)}) { Text("Подробности / резервное переключение") }
+                    } else Text("Движок sing-box. Проверка выхода выполняется после подключения. Для смены профиля сначала отключите VPN.",color=GeneralMuted)
                 }
             }
         },confirmButton={if(p.placeholder)TextButton(onClick={menu=null}){Text("Закрыть")}
@@ -225,7 +229,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
             dismissButton={TextButton(onClick={menu=null;remove=p},enabled=!p.running){Text(if(p.placeholder)"Удалить заглушку" else "Удалить")}})
     }
     rename?.let { p -> TextDialog("Название сервера",p.name,"Название",onClose={rename=null}) {vm.renameServer(p.id,it);rename=null} }
-    remove?.let { p -> AlertDialog(onDismissRequest={remove=null},title={Text(if(p.placeholder)"Удалить ошибочную запись?" else "Удалить профиль?")},text={Text(if(p.placeholder)"Удалится только эта заглушка. Подписка и остальные профили сохранятся." else p.name)},
+    remove?.let { p -> AlertDialog(onDismissRequest={remove=null},title={Text(if(p.placeholder)"Удалить ошибочную запись?" else "Удалить профиль?")},text={Text(if(p.placeholder)"Удалится только эта заглушка. Подписка и остальные профили сохранятся." else if(p.id.startsWith("uce:")) "Будет убран из общего списка. Сервер в сканере и карточках останется." else p.name)},
         confirmButton={TextButton(onClick={vm.deleteGeneral(p.id);remove=null}){Text("Удалить")}},
         dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}}) }
 }

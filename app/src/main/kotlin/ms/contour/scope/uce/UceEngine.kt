@@ -411,6 +411,19 @@ class UceEngine private constructor(internal val context: Context) {
         return profiles.size to added
     }
 
+    fun importGeneralAux(raw:String): Pair<Long,Boolean> {
+        val parsed = LinkParser.parse(raw,"general-vpn",true)
+            ?: throw IllegalArgumentException("Не удалось распознать вспомогательный профиль")
+        require(parsed.engine == Engine.SINGBOX &&
+            !ms.contour.scope.core.SubscriptionProfileSentinel.isError(parsed.name,parsed.endpoint,parsed.protocol.wire))
+        val added = db.insert(listOf(parsed)) > 0
+        val id = requireNotNull(db.idOf(parsed.fingerprint))
+        val stored = requireNotNull(db.byId(id))
+        require(!stored.blocked) { "Профиль исключён в сканере" }
+        changed()
+        return id to added
+    }
+
     data class OwnImport(val ids: List<Long>, val added: Int, val recognized: Int)
 
     /** Return both stored identifiers (including duplicates) and the true number of new records. */

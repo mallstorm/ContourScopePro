@@ -101,6 +101,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private var generalSelectionJob: Job? = null
     @Volatile private var failoverTicket = 0L
     var generalTrafficAvailable by mutableStateOf(false); private set
+    var generalBridgeTotals by mutableStateOf<Pair<Long,Long>?>(null); private set
     var generalUpRate by mutableStateOf(0L); private set
     var generalDownRate by mutableStateOf(0L); private set
     var generalConnectedForMillis by mutableStateOf(-1L); private set
@@ -109,27 +110,21 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     val generalHealthFailed get() = generalControlHealth == ms.contour.scope.VpnControlHealth.FAILED
     fun recoveredCatalogue() = ms.contour.scope.GeneralVpnBackup.recovered(context)
     fun recoveredCatalogueDetails(catalogue:org.json.JSONObject) = ms.contour.scope.GeneralVpnBackup.details(catalogue)
-    fun generalStatusTitle() = when {
-        generalSelecting && active -> "Проверяем новый сервер…"
-        busy -> if(lifecycle == HostsVpnService.STATE_STOPPING) "Отключаемся…" else "Подключаемся…"
-        active -> when(generalControlHealth) {
-            ms.contour.scope.VpnControlHealth.VERIFIED -> "HTTPS подтверждён"
-            ms.contour.scope.VpnControlHealth.PENDING -> "Туннель активен · проверяем"
-            ms.contour.scope.VpnControlHealth.FAILED -> "Туннель активен · выход не подтверждён"
-            else -> "Туннель активен · выход не проверен"
-        }
-        lifecycle == HostsVpnService.STATE_ERROR -> "Ошибка подключения"
-        else -> "VPN выключен"
-    }
+    fun generalStatusTitle() = GeneralVpnPresentation.statusTitle(generalSelecting,active,busy,
+        lifecycle==HostsVpnService.STATE_STOPPING,generalHealthVerified,generalHealthFailed,
+        generalControlHealth==ms.contour.scope.VpnControlHealth.PENDING,lifecycle==HostsVpnService.STATE_ERROR)
 
 
     private var generalPlaceholders by mutableStateOf<Set<String>>(emptySet())
     fun isGeneralPlaceholder(id: String) = id in generalPlaceholders
+    private var generalCatalogue by mutableStateOf<List<XrayProfileStore.Info>>(emptyList())
+    private var selectedAux by mutableStateOf("")
     fun generalProfiles(): List<GeneralVpnProfile> {
         val fromSource = generalSources.flatMap { source -> generalMembership[source.id].orEmpty() }.toSet()
-        return serverList.map { p -> GeneralVpnProfile(p.id,p.name.ifBlank { p.endpoint },p.type,p.endpoint,
+        return generalCatalogue.map { p -> GeneralVpnProfile(p.id,p.name.ifBlank { p.endpoint },p.type,p.endpoint,
             generalDetails[p.id].orEmpty(),p.id in fromSource,p.id in generalFavorites,serverPings[p.id],
-            p.id == selectedServer,serverActive && p.id == runningProfileId,p.id in generalPlaceholders) }
+            if(mode==VpnMode.SINGBOX)p.id==selectedAux else p.id==selectedServer,
+            active && p.id==runningProfileId,p.id in generalPlaceholders) }
     }
     private var generalMembership by mutableStateOf<Map<String,Set<String>>>(emptyMap())
     fun chooseGeneralColumns(value: Int) {
@@ -148,6 +143,9 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             listOfNotNull(stream?.optString("network")?.takeIf { it.isNotBlank() && it != "tcp" },
                 stream?.optString("security")?.takeIf { it.isNotBlank() && it != "none" }).joinToString(" · ")
         }.getOrElse { if(servers.isErrorPlaceholder(p.id))placeholders+=p.id;"" } }
+        generalCatalogue=generalRepo.catalogue()
+        selectedAux=state.getString(HostsVpnService.EXTRA_SINGBOX_ID,"").orEmpty()
+        generalDetails=generalDetails+generalCatalogue.filter{it.id.startsWith("uce:")}.associate{it.id to "sing-box"}
         generalPlaceholders=placeholders
         val sources = generalRepo.sources()
         generalMembership = sources.associate { it.id to it.members }
@@ -181,9 +179,22 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             appliedNote = result.getOrElse { "Подписки не обновлены; прежние профили сохранены" }
         }
     }
-    fun removeGeneralSource(id: String) = io { if(!generalLoading)generalRepo.remove(id) }
+    fun removeGeneralSource(id: String, cleanup: Boolean = false) = io {
+        if(generalLoading||generalSelecting)return@io
+        if(!cleanup){generalRepo.remove(id);return@io}
+        val manager=ms.contour.scope.vpn.session.VpnSessionManager
+        val ticket=manager.state.value.request
+        val protected=generalFavorites+setOf(selectedServer,selectedAux,runningProfileId,reserveServer)
+        var deleted=0
+        if(!manager.selectWhileIdle(ticket){deleted=generalRepo.removeWithCleanup(id,true,protected){true}})
+            appliedNote="Отключите VPN перед удалением профилей"
+        else appliedNote="Подписка удалена; убрано непересекающихся профилей: $deleted. Выбранный профиль, резерв и избранные сохранены."
+    }
 
     fun selectGeneral(id: String) {
+        val auxiliary=id.startsWith("uce:")
+        if(auxiliary && generalCatalogue.none{it.id==id}){appliedNote="Профиль недоступен";return}
+        if(auxiliary && active){appliedNote="Для смены движка или профиля sing-box сначала отключите VPN";return}
         if(isGeneralPlaceholder(id)){appliedNote="Это сообщение поставщика, а не сервер. Обновите подписку и удалите заглушку.";return}
         if(!GeneralVpnPresentation.canSelect(generalLoading,generalSelecting,busy,active,serverActive && !VpnSettings.directMode(context))) {
             appliedNote="Дождитесь операции или выключите VPN другого режима";return
@@ -201,14 +212,20 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 } else withContext(Dispatchers.IO) {
                     val committed=manager.selectWhileIdle(slot.request) {
                         if(version!=generalSelectionVersion) throw kotlinx.coroutines.CancellationException()
-                        servers.select(id)
+                        if(auxiliary) {
+                            check(state.edit().putString(HostsVpnService.EXTRA_SINGBOX_ID,id).putString("desiredMode",HostsVpnService.MODE_SINGBOX).commit())
+                        } else {
+                            servers.select(id)
+                            state.edit().putString("desiredMode",HostsVpnService.MODE_XRAY).apply()
+                            VpnSettings.setDirectMode(context,false)
+                        }
                     }
                     RotationReceipt.Result(committed,if(committed)"Сервер выбран для подключения" else "Выбор не применён: состояние VPN изменилось")
                 }
                 if(version!=generalSelectionVersion)return@launch
                 withContext(Dispatchers.IO) { reloadData() }
                 if(version!=generalSelectionVersion)return@launch
-                if(result.verified)mode=VpnMode.SERVER
+                if(result.verified)mode=if(auxiliary)VpnMode.SINGBOX else VpnMode.SERVER
                 appliedNote=result.message
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_: Exception) { if(version==generalSelectionVersion)appliedNote="Не удалось выбрать или проверить профиль" }
@@ -220,7 +237,11 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         val lifecycleNow=state.getString(HostsVpnService.KEY_STATE,"")
         val activeNow=lifecycleNow==HostsVpnService.STATE_ACTIVE
         if(generalLoading || generalSelecting || lifecycleNow in listOf(HostsVpnService.STATE_STARTING,HostsVpnService.STATE_STOPPING) || activeNow && actual==id)appliedNote="Работающий или запускающийся профиль нельзя удалить"
-        else servers.delete(id)
+        else {
+            generalRepo.deleteProfile(id)
+            if(id.startsWith("uce:") && state.getString(HostsVpnService.EXTRA_SINGBOX_ID,"")==id)
+                state.edit().remove(HostsVpnService.EXTRA_SINGBOX_ID).apply()
+        }
     }
 
 
@@ -302,6 +323,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         runningProfileId = actualId
         val bridge = ms.contour.scope.VpnBridgeTraffic.read(context)
         generalTrafficAvailable = bridge.available
+        generalBridgeTotals = if (bridge.totalsAvailable) bridge.downBytesSinceSample to bridge.upBytesSinceSample else null
         generalUpRate = bridge.upBytesPerSecond
         generalDownRate = bridge.downBytesPerSecond
         generalConnectedForMillis = bridge.connectedForMillis
@@ -371,7 +393,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectServer(id: String) = selectGeneral(id)
-    fun renameServer(id: String, name: String) = io { servers.rename(id, name.trim()) }
+    fun renameServer(id: String, name: String) = io { generalRepo.renameProfile(id, name.trim()) }
     fun deleteServer(id: String) = deleteGeneral(id)
 
     // ---------- свои адреса ----------
@@ -531,6 +553,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private var errorSince = 0L
 
     fun setReserve(id: String) {
+        if(id.startsWith("uce:")){appliedNote="Резервная горячая смена пока только Xray";return}
         if(id!=reserveServer && isGeneralPlaceholder(id)){appliedNote="Диагностическую заглушку нельзя использовать как резерв";return}
         reserveServer = if (reserveServer == id) "" else id
         failoverPrefs.edit().putString("reserve", reserveServer).apply()

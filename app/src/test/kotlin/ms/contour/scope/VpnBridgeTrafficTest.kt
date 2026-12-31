@@ -25,10 +25,13 @@ class VpnBridgeTrafficTest {
         try {
             VpnBridgeTraffic.sample(101, 5, longArrayOf(1, 100, 200), 2000)
             assertFalse(VpnBridgeTraffic.readAt(context, 2000).available)
+            assertTrue(VpnBridgeTraffic.readAt(context, 2000).totalsAvailable)
+            assertEquals(0L, VpnBridgeTraffic.readAt(context, 2000).upBytesSinceSample)
             VpnBridgeTraffic.sample(101, 5, longArrayOf(1, 500, 2200), 4000)
             val r = VpnBridgeTraffic.readAt(context, 4000)
             assertTrue(r.available); assertEquals(200L, r.upBytesPerSecond); assertEquals(1000L, r.downBytesPerSecond)
             assertEquals(3000L, r.connectedForMillis)
+            assertEquals(400L,r.upBytesSinceSample); assertEquals(2000L,r.downBytesSinceSample)
             VpnBridgeTraffic.sample(102, 5, longArrayOf(1, 999999, 999999), 6000)
             assertEquals(200L, VpnBridgeTraffic.readAt(context, 6000).upBytesPerSecond)
             // Health state update for same session cannot reset connection duration.
@@ -37,14 +40,17 @@ class VpnBridgeTrafficTest {
             // Restart with a new bridge version, even with very large counters, needs a baseline.
             VpnBridgeTraffic.sample(101, 5, longArrayOf(2, 10000, 20000), 6000)
             assertFalse(VpnBridgeTraffic.readAt(context, 6000).available)
+            assertEquals(0L,VpnBridgeTraffic.readAt(context, 6000).upBytesSinceSample)
             VpnBridgeTraffic.sample(101, 5, longArrayOf(2, 12000, 24000), 8000)
             assertEquals(1000L, VpnBridgeTraffic.readAt(context, 8000).upBytesPerSecond)
             assertFalse(VpnBridgeTraffic.readAt(context, 20001).available)
+            assertFalse(VpnBridgeTraffic.readAt(context, 20001).totalsAvailable)
             // A reset/wrap or stale time interval must not generate an impossible rate.
             VpnBridgeTraffic.sample(101, 5, longArrayOf(2, 1, 1), 21000)
             assertFalse(VpnBridgeTraffic.readAt(context, 21000).available)
             VpnBridgeTraffic.sample(101, 5, longArrayOf(2, 21, 41), 22000)
             assertEquals(40L, VpnBridgeTraffic.readAt(context, 22000).downBytesPerSecond)
+            assertEquals(40L, VpnBridgeTraffic.readAt(context, 22000).downBytesSinceSample)
             VpnBridgeTraffic.sample(101, 5, null, 23000)
             assertFalse(VpnBridgeTraffic.readAt(context, 23000).available)
         } finally { VpnBridgeTraffic.clear(101, 5) }
@@ -61,6 +67,7 @@ class VpnBridgeTrafficTest {
         try {
             VpnBridgeTraffic.sample(201, 8, longArrayOf(1, 900, 900), 5000)
             assertFalse(VpnBridgeTraffic.readAt(context, 5000).available)
+            assertFalse(VpnBridgeTraffic.readAt(context, 5000).totalsAvailable)
             assertEquals(1000L, VpnBridgeTraffic.readAt(context, 5000).connectedForMillis)
             active("", HostsVpnService.MODE_BASIC)
             VpnBridgeTraffic.transition(201, 9, HostsVpnService.MODE_BASIC, "", true, 6000)

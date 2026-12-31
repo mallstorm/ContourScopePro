@@ -22,8 +22,12 @@ public final class VpnBridgeTraffic {
     public static final class Reading {
         public final boolean available;
         public final long upBytesPerSecond, downBytesPerSecond, connectedForMillis;
-        private Reading(boolean available, long up, long down, long connected) {
+        public final boolean totalsAvailable;
+        public final long upBytesSinceSample, downBytesSinceSample;
+        private Reading(boolean available, long up, long down, long connected) { this(available,up,down,connected,false,0,0); }
+        private Reading(boolean available, long up, long down, long connected, boolean totals, long totalUp, long totalDown) {
             this.available = available; upBytesPerSecond = up; downBytesPerSecond = down; connectedForMillis = connected;
+            totalsAvailable=totals; upBytesSinceSample=totalUp; downBytesSinceSample=totalDown;
         }
     }
 
@@ -31,7 +35,7 @@ public final class VpnBridgeTraffic {
         final long ticket, started;
         final int generation;
         final String mode, profile;
-        long bridge = -1, lastAt = -1, lastUp, lastDown, upRate, downRate;
+        long bridge = -1, lastAt = -1, lastUp, lastDown, upRate, downRate, baselineUp, baselineDown;
         boolean available;
         Session(long ticket, int generation, String mode, String profile, long now) {
             this.ticket = ticket; this.generation = generation; this.mode = mode; this.profile = profile; started = now;
@@ -65,6 +69,10 @@ public final class VpnBridgeTraffic {
             s.resetSample(); return;
         }
         final long epoch = snapshot[0], up = snapshot[1], down = snapshot[2];
+        // Reset the baseline for a new bridge/profile or a counter reset; never credit prior traffic.
+        if (s.bridge != epoch || s.lastAt < 0 || now <= s.lastAt || up < s.lastUp || down < s.lastDown) {
+            s.baselineUp=up; s.baselineDown=down;
+        }
         if (s.bridge == epoch && s.lastAt >= 0 && now > s.lastAt &&
                 now - s.lastAt <= MAX_SAMPLE_AGE_MS && up >= s.lastUp && down >= s.lastDown) {
             s.upRate = rate(up - s.lastUp, now - s.lastAt);
@@ -90,7 +98,9 @@ public final class VpnBridgeTraffic {
         if (!HostsVpnService.STATE_ACTIVE.equals(p.getString(HostsVpnService.KEY_STATE, "")) ||
                 !p.getBoolean("active", false) || !s.mode.equals(p.getString("mode", "")) ||
                 !s.profile.equals(p.getString("profileId", ""))) return new Reading(false, 0, 0, -1);
-        boolean currentRate = s.available && s.lastAt >= 0 && now >= s.lastAt && now - s.lastAt <= MAX_SAMPLE_AGE_MS;
-        return new Reading(currentRate, currentRate ? s.upRate : 0, currentRate ? s.downRate : 0, now - s.started);
+        boolean freshCounters = s.bridge >= 0 && s.lastAt >= 0 && now >= s.lastAt && now - s.lastAt <= MAX_SAMPLE_AGE_MS;
+        boolean currentRate = s.available && freshCounters;
+        return new Reading(currentRate, currentRate ? s.upRate : 0, currentRate ? s.downRate : 0, now - s.started,
+                freshCounters, freshCounters ? s.lastUp-s.baselineUp : 0, freshCounters ? s.lastDown-s.baselineDown : 0);
     }
 }

@@ -260,6 +260,22 @@ public final class HostsVpnService extends VpnService {
      * HEV bridge, but routes all TCP/UDP through a separate sing-box process.
      * The site-wide Xray runtime is never initialized in this mode.
      */
+    static String generalAuxIdentity(String raw) {
+        try {
+            ms.contour.scope.uce.ServerRecord r = ms.contour.scope.uce.LinkParser.INSTANCE.parse(raw,"general-vpn",true);
+            if (r == null || r.getEngine()!=ms.contour.scope.uce.Engine.SINGBOX ||
+                ms.contour.scope.core.SubscriptionProfileSentinel.isError(r.getName(),r.getEndpoint(),r.getProtocol().getWire())) return "";
+            ms.contour.scope.keys.SingBoxConfig.INSTANCE.build(raw,10808); return r.getFingerprint();
+        } catch (Exception ignored) { return ""; }
+    }
+    static String generalAuxFile(String raw) { try { return ms.contour.scope.keys.SingBoxConfig.INSTANCE.importProfile(raw).getLink(); } catch (Exception ignored) { return ""; } }
+    static kotlin.Pair<Long,Boolean> importGeneralAux(Context context,String raw) { return ms.contour.scope.uce.UceEngine.get(context).importGeneralAux(raw); }
+    static XrayProfileStore.Info generalAuxInfo(Context context,long id) {
+        ms.contour.scope.uce.ServerRecord r=ms.contour.scope.uce.UceEngine.get(context).server(id);
+        if(r==null||r.getBlocked()||r.getLink().isEmpty()||r.getEngine()!=ms.contour.scope.uce.Engine.SINGBOX)return null;
+        XrayProfileStore.Info i=new XrayProfileStore.Info();i.id="uce:"+id;i.name=r.getName();i.type=r.getProtocol().getWire();i.endpoint=r.getEndpoint();i.configured=true;i.updatedAt=r.getDiscoveredAt();return i;
+    }
+
     private void startSingBoxVpn(final int token, final int request, Network underlay) throws Exception {
         if (!supportsArm64()) throw new IllegalStateException("sing-box требуется arm64-v8a");
         String selectedId = getSharedPreferences(PREFS, MODE_PRIVATE).getString(EXTRA_SINGBOX_ID, "");
@@ -678,7 +694,7 @@ public final class HostsVpnService extends VpnService {
     }
 
     private static final class AppScopeException extends IllegalStateException {
-        AppScopeException() { super("Выбранные приложения недоступны. Заново откройте список приложений VPN."); }
+        AppScopeException() { super("Не удалось применить весь список приложений VPN. Проверьте выбранные приложения."); }
     }
 
     /** Full-tunnel scope: all apps except ContourScope itself, or a non-empty Android allowlist. */
@@ -686,13 +702,14 @@ public final class HostsVpnService extends VpnService {
         java.util.Set<String> targets = ms.contour.scope.vpn.VpnSettings.targetApps(this);
         if (!targets.isEmpty() && ms.contour.scope.vpn.VpnSettings.targetsExcluded(this)) {
             // «Контур» всегда исключён, чтобы туннель не замкнулся сам на себя.
-            try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { }
+            try { builder.addDisallowedApplication(getPackageName()); } catch (Exception e) { throw new AppScopeException(); }
             int excluded = 0;
             for (String app : targets) {
                 if (app == null || app.length() == 0 || app.equals(getPackageName())) continue;
                 try { builder.addDisallowedApplication(app); excluded++; } catch (Exception ignored) { }
             }
-            VpnDiagnostics.log(this, "VPN_APP_SCOPE", "all except: " + excluded);
+            VpnDiagnostics.log(this, "VPN_APP_SCOPE", "all except: " + excluded + "/" + targets.size());
+            if (excluded != targets.size()) throw new AppScopeException();
             return;
         }
         int allowed = 0;
@@ -700,9 +717,9 @@ public final class HostsVpnService extends VpnService {
             if (app == null || app.length() == 0 || app.equals(getPackageName())) continue;
             try { builder.addAllowedApplication(app); allowed++; } catch (Exception ignored) { }
         }
-        if (!targets.isEmpty() && allowed == 0) throw new AppScopeException();
-        if (targets.isEmpty()) { try { builder.addDisallowedApplication(getPackageName()); } catch (Exception ignored) { } }
-        VpnDiagnostics.log(this, "VPN_APP_SCOPE", allowed == 0 ? "all apps" : "selected apps: " + allowed);
+        VpnDiagnostics.log(this, "VPN_APP_SCOPE", targets.isEmpty() ? "all apps except Contour" : "selected apps: " + allowed + "/" + targets.size());
+        if (allowed != targets.size()) throw new AppScopeException();
+        if (targets.isEmpty()) { try { builder.addDisallowedApplication(getPackageName()); } catch (Exception e) { throw new AppScopeException(); } }
     }
 
     XrayConfigBuilder.ConfigResult buildXrayConfig(boolean direct, XrayProfileStore profileStore, XrayProfileStore.Info selectedProfile) throws Exception {

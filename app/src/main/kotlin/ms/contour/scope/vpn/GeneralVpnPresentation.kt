@@ -8,6 +8,19 @@ enum class GeneralVpnFilter(val title: String) { ALL("Все"), SUBSCRIPTIONS("�
 enum class GeneralVpnSort(val title: String) { PING("Пинг ↑"), NAME("Название"), RECENT("Исходный порядок") }
 
 internal object GeneralVpnPresentation {
+    fun statusTitle(selecting:Boolean,active:Boolean,busy:Boolean,stopping:Boolean,
+                    verified:Boolean,failed:Boolean,pending:Boolean,error:Boolean):String = when {
+        selecting&&active -> "Проверяем новый сервер…"
+        busy -> if(stopping)"Отключаемся…" else "Подключаемся…"
+        active -> when {
+            verified -> "HTTPS подтверждён"
+            pending -> "Туннель активен · проверяем"
+            failed -> "Туннель активен · выход не подтверждён"
+            else -> "Туннель активен · выход не проверен"
+        }
+        error -> "Ошибка подключения"
+        else -> "VPN выключен"
+    }
     fun rate(value: Long): String = when {
         value < 0 -> "—"
         value >= 1024*1024 -> String.format(java.util.Locale.ROOT,"%.1f МБ/с",value/(1024.0*1024))

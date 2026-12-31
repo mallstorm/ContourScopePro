@@ -18,6 +18,8 @@ class GeneralVpnRepository private constructor(
     interface Profiles {
         fun all(): List<XrayProfileStore.Info>
         fun insert(raw: String): Pair<String, Boolean>
+        fun delete(id:String):Boolean = false
+        fun rename(id:String,name:String):Boolean = false
     }
     interface Secrets { fun get(key: String): String; fun put(key: String, value: String); fun has(key: String): Boolean }
     data class Source(val id: String, val name: String, val host: String, val members: Set<String>, val updatedAt: Long)
@@ -28,11 +30,35 @@ class GeneralVpnRepository private constructor(
     constructor(context: Context) : this(
         object : Profiles {
             private val store = XrayProfileStore(context.applicationContext)
-            override fun all() = store.profiles()
+            private val aux = context.applicationContext.getSharedPreferences("general_vpn_aux",Context.MODE_PRIVATE)
+            private fun ids()=aux.getStringSet("ids",emptySet()).orEmpty().toSet()
+            override fun all() = store.profiles() + ids().mapNotNull { id ->
+                val number=id.removePrefix("uce:").toLongOrNull()?:return@mapNotNull null
+                HostsVpnService.generalAuxInfo(context,number)?.apply { name=aux.getString("name:$id",name).orEmpty().ifBlank { name } }
+            }
             override fun insert(raw: String): Pair<String, Boolean> {
+                if(HostsVpnService.generalAuxIdentity(raw).isNotBlank()){
+                    val stored=HostsVpnService.importGeneralAux(context,raw)
+                    val id="uce:${stored.first}"; val before=ids()
+                    check(aux.edit().putStringSet("ids",before+id).commit()){ "Не удалось сохранить профиль в общем списке" }
+                    return id to (id !in before)
+                }
                 val created = booleanArrayOf(false)
                 val info = store.importFromCatalogue(raw, created)
                 return info.id to created[0]
+            }
+            override fun delete(id:String):Boolean {
+                if(id.startsWith("uce:")){
+                    val before=ids();if(id !in before)return false
+                    // Only remove general-catalogue membership. Never erase a server shared by application cards.
+                    return aux.edit().putStringSet("ids",before-id).remove("name:$id").commit()
+                }
+                if(store.profiles().none{it.id==id})return false
+                store.delete(id);return true
+            }
+            override fun rename(id:String,name:String):Boolean {
+                if(id.startsWith("uce:"))return id in ids()&&aux.edit().putString("name:$id",name).commit()
+                store.rename(id,name);return true
             }
         },
         object : Secrets {
@@ -80,6 +106,13 @@ class GeneralVpnRepository private constructor(
         fun parseBatch(raw: String): Batch {
             require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Список больше 2 МБ" }
             var body = raw.trim().removePrefix("\uFEFF")
+            fun normalizeLocal(value:String):String {
+                val hasLinks=value.lineSequence().any{it.trimStart().matches(Regex("^[A-Za-z0-9]+://.*"))}
+                val structured=value.contains("[Interface]",true)&&value.contains("[Peer]",true) ||
+                    value.lineSequence().any{it.trimStart().startsWith("remote ")}
+                return if(!hasLinks&&structured) HostsVpnService.generalAuxFile(value).ifBlank{value} else value
+            }
+            body=normalizeLocal(body)
             if (!body.startsWith("{") && !body.startsWith("[") && "://" !in body) {
                 val compact = body.filterNot(Char::isWhitespace)
                 if(compact.isNotEmpty() && compact.matches(Regex("[A-Za-z0-9+/_=-]+")))
@@ -87,9 +120,10 @@ class GeneralVpnRepository private constructor(
                         .recoverCatching { String(Base64.decode(compact,Base64.DEFAULT or Base64.URL_SAFE),Charsets.UTF_8) }
                         .getOrDefault(body).trim().removePrefix("\uFEFF")
             }
+            body=normalizeLocal(body)
             val array=if(body.startsWith("["))runCatching { JSONArray(body) }.getOrNull() else null
             val links=when {
-                array!=null -> { require(array.length()<=5000) { "Слишком много строк подписки" }; (0 until array.length()).map { array.optJSONObject(it)?.toString() ?: "" } }
+                array!=null -> { require(array.length()<=5000) { "Слишком много строк подписки" }; (0 until array.length()).map { i -> when(val item=array.opt(i)){is JSONObject->item.toString();is String->item.trim();else->""} } }
                 body.startsWith("{") -> listOf(body)
                 else -> body.lines().map(String::trim).filter(String::isNotEmpty)
             }
@@ -99,6 +133,12 @@ class GeneralVpnRepository private constructor(
                 if(line.startsWith("#"))continue
                 val parsed=runCatching { XrayProfileParser.parse(line) }.getOrNull()
                 if(parsed==null){
+                    val auxiliary=HostsVpnService.generalAuxIdentity(line)
+                    if(auxiliary.isNotBlank()){
+                        if(seen.add("aux:"+auxiliary))result+=line
+                        require(result.size<=MAX_PROFILES) { "Не больше 500 действительных профилей" }
+                        continue
+                    }
                     val status=runCatching { JSONObject(line) }.getOrNull()
                     if(ms.contour.scope.core.SubscriptionProfileSentinel.isError(line,"","") ||
                         listOf("error","message").any { key -> ms.contour.scope.core.SubscriptionProfileSentinel.isError(status?.optString(key).orEmpty(),"","") })placeholders++
@@ -143,6 +183,26 @@ class GeneralVpnRepository private constructor(
     fun sources(): List<Source> = synchronized(lock) {
         val ids = profiles.all().map { it.id }.toSet()
         read().map { Source(it.id,it.name,URI(it.url).host,it.members.intersect(ids),it.updatedAt) }
+    }
+
+    fun catalogue():List<XrayProfileStore.Info> = synchronized(lock) { profiles.all() }
+    fun deleteProfile(id:String):Boolean = synchronized(lock){profiles.delete(id)}
+    fun renameProfile(id:String,name:String):Boolean = synchronized(lock){
+        val clean=name.trim().filterNot(Char::isISOControl).take(120)
+        require(clean.isNotBlank());profiles.rename(id,clean)
+    }
+
+    /** Removing a subscription does not delete shared, selected, favourite or reserved profiles.
+     * Optional cleanup only removes isolated catalogue members; UCE-shared records stay in UCE. */
+    fun removeWithCleanup(id:String,cleanup:Boolean,protected:Set<String>,canDelete:()->Boolean):Int = synchronized(lock){
+        val items=read()
+        val source=items.singleOrNull{it.id==id}?:return@synchronized 0
+        val remaining=items.filterNot{it.id==id}
+        val shared=remaining.flatMap{it.members}.toSet()
+        val candidates=source.members-shared-protected
+        save(remaining)
+        if(!cleanup)return@synchronized 0
+        candidates.count { candidate -> canDelete() && runCatching { profiles.delete(candidate) }.getOrDefault(false) }
     }
 
     /** URL and all credentials remain solely in encrypted storage. An update never selects/deletes a profile. */
