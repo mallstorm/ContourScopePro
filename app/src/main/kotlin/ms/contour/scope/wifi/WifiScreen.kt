@@ -35,6 +35,8 @@ fun WifiScreen() {
     var band by rememberSaveable{mutableStateOf("Все")}
     var query by rememberSaveable{mutableStateOf("")}
     var search by rememberSaveable{mutableStateOf(false)}
+    var room by rememberSaveable{mutableStateOf("")}
+    var allRooms by rememberSaveable{mutableStateOf(false)}
     val perms=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()){vm.start();vm.scan()}
     DisposableEffect(owner) {
         vm.start()
@@ -70,7 +72,7 @@ fun WifiScreen() {
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(mine?.ssid ?: vm.connectedSsid.takeUnless{it.isBlank() || it=="<unknown ssid>"} ?: "Нет подключённой сети",style=MaterialTheme.typography.titleSmall)
-                            Text("Измеритель по комнатам",style=MaterialTheme.typography.labelSmall)
+                            Text("Замеры сигнала по комнатам",style=MaterialTheme.typography.labelSmall)
                         }
                         Switch(vm.meterOn,{if(it)vm.startMeter() else vm.stopMeter()})
                     }
@@ -83,7 +85,24 @@ fun WifiScreen() {
                     if(vm.meterOn) {
                         Text(vm.liveRssi?.let{"$it dBm · ${WifiViewModel.quality(it)}"} ?: "Ожидание измерения…",style=MaterialTheme.typography.titleMedium)
                         if(vm.meterHistory.isNotEmpty())SignalChart(mapOf("Wi-Fi · RSSI" to vm.meterHistory),Modifier.height(140.dp))
+                        OutlinedTextField(room,{if(it.length<=50)room=it},Modifier.fillMaxWidth(),label={Text("Комната")},singleLine=true)
+                        OutlinedButton({vm.saveRoom(room)},enabled=!vm.roomSaving&&room.isNotBlank()&&vm.liveRssi!=null,modifier=Modifier.fillMaxWidth()){Text(if(vm.roomSaving)"Сохраняем…" else "Сохранить замер")}
+                        Text("Медиана последних показаний одной точки. Это не тепловая карта помещения.",style=MaterialTheme.typography.labelSmall)
+                        if(vm.roomNote.isNotBlank())Text(vm.roomNote,style=MaterialTheme.typography.labelSmall)
                     } else mine?.let{SignalBadge(it.level)}
+                }}
+            }
+            if(vm.roomHistory.isNotEmpty())item {
+                ElevatedCard(Modifier.fillMaxWidth()){Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){Text("Сохранённые замеры",Modifier.weight(1f),style=MaterialTheme.typography.titleSmall)
+                        TextButton({allRooms=!allRooms}){Text(if(allRooms)"Свернуть" else "Все (${vm.roomHistory.size})")}}
+                    for(r in vm.roomHistory.take(if(allRooms)50 else 5)){
+                        Row(verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){
+                            Text(r.label,style=MaterialTheme.typography.bodyMedium)
+                            Text("${r.count} показаний · ${r.minimum}…${r.maximum} dBm · ${clock(r.at)}" +
+                                (if(vm.meterIdentity.isNotBlank()&&vm.meterIdentity!=r.network)" · другая точка" else ""),style=MaterialTheme.typography.labelSmall)
+                        };SignalBadge(r.median)}
+                    }
                 }}
             }
             item {Chips(listOf("Все","2.4 ГГц","5 ГГц","6 ГГц"),band){band=it}}

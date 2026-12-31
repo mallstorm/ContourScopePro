@@ -14,6 +14,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -36,6 +38,13 @@ class WifiViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var meterJob: Job? = null
     private var meterBssid: String? = null
+    private var meterSamples:List<WifiRoomSamples.Sample> = emptyList()
+    var meterIdentity by mutableStateOf("");private set
+    internal var roomHistory by mutableStateOf<List<WifiRoomSamples.Measurement>>(emptyList());private set
+    var roomNote by mutableStateOf("");private set
+    var roomSaving by mutableStateOf(false);private set
+
+    init { viewModelScope.launch { roomHistory=withContext(Dispatchers.IO){WifiRoomStore.read(context)} } }
     var lastScanNote by mutableStateOf("")
 
     private val receiver = object : BroadcastReceiver() {
@@ -130,22 +139,38 @@ class WifiViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- живой сигнал для обхода по комнатам ----------
     fun startMeter() {
         if (meterOn) return
-        meterOn = true
+        meterOn = true;meterSamples=emptyList();meterHistory=emptyList();meterBssid=null;meterIdentity=""
         meterJob = viewModelScope.launch {
             while (isActive && meterOn) {
-                liveRssi = try {
-                    @Suppress("DEPRECATION")
-                    manager.connectionInfo?.rssi?.takeIf { it in -126..-1 }
-                } catch (e: Exception) { null }
                 @Suppress("DEPRECATION")
-                val bssid = runCatching { manager.connectionInfo?.bssid }.getOrNull()
-                if (bssid != meterBssid) { meterHistory = emptyList(); meterBssid = bssid }
-                liveRssi?.let { meterHistory = (meterHistory + (System.currentTimeMillis() to it)).takeLast(90) }
+                val info=runCatching{manager.connectionInfo}.getOrNull()
+                val bssid=info?.bssid
+                val identity=bssid?.let(WifiRoomSamples::fingerprint).orEmpty()
+                val connected=permissionGranted() && manager.isWifiEnabled && info!=null && info.networkId>=0 && identity.isNotBlank()
+                if(bssid!=meterBssid || !connected){meterHistory=emptyList();meterSamples=emptyList();meterBssid=bssid}
+                meterIdentity=if(connected)identity else ""
+                liveRssi=if(connected)info?.rssi?.takeIf{it in -126..-1} else null
+                liveRssi?.let {
+                    meterHistory=(meterHistory+(System.currentTimeMillis() to it)).takeLast(90)
+                    meterSamples=(meterSamples+WifiRoomSamples.Sample(identity,it,android.os.SystemClock.elapsedRealtime())).takeLast(20)
+                }
                 delay(1200)
             }
         }
     }
-    fun stopMeter() { meterJob?.cancel(); meterJob = null; meterOn = false; liveRssi = null }
+    fun saveRoom(label:String) {
+        if(roomSaving||!meterOn)return
+        val measurement=WifiRoomSamples.capture(label,meterIdentity,meterSamples,android.os.SystemClock.elapsedRealtime(),System.currentTimeMillis())
+        if(measurement==null){roomNote="Введите комнату и дождитесь хотя бы трёх свежих показаний одной точки Wi-Fi.";return}
+        roomSaving=true
+        viewModelScope.launch {
+            try{roomHistory=withContext(Dispatchers.IO){WifiRoomStore.add(context,measurement)};roomNote="Замер сохранён: ${measurement.median} dBm"}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_:Exception){roomNote="Не удалось сохранить замер"}
+            finally{roomSaving=false}
+        }
+    }
+    fun stopMeter() { meterJob?.cancel(); meterJob = null; meterOn = false; liveRssi = null;meterSamples=emptyList();meterIdentity="" }
 
     companion object {
         fun quality(rssi: Int): String = when {
