@@ -4,8 +4,14 @@ from check_rtsp import SPS,PPS,REALM,NONCE,PASSWORD,digest,read_request,packets,
 
 test=pathlib.Path(sys.argv[1]).resolve()
 
+def wait_marker(path):
+    until=time.monotonic()+10
+    while not path.exists():
+        assert time.monotonic()<until,f"owned gate timeout {path.name}"
+        time.sleep(.005)
+
 def run(mode, markers):
-    requests,authorized,accepted,errors=[],[],[],[]
+    requests,authorized,accepted,errors,late_attempt=[],[],[],[],[]
     with socket.socket() as listener:
         listener.bind(("127.0.0.1",0));listener.listen(2);listener.settimeout(15)
         port=listener.getsockname()[1];origin=f"rtsp://127.0.0.1:{port}"
@@ -42,6 +48,19 @@ def run(mode, markers):
                                 time.sleep(.008)
                                 if i%3==2:time.sleep(.04)
                             (markers/"sent").touch()
+                            if mode=="owner-revoke":
+                                wait_marker(markers/"revoked")
+                                # Exact no later application byte, no cleanup
+                                # requests. Only after EOF attempt another real
+                                # independently packetized burst to closed peer.
+                                assert raw.recv(1)==b"","wire after exact owner revoke"
+                                try:
+                                    raw.sendall(b"".join(packets()))
+                                    late_attempt.append("OS accepted send")
+                                except (ConnectionResetError,BrokenPipeError):
+                                    late_attempt.append("peer closed/reset")
+                                (markers/"late-attempt").touch()
+                                break
                         else:raise AssertionError(f"unexpected {method}")
             except BaseException as e:errors.append(repr(e))
         if mode!="preflight":
@@ -62,6 +81,8 @@ def run(mode, markers):
             assert len(accepted)==1 and f"source port={accepted[0]}" in r.stdout
             expected=["OPTIONS","OPTIONS","DESCRIBE","SETUP","PLAY"] if mode=="digest" else ["OPTIONS","DESCRIBE","SETUP","PLAY"]
             assert requests==expected and authorized==(expected[1:] if mode=="digest" else []),(mode,requests,authorized)
+        assert len(late_attempt)==(1 if mode=="owner-revoke" else 0),(mode,late_attempt)
+        if late_attempt:print("PASS independent actual late burst attempted after exact EOF",late_attempt[0],flush=True)
         print("PASS independent scoped player",mode,"connections",len(accepted),"requests",requests,"digest",authorized,"exact EOF/no TEARDOWN",flush=True)
 
 with tempfile.TemporaryDirectory(prefix="contour-scoped-player-") as root:

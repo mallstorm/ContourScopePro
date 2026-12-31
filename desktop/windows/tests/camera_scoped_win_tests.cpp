@@ -18,6 +18,7 @@ int color(const CameraPlayState& s){
     if(frame.bgra[i]>180&&frame.bgra[i+2]<85)return 2;
     return 0;
 }
+void touch(const std::filesystem::path& p){std::ofstream f(p,std::ios::binary);if(!f)throw std::runtime_error("owned marker");f<<"1";}
 void wait_file(const std::filesystem::path& p){auto end=std::chrono::steady_clock::now()+8s;while(!std::filesystem::exists(p)){require(std::chrono::steady_clock::now()<end,"owned marker timeout");std::this_thread::sleep_for(5ms);}}
 void reap(NativeCameraPlayer& player,std::uint64_t generation){
     auto end=std::chrono::steady_clock::now()+10s;
@@ -75,7 +76,19 @@ int main(int argc,char** argv){
         if(mode=="owner-revoke"){
             owner=false;auto limit=std::chrono::steady_clock::now()+2s;
             while(!lease->revoked()){require(std::chrono::steady_clock::now()<limit,"independent owner revoke timeout");std::this_thread::sleep_for(5ms);}
-            require(!player.state().frame,"revoked native lease exposed old frame");owner=true;
+            require(!player.state().frame,"revoked native lease exposed old frame");
+            // Gate the independent server's second burst AFTER the native
+            // lease reports actual revocation. Attempted send may still be
+            // accepted by OS or reset; neither is a decoded/published frame.
+            touch(markers/"revoked");
+            auto deadline=std::chrono::steady_clock::now()+8s;
+            while(!std::filesystem::exists(markers/"late-attempt")){
+                auto s=player.state();require(!s.frame&&s.generation==generation,"late frame while waiting for peer attempt");
+                require(std::chrono::steady_clock::now()<deadline,"owned late burst attempt missing");std::this_thread::sleep_for(5ms);
+            }
+            require(!player.state().frame&&player.state().generation==generation,"late burst published after revoke");
+            std::cout<<"PASS actual owner revoked before independent late burst attempt; no later state frame\n";
+            owner=true;
         }
         auto started=std::chrono::steady_clock::now();player.request_stop();
         auto elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-started).count();
