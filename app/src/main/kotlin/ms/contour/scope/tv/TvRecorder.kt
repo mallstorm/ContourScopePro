@@ -68,7 +68,9 @@ object TvRecorder {
         val ref = referrer.ifBlank { channel.referrer }
         val name = sanitize(channel.name).ifBlank { "Канал" } + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val spool = try {
-            File.createTempFile("${name}_", ".recording", outputDir(context))
+            val dir=outputDir(context)
+            if(dir.usableSpace<TsRecordingFormat.PACKET)throw IOException("Нет свободного места")
+            File.createTempFile("${name}_", ".recording", dir)
         } catch (_: IOException) {
             error = "Не удалось создать файл записи. Проверьте доступное место."
             finished = true
@@ -116,12 +118,14 @@ object TvRecorder {
                         }
                     } finally { initial.disconnect() }
                     if (hls != null && !done()) recordHls(hls, ua, ref, out, done)
+                    out.fd.sync()
                 }
             } catch (e: Exception) {
                 if (!done() || e is TvRecordingException) {
                     failure = (e as? TvRecordingException)?.message ?: "Не удалось продолжить запись: проверьте сеть и свободное место"
                 }
             }
+            try {
             if (bytesWritten == 0L) {
                 spool.delete()
                 filePath = ""
@@ -140,7 +144,9 @@ object TvRecorder {
                     error = "Не удалось завершить сохранение. Данные остались во временном файле."
                 }
             }
-            synchronized(this) {
+            } catch (_:Exception) {
+                error = "Не удалось завершить сохранение; данные могут оставаться во временном файле."
+            } finally { synchronized(this) {
                 activePath = null
                 recording = false
                 finished = true
@@ -150,7 +156,7 @@ object TvRecorder {
                     stopFlag.get() -> TaskCenter.State.CANCELLED
                     else -> TaskCenter.State.DONE
                 },if(bytesWritten>0) "Сохранено ${bytesWritten/1024} КБ" else "Запись не получена")
-            }
+            } }
         }, "ContourScope-TvRecord").start()
     }
 
@@ -165,69 +171,18 @@ object TvRecorder {
     private fun sanitize(name: String): String = name.map { if (it.isLetterOrDigit() || it == ' ' || it == '-') it else '_' }
         .joinToString("").trim().take(60)
 
-    private fun recordDirect(input: InputStream, out: FileOutputStream, expectedBytes: Long, done: () -> Boolean) {
-        val packet = TsRecordingFormat.PACKET
-        val buf = ByteArray(packet * 176)
-        var remainder = 0
-        while (!done()) {
-            val n = input.read(buf, remainder, buf.size - remainder)
-            if (n < 0) {
-                if (remainder > 0) throw TvRecordingException("Поток оборвался посреди MPEG-TS пакета")
-                if (expectedBytes >= 0 && bytesWritten != expectedBytes) throw TvRecordingException("Источник завершил поток раньше ожидаемого размера")
-                return
-            }
-            if (done()) return
-            val buffered = remainder + n
-            val aligned = buffered - buffered % packet
-            if (aligned > 0) {
-                if (!TsRecordingFormat.completeTs(buf, aligned)) throw TvRecordingException("Повреждённый MPEG-TS поток")
-                out.write(buf, 0, aligned)
-                bytesWritten += aligned
-                if(bytesWritten/(1024*1024) != (bytesWritten-aligned)/(1024*1024)) TaskCenter.progress(taskId,-1f,"Записано ${bytesWritten/1024} КБ")
-            }
-            remainder = buffered - aligned
-            if (remainder > 0) buf.copyInto(buf, 0, aligned, buffered)
-        }
+    private fun countRecorded(count:Int) {
+        val before=bytesWritten
+        bytesWritten+=count
+        if(bytesWritten/(1024*1024)!=before/(1024*1024))TaskCenter.progress(taskId,-1f,"Записано ${bytesWritten/1024} КБ")
     }
+    private fun recordDirect(input:InputStream,out:FileOutputStream,expectedBytes:Long,done:()->Boolean) =
+        TsRecordingWriter.direct(input,out,expectedBytes,done,::countRecorded)
 
-    private fun recordHls(first: Body, ua: String, ref: String, out: FileOutputStream, done: () -> Boolean) {
-        var current = first
-        var text = String(current.bytes, Charsets.UTF_8)
-        TsRecordingFormat.checkMaster(text)
-        val variants = StreamChecker.parseMaster(text, current.url)
-        if (variants.isNotEmpty()) {
-            val selected = variants.maxByOrNull { it.bandwidth } ?: return
-            current = fetch(selected.url, ua, ref, MAX_PLAYLIST, done)
-            text = String(current.bytes, Charsets.UTF_8)
-        }
-        val reloadUrl = current.url
-        var next: Long? = null
-        var emptyPolls = 0
-        while (!done()) {
-            val playlist = TsRecordingFormat.media(text)
-            val from = TsRecordingFormat.firstUnrecorded(playlist, next)
-            if (from >= playlist.segments.size) {
-                if (++emptyPolls >= 20 && !playlist.ended) throw TvRecordingException("Прямой эфир перестал обновляться")
-            } else emptyPolls = 0
-
-            for (i in from until playlist.segments.size) {
-                if (done()) return
-                val segmentUrl = URL(URL(current.url), playlist.segments[i]).toString()
-                val segment = fetch(segmentUrl, ua, ref, MAX_SEGMENT, done).bytes
-                if (done()) return
-                if (!TsRecordingFormat.completeTs(segment)) throw TvRecordingException("HLS-сегмент не является полным MPEG-TS")
-                out.write(segment)
-                bytesWritten += segment.size
-                TaskCenter.progress(taskId,-1f,"Записано ${bytesWritten/1024} КБ")
-                next = playlist.sequence + i + 1
-            }
-            if (playlist.ended || done()) return
-            repeat(4) { if (done()) return; Thread.sleep(1000) }
-            if (done()) return
-            current = fetch(reloadUrl, ua, ref, MAX_PLAYLIST, done)
-            text = String(current.bytes, Charsets.UTF_8)
-        }
-    }
+    private fun recordHls(first:Body,ua:String,ref:String,out:FileOutputStream,done:()->Boolean) =
+        TsRecordingWriter.hls(TsRecordingWriter.Body(first.url,first.bytes),out,done,
+            {url,limit->fetch(url,ua,ref,minOf(limit,MAX_SEGMENT),done).let{TsRecordingWriter.Body(it.url,it.bytes)}},
+            { repeat(4){if(!done())Thread.sleep(1000)} },::countRecorded)
 
     private data class Body(val url: String, val bytes: ByteArray)
 

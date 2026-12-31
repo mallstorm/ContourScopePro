@@ -112,6 +112,8 @@ class TvPlayerActivity : ComponentActivity() {
     private var landscape by mutableStateOf(false)
     private var interaction by mutableIntStateOf(0)
     private var seekEpoch by mutableLongStateOf(0)
+    private var playbackGeneration=0L
+    private var confirmedGeneration=-1L
     private var seekDragging by mutableStateOf(false)
 
     enum class Panel { NONE, CHANNELS, QUALITY, AUDIO, SUBTITLES, MORE, ARCHIVE }
@@ -136,16 +138,30 @@ class TvPlayerActivity : ComponentActivity() {
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) { cameraTimeout?.let { handler.removeCallbacks(it) }; error = ""; status = ""; triedAlternate = true; current?.let { markWorking(it) } }
+                if (state == Player.STATE_READY) { cameraTimeout?.let { handler.removeCallbacks(it) }; error = ""; status = if(confirmedGeneration==playbackGeneration)"" else "Плеер готов; ждём кадр"; triedAlternate = true }
                 if (state == Player.STATE_ENDED && archiveTitle.isNotEmpty()) { archiveTitle = ""; start() }
             }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { seekEpoch++; seekDragging = false }
-            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
+            override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying
+                if(isPlaying && exo.currentMediaItem?.mediaId=="contour-tv:$playbackGeneration" &&
+                    exo.currentTracks.groups.any{it.type==C.TRACK_TYPE_AUDIO&&it.isSelected} &&
+                    exo.currentTracks.groups.none{it.type==C.TRACK_TYPE_VIDEO&&it.isSelected}) {
+                    status="Аудиодорожка запущена"; if(archiveTitle.isEmpty())current?.let{markWorking(it,"Аудиодорожка запущена")}
+                }
+            }
             override fun onTracksChanged(tracks: Tracks) { tracksVersion++ }
             override fun onVideoSizeChanged(videoSize: VideoSize) { updateStats() }
             override fun onPlayerError(e: PlaybackException) { handleError(e) }
         })
         exo.addAnalyticsListener(object : AnalyticsListener {
+            override fun onRenderedFirstFrame(eventTime:AnalyticsListener.EventTime,output:Any,renderTimeMs:Long) {
+                val timeline=eventTime.timeline
+                if(eventTime.windowIndex !in 0 until timeline.windowCount)return
+                val item=timeline.getWindow(eventTime.windowIndex,androidx.media3.common.Timeline.Window()).mediaItem
+                if(item.mediaId!="contour-tv:$playbackGeneration"||exo.currentMediaItem?.mediaId!=item.mediaId)return
+                confirmedGeneration=playbackGeneration;status=""
+                if(archiveTitle.isEmpty())current?.let{markWorking(it,"Первый видеокадр воспроизведён")}
+            }
             override fun onDroppedVideoFrames(eventTime: AnalyticsListener.EventTime, dropped: Int, elapsedMs: Long) { droppedFrames += dropped; updateStats() }
             override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) { bandwidth = bitrateEstimate; updateStats() }
         })
@@ -173,8 +189,8 @@ class TvPlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun markWorking(c: Channel) {
-        if (c.status == StreamStatus.UNKNOWN || c.status == StreamStatus.DEAD) { c.status = StreamStatus.OK; c.detail = "Видео идёт"; c.checkedAt = System.currentTimeMillis() }
+    private fun markWorking(c: Channel, proof:String) {
+        c.status=StreamStatus.OK;c.detail=proof;c.checkedAt=System.currentTimeMillis()
     }
 
     /** Запускает текущий канал с начала (прямой эфир). */
@@ -182,6 +198,7 @@ class TvPlayerActivity : ComponentActivity() {
         val channel = current ?: run { error = if (cameraMode) "Сеанс камеры истёк. Вернитесь к её профилям и откройте поток снова." else "Нет потока для воспроизведения"; buffering = false; return }
         val exo = player ?: return
         seekEpoch++; seekDragging = false
+        playbackGeneration++;confirmedGeneration=-1
         stopRelay()
         cameraTimeout?.let { handler.removeCallbacks(it) }
         error = ""; buffering = true; droppedFrames = 0; stats = ""
@@ -201,7 +218,7 @@ class TvPlayerActivity : ComponentActivity() {
             }
             http.setUserAgent(channel.userAgent.ifBlank { StreamChecker.DEFAULT_UA })
             http.setDefaultRequestProperties(if (channel.referrer.isNotBlank()) mapOf("Referer" to channel.referrer) else emptyMap())
-            val item = MediaItem.Builder().setUri(target)
+            val item = MediaItem.Builder().setUri(target).setMediaId("contour-tv:$playbackGeneration")
             (forcedMime ?: guessMime(target, channel))?.let { if (it != MimeTypes.VIDEO_MP2T) item.setMimeType(it) }
             if (target.startsWith("rtsp://", true)) {
                 status = "Подключаемся к RTSP; получение адреса ещё не подтверждает видео…"

@@ -5,7 +5,7 @@ import java.security.MessageDigest
 
 /** Состояние канала после проверки — в понятных пользователю терминах. */
 enum class StreamStatus(val title: String) {
-    UNKNOWN("Не проверен"), OK("Работает"), SLOW("Медленно"), BLOCKED("Доступ закрыт"),
+    UNKNOWN("Не проверен"), OK("Источник отвечает"), SLOW("Медленно"), BLOCKED("Доступ закрыт"),
     AUTH("Нужен вход"), DEAD("Не отвечает")
 }
 

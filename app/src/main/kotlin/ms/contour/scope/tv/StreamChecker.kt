@@ -82,7 +82,7 @@ object StreamChecker {
                     fillTs(r, first.data)
                     r.speedKbps = kbps(first.data.size, first.readMs)
                     if (r.bitrateKbps == 0L) r.bitrateKbps = r.speedKbps
-                    finishOk(r, first.firstByteMs, started, "Видео идёт")
+                    finishOk(r, first.firstByteMs, started, "Данные MPEG-TS получены; декодирование не проверялось")
                 }
                 head.contains("<MPD") -> {
                     r.container = "DASH"
@@ -91,15 +91,15 @@ object StreamChecker {
                         r.resolution = "${w}x$h"
                     }
                     r.encrypted = head.contains("ContentProtection")
-                    finishOk(r, first.firstByteMs, started, if (r.encrypted) "Поток с защитой DRM" else "Манифест DASH получен")
+                    finishOk(r, first.firstByteMs, started, if (r.encrypted) "Манифест с DRM; воспроизведение не проверялось" else "Манифест DASH получен; видео не проверялось")
+                }
+                head.startsWith("<!") || head.startsWith("<html", true) || type.contains("text/html") -> {
+                    r.status = StreamStatus.DEAD; r.detail = "Сервер вернул веб-страницу, а не видео"
                 }
                 type.startsWith("video/") || type.startsWith("audio/") || type.contains("octet-stream") && first.data.size > 1024 -> {
                     r.container = if (type.contains("octet-stream")) "Поток" else first.contentType.substringBefore(';')
                     r.speedKbps = kbps(first.data.size, first.readMs)
-                    finishOk(r, first.firstByteMs, started, "Медиапоток получен")
-                }
-                head.startsWith("<!") || head.startsWith("<html", true) || type.contains("text/html") -> {
-                    r.status = StreamStatus.DEAD; r.detail = "Сервер вернул веб-страницу, а не видео"
+                    finishOk(r, first.firstByteMs, started, "Данные медиапотока получены; декодирование не проверялось")
                 }
                 first.data.isEmpty() -> { r.status = StreamStatus.DEAD; r.detail = "Сервер ответил, но данные не идут" }
                 else -> { r.status = StreamStatus.DEAD; r.detail = "Ответ не похож на видеопоток" }
@@ -135,7 +135,7 @@ object StreamChecker {
             }
             playlistText = String(media.data, Charsets.UTF_8); playlistUrl = media.finalUrl
         }
-        r.encrypted = playlistText.contains("#EXT-X-KEY") && !playlistText.contains("METHOD=NONE")
+        r.encrypted = playlistText.lineSequence().any{line->line.startsWith("#EXT-X-KEY:") && !Regex("(?i)(?:^|[:,])METHOD=NONE(?:,|$)").containsMatchIn(line)}
         val segments = playlistText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
         if (segments.isEmpty()) { r.status = StreamStatus.DEAD; r.detail = "Плейлист пуст — трансляция не идёт"; return }
         val live = !playlistText.contains("#EXT-X-ENDLIST")
@@ -148,13 +148,17 @@ object StreamChecker {
             else { r.status = StreamStatus.DEAD; r.detail = "Плейлист есть, но видео не загружается (${seg.code})" }
             return
         }
-        r.steps.add("Фрагмент видео получен: ${seg.data.size / 1024} КБ")
+        val segmentHead=String(seg.data,0,minOf(seg.data.size,128),Charsets.ISO_8859_1).trimStart()
+        if(seg.contentType.contains("text/html",true)||segmentHead.startsWith("<html",true)||segmentHead.startsWith("<!doctype",true)){
+            r.status=StreamStatus.DEAD;r.detail="Вместо сегмента получена веб-страница";return
+        }
+        r.steps.add("Фрагмент потока получен: ${seg.data.size / 1024} КБ")
         r.speedKbps = kbps(seg.data.size, seg.readMs)
         if (!r.encrypted && findTsSync(seg.data) >= 0) fillTs(r, seg.data)
         if (r.bitrateKbps == 0L) {
             Regex("#EXTINF:([0-9.]+)").find(playlistText)?.groupValues?.get(1)?.toDoubleOrNull()?.let { /* длительность есть, размер неизвестен */ }
         }
-        finishOk(r, first.firstByteMs, started, if (r.encrypted) "Работает (поток зашифрован)" else "Видео идёт")
+        finishOk(r, first.firstByteMs, started, if (r.encrypted) "Получен зашифрованный сегмент; воспроизведение не проверялось" else "Фрагмент HLS получен; декодирование не проверялось")
         if (r.status == StreamStatus.OK && r.bitrateKbps > 0 && r.speedKbps in 1 until r.bitrateKbps && seg.data.size >= MAX_BYTES / 2) {
             r.status = StreamStatus.SLOW
             r.detail = "Скорости сервера не хватает: ${fmtRate(r.speedKbps)} при потоке ${fmtRate(r.bitrateKbps)}"
