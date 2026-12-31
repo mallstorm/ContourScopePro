@@ -8,13 +8,14 @@ with tempfile.TemporaryDirectory(prefix="contour-owned-ssh-") as tmp:
     client_key=asyncssh.generate_private_key("ssh-rsa",key_size=2048)
     (local/"fixture-rsa.pem").write_bytes(client_key.export_private_key("pkcs1-pem"))
     fingerprint=host_key.get_fingerprint("sha256")
-    attempts={"password":0,"key":0,"exec":0};connections=set();ready=threading.Event();info={}
+    attempts={"password":0,"key":0,"exec":0};connections=set();opened=[];auth_sources=[];ready=threading.Event();info={}
     class Server(asyncssh.SSHServer):
         def connection_made(self,conn):
-            self.conn=conn;connections.add(conn)
+            self.conn=conn;connections.add(conn);peer=conn.get_extra_info("peername");assert peer[0]=="127.0.0.1";self.source_port=peer[1];opened.append(self.source_port)
         def connection_lost(self,exc):
-            connections.discard(self.conn)
-        def begin_auth(self,username):return True
+            connections.discard(self.conn);(local/f"closed-{self.source_port}").write_text("exact owned peer closed")
+        def begin_auth(self,username):
+            auth_sources.append(self.source_port);return True
         def password_auth_supported(self):return True
         def public_key_auth_supported(self):return True
         def validate_password(self,username,password):
@@ -25,6 +26,8 @@ with tempfile.TemporaryDirectory(prefix="contour-owned-ssh-") as tmp:
             return username=="fixture-user" and key.get_fingerprint("sha256")==client_key.get_fingerprint("sha256")
     async def process(p):
         attempts["exec"]+=1
+        if p.command=="fixture-held-command":
+            (local/"held-command-started").write_text("owned command started");await asyncio.sleep(60);return
         if p.command!="fixture-command":
             p.stderr.write("unexpected fixture command\n");p.exit(99);return
         p.stdout.write("owned-output\n");p.stderr.write("owned-stderr\n");p.exit(7)
@@ -55,6 +58,14 @@ with tempfile.TemporaryDirectory(prefix="contour-owned-ssh-") as tmp:
         assert sorted(p.name for p in remote.iterdir())==["a b.txt","folder"]
         assert (local/"download.txt").read_bytes()==b"fixture-bytes"
         print("PASS independent SSH/SFTP fixture: wrong host rejected before auth, file effects and command invocations verified",flush=True)
+        baseline=len(opened);auth_before=len(auth_sources);key_before=attempts["key"]
+        subprocess.run([str(test),"scoped",str(info["port"]),str(local),fingerprint],check=True,timeout=35)
+        assert len(opened)==baseline+5 and len(set(opened))==len(opened),(baseline,len(opened),len(set(opened)))
+        assert auth_sources[auth_before:]==opened[baseline+3:],(auth_sources[auth_before:],opened[baseline:])
+        assert attempts["password"]==3 and attempts["key"]==key_before and attempts["exec"]==4,attempts
+        assert (local/"held-command-started").is_file()
+        assert (remote/"a b.txt").read_bytes()==b"fixture-bytes" and sorted(p.name for p in remote.iterdir())==["a b.txt","folder"]
+        print("PASS independent scoped SSH/SFTP fixture: five exact loopback connections, only two auth and two exec requests, preauth/idle/in-flight revoke observed by exact server peer; no subsequent command/auth",flush=True)
     finally:
         if "done" in info:info["loop"].call_soon_threadsafe(info["done"].set)
         thread.join(timeout=15)
