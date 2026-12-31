@@ -88,6 +88,78 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private val state get() = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
     private val hosts by lazy { HostsStore(context) }
     private val servers by lazy { XrayProfileStore(context) }
+    private val generalRepo by lazy { ms.contour.scope.GeneralVpnRepository(context) }
+    private val generalPrefs get() = context.getSharedPreferences("contour_general_vpn_ui",Context.MODE_PRIVATE)
+    var generalColumns by mutableStateOf(generalPrefs.getInt("columns",2).coerceIn(1,3)); private set
+    var generalFavorites by mutableStateOf(generalPrefs.getStringSet("favorites",emptySet()).orEmpty().toSet()); private set
+    var generalSources by mutableStateOf<List<GeneralVpnSource>>(emptyList()); private set
+    var generalDetails by mutableStateOf<Map<String,String>>(emptyMap()); private set
+    var generalLoading by mutableStateOf(false); private set
+    var generalTrafficAvailable by mutableStateOf(false); private set
+    var generalUpRate by mutableStateOf(0L); private set
+    var generalDownRate by mutableStateOf(0L); private set
+    var generalConnectedForMillis by mutableStateOf(-1L); private set
+    fun generalStatusTitle() = when {
+        busy -> if(lifecycle == HostsVpnService.STATE_STOPPING) "Отключаемся…" else "Подключаемся…"
+        active -> "VPN подключён"
+        lifecycle == HostsVpnService.STATE_ERROR -> "Ошибка подключения"
+        else -> "VPN выключен"
+    }
+
+
+    fun generalProfiles(): List<GeneralVpnProfile> {
+        val fromSource = generalSources.flatMap { source -> generalMembership[source.id].orEmpty() }.toSet()
+        return serverList.map { p -> GeneralVpnProfile(p.id,p.name.ifBlank { p.endpoint },p.type,p.endpoint,
+            generalDetails[p.id].orEmpty(),p.id in fromSource,p.id in generalFavorites,serverPings[p.id],
+            p.id == selectedServer,serverActive && p.id == runningProfileId) }
+    }
+    private var generalMembership: Map<String,Set<String>> = emptyMap()
+    fun setGeneralColumns(value: Int) {
+        generalColumns = value.coerceIn(1,3); generalPrefs.edit().putInt("columns",generalColumns).apply()
+    }
+    fun toggleGeneralFavorite(id: String) {
+        generalFavorites = if (id in generalFavorites) generalFavorites-id else generalFavorites+id
+        generalPrefs.edit().putStringSet("favorites",generalFavorites).apply()
+    }
+    private fun reloadGeneral() {
+        val sources = generalRepo.sources()
+        generalMembership = sources.associate { it.id to it.members }
+        generalSources = sources.map { GeneralVpnSource(it.id,it.name,it.host,it.members.size,it.updatedAt) }
+        generalDetails = serverList.associate { p -> p.id to runCatching {
+            val parsed = ms.contour.scope.XrayProfileParser.parse(servers.raw(p.id))
+            val stream = parsed.outbound?.optJSONObject("streamSettings")
+            listOfNotNull(stream?.optString("network")?.takeIf { it.isNotBlank() && it != "tcp" },
+                stream?.optString("security")?.takeIf { it.isNotBlank() && it != "none" }).joinToString(" · ")
+        }.getOrDefault("") }
+    }
+    fun importGeneral(raw: String, name: String, done: (String?) -> Unit) {
+        if (generalLoading) return
+        generalLoading = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching { generalRepo.import(raw,name) } }
+            withContext(Dispatchers.IO) { reloadData() }
+            generalLoading = false
+            result.onSuccess { appliedNote = "Импорт: ${it.found}, новых: ${it.added}. Выбранный сервер не изменён"; done(null) }
+                .onFailure { done("Импорт не выполнен. Проверьте HTTPS-ссылку и формат профилей.") }
+        }
+    }
+    fun refreshGeneral(id: String? = null) {
+        if (generalLoading) return
+        generalLoading = true
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching {
+                val ids = id?.let(::listOf) ?: generalRepo.sources().map { it.id }
+                var ok = 0; var failed = 0
+                for (source in ids) if (runCatching { generalRepo.refresh(source) }.isSuccess) ok++ else failed++
+                "Обновлено подписок: $ok, ошибок: $failed. Выбранный сервер и ручные профили сохранены."
+            } }
+            withContext(Dispatchers.IO) { reloadData() }
+            generalLoading = false
+            appliedNote = result.getOrElse { "Подписки не обновлены; прежние профили сохранены" }
+        }
+    }
+    fun removeGeneralSource(id: String) = io { generalRepo.remove(id) }
+
 
     // состояние службы
     var lifecycle by mutableStateOf(HostsVpnService.STATE_OFF); private set
@@ -162,6 +234,11 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         if (actualId.isNotBlank() && actualId != runningProfileId && lifecycle == HostsVpnService.STATE_ACTIVE &&
             runningMode == HostsVpnService.MODE_XRAY) runCatching { selectedServer = servers.info().id }
         runningProfileId = actualId
+        val bridge = ms.contour.scope.VpnBridgeTraffic.read(context)
+        generalTrafficAvailable = bridge.available
+        generalUpRate = bridge.upBytesPerSecond
+        generalDownRate = bridge.downBytesPerSecond
+        generalConnectedForMillis = bridge.connectedForMillis
         val session = CaptureHub.session
         capturing = session != null && lifecycle == HostsVpnService.STATE_ACTIVE
         if (session != null) { seen = session.seen; written = session.written; writtenBytes = session.writtenBytes; flows = session.topFlows(25); session.flush() }
@@ -171,6 +248,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     private fun reloadData() {
         try {
             serverList = servers.profiles(); selectedServer = servers.info().id
+            runCatching { reloadGeneral() }.onFailure { appliedNote = "Не удалось прочитать защищённые подписки" }
             hostProfiles = hosts.profiles()
             val current = hosts.activeProfile()
             entries = if (current == null) emptyList() else hosts.entries(current.id)
@@ -460,9 +538,13 @@ internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: ()
     LaunchedEffect(requestedServer) { vm.refreshServers() }
     LaunchedEffect(importLink) {
         if (!importLink.isNullOrBlank()) {
-            vm.addServer(importLink) { error -> toast(context, error ?: "Сервер добавлен из QR-кода") }
+            vm.importGeneral(importLink,"") { error -> toast(context, error ?: "Профили импортированы из QR-кода") }
             onImportDone()
         }
+    }
+    if (deviceProfile && page == 8) {
+        GeneralVpnDashboard(vm, ::connect, onPage)
+        return
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Spacer(Modifier.height(8.dp))
