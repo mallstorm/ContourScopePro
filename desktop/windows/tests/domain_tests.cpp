@@ -1,3 +1,4 @@
+#include "contour/camera_live_ticket.hpp"
 #include "contour/domain.hpp"
 #include "contour/store.hpp"
 #include <atomic>
@@ -94,6 +95,11 @@ int main() {
         require(blocking_conclusion(diagnosis).find("DNS")!=std::string::npos,"DNS stage assessment");
         Report duration_fixture;duration_fixture.facts={{"DNS","ok","",4},{"TCP","ok","",0},{"TLS","not_applicable","",0},{"HTTP","response","",12},{"HTTP","response","",8},{"HTTP","error","Plain WinHttpSendRequest failed",9},{"TLS/HTTP","error","",17},{"DNS","ok","",-1}};const auto times=diagnostic_timings(duration_fixture);require(times[0].samples==1&&times[0].elapsed_ms==4&&times[1].samples==1&&times[1].elapsed_ms==0&&times[2].samples==0&&times[3].samples==3&&times[3].elapsed_ms==29&&times[3].failed==1&&times[4].samples==1&&times[4].failed==1&&times[4].elapsed_ms==17,"Diagnostic timing facts/zero/redirect/mixed error scope");duration_fixture.result="imported_history";require(diagnostic_timings(duration_fixture)[0].samples==0,"Imported history timing was treated as native");
         std::stop_source report_stop,watch_stop;const TaskRunIdentity active_report{TaskWorkKind::report,"17",4},active_watch{TaskWorkKind::watch,"http://owned/",8};require(!stop_matching_job(active_report,{TaskWorkKind::report,"17",3},report_stop)&&!stop_matching_job(active_report,active_watch,report_stop)&&!report_stop.stop_requested(),"Stale/unrelated action stopped report");require(stop_matching_job(active_report,active_report,report_stop)&&report_stop.stop_requested()&&!watch_stop.stop_requested(),"Exact report cancellation affected independent watch");
+        CameraLiveTicket camera_ticket(100);std::stop_source camera_owner,second_report;
+        require(camera_ticket.begin_auth(100)&&camera_ticket.finish_auth(100),"Independent camera active ticket");
+        require(!stop_matching_job(active_report,{TaskWorkKind::report,"17",3},second_report)&&!second_report.stop_requested()&&camera_ticket.valid(101)&&!camera_owner.stop_requested(),"Stale report action must not affect camera owner");
+        require(stop_matching_job(active_report,active_report,second_report)&&second_report.stop_requested()&&camera_ticket.valid(101)&&!camera_owner.stop_requested(),"Exact unrelated report stop must not affect camera owner");
+        camera_ticket.revoke();camera_owner.request_stop();require(!camera_ticket.valid(101)&&camera_owner.stop_requested(),"Explicit camera owner stop remains scoped");
         // Real independently running jthreads, no synthesized result or network.
         std::atomic_bool first_stopped=false,other_stopped=false,replacement_stopped=false;
         auto until_stop=[](std::stop_token stop,std::atomic_bool& seen){while(!stop.stop_requested())std::this_thread::sleep_for(std::chrono::milliseconds(1));seen=true;};

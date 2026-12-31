@@ -939,10 +939,10 @@ struct App {
             router_saved_result_id=0;
         }}blocking_active_report_id=0;running=false;tray();build();
     }
-    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running){if(guided_ssh_work)revoke_guided_ssh();if(guided_snmp_work)revoke_guided_snmp();revoke_guided_camera();worker.request_stop();}if(source_running){source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;source_worker.request_stop();}if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
+    void cancel(){if(watch_busy&&watch_worker.joinable()){watch_cancel_requested=true;watch_worker.request_stop();}if(running){if(guided_ssh_work)revoke_guided_ssh();if(guided_snmp_work)revoke_guided_snmp();worker.request_stop();}if(source_running){source_scan_after_fetch=source_incremental_after_fetch=false;source_paused=false;source_worker.request_stop();}if(scan_running)scan_worker.request_stop();if(subscription_running)subscription_worker.request_stop();}
     bool cancel_report(const TaskRunIdentity& requested){
         if(!running||!worker.joinable())return false;const auto live_report=snapshot();
-        const auto stopped=stop_matching_job({TaskWorkKind::report,std::to_string(live_report.id),report_generation},requested,worker.get_stop_source());if(stopped&&guided_ssh_work)revoke_guided_ssh();if(stopped&&guided_snmp_work)revoke_guided_snmp();revoke_guided_camera();return stopped;
+        const auto stopped=stop_matching_job({TaskWorkKind::report,std::to_string(live_report.id),report_generation},requested,worker.get_stop_source());if(stopped&&guided_ssh_work)revoke_guided_ssh();if(stopped&&guided_snmp_work)revoke_guided_snmp();return stopped;
     }
     std::function<void()> report_cancel_action(std::optional<std::int64_t> expected={}){
         const auto id=expected.value_or(running?snapshot().id:0);const TaskRunIdentity identity{TaskWorkKind::report,std::to_string(id),report_generation};

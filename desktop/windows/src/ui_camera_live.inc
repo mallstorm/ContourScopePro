@@ -3,6 +3,7 @@
 bool guided_camera_view(){return root==1&&state().page=="camera-live";}
 bool guided_camera_current(const std::shared_ptr<GuidedCamera>& ctx){
     if(!ctx||ctx!=guided_camera||!guided_camera_view()||!IsWindowVisible(hwnd)||IsIconic(hwnd)||!ctx->ticket.valid(GetTickCount64())||!network_ui_fresh()||(route_busy()&&route_phase!=RouteHostPhase::ready)||(ctx->lease&&ctx->lease->revoked()))return false;
+    if(!camera_live_native_current(ctx->ticket.authenticated(),bool(ctx->client),bool(ctx->lease),ctx->lease&&ctx->lease->revoked(),ctx->native_generation!=0))return false;
     auto owner=ctx->owner;if(ctx->ticket.authenticated())owner.expires_ms=(std::numeric_limits<std::uint64_t>::max)();
     return guided_scope_matches(owner,network_scope_ui)&&ctx->ticket.valid(GetTickCount64());
 }
@@ -144,13 +145,19 @@ static LRESULT CALLBACK live_camera_proc(HWND surface,UINT msg,WPARAM wp,LPARAM 
     try{if(app&&app->live_camera_visible&&IsWindowVisible(surface)){
         auto ctx=app->live_camera_surface_owner.lock();
         if(app->guided_camera_surface_matches(surface,ctx)&&app->guided_camera_current(ctx)&&ctx->ticket.authenticated()&&ctx->client&&ctx->lease&&!ctx->lease->revoked()){
-            auto s=ctx->client->state();
-            if(camera_live_paint_allowed(surface==app->live_camera_surface&&IsWindow(surface),app->live_camera_surface_owner.lock()==ctx&&app->guided_camera==ctx,app->guided_camera_current(ctx)&&app->live_camera_visible&&IsWindowVisible(surface),ctx->ticket.authenticated(),bool(ctx->lease),ctx->lease->revoked(),s.generation==ctx->native_generation,s.phase==CameraPlayPhase::playing,bool(s.frame))){
+            auto client=ctx->client;auto lease=ctx->lease;auto s=client->state();
+            if(camera_live_paint_allowed(surface==app->live_camera_surface&&IsWindow(surface),app->live_camera_surface_owner.lock()==ctx&&app->guided_camera==ctx,app->guided_camera_current(ctx)&&app->live_camera_visible&&IsWindowVisible(surface),ctx->ticket.authenticated(),ctx->lease==lease&&ctx->client==client,lease->revoked(),s.generation==ctx->native_generation,s.phase==CameraPlayPhase::playing,bool(s.frame))){
                 auto& f=*s.frame;
                 if(f.width&&f.height&&f.bgra.size()==std::size_t(f.width)*f.height*4&&bounds.right>0&&bounds.bottom>0){
                     auto dw=bounds.right,dh=static_cast<LONG>(std::int64_t(dw)*f.height/f.width);if(dh>bounds.bottom){dh=bounds.bottom;dw=static_cast<LONG>(std::int64_t(dh)*f.width/f.height);}
                     if(dw>0&&dh>0){BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bitmap.bmiHeader.biWidth=static_cast<LONG>(f.width);bitmap.bmiHeader.biHeight=-static_cast<LONG>(f.height);bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
-                        SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,(bounds.right-dw)/2,(bounds.bottom-dh)/2,dw,dh,0,0,f.width,f.height,f.bgra.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);}
+                        SetStretchBltMode(dc,COLORONCOLOR);const auto painted=StretchDIBits(dc,(bounds.right-dw)/2,(bounds.bottom-dh)/2,dw,dh,0,0,f.width,f.height,f.bgra.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);
+                        // Atomic owner revoke may happen during the actual
+                        // GDI blit. Re-read state and exact owner/lease once
+                        // more, clear immediately before EndPaint if stale.
+                        auto after=client->state();
+                        if(painted==GDI_ERROR||!painted||!camera_live_paint_allowed(surface==app->live_camera_surface&&IsWindow(surface),app->live_camera_surface_owner.lock()==ctx&&app->guided_camera==ctx,app->guided_camera_current(ctx)&&app->live_camera_visible&&IsWindowVisible(surface),ctx->ticket.authenticated(),ctx->lease==lease&&ctx->client==client,lease->revoked(),after.generation==ctx->native_generation,after.phase==CameraPlayPhase::playing,bool(after.frame)))FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+                    }
                 }
             }
         }
