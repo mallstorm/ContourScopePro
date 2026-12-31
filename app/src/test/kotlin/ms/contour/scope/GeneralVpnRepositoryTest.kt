@@ -71,6 +71,11 @@ class GeneralVpnRepositoryTest {
         repo.remove(source.id);assertTrue(repo.sources().isEmpty());assertEquals(3,profiles.all().size)
         assertEquals(4,calls)
     }
+    @Test fun safeErrorsNeverExposeProviderUrlOrPassword() {
+        val secret="https://sub.example/private?token=secret"
+        assertFalse(GeneralVpnRepository.failure(IllegalArgumentException(secret)).contains(secret))
+        assertTrue(GeneralVpnRepository.failure(IllegalArgumentException("Подписка недоступна: HTTP 403")).contains("403"))
+    }
     @Test fun requestHasStrictTlsRedirectAndSizePolicy() {
         val r=GeneralVpnRepository.downloadRequest("https://sub.example/list?token=fixture")
         assertTrue(r.requireHttps);assertFalse(r.privateRedirects);assertTrue(r.userProvided)

@@ -142,7 +142,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.IO) { reloadData() }
             generalLoading = false
             result.onSuccess { appliedNote = "Импорт: ${it.found}, новых: ${it.added}, пропущено: ${it.skipped}. Выбранный сервер не изменён"; done(null) }
-                .onFailure { done(if(it is IllegalArgumentException || it is IllegalStateException) it.message.orEmpty() else "Импорт не выполнен; прежние профили сохранены") }
+                .onFailure { done(ms.contour.scope.GeneralVpnRepository.failure(it)) }
         }
     }
     fun refreshGeneral(id: String? = null) {
@@ -151,9 +151,9 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching {
                 val ids = id?.let(::listOf) ?: generalRepo.sources().map { it.id }
-                var ok = 0; var failed = 0; var skipped = 0
-                for(source in ids)runCatching { generalRepo.refresh(source) }.onSuccess {ok++;skipped+=it.skipped}.onFailure {failed++}
-                "Обновлено: $ok, ошибок: $failed, пропущено строк: $skipped. Профили и выбор сохранены."
+                var ok = 0; var failed = 0; var skipped = 0; var reason = ""
+                for(source in ids)runCatching { generalRepo.refresh(source) }.onSuccess {ok++;skipped+=it.skipped}.onFailure {failed++;reason=ms.contour.scope.GeneralVpnRepository.failure(it)}
+                "Обновлено: $ok, ошибок: $failed, пропущено строк: $skipped. Профили и выбор сохранены."+(if(failed>0)" "+reason else "")
             } }
             withContext(Dispatchers.IO) { reloadData() }
             generalLoading = false
@@ -190,8 +190,9 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun deleteGeneral(id: String) = io {
         val actual=state.getString("profileId","").orEmpty()
-        val activeNow=state.getString(HostsVpnService.KEY_STATE,"")==HostsVpnService.STATE_ACTIVE
-        if(generalLoading || generalSelecting || activeNow && actual==id)appliedNote="Работающий профиль нельзя удалить"
+        val lifecycleNow=state.getString(HostsVpnService.KEY_STATE,"")
+        val activeNow=lifecycleNow==HostsVpnService.STATE_ACTIVE
+        if(generalLoading || generalSelecting || lifecycleNow in listOf(HostsVpnService.STATE_STARTING,HostsVpnService.STATE_STOPPING) || activeNow && actual==id)appliedNote="Работающий или запускающийся профиль нельзя удалить"
         else servers.delete(id)
     }
 

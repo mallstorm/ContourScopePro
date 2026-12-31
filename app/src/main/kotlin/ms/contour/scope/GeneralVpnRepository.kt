@@ -49,8 +49,18 @@ class GeneralVpnRepository private constructor(
         const val MAX_BYTES = 2 * 1024 * 1024
         const val MAX_PROFILES = 500
         const val MAX_SOURCES = 20
+        const val MAX_MEMBERS = 5000
         fun forTest(profiles: Profiles, secrets: Secrets, fetch: (String) -> SafeHttp.Response) =
             GeneralVpnRepository(profiles,secrets,fetch)
+        fun failure(error: Throwable): String {
+            val message=error.message.orEmpty()
+            val safe=listOf("Нужна HTTPS","Список больше","Слишком много строк","Не больше","Рабочих поддерживаемых",
+                "Подписка недоступна","Превышено время","Ответ подписки","Небезопасное перенаправление",
+                "Адрес перенаправления","Не удалось проверить TLS","Защищённый список недоступен",
+                "Не удалось прочитать защищённый список","Подписка не найдена")
+            return message.takeIf { value -> value.length<=180 && !value.contains("://") && value.none(Char::isISOControl) &&
+                safe.any { value.startsWith(it) } } ?: "Операция не выполнена; прежние профили сохранены"
+        }
         fun downloadRequest(url: String) = SafeHttp.Request(subscriptionUrl(url),userProvided=true,privateRedirects=false,
             requireHttps=true,maxBytes=MAX_BYTES,maxRedirects=3,deadlineMs=30_000,
             headers=mapOf("User-Agent" to "ContourScope-GeneralVPN/1","Accept" to "text/plain, application/json, */*"))
@@ -108,12 +118,14 @@ class GeneralVpnRepository private constructor(
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
                 val members = o.getJSONArray("members")
+                require(members.length()<=MAX_MEMBERS)
                 Saved(o.getString("id"),o.getString("name"),subscriptionUrl(o.getString("url")),
                     (0 until members.length()).map { members.getString(it) }.toSet(),o.optLong("updatedAt"))
             }
         } catch (_: Exception) { throw IllegalStateException("Не удалось прочитать защищённый список подписок") }
     }
     private fun save(items: List<Saved>) {
+        require(items.all { it.members.size<=MAX_MEMBERS }) { "Не больше 5000 сохранённых привязок на подписку; прежний список сохранён" }
         val a = JSONArray()
         items.forEach { s -> a.put(JSONObject().put("id",s.id).put("name",s.name).put("url",s.url)
             .put("members",JSONArray(s.members.sorted())).put("updatedAt",s.updatedAt)) }
