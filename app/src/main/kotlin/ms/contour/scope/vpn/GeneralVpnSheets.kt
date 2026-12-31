@@ -28,6 +28,8 @@ internal fun GeneralVpnImportSheet(vm: VpnViewModel, close: () -> Unit) {
     var raw by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    var qr by remember { mutableStateOf(false) }
+    if(qr)ms.contour.scope.scan.QrScannerDialog(onResult={raw=it;qr=false},onClose={qr=false})
     val scope = rememberCoroutineScope()
     val file = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null)scope.launch {
@@ -60,6 +62,7 @@ internal fun GeneralVpnImportSheet(vm: VpnViewModel, close: () -> Unit) {
                 OutlinedButton(onClick={file.launch(arrayOf("text/*","application/json","application/octet-stream"))},
                     enabled=!vm.generalLoading,modifier=Modifier.weight(1f)){Text("Из файла")}
             }
+            TextButton(onClick={qr=true},enabled=!vm.generalLoading){Icon(Icons.Rounded.QrCodeScanner,null);Text("Сканировать QR-код")}
             Text("Подписка загружается только по вашему нажатию, со стандартной проверкой TLS. Ссылка хранится зашифрованной. Профили добавляются без смены работающего VPN.",
                 style=MaterialTheme.typography.bodySmall)
             Text("VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP CONNECT и Xray JSON; обычный или Base64-список. Не более 500 профилей за импорт.",

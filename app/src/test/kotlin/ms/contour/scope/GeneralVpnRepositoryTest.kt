@@ -18,6 +18,7 @@ class GeneralVpnRepositoryTest {
         val data=HashMap<String,String>()
         override fun get(key: String)=data[key].orEmpty()
         override fun put(key: String,value: String) { data[key]=value }
+        override fun has(key: String)=data.containsKey(key)
     }
     private class Catalogue : GeneralVpnRepository.Profiles {
         val data=LinkedHashMap<String,Pair<String,XrayProfileStore.Info>>()
@@ -38,14 +39,14 @@ class GeneralVpnRepositoryTest {
             return profileId to true
         }
     }
-    @Test fun plainBase64AndJsonUseExistingParserAndRejectMixedInvalidBatch() {
+    @Test fun plainBase64AndJsonUseExistingParserAndCountMixedInvalidEntries() {
         val one=link("one.example")
         assertEquals(1,GeneralVpnRepository.parse(one+"\n"+one).size)
         val encoded=Base64.encodeToString((one+"\n"+link("two.example")).toByteArray(),Base64.NO_WRAP)
         assertEquals(2,GeneralVpnRepository.parse(encoded).size)
         val json="""{"outbounds":[{"protocol":"trojan","settings":{"servers":[{"address":"three.example","port":443,"password":"fixture"}]}}]}"""
         assertEquals(listOf(json),GeneralVpnRepository.parse(json))
-        assertThrows(IllegalArgumentException::class.java){GeneralVpnRepository.parse(one+"\ninvalid profile")}
+        assertEquals(1,GeneralVpnRepository.parseBatch(one+"\ninvalid profile").skipped)
         assertThrows(IllegalArgumentException::class.java){GeneralVpnRepository.parse(link("err.example","subscription%20expired"))}
     }
     @Test fun subscriptionsKeepStableIdsSelectionAndManualProfilesOnRefreshRemoveAndFailure() {
@@ -56,7 +57,7 @@ class GeneralVpnRepositoryTest {
             else SafeHttp.Response(200,body.toByteArray())
         }
         val url="https://sub.example/list?token=fixture-secret"
-        assertEquals(1,repo.import(url,"Private").added)
+        assertEquals(1,repo.importProfiles(url,"Private").added)
         val source=repo.sources().single();val id=source.members.single()
         assertEquals("sub.example",source.host);assertFalse(source.toString().contains("fixture-secret"))
         assertEquals("manual",profiles.selected)
@@ -76,22 +77,50 @@ class GeneralVpnRepositoryTest {
         assertEquals(2*1024*1024,r.maxBytes);assertEquals(3,r.maxRedirects)
         assertEquals(30000L,r.deadlineMs);assertFalse(r.truncate)
     }
-    @Test fun badUrlDoesNotFetchOrWriteAndBadBodyDoesNotPartiallyImport() {
+    @Test fun badUrlDoesNotFetchOrWriteAndMixedBodyImportsOnlySupported() {
         val profiles=Catalogue();val vault=Vault();var calls=0
         val repo=GeneralVpnRepository.forTest(profiles,vault){calls++;SafeHttp.Response(200,(link("valid.example")+"\nbroken").toByteArray())}
         for(url in listOf("http://sub.example/list","https://user:password@sub.example/list","https://sub.example/list#token")) {
-            assertThrows(IllegalArgumentException::class.java){repo.import(url,"")}
+            assertThrows(IllegalArgumentException::class.java){repo.importProfiles(url,"")}
         }
         assertEquals(0,calls);assertTrue(vault.data.isEmpty())
-        assertThrows(IllegalArgumentException::class.java){repo.import("https://sub.example/list","")}
-        assertEquals(1,profiles.all().size);assertTrue(vault.data.isEmpty())
+        assertEquals(1,repo.importProfiles("https://sub.example/list","").skipped)
+        assertEquals(2,profiles.all().size);assertEquals(1,repo.sources().size)
+    }
+    @Test fun partialMixedRefreshKeepsPreviousAssociationsAndAllInvalidPreservesEverything() {
+        val profiles=Catalogue();val vault=Vault();var body=link("one.example")
+        val repo=GeneralVpnRepository.forTest(profiles,vault){SafeHttp.Response(200,body.toByteArray())}
+        repo.importProfiles("https://sub.example/list","Source")
+        val source=repo.sources().single();val previous=source.members
+        val mixed=link("two.example")+"\n# heading\nhy2://unsupported.example:443\n"+link("err.example","subscription%20expired")
+        body=Base64.encodeToString(mixed.toByteArray(),Base64.NO_WRAP)
+        val result=repo.refresh(source.id)
+        assertEquals(1,result.found);assertEquals(2,result.skipped)
+        assertTrue(repo.sources().single().members.containsAll(previous))
+        assertEquals(2,repo.sources().single().members.size)
+        val snapshot=vault.data.toMap();val before=profiles.all().map{it.id}
+        body="unusable text"
+        assertThrows(IllegalArgumentException::class.java){repo.refresh(source.id)}
+        assertEquals(snapshot,vault.data);assertEquals(before,profiles.all().map{it.id})
+    }
+    @Test fun existingUnreadableSecureEntryIsNotReplaced() {
+        val profiles=Catalogue()
+        var writes=0
+        val secret=object:GeneralVpnRepository.Secrets {
+            override fun has(key:String)=true
+            override fun get(key:String)=""
+            override fun put(key:String,value:String){writes++}
+        }
+        val repo=GeneralVpnRepository.forTest(profiles,secret){throw AssertionError("must not fetch")}
+        assertThrows(IllegalStateException::class.java){repo.importProfiles("https://sub.example/list","")}
+        assertEquals(0,writes);assertEquals(1,profiles.all().size)
     }
     @Test fun fullUrlOnlyReachesSecretsAbstractionNotPublicSourceAndManualImportCreatesNoSource() {
         val profiles=Catalogue();val vault=Vault()
         val repo=GeneralVpnRepository.forTest(profiles,vault){SafeHttp.Response(200,link("one.example").toByteArray())}
-        repo.import(link("manual2.example"),"")
+        repo.importProfiles(link("manual2.example"),"")
         assertTrue(repo.sources().isEmpty());assertTrue(vault.data.isEmpty())
-        repo.import("https://sub.example/private?token=never-display","Source")
+        repo.importProfiles("https://sub.example/private?token=never-display","Source")
         assertTrue(vault.data.values.single().contains("never-display"))
         assertFalse(repo.sources().toString().contains("never-display"))
     }

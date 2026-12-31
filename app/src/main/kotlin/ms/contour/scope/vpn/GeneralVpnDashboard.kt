@@ -74,7 +74,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                         Text((if(vm.generalConnectedForMillis>=0)GeneralVpnPresentation.duration(vm.generalConnectedForMillis)+" · " else "")+"Режим ⌄",
                             Modifier.clickable { tools=true }.padding(start=8.dp),fontSize=10.sp,lineHeight=12.sp,color=GeneralAccent)
                         DropdownMenu(expanded=tools,onDismissRequest={tools=false}) {
-                            VpnMode.entries.forEach { mode -> DropdownMenuItem(text={Text(mode.title)},onClick={
+                            VpnMode.entries.forEach { mode -> DropdownMenuItem(text={Text(mode.title)},enabled=!vm.active && !vm.busy && !vm.generalLoading && !vm.generalSelecting,onClick={
                                 tools=false; if(!vm.active && !vm.busy) vm.mode=mode else vm.appliedNote="Сначала выключите VPN для смены режима"
                             }) }
                             DropdownMenuItem(text={Text("Приложения общего VPN")},onClick={tools=false;page(10)})
@@ -94,6 +94,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                 }
             }
         }
+        if(vm.message.isNotBlank() && !vm.active)Text(vm.message,Modifier.fillMaxWidth().clickable {page(5)}.padding(vertical=3.dp),fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         if(vm.appliedNote.isNotEmpty()) Text(vm.appliedNote,Modifier.fillMaxWidth().clickable { vm.appliedNote="" }.padding(vertical=3.dp),
             fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -147,14 +148,14 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
             Spacer(Modifier.weight(1f))
             Text((if(favorites) "★ " else "☆ ")+"Избранные",Modifier.clickable { favorites=!favorites },fontSize=11.sp,lineHeight=13.sp,color=if(favorites)GeneralAccent else GeneralMuted)
         }
-        if(vm.generalLoading || vm.pingingServers) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color=GeneralAccent)
+        if(vm.generalLoading || vm.generalSelecting || vm.pingingServers) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color=GeneralAccent)
         if(shown.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
             Text(if(profiles.isEmpty()) "Добавьте подписку или отдельный профиль" else "Ничего не найдено",fontSize=13.sp,lineHeight=15.sp,color=GeneralMuted)
         } else LazyVerticalGrid(columns=GridCells.Fixed(columns),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(if(columns==3)5.dp else 7.dp),verticalArrangement=Arrangement.spacedBy(6.dp),
             contentPadding=PaddingValues(bottom=8.dp)) {
             items(shown,key={it.id}) { profile -> GeneralVpnTile(profile,columns,
-                onSelect={vm.mode=VpnMode.SERVER;vm.selectServer(profile.id)},onMenu={menu=profile}) }
+                onSelect={vm.selectGeneral(profile.id)},onMenu={menu=profile},enabled=!vm.generalLoading && !vm.generalSelecting && !vm.busy && (!vm.active || vm.serverActive)) }
         }
         HorizontalDivider(color=GeneralLine)
         Surface(shape=RoundedCornerShape(12.dp),color=GeneralCard,border=BorderStroke(1.dp,GeneralLine),modifier=Modifier.padding(vertical=8.dp)) {
@@ -164,7 +165,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                     Text(if(vm.generalTrafficAvailable)"↓ "+GeneralVpnPresentation.rate(vm.generalDownRate)+"   ↑ "+GeneralVpnPresentation.rate(vm.generalUpRate) else "↓ —   ↑ —",
                         fontSize=11.sp,lineHeight=13.sp,color=if(vm.generalTrafficAvailable)GeneralGood else GeneralMuted)
                 }
-                OutlinedButton(onClick={if(vm.active || vm.busy)vm.stop() else connect()},shape=RoundedCornerShape(9.dp),
+                OutlinedButton(onClick={if(vm.active || vm.busy)vm.stop() else connect()},enabled=vm.active || vm.busy || !vm.generalLoading && !vm.generalSelecting,shape=RoundedCornerShape(9.dp),
                     contentPadding=PaddingValues(horizontal=12.dp),modifier=Modifier.height(34.dp),border=BorderStroke(1.dp,GeneralAccent)) {
                     Icon(Icons.Rounded.PowerSettingsNew,null,Modifier.size(17.dp),tint=GeneralAccent)
                     Text(if(vm.active) "Отключить" else if(vm.busy) "Отмена" else "Подключить",Modifier.padding(start=6.dp),fontSize=12.sp,lineHeight=14.sp,color=GeneralAccent)
@@ -187,7 +188,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
     }
     rename?.let { p -> TextDialog("Название сервера",p.name,"Название",onClose={rename=null}) {vm.renameServer(p.id,it);rename=null} }
     remove?.let { p -> AlertDialog(onDismissRequest={remove=null},title={Text("Удалить профиль?")},text={Text(p.name)},
-        confirmButton={TextButton(onClick={vm.deleteServer(p.id);remove=null}){Text("Удалить")}},
+        confirmButton={TextButton(onClick={vm.deleteGeneral(p.id);remove=null}){Text("Удалить")}},
         dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}}) }
 }
 
@@ -203,12 +204,12 @@ private fun GeneralChip(text: String, selected: Boolean, modifier: Modifier=Modi
 }
 
 @Composable
-internal fun GeneralVpnTile(p: GeneralVpnProfile, columns: Int, onSelect: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier) {
+internal fun GeneralVpnTile(p: GeneralVpnProfile, columns: Int, onSelect: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     val height = GeneralVpnPresentation.height(columns)
     val pingColor = if(p.ping == null)GeneralMuted else if(p.ping < 0)Color(0xFFE99A91) else GeneralGood
-    Surface(shape=RoundedCornerShape(10.dp),color=if(p.running)GeneralCard else Color(0xFF0D232C),
-        border=BorderStroke(1.dp,if(p.running)GeneralAccent else GeneralLine),
-        modifier=modifier.fillMaxWidth().height(height.dp).clickable(onClick=onSelect)) {
+    Surface(shape=RoundedCornerShape(10.dp),color=if(p.running)GeneralCard else if(p.selected)Color(0xFF132E38) else Color(0xFF0D232C),
+        border=BorderStroke(if(p.running)1.5.dp else 1.dp,if(p.running)GeneralAccent else if(p.selected)Color(0xFF467F91) else GeneralLine),
+        modifier=modifier.fillMaxWidth().height(height.dp).clickable(enabled=enabled,onClick=onSelect)) {
         Box(Modifier.fillMaxSize().padding(horizontal=if(columns==1)10.dp else 7.dp,vertical=5.dp)) {
             if(columns==1) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -220,7 +221,7 @@ internal fun GeneralVpnTile(p: GeneralVpnProfile, columns: Int, onSelect: () -> 
                     }
                     Column(horizontalAlignment=Alignment.End) {
                         Text(p.ping?.let { if(it>=0)"$it мс" else "нет" } ?: "—",fontSize=11.sp,lineHeight=13.sp,color=pingColor,fontWeight=FontWeight.Bold)
-                        if(p.running)Text("АКТИВЕН",fontSize=8.sp,lineHeight=10.sp,color=GeneralAccent)
+                        if(p.running || p.selected)Text(if(p.running)"АКТИВЕН" else "ВЫБРАН",fontSize=8.sp,lineHeight=10.sp,color=if(p.running)GeneralAccent else GeneralMuted)
                     }
                     IconButton(onClick=onMenu,modifier=Modifier.width(25.dp).height(42.dp)){Icon(Icons.Rounded.MoreVert,"Профиль: "+p.name,tint=GeneralMuted,modifier=Modifier.size(17.dp))}
                 }

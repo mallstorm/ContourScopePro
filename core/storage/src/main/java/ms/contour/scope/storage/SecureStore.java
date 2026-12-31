@@ -54,6 +54,9 @@ public final class SecureStore {
         }
     }
 
+    /** Distinguishes a missing entry from an existing entry which failed decryption. */
+    public boolean has(String key) { return prefs.contains(key); }
+
     public void clear(String key) { prefs.edit().remove(key).apply(); }
 
     private static SecretKey getOrCreateKey() throws Exception {

@@ -95,6 +95,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     var generalSources by mutableStateOf<List<GeneralVpnSource>>(emptyList()); private set
     var generalDetails by mutableStateOf<Map<String,String>>(emptyMap()); private set
     var generalLoading by mutableStateOf(false); private set
+    var generalSelecting by mutableStateOf(false); private set
+    @Volatile private var generalSelectionVersion = 0L
     var generalTrafficAvailable by mutableStateOf(false); private set
     var generalUpRate by mutableStateOf(0L); private set
     var generalDownRate by mutableStateOf(0L); private set
@@ -113,7 +115,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             generalDetails[p.id].orEmpty(),p.id in fromSource,p.id in generalFavorites,serverPings[p.id],
             p.id == selectedServer,serverActive && p.id == runningProfileId) }
     }
-    private var generalMembership: Map<String,Set<String>> = emptyMap()
+    private var generalMembership by mutableStateOf<Map<String,Set<String>>>(emptyMap())
     fun setGeneralColumns(value: Int) {
         generalColumns = value.coerceIn(1,3); generalPrefs.edit().putInt("columns",generalColumns).apply()
     }
@@ -136,11 +138,11 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         if (generalLoading) return
         generalLoading = true
         viewModelScope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { generalRepo.import(raw,name) } }
+            val result = withContext(Dispatchers.IO) { runCatching { generalRepo.importProfiles(raw,name) } }
             withContext(Dispatchers.IO) { reloadData() }
             generalLoading = false
-            result.onSuccess { appliedNote = "Импорт: ${it.found}, новых: ${it.added}. Выбранный сервер не изменён"; done(null) }
-                .onFailure { done("Импорт не выполнен. Проверьте HTTPS-ссылку и формат профилей.") }
+            result.onSuccess { appliedNote = "Импорт: ${it.found}, новых: ${it.added}, пропущено: ${it.skipped}. Выбранный сервер не изменён"; done(null) }
+                .onFailure { done(if(it is IllegalArgumentException || it is IllegalStateException) it.message.orEmpty() else "Импорт не выполнен; прежние профили сохранены") }
         }
     }
     fun refreshGeneral(id: String? = null) {
@@ -149,16 +151,49 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching {
                 val ids = id?.let(::listOf) ?: generalRepo.sources().map { it.id }
-                var ok = 0; var failed = 0
-                for (source in ids) if (runCatching { generalRepo.refresh(source) }.isSuccess) ok++ else failed++
-                "Обновлено подписок: $ok, ошибок: $failed. Выбранный сервер и ручные профили сохранены."
+                var ok = 0; var failed = 0; var skipped = 0
+                for(source in ids)runCatching { generalRepo.refresh(source) }.onSuccess {ok++;skipped+=it.skipped}.onFailure {failed++}
+                "Обновлено: $ok, ошибок: $failed, пропущено строк: $skipped. Профили и выбор сохранены."
             } }
             withContext(Dispatchers.IO) { reloadData() }
             generalLoading = false
             appliedNote = result.getOrElse { "Подписки не обновлены; прежние профили сохранены" }
         }
     }
-    fun removeGeneralSource(id: String) = io { generalRepo.remove(id) }
+    fun removeGeneralSource(id: String) = io { if(!generalLoading)generalRepo.remove(id) }
+
+    fun selectGeneral(id: String) {
+        if(!GeneralVpnPresentation.canSelect(generalLoading,generalSelecting,busy,active,serverActive && !VpnSettings.directMode(context))) {
+            appliedNote="Дождитесь операции или выключите VPN другого режима";return
+        }
+        val version=++generalSelectionVersion
+        generalSelecting=true
+        viewModelScope.launch {
+            try {
+                val committed=withContext(Dispatchers.IO) {
+                    val currentState=state.getString(HostsVpnService.KEY_STATE,HostsVpnService.STATE_OFF)
+                    val currentMode=state.getString("mode","")
+                    val allowed=currentState !in listOf(HostsVpnService.STATE_STARTING,HostsVpnService.STATE_STOPPING) &&
+                        (currentState!=HostsVpnService.STATE_ACTIVE || currentMode==HostsVpnService.MODE_XRAY && !VpnSettings.directMode(context))
+                    if(!allowed || version!=generalSelectionVersion)return@withContext false
+                    servers.select(id);reloadData()
+                    selectedServer==id && version==generalSelectionVersion
+                }
+                if(version!=generalSelectionVersion)return@launch
+                if(!committed){appliedNote="Выбор не применён: состояние VPN изменилось";return@launch}
+                mode=VpnMode.SERVER
+                generalSelecting=false
+                if(serverActive && runningProfileId!=id)start()
+            } catch(_: Exception) { appliedNote="Профиль недоступен; прежнее подключение сохранено" }
+            finally { if(version==generalSelectionVersion)generalSelecting=false }
+        }
+    }
+    fun deleteGeneral(id: String) = io {
+        val actual=state.getString("profileId","").orEmpty()
+        val activeNow=state.getString(HostsVpnService.KEY_STATE,"")==HostsVpnService.STATE_ACTIVE
+        if(generalLoading || generalSelecting || activeNow && actual==id)appliedNote="Работающий профиль нельзя удалить"
+        else servers.delete(id)
+    }
 
 
     // состояние службы
@@ -259,6 +294,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- включение и выключение ----------
     fun start() {
+        if(generalSelecting || generalLoading){appliedNote="Дождитесь завершения выбора или импорта";return}
+        generalSelectionVersion++
         val service = when (mode) { VpnMode.HOSTS -> HostsVpnService.MODE_BASIC; VpnMode.SINGBOX -> HostsVpnService.MODE_SINGBOX; else -> HostsVpnService.MODE_XRAY }
         try { XrayProfilePreflight.cancel() } catch (e: Throwable) { }
         try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service, direct = mode == VpnMode.LOCAL) }
@@ -267,6 +304,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stop() {
+        generalSelectionVersion++;generalSelecting=false
         try { ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context) }
         catch (e: Exception) { appliedNote = e.message ?: "Не удалось остановить VPN" }
 
@@ -536,10 +574,9 @@ internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: ()
     }
     LaunchedEffect(selectSingBox) { if (selectSingBox) vm.mode = VpnMode.SINGBOX }
     LaunchedEffect(requestedServer) { vm.refreshServers() }
-    LaunchedEffect(importLink) {
-        if (!importLink.isNullOrBlank()) {
-            vm.importGeneral(importLink,"") { error -> toast(context, error ?: "Профили импортированы из QR-кода") }
-            onImportDone()
+    LaunchedEffect(importLink,vm.generalLoading) {
+        if (!importLink.isNullOrBlank() && !vm.generalLoading) {
+            vm.importGeneral(importLink,"") { error -> toast(context,error ?: "Профили импортированы из QR-кода");onImportDone() }
         }
     }
     if (deviceProfile && page == 8) {

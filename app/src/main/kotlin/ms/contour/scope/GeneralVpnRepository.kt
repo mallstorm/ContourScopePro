@@ -19,9 +19,10 @@ class GeneralVpnRepository private constructor(
         fun all(): List<XrayProfileStore.Info>
         fun insert(raw: String): Pair<String, Boolean>
     }
-    interface Secrets { fun get(key: String): String; fun put(key: String, value: String) }
+    interface Secrets { fun get(key: String): String; fun put(key: String, value: String); fun has(key: String): Boolean }
     data class Source(val id: String, val name: String, val host: String, val members: Set<String>, val updatedAt: Long)
-    data class Result(val found: Int, val added: Int)
+    data class Result(val found: Int, val added: Int, val skipped: Int = 0)
+    data class Batch(val profiles: List<String>, val skipped: Int)
     private data class Saved(val id: String, val name: String, val url: String, val members: Set<String>, val updatedAt: Long)
     constructor(context: Context) : this(
         object : Profiles {
@@ -37,6 +38,7 @@ class GeneralVpnRepository private constructor(
             private val store = SecureStore(context.applicationContext)
             override fun get(key: String) = store.get(key)
             override fun put(key: String, value: String) = store.put(key,value)
+            override fun has(key: String) = store.has(key)
         },
         { url -> SafeHttp().get(downloadRequest(url)) }
     )
@@ -62,38 +64,44 @@ class GeneralVpnRepository private constructor(
             return value
         }
 
-        /** Validate whole batch first; placeholder panel errors must not become usable-looking profiles. */
-        fun parse(raw: String): List<String> {
+        /** Only valid supported profiles are imported from mixed feeds. Unsupported lines are counted, never misreported as servers. */
+        fun parse(raw: String): List<String> = parseBatch(raw).profiles
+        fun parseBatch(raw: String): Batch {
             require(raw.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Список больше 2 МБ" }
             var body = raw.trim().removePrefix("\uFEFF")
             if (!body.startsWith("{") && "://" !in body) {
                 val compact = body.filterNot(Char::isWhitespace)
-                require(compact.length <= MAX_BYTES && compact.matches(Regex("[A-Za-z0-9+/_=-]+"))) { "Список профилей не распознан" }
-                body = runCatching { String(Base64.decode(compact,Base64.DEFAULT),Charsets.UTF_8) }
-                    .recoverCatching { String(Base64.decode(compact,Base64.DEFAULT or Base64.URL_SAFE),Charsets.UTF_8) }
-                    .getOrElse { throw IllegalArgumentException("Base64-подписка не распознана") }.trim()
+                if(compact.isNotEmpty() && compact.matches(Regex("[A-Za-z0-9+/_=-]+")))
+                    body = runCatching { String(Base64.decode(compact,Base64.DEFAULT),Charsets.UTF_8) }
+                        .recoverCatching { String(Base64.decode(compact,Base64.DEFAULT or Base64.URL_SAFE),Charsets.UTF_8) }
+                        .getOrDefault(body).trim()
             }
-            val links = if (body.startsWith("{")) listOf(body) else body.lines().map(String::trim)
-                .filter { it.isNotEmpty() && !it.startsWith("#") }
-            require(links.isNotEmpty() && links.size <= MAX_PROFILES) { "Нужно от 1 до 500 профилей" }
-            val seen = HashSet<String>()
-            val result = ArrayList<String>()
-            for (line in links) {
-                val parsed = runCatching { XrayProfileParser.parse(line) }.getOrNull()
-                    ?: throw IllegalArgumentException("Список содержит неподдерживаемый или повреждённый профиль")
-                val label = parsed.name.orEmpty().lowercase().replace('ё','е').trim()
-                require(listOf("ошибка импорта","ошибка подписки","подписка истекла","subscription expired","key import error")
-                    .none { label.contains(it) }) { "Подписка вернула сообщение об ошибке вместо профилей" }
-                val identity = parsed.type + "|" + parsed.endpoint + "|" + (parsed.outbound?.toString() ?: parsed.fullConfig?.toString())
-                if (seen.add(identity)) result += line
+            val links = if(body.startsWith("{"))listOf(body) else body.lines().map(String::trim).filter(String::isNotEmpty)
+            require(links.size <= 5000) { "Слишком много строк подписки" }
+            val seen=HashSet<String>();val result=ArrayList<String>();var skipped=0
+            for(line in links) {
+                if(line.startsWith("#"))continue
+                val parsed=runCatching { XrayProfileParser.parse(line) }.getOrNull()
+                if(parsed==null){skipped++;continue}
+                val label=parsed.name.orEmpty().lowercase().replace('ё','е').trim()
+                if(listOf("ошибка импорта","ошибка подписки","подписка истекла","subscription expired","key import error").any {label.contains(it)}) {
+                    skipped++;continue
+                }
+                val identity=parsed.type+"|"+parsed.endpoint+"|"+(parsed.outbound?.toString()?:parsed.fullConfig?.toString())
+                if(seen.add(identity))result+=line
+                require(result.size<=MAX_PROFILES) { "Не больше 500 действительных профилей" }
             }
-            return result
+            require(result.isNotEmpty()) { "Рабочих поддерживаемых профилей не найдено" }
+            return Batch(result,skipped)
         }
     }
 
     private fun read(): List<Saved> {
         val raw = secrets.get(KEY)
-        if (raw.isBlank()) return emptyList()
+        if (raw.isBlank()) {
+            check(!secrets.has(KEY)) { "Защищённый список недоступен. Прежние данные не перезаписаны." }
+            return emptyList()
+        }
         return try {
             val a = JSONArray(raw)
             require(a.length() <= MAX_SOURCES)
@@ -118,7 +126,7 @@ class GeneralVpnRepository private constructor(
     }
 
     /** URL and all credentials remain solely in encrypted storage. An update never selects/deletes a profile. */
-    fun import(text: String, name: String): Result = synchronized(lock) {
+    fun importProfiles(text: String, name: String): Result = synchronized(lock) {
         val trimmed = text.trim()
         if (trimmed.startsWith("https://",true) || trimmed.startsWith("http://",true)) {
             val url = subscriptionUrl(trimmed)
@@ -126,34 +134,44 @@ class GeneralVpnRepository private constructor(
             val previous = items.firstOrNull { it.url == url }
             require(previous != null || items.size < MAX_SOURCES) { "Не больше 20 подписок" }
             val response = fetch(url)
-            require(response.ok && response.status in 200..299) { "Не удалось загрузить подписку: HTTP ${response.status}" }
-            val links = parse(String(response.body,Charsets.UTF_8))
-            val result = insert(links)
+            require(response.ok && response.status in 200..299) { responseError(response) }
+            val batch = parseBatch(String(response.body,Charsets.UTF_8))
+            val result = insert(batch)
             val saved = Saved(previous?.id ?: UUID.randomUUID().toString(),
-                name.trim().filterNot(Char::isISOControl).take(60).ifBlank { previous?.name ?: "Подписка" },url,result.first,System.currentTimeMillis())
+                name.trim().filterNot(Char::isISOControl).take(60).ifBlank { previous?.name ?: "Подписка" },url,
+                if(batch.skipped>0)previous?.members.orEmpty()+result.first else result.first,System.currentTimeMillis())
             save(items.filterNot { it.id == saved.id } + saved)
             result.second
-        } else insert(parse(trimmed)).second
+        } else insert(parseBatch(trimmed)).second
     }
 
     fun refresh(id: String): Result = synchronized(lock) {
         val items = read()
         val source = items.singleOrNull { it.id == id } ?: throw IllegalArgumentException("Подписка не найдена")
         val response = fetch(source.url)
-        require(response.ok && response.status in 200..299) { "Не удалось обновить подписку: HTTP ${response.status}" }
-        val result = insert(parse(String(response.body,Charsets.UTF_8)))
-        save(items.map { if (it.id == id) it.copy(members=result.first,updatedAt=System.currentTimeMillis()) else it })
+        require(response.ok && response.status in 200..299) { responseError(response) }
+        val batch=parseBatch(String(response.body,Charsets.UTF_8))
+        val result = insert(batch)
+        save(items.map { if (it.id == id) it.copy(members=if(batch.skipped>0)it.members+result.first else result.first,updatedAt=System.currentTimeMillis()) else it })
         result.second
     }
 
+    private fun responseError(r: SafeHttp.Response): String = when {
+        r.status>=400 -> "Подписка недоступна: HTTP "+r.status
+        r.failure==SafeHttp.Failure.TIMEOUT -> "Превышено время загрузки подписки"
+        r.failure==SafeHttp.Failure.TOO_LARGE -> "Ответ подписки больше 2 МБ"
+        r.failure==SafeHttp.Failure.INSECURE_REDIRECT -> "Небезопасное перенаправление HTTPS → HTTP отклонено"
+        r.failure==SafeHttp.Failure.BLOCKED -> "Адрес перенаправления не разрешён"
+        else -> "Не удалось проверить TLS или подключиться к серверу подписки"
+    }
     fun remove(id: String) = synchronized(lock) { save(read().filterNot { it.id == id }) }
 
-    private fun insert(links: List<String>): Pair<Set<String>,Result> {
+    private fun insert(batch: Batch): Pair<Set<String>,Result> {
         val ids = LinkedHashSet<String>(); var added = 0
-        for (link in links) {
+        for (link in batch.profiles) {
             val (id,created) = profiles.insert(link)
             ids += id; if (created) added++
         }
-        return ids to Result(links.size,added)
+        return ids to Result(batch.profiles.size,added,batch.skipped)
     }
 }

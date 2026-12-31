@@ -127,3 +127,6 @@ No fake rates/timer/гео. Поддерживаются профили суще
 
 ### Состояние прошлой работы
 1.10.47 (330), 960 тестов, подписанный APK передан пользователю. Компактная плашка рекламы 274×48dp и диагностические замеры сохранены без изменений; мгновенное прекращение встроенной рекламы не подтверждено.
+
+### Поправки независимого review root
+Mixed feed поддержан с skipped count, all-invalid fail, partial refresh сохраняет прежние source membership. SecureStore.has(key) отличает отсутствующий entry от decrypt-failed, не даёт затереть защищённые данные. Guarded async select/generalSelecting, stop/start invalidation, сохранённая подсветка выбранного отдельно от активного, recheck running ID before delete. QR import ждёт loading и очищается только в callback; в import sheet отдельный QR. Membership Compose state; recent comparator O(n) map. Root отдельно добавляет actual shared-lock XrayProfileStore fixture.

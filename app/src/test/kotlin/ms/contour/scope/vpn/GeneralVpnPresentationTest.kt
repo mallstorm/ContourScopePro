@@ -24,6 +24,16 @@ class GeneralVpnPresentationTest {
         assertEquals(listOf("manual"),show(fav=true).map{it.id})
         assertEquals(3,show("").size);assertTrue(show("no-match").isEmpty())
     }
+    @Test fun guardedSelectionDistinguishesRunningModesAndLoading() {
+        assertTrue(GeneralVpnPresentation.canSelect(false,false,false,false,false))
+        assertTrue(GeneralVpnPresentation.canSelect(false,false,false,true,true))
+        assertFalse(GeneralVpnPresentation.canSelect(false,false,false,true,false))
+        assertFalse(GeneralVpnPresentation.canSelect(true,false,false,false,false))
+        assertFalse(GeneralVpnPresentation.canSelect(false,true,false,false,false))
+        assertFalse(GeneralVpnPresentation.canSelect(false,false,true,false,false))
+        val selected=all[1].copy(selected=true,running=false)
+        assertTrue(selected.selected);assertFalse(selected.running)
+    }
     @Test fun masksAndFlagsDoNotPretendToGeolocate() {
         assertEquals("203.0.•••:443",GeneralVpnPresentation.masked("203.0.113.44:443"))
         assertEquals("◉",GeneralVpnPresentation.flag("Netherlands 01"))

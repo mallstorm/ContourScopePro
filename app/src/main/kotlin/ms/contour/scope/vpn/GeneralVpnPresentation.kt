@@ -18,6 +18,7 @@ internal object GeneralVpnPresentation {
         val seconds=(millis.coerceAtLeast(0)/1000)
         return String.format(java.util.Locale.ROOT,"%02d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60)
     }
+    fun canSelect(loading:Boolean,selecting:Boolean,busy:Boolean,active:Boolean,xray:Boolean) = !loading && !selecting && !busy && (!active || xray)
     fun height(columns: Int) = when(columns) { 1 -> 56; 3 -> 55; else -> 64 }
     fun columns(value: Int) = value.coerceIn(1,3)
     fun visible(profiles: List<GeneralVpnProfile>, query: String, filter: GeneralVpnFilter,
@@ -27,10 +28,11 @@ internal object GeneralVpnPresentation {
             (!favorites || p.favorite) && (filter == GeneralVpnFilter.ALL || p.source == (filter == GeneralVpnFilter.SUBSCRIPTIONS)) &&
                 (q.isEmpty() || p.name.contains(q,true) || p.endpoint.contains(q,true) || p.protocol.contains(q,true))
         }
+        val order=profiles.mapIndexed {index,p->p.id to index}.toMap()
         val comparator: Comparator<GeneralVpnProfile> = when(sort) {
             GeneralVpnSort.PING -> compareBy<GeneralVpnProfile> { it.ping?.takeIf { v -> v >= 0 } ?: Long.MAX_VALUE }.thenBy { it.name.lowercase() }
             GeneralVpnSort.NAME -> compareBy { it.name.lowercase() }
-            GeneralVpnSort.RECENT -> compareBy { profiles.indexOf(it) }
+            GeneralVpnSort.RECENT -> compareBy { order[it.id] ?: Int.MAX_VALUE }
         }
         return filtered.sortedWith(compareByDescending<GeneralVpnProfile> { it.running }.then(comparator))
     }
