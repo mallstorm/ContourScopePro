@@ -19,6 +19,10 @@ internal object GeneralVpnPresentation {
         return String.format(java.util.Locale.ROOT,"%02d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60)
     }
     fun canSelect(loading:Boolean,selecting:Boolean,busy:Boolean,active:Boolean,xray:Boolean) = !loading && !selecting && !busy && (!active || xray)
+    /** Retry only the exact user-authorized failed general-Xray ticket, never a late error after Stop. */
+    fun canRetryFailedSession(ticket: Long, slot: ms.contour.scope.vpn.session.VpnSlot): Boolean =
+        ticket > 0 && slot.request == ticket && slot.owner == ms.contour.scope.vpn.session.VpnOwner.HOSTS_XRAY &&
+            slot.phase in setOf(ms.contour.scope.vpn.session.VpnPhase.ERROR, ms.contour.scope.vpn.session.VpnPhase.BLOCKED)
     fun height(columns: Int) = when(columns) { 1 -> 56; 3 -> 55; else -> 64 }
     fun columns(value: Int) = value.coerceIn(1,3)
     fun visible(profiles: List<GeneralVpnProfile>, query: String, filter: GeneralVpnFilter,

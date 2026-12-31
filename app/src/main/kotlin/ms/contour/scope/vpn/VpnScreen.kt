@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -97,11 +98,14 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     var generalLoading by mutableStateOf(false); private set
     var generalSelecting by mutableStateOf(false); private set
     @Volatile private var generalSelectionVersion = 0L
+    private var generalSelectionJob: Job? = null
+    @Volatile private var failoverTicket = 0L
     var generalTrafficAvailable by mutableStateOf(false); private set
     var generalUpRate by mutableStateOf(0L); private set
     var generalDownRate by mutableStateOf(0L); private set
     var generalConnectedForMillis by mutableStateOf(-1L); private set
     fun generalStatusTitle() = when {
+        generalSelecting && active -> "Проверяем новый сервер…"
         busy -> if(lifecycle == HostsVpnService.STATE_STOPPING) "Отключаемся…" else "Подключаемся…"
         active -> "VPN подключён"
         lifecycle == HostsVpnService.STATE_ERROR -> "Ошибка подключения"
@@ -140,7 +144,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         generalSources = sources.map { GeneralVpnSource(it.id,it.name,it.host,it.members.count { member -> member !in placeholders },it.updatedAt) }
     }
     fun importGeneral(raw: String, name: String, done: (String?) -> Unit) {
-        if (generalLoading) return
+        if (generalLoading || generalSelecting) return
         generalLoading = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching { generalRepo.importProfiles(raw,name) } }
@@ -153,7 +157,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun refreshGeneral(id: String? = null) {
-        if (generalLoading) return
+        if (generalLoading || generalSelecting) return
         generalLoading = true
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) { runCatching {
@@ -176,24 +180,29 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         }
         val version=++generalSelectionVersion
         generalSelecting=true
-        viewModelScope.launch {
+        generalSelectionJob=viewModelScope.launch {
             try {
-                val committed=withContext(Dispatchers.IO) {
-                    val currentState=state.getString(HostsVpnService.KEY_STATE,HostsVpnService.STATE_OFF)
-                    val currentMode=state.getString("mode","")
-                    val allowed=currentState !in listOf(HostsVpnService.STATE_STARTING,HostsVpnService.STATE_STOPPING) &&
-                        (currentState!=HostsVpnService.STATE_ACTIVE || currentMode==HostsVpnService.MODE_XRAY && !VpnSettings.directMode(context))
-                    if(!allowed || version!=generalSelectionVersion)return@withContext false
-                    servers.select(id);reloadData()
-                    selectedServer==id && version==generalSelectionVersion
+                val manager=ms.contour.scope.vpn.session.VpnSessionManager
+                val slot=manager.state.value
+                val result=if(slot.phase.occupies) {
+                    // Active Xray: the running service tests the new outbound, commits only
+                    // its own matching receipt and rolls back on failure. Never preselect/restart here.
+                    VpnRotation.switchActive(context,id)
+                } else withContext(Dispatchers.IO) {
+                    val committed=manager.selectWhileIdle(slot.request) {
+                        if(version!=generalSelectionVersion) throw kotlinx.coroutines.CancellationException()
+                        servers.select(id)
+                    }
+                    RotationReceipt.Result(committed,if(committed)"Сервер выбран для подключения" else "Выбор не применён: состояние VPN изменилось")
                 }
                 if(version!=generalSelectionVersion)return@launch
-                if(!committed){appliedNote="Выбор не применён: состояние VPN изменилось";return@launch}
-                mode=VpnMode.SERVER
-                generalSelecting=false
-                if(serverActive && runningProfileId!=id)start()
-            } catch(_: Exception) { appliedNote="Профиль недоступен; прежнее подключение сохранено" }
-            finally { if(version==generalSelectionVersion)generalSelecting=false }
+                withContext(Dispatchers.IO) { reloadData() }
+                if(version!=generalSelectionVersion)return@launch
+                if(result.verified)mode=VpnMode.SERVER
+                appliedNote=result.message
+            } catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(_: Exception) { if(version==generalSelectionVersion)appliedNote="Не удалось выбрать или проверить профиль" }
+            finally { if(version==generalSelectionVersion){generalSelecting=false;generalSelectionJob=null} }
         }
     }
     fun deleteGeneral(id: String) = io {
@@ -261,6 +270,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 else -> VpnMode.HOSTS
             }
             reloadData()
+            val session=ms.contour.scope.vpn.session.VpnSessionManager.state.value
+            if (generalSelectionVersion==0L && ms.contour.scope.vpn.session.VpnSessionManager.userOwnsActiveXray(session.request))failoverTicket=session.request
         }
         viewModelScope.launch {
             while (isActive) { poll(); delay(1000) }
@@ -308,13 +319,15 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         generalSelectionVersion++
         val service = when (mode) { VpnMode.HOSTS -> HostsVpnService.MODE_BASIC; VpnMode.SINGBOX -> HostsVpnService.MODE_SINGBOX; else -> HostsVpnService.MODE_XRAY }
         try { XrayProfilePreflight.cancel() } catch (e: Throwable) { }
-        try { ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service, direct = mode == VpnMode.LOCAL) }
-        catch (e: Exception) { appliedNote = e.message ?: "VPN не запущен" }
+        try {
+            val ticket = ms.contour.scope.vpn.session.VpnSessionManager.startHosts(context, service, direct = mode == VpnMode.LOCAL)
+            failoverTicket = if(mode==VpnMode.SERVER)ticket else 0L
+        } catch (e: Exception) { failoverTicket=0L; appliedNote = e.message ?: "VPN не запущен" }
 
     }
 
     fun stop() {
-        generalSelectionVersion++;generalSelecting=false
+        failoverTicket=0L;generalSelectionVersion++;generalSelectionJob?.cancel();generalSelectionJob=null;generalSelecting=false
         try { ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context) }
         catch (e: Exception) { appliedNote = e.message ?: "Не удалось остановить VPN" }
 
@@ -329,23 +342,26 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- серверы ----------
     fun addServer(raw: String, done: (String?) -> Unit) = viewModelScope.launch {
-        val error = withContext(Dispatchers.IO) { try { servers.add(raw.trim()); null } catch (e: Exception) { ms.contour.scope.GeneralVpnRepository.failure(e) } }
+        if(generalLoading || generalSelecting){done("Дождитесь завершения текущей операции");return@launch}
+        val error = withContext(Dispatchers.IO) { try { servers.importFromCatalogue(raw.trim(), booleanArrayOf(false)); null } catch (e: Exception) { ms.contour.scope.GeneralVpnRepository.failure(e) } }
         withContext(Dispatchers.IO) { reloadData() }; done(error)
     }
     fun refreshServers() = io { }
 
     fun prepareServerConnection(id: String, done: (Boolean) -> Unit) = viewModelScope.launch {
+        val manager=ms.contour.scope.vpn.session.VpnSessionManager
+        val slot=manager.state.value
         val selected = withContext(Dispatchers.IO) {
-            runCatching { servers.select(id); reloadData() }.isSuccess
+            runCatching { manager.selectWhileIdle(slot.request) { servers.select(id) } }.getOrDefault(false).also { reloadData() }
         }
         if (selected) mode = VpnMode.SERVER
         else appliedNote = "Сервер недоступен"
         done(selected)
     }
 
-    fun selectServer(id: String) = io { servers.select(id); if (serverActive && runningProfileId != id) { reloadData(); viewModelScope.launch { mode = VpnMode.SERVER; start() } } }
+    fun selectServer(id: String) = selectGeneral(id)
     fun renameServer(id: String, name: String) = io { servers.rename(id, name.trim()) }
-    fun deleteServer(id: String) = io { servers.delete(id) }
+    fun deleteServer(id: String) = deleteGeneral(id)
 
     // ---------- свои адреса ----------
     fun saveEntry(existing: HostsEntry?, address: String, names: String, comment: String): String? {
@@ -516,17 +532,24 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         while (viewModelScope.isActive) {
             delay(3000)
             if (lifecycle == HostsVpnService.STATE_ACTIVE) { failoverSwitches = 0; errorSince = 0; continue }
-            if (lifecycle != HostsVpnService.STATE_ERROR || !autoFailover || mode != VpnMode.SERVER) { errorSince = 0; continue }
-            if (errorSince == 0L) errorSince = System.currentTimeMillis()
-            if (System.currentTimeMillis() - errorSince < 4000 || failoverSwitches >= 2) continue
+            val ticket=failoverTicket
+            val slot=ms.contour.scope.vpn.session.VpnSessionManager.state.value
+            if (lifecycle != HostsVpnService.STATE_ERROR || !autoFailover || mode != VpnMode.SERVER ||
+                !GeneralVpnPresentation.canRetryFailedSession(ticket,slot) || generalSelecting || generalLoading) { errorSince = 0; continue }
+            if (errorSince == 0L) errorSince = android.os.SystemClock.elapsedRealtime()
+            if (android.os.SystemClock.elapsedRealtime() - errorSince < 4000 || failoverSwitches >= 2) continue
             val reserve = serverList.firstOrNull { it.id == reserveServer && it.id != selectedServer && !isGeneralPlaceholder(it.id) } ?: continue
             val failed = serverList.firstOrNull { it.id == selectedServer }
             failoverSwitches++; errorSince = 0
-            val selected=withContext(Dispatchers.IO) { runCatching { servers.select(reserve.id); reloadData() }.isSuccess }
-            if(!selected)continue
+            val selected=withContext(Dispatchers.IO) {
+                if(failoverTicket!=ticket || !GeneralVpnPresentation.canRetryFailedSession(ticket,ms.contour.scope.vpn.session.VpnSessionManager.state.value))false
+                else runCatching { servers.select(reserve.id); reloadData() }.isSuccess
+            }
+            if(!selected || failoverTicket!=ticket || !autoFailover || mode!=VpnMode.SERVER || generalSelecting || generalLoading ||
+                !GeneralVpnPresentation.canRetryFailedSession(ticket,ms.contour.scope.vpn.session.VpnSessionManager.state.value))continue
             reserveServer = failed?.id?.takeUnless(::isGeneralPlaceholder) ?: ""
             failoverPrefs.edit().putString("reserve", reserveServer).apply()
-            failoverNote = "Сервер «${failed?.name?.ifEmpty { failed.endpoint } ?: "—"}» не подключился — включён резервный «${reserve.name.ifEmpty { reserve.endpoint }}»"
+            failoverNote = "Сервер «${failed?.name?.ifEmpty { failed.endpoint } ?: "—"}» не подключился — пробуем резервный «${reserve.name.ifEmpty { reserve.endpoint }}»"
             mode = VpnMode.SERVER; start()
         }
     }
@@ -588,8 +611,8 @@ internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: ()
     }
     LaunchedEffect(selectSingBox) { if (selectSingBox) vm.mode = VpnMode.SINGBOX }
     LaunchedEffect(requestedServer) { vm.refreshServers() }
-    LaunchedEffect(importLink,vm.generalLoading) {
-        if (!importLink.isNullOrBlank() && !vm.generalLoading) {
+    LaunchedEffect(importLink,vm.generalLoading,vm.generalSelecting) {
+        if (!importLink.isNullOrBlank() && !vm.generalLoading && !vm.generalSelecting) {
             vm.importGeneral(importLink,"") { error -> toast(context,error ?: "Профили импортированы из QR-кода");onImportDone() }
         }
     }
@@ -609,7 +632,7 @@ internal fun DeviceRoutingPanel(page: Int, importLink: String?, onImportDone: ()
         Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp)) {
             when (page) {
                 0 -> HostsTab(vm)
-                1 -> ServersTab(vm, requestedServer) { id -> vm.selectServer(id); vm.mode = VpnMode.SERVER; onPage(8) }
+                1 -> ServersTab(vm, requestedServer) { id -> vm.selectServer(id); onPage(8) }
                 2 -> DnsTab(vm)
                 3 -> RoutesTab(vm)
                 6 -> RotationTab(vm)
@@ -777,9 +800,9 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, onSelectServe
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { vm.pingServers() }, enabled = !vm.pingingServers, modifier = Modifier.weight(1f)) {
                 if (vm.pingingServers) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp) else Icon(Icons.Rounded.NetworkPing, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp)); Text("Проверить скорость")
+                Spacer(Modifier.width(6.dp)); Text("TCP-пинг")
             }
-            if (vm.serverPings.isNotEmpty()) OutlinedButton(onClick = { vm.switchToFastest() }) { Text("На быстрый") }
+            if (vm.serverPings.isNotEmpty()) OutlinedButton(onClick = { vm.switchToFastest() }) { Text("Мин. TCP-пинг") }
         }
     }
     if (vm.serverList.size > 1) {
@@ -814,7 +837,7 @@ private fun ServersTab(vm: VpnViewModel, requestedServer: String?, onSelectServe
         }
     }
     Button(onClick = { adding = true }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(6.dp)); Text("Добавить сервер") }
-    if (vm.serverActive) Text("Если выбрать другой сервер при включённом VPN, он переподключится сам.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
+    if (vm.serverActive) Text("Другой сервер сначала проверяется ядром; при отказе остаётся прежний профиль.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 6.dp))
 
     if (adding) {
         var raw by remember { mutableStateOf("") }

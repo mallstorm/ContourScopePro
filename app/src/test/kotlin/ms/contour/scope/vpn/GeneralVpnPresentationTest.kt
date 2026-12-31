@@ -4,6 +4,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeneralVpnPresentationTest {
+    @Test fun autoRetryRequiresExactStillFailedXrayTicketAndExplicitIntent() {
+        val owner=ms.contour.scope.vpn.session.VpnOwner.HOSTS_XRAY
+        val failed=ms.contour.scope.vpn.session.VpnSlot(owner,ms.contour.scope.vpn.session.VpnPhase.ERROR,request=17)
+        assertTrue(GeneralVpnPresentation.canRetryFailedSession(17,failed))
+        assertTrue(GeneralVpnPresentation.canRetryFailedSession(17,failed.copy(phase=ms.contour.scope.vpn.session.VpnPhase.BLOCKED)))
+        assertFalse(GeneralVpnPresentation.canRetryFailedSession(0,failed))
+        assertFalse(GeneralVpnPresentation.canRetryFailedSession(16,failed))
+        assertFalse(GeneralVpnPresentation.canRetryFailedSession(17,failed.copy(phase=ms.contour.scope.vpn.session.VpnPhase.STOPPING)))
+        assertFalse(GeneralVpnPresentation.canRetryFailedSession(17,failed.copy(owner=ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES)))
+    }
+
     private val all=listOf(
         GeneralVpnProfile("active","Active","VLESS","203.0.113.1:443",ping=80,running=true,source=true),
         GeneralVpnProfile("manual","Manual","VMESS","192.0.2.1:443",ping=20,favorite=true),

@@ -114,6 +114,34 @@ class VpnDispatchTest {
         assertTrue(c.sent.isEmpty())
     }
 
+    @Test fun idleSelectionCannotCommitAfterAnotherVpnStarts() {
+        val c=context(); val m=VpnSessionManager
+        val idle=m.slot.request
+        var edits=0
+        assertTrue(m.selectWhileIdle(idle){edits++})
+        val active=m.startAppRoutes(c)
+        assertTrue(active)
+        assertFalse(m.selectWhileIdle(idle){edits++})
+        assertFalse(m.selectWhileIdle(m.slot.request){edits++})
+        assertEquals(1,edits)
+    }
+
+    @Test fun exactActiveUserRotationDispatchesOnlyToCurrentTicketAndDoesNotRestartService() {
+        val c=context(); val m=VpnSessionManager
+        val ticket=m.startHosts(c,"XRAY")
+        assertTrue(m.report(VpnOwner.HOSTS_XRAY,VpnPhase.ACTIVE,"",ticket))
+        c.sent.clear()
+        assertFalse(m.rotateHostsXray(c,ticket+1,10,"a","b"))
+        assertTrue(m.rotateHostsXray(c,ticket,10,"a","b"))
+        assertEquals(1,c.sent.size)
+        assertEquals(VpnContract.HOSTS_ROTATE,c.sent.single().action)
+        assertEquals(ticket,VpnSessionManager.ticket(c.sent.single()))
+        assertEquals("a",c.sent.single().getStringExtra(VpnContract.ROTATION_FROM))
+        assertEquals("b",c.sent.single().getStringExtra(VpnContract.ROTATION_TO))
+        assertTrue(m.stopHosts(c,ticket))
+        assertFalse(m.rotateHostsXray(c,ticket,11,"a","c"))
+    }
+
     @Test fun noUntaggedServiceReportCanResurrectStoppedSession() {
         assertFalse(VpnSessionManager.report(VpnOwner.DPI_VPN, VpnPhase.ACTIVE))
     }

@@ -105,6 +105,26 @@ object VpnRotation {
         return on to s.getString("profileId", "").orEmpty()
     }
 
+    /** Manual and scheduled changes share the same exact service receipt and rollback path. */
+    internal suspend fun switchActive(c: Context, to: String): RotationReceipt.Result = withContext(Dispatchers.IO) {
+        fun refused(message: String) = RotationReceipt.Result(false, message)
+        val (on, from) = running(c)
+        val slot = VpnSessionManager.state.value
+        if (!on || from.isBlank() || VpnSettings.directMode(c) || slot.owner != VpnOwner.HOSTS_XRAY ||
+            slot.phase != VpnPhase.ACTIVE) return@withContext refused("Смена доступна только при работающем Xray. При ошибке сначала отключите VPN.")
+        val store = XrayProfileStore(c)
+        if (to == from) return@withContext RotationReceipt.Result(true, "Этот профиль уже работает")
+        if (!store.info(to).configured || store.isErrorPlaceholder(to))
+            return@withContext refused("Выбранный профиль недоступен")
+        val request = receipts.open(from, to) ?: return@withContext refused("Другая смена сервера уже проверяется")
+        try {
+            val dispatched = runCatching { VpnSessionManager.rotateHostsXray(c, slot.request, request.id, from, to) }.getOrDefault(false)
+            if (!dispatched) return@withContext refused("Смена не запущена: владелец VPN изменился")
+            withTimeoutOrNull(45_000L) { request.result.await() }
+                ?: refused("Подтверждение нового профиля не получено; проверьте журнал VPN")
+        } finally { receipts.discard(request.id) }
+    }
+
     /** Один проход: замер пула, пересборка списка, при необходимости смена сервера. */
     suspend fun tick(c: Context, force: Boolean = false): String = withContext(Dispatchers.IO) {
         if (!tickLock.tryLock()) return@withContext "Проверка ротации уже выполняется"
@@ -114,7 +134,7 @@ object VpnRotation {
     private suspend fun tickLocked(c: Context, force: Boolean): String {
         val store = XrayProfileStore(c)
         val all = store.profiles().associateBy { it.id }
-        val ids = pool(c).filter { all.containsKey(it) }
+        val ids = pool(c).filter { all[it]?.configured == true && !store.isErrorPlaceholder(it) }
         if (ids.size < 2) return "В пуле нужно минимум 2 сервера"
         val stats = stats(c).filterKeys { it in ids }.toMutableMap()
         val now = System.currentTimeMillis()

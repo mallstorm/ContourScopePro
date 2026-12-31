@@ -106,7 +106,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
         Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Профили",fontSize=19.sp,lineHeight=21.sp,fontWeight=FontWeight.Bold,color=GeneralText)
             Text(usable.size.toString(),Modifier.padding(start=9.dp).weight(1f),fontSize=12.sp,lineHeight=14.sp,color=GeneralMuted)
-            Button(onClick={importing=true},enabled=!vm.generalLoading,shape=RoundedCornerShape(9.dp),
+            Button(onClick={importing=true},enabled=!vm.generalLoading && !vm.generalSelecting,shape=RoundedCornerShape(9.dp),
                 colors=ButtonDefaults.buttonColors(containerColor=GeneralAccent,contentColor=GeneralBg),
                 contentPadding=PaddingValues(horizontal=12.dp),modifier=Modifier.height(34.dp)) {
                 Icon(Icons.Rounded.Add,null,Modifier.size(18.dp));Text("Импорт",fontSize=12.sp,lineHeight=14.sp,fontWeight=FontWeight.Bold)
@@ -119,7 +119,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
             }
             Surface(shape=RoundedCornerShape(8.dp),color=GeneralCard,border=BorderStroke(1.dp,GeneralLine),modifier=Modifier.height(30.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    IconButton(onClick={vm.refreshGeneral()},enabled=!vm.generalLoading && vm.generalSources.isNotEmpty(),modifier=Modifier.size(30.dp)) {
+                    IconButton(onClick={vm.refreshGeneral()},enabled=!vm.generalLoading && !vm.generalSelecting && vm.generalSources.isNotEmpty(),modifier=Modifier.size(30.dp)) {
                         Icon(Icons.Rounded.Refresh,"Обновить все подписки",tint=GeneralAccent,modifier=Modifier.size(17.dp))
                     }
                     Text(vm.generalSources.size.toString()+" ›",Modifier.clickable { sources=true }.padding(end=7.dp,top=5.dp,bottom=5.dp),

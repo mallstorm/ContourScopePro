@@ -40,6 +40,9 @@ object VpnSessionManager {
         owns(owner, ticket) && slot.phase != VpnPhase.STOPPING
     @JvmStatic @Synchronized fun ownsHosts(ticket: Long): Boolean = ticket > 0 && slot.request == ticket && slot.owner?.family == VpnFamily.HOSTS && slot.phase.occupies
     @JvmStatic @Synchronized fun acceptsHostsStart(ticket: Long): Boolean = ownsHosts(ticket) && slot.phase != VpnPhase.STOPPING
+    @Synchronized internal fun userOwnsActiveXray(ticket: Long): Boolean =
+        ticket > 0 && slot.request == ticket && slot.owner == VpnOwner.HOSTS_XRAY && slot.phase == VpnPhase.ACTIVE && client == "user"
+
     @JvmStatic @Synchronized fun uceOwnsHostSession(): Boolean =
         client == "uce" && slot.owner?.family == VpnFamily.HOSTS && slot.phase == VpnPhase.ACTIVE
 
@@ -100,6 +103,13 @@ object VpnSessionManager {
         // Only mark STOPPING after Android accepted dispatch.
         context.startService(intent)
         machine.stopping(family); publish(); return true
+    }
+
+    /** Serialize a disconnected catalogue selection with competing VPN starts. No runtime mutation. */
+    @Synchronized internal fun selectWhileIdle(expectedTicket: Long, commit: () -> Unit): Boolean {
+        if (slot.request != expectedTicket || slot.phase !in setOf(VpnPhase.IDLE, VpnPhase.ERROR)) return false
+        commit()
+        return true
     }
 
     /** Scoped to the user-owned running Xray session, never a different VPN mode or UCE. */
