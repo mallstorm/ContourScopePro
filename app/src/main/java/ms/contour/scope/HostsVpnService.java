@@ -193,24 +193,8 @@ public final class HostsVpnService extends VpnService {
                 }
                 String message = "Ошибка запуска " + requested + ": " + safeMessage(e);
                 VpnDiagnostics.log(this, "VPN_START_FAILED", message);
-                if (blocker != null && !MODE_BASIC.equals(requested)) { holdBlocked(message); return; }
-                if ((MODE_XRAY.equals(requested) || MODE_SINGBOX.equals(requested)) && !(e instanceof VpnNetworkCoordinator.VpnSlotException)
-                        && !(e instanceof AppScopeException)) {
-                    stopVpn(message, false);
-                    startForeground(NOTIFICATION_ID, notification("XRAY недоступен · возврат в BASIC…"));
-                    try {
-                        ensureStartCurrent(request);
-                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("desiredMode", MODE_BASIC).apply();
-                        startMode(MODE_BASIC, request);
-                        updateState(STATE_ACTIVE, true, MODE_BASIC, "Fallback BASIC · " + message, "", "", "", "");
-                        VpnDiagnostics.log(this, "XRAY_START_FALLBACK", "BASIC restored after startup failure");
-                        return;
-                    } catch (Throwable fallback) {
-                        String fallbackMessage = message + "; BASIC также не запущен: " + safeMessage(fallback);
-                        VpnDiagnostics.log(this, "VPN_FALLBACK_FAILED", fallbackMessage);
-                        stopVpn(fallbackMessage, true, STATE_ERROR); stopSelf();
-                        return;
-                    }
+                if (MODE_XRAY.equals(requested) || MODE_SINGBOX.equals(requested)) {
+                    failServerRoute(message); return;
                 }
                 stopVpn(message, true, STATE_ERROR); stopSelf();
             } finally {
@@ -327,7 +311,7 @@ public final class HostsVpnService extends VpnService {
                     Thread.sleep(4000L);
                     SingBoxRuntime current = singBoxRuntime;
                     if (current == null || !current.isRunning() || !isVpnNetworkVisible()) {
-                        fallbackSingBoxToBasic(token, "sing-box или VPN-интерфейс остановился");
+                        failSingBoxRuntime(token, "sing-box или VPN-интерфейс остановился");
                         return;
                     }
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong("heartbeatAt", System.currentTimeMillis()).apply();
@@ -360,20 +344,10 @@ public final class HostsVpnService extends VpnService {
         } }, "ContourScopeSingBoxHealthProbe");
         healthProbe.start();
     }
-    private synchronized void fallbackSingBoxToBasic(int token, String message) {
+    private synchronized void failSingBoxRuntime(int token, String message) {
         if (!running || token != generation || !MODE_SINGBOX.equals(activeMode)) return;
-        VpnDiagnostics.log(this, "SINGBOX_FALLBACK", message);
-        if (raiseBlocker()) { holdBlocked(message); return; }
-        stopVpn(message, false);
-        startForeground(NOTIFICATION_ID, notification("Возврат в BASIC…"));
-        try {
-            Network network = VpnNetworkCoordinator.awaitReady(this, 10000L, null, null);
-            generation++; loadOverrides();
-            startBasicVpn(generation, "Fallback BASIC · " + message, network);
-        } catch (Exception error) {
-            stopVpn("Не удалось восстановить BASIC: " + safeMessage(error), true, STATE_ERROR);
-            stopSelf();
-        }
+        VpnDiagnostics.log(this, "SINGBOX_ROUTE_FAILED", message);
+        failServerRoute(message);
     }
     private void startXrayVpn(final int token, final int request, Network underlay) throws Exception {
         if (!supportsArm64()) throw new IllegalStateException("XRAY-режим этой сборки доступен только на arm64-v8a");
@@ -511,9 +485,9 @@ public final class HostsVpnService extends VpnService {
             while (running && token == generation && MODE_XRAY.equals(activeMode)) {
                 Thread.sleep(4000L);
                 XrayRuntime runtime = xrayRuntime;
-                if (runtime == null || !runtime.isRunning()) { fallbackToBasic(token, "Xray core или HEV неожиданно остановился"); return; }
+                if (runtime == null || !runtime.isRunning()) { failXrayRuntime(token, "Xray core или HEV неожиданно остановился"); return; }
                 boolean vpnVisible = isVpnNetworkVisible();
-                if (!vpnVisible) { fallbackToBasic(token, "Android VPN-сеть исчезла"); return; }
+                if (!vpnVisible) { failXrayRuntime(token, "Android VPN-сеть исчезла"); return; }
                 getSharedPreferences(PREFS, MODE_PRIVATE).edit().putLong("heartbeatAt", System.currentTimeMillis()).apply();
                 if (isCurrentXraySession(token, runtime) && ms.contour.scope.vpn.session.VpnSessionManager.ownsHosts(trafficTicket))
                     VpnBridgeTraffic.sample(trafficTicket, token, runtime.trafficSnapshot(), android.os.SystemClock.elapsedRealtime());
@@ -522,17 +496,17 @@ public final class HostsVpnService extends VpnService {
             }
         } catch (InterruptedException ignored) { }
     }
-    private synchronized void fallbackToBasic(int token, String reason) {
+    private synchronized void failXrayRuntime(int token, String reason) {
         if (!running || token != generation || !MODE_XRAY.equals(activeMode)) return;
-        VpnDiagnostics.log(this, "XRAY_FALLBACK", reason);
-        if (raiseBlocker()) { holdBlocked(reason); return; }
-        stopVpn(reason, false);
-        startForeground(NOTIFICATION_ID, notification("Аварийный возврат в BASIC…"));
-        try {
-            Network underlay = VpnNetworkCoordinator.awaitReady(this, 10000L, null, null);
-            generation++; loadOverrides(); startBasicVpn(generation, "Fallback BASIC · " + reason, underlay);
-        }
-        catch (Exception e) { stopVpn("Не удалось восстановить BASIC: " + safeMessage(e), true, STATE_ERROR); stopSelf(); }
+        VpnDiagnostics.log(this, "XRAY_ROUTE_FAILED", reason);
+        failServerRoute(reason);
+    }
+
+    /** An explicit server route must never become an unannounced BASIC/direct connection. */
+    private synchronized void failServerRoute(String reason) {
+        if (blocker != null || raiseBlocker()) { holdBlocked(reason); return; }
+        stopVpn(reason + " · VPN отключён, обычная сеть может быть доступна", true, STATE_ERROR);
+        stopSelf();
     }
     private byte[] forward(byte[] request) {
         DatagramSocket socket = null;
@@ -758,11 +732,7 @@ public final class HostsVpnService extends VpnService {
     boolean confirmRotation(long id, String message, Runnable commit) { return ms.contour.scope.vpn.VpnRotation.confirm(id, message, commit); }
     synchronized void stopFailedRotation(long ticket, int token, int starting, XrayRuntime runtime) {
         if (!XrayHotRotation.current(this, ticket, token, starting, runtime)) return;
-        if (raiseBlocker()) holdBlocked("не удалось восстановить прежний профиль Xray");
-        else {
-            stopVpn("Не удалось восстановить прежний профиль Xray", true, STATE_ERROR);
-            stopSelf();
-        }
+        failServerRoute("Не удалось восстановить прежний профиль Xray");
     }
 
     /** Starts or stops traffic capture. In XRAY mode only the HEV bridge is restarted; the VPN stays up. */
