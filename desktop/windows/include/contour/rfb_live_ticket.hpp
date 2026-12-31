@@ -9,8 +9,8 @@ inline bool rfb_live_credentials_valid(RfbLiveMode mode,std::string_view passwor
     for(unsigned char c:password)if(c<32||c>126)return false;
     return true;
 }
-inline bool rfb_live_paint_allowed(bool visible_current,bool active,bool lease_present,bool lease_revoked,bool ready,bool frame,bool control)noexcept{
-    return visible_current&&active&&lease_present&&!lease_revoked&&ready&&frame&&!control;
+inline bool rfb_live_paint_allowed(bool same_surface,bool same_owner,bool visible_current,bool active,bool lease_present,bool lease_revoked,bool ready,bool frame,bool control)noexcept{
+    return same_surface&&same_owner&&visible_current&&active&&lease_present&&!lease_revoked&&ready&&frame&&!control;
 }
 using RfbLiveTicket=SshLiveTicket; // same immutable one-use declaration deadline
 }

@@ -19,13 +19,29 @@ void reap_guided_vnc(const std::shared_ptr<GuidedVnc>& ctx){
         ctx->client.reset();
     }catch(...){guided_vnc_cleanup_done=true;} // retain ownership and retry, never block UI
 }
+bool guided_vnc_surface_matches(HWND surface,const std::shared_ptr<GuidedVnc>& ctx){
+    return surface&&surface==live_vnc_surface&&IsWindow(surface)&&ctx&&ctx==guided_vnc&&live_vnc_surface_owner.lock()==ctx;
+}
+static bool clear_guided_vnc_surface(HWND surface){
+    if(!surface||!IsWindow(surface))return false;
+    RECT bounds{};if(!GetClientRect(surface,&bounds))return false;HDC dc=GetDC(surface);
+    if(!dc)return false;
+    const bool cleared=FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)))!=0;ReleaseDC(surface,dc);return cleared;
+}
+void destroy_guided_vnc_surface(){
+    // Clear the generation before any synchronous paint/destroy callbacks.
+    const HWND old=live_vnc_surface;live_vnc_visible=false;live_vnc_surface=nullptr;live_vnc_surface_owner.reset();
+    if(old&&IsWindow(old)){
+        clear_guided_vnc_surface(old);InvalidateRect(old,nullptr,FALSE);UpdateWindow(old);
+        ShowWindow(old,SW_HIDE);DestroyWindow(old);
+    }
+}
 void revoke_guided_vnc(){
     auto ctx=guided_vnc;if(!ctx)return;
     const bool fresh=!ctx->ui_revoked;ctx->ticket.revoke();ctx->ui_revoked=true;
     if(ctx->lease)ctx->lease->revoke();
     if(ctx->client)ctx->client->request_stop_scoped();
-    if(live_vnc_surface){InvalidateRect(live_vnc_surface,nullptr,FALSE);UpdateWindow(live_vnc_surface);ShowWindow(live_vnc_surface,SW_HIDE);}
-    live_vnc_visible=false;
+    destroy_guided_vnc_surface();
     if(fresh&&rendered_root==1&&rendered_page=="vnc-live"){
         for(auto control:widgets)if(IsWindow(control)&&GetParent(control)==viewport){SetWindowTextW(control,L"");actions.erase(GetDlgCtrlID(control));EnableWindow(control,FALSE);}
         if(guided_vnc_view()&&IsWindowVisible(hwnd)&&!IsIconic(hwnd))PostMessageW(hwnd,lan_service_refresh_message,0,0);
@@ -88,17 +104,21 @@ void connect_guided_vnc(const std::shared_ptr<GuidedVnc>& ctx){
 }
 static LRESULT CALLBACK live_vnc_proc(HWND surface,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data){
     auto* app=reinterpret_cast<App*>(data);
-    if(msg==WM_ERASEBKGND)return 1;
+    if(msg==WM_NCDESTROY){
+        if(app&&app->live_vnc_surface==surface){app->live_vnc_surface=nullptr;app->live_vnc_surface_owner.reset();app->live_vnc_visible=false;}
+        RemoveWindowSubclass(surface,live_vnc_proc,73);return DefSubclassProc(surface,msg,wp,lp);
+    }
+    if(msg==WM_ERASEBKGND){RECT bounds{};GetClientRect(surface,&bounds);FillRect(reinterpret_cast<HDC>(wp),&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));return 1;}
     if(msg!=WM_PAINT)return DefSubclassProc(surface,msg,wp,lp);
     PAINTSTRUCT paint{};HDC dc=BeginPaint(surface,&paint);RECT bounds{};GetClientRect(surface,&bounds);FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
     // No retained frame and no input handling. Check exact visible owner before
     // and after the native read. A concurrent already-issued paint cannot be
     // retroactively revoked; the next paint/hide clears the surface.
     try{if(app&&app->live_vnc_visible&&IsWindowVisible(surface)){
-        auto ctx=app->guided_vnc;
-        if(app->guided_vnc_current(ctx)&&ctx->ticket.authenticated()&&ctx->client&&ctx->lease&&!ctx->lease->revoked()){
+        auto ctx=app->live_vnc_surface_owner.lock();
+        if(app->guided_vnc_surface_matches(surface,ctx)&&app->guided_vnc_current(ctx)&&ctx->ticket.authenticated()&&ctx->client&&ctx->lease&&!ctx->lease->revoked()){
             auto s=ctx->client->state();
-            if(rfb_live_paint_allowed(app->guided_vnc_current(ctx)&&app->live_vnc_visible&&IsWindowVisible(surface),ctx->ticket.authenticated(),bool(ctx->lease),ctx->lease->revoked(),s.phase==RfbPhase::ready,bool(s.frame),s.control)){
+            if(rfb_live_paint_allowed(surface==app->live_vnc_surface&&IsWindow(surface),app->live_vnc_surface_owner.lock()==ctx&&app->guided_vnc==ctx,app->guided_vnc_current(ctx)&&app->live_vnc_visible&&IsWindowVisible(surface),ctx->ticket.authenticated(),bool(ctx->lease),ctx->lease->revoked(),s.phase==RfbPhase::ready,bool(s.frame),s.control)){
                 auto rect=vnc_rect(surface,*s.frame);BITMAPINFO bitmap{};bitmap.bmiHeader.biSize=sizeof(BITMAPINFOHEADER);bitmap.bmiHeader.biWidth=s.frame->width;bitmap.bmiHeader.biHeight=-static_cast<LONG>(s.frame->height);bitmap.bmiHeader.biPlanes=1;bitmap.bmiHeader.biBitCount=32;bitmap.bmiHeader.biCompression=BI_RGB;
                 SetStretchBltMode(dc,COLORONCOLOR);StretchDIBits(dc,rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top,0,0,s.frame->width,s.frame->height,s.frame->bgra.data(),&bitmap,DIB_RGB_COLORS,SRCCOPY);
             }
@@ -112,7 +132,7 @@ void refresh_guided_vnc(){
     if(!ctx||!guided_vnc_current(ctx)||!ctx->client){if((!ctx||!ctx->client)&&guided_vnc_cleanup_ready())KillTimer(hwnd,live_vnc_timer);return;}
     auto s=ctx->client->state();if(!guided_vnc_current(ctx)||s.phase==RfbPhase::off||s.phase==RfbPhase::error||s.control){revoke_guided_vnc();return;}
     if(s.phase==RfbPhase::ready&&!ctx->ticket.authenticated()){if(!ctx->ticket.finish_auth(GetTickCount64())){revoke_guided_vnc();return;}build();return;}
-    if(ctx->dirty.exchange(false)&&live_vnc_surface&&live_vnc_visible)InvalidateRect(live_vnc_surface,nullptr,FALSE);
+    if(ctx->dirty.exchange(false)&&live_vnc_visible&&guided_vnc_surface_matches(live_vnc_surface,ctx))InvalidateRect(live_vnc_surface,nullptr,FALSE);
 }
 float guided_vnc_screen(float w){
     auto ctx=guided_vnc;float y=8;label("VNC · выбранное локальное устройство",0,y,w,32,18,true);y+=36;
@@ -124,7 +144,15 @@ float guided_vnc_screen(float w){
         button("Остановить локальный просмотр",0,y,w,36,[this,ctx]{if(ctx==guided_vnc){revoke_guided_vnc();build();}},true,nullptr,26089);y+=42;
         if(!ctx->ticket.authenticated()){label("Подключение через точный физический интерфейс…",0,y,w,32,13);return y+38;}
         label("Локальный сеанс · только просмотр, без управления",0,y,w,32,13);y+=36;
-        if(!live_vnc_surface){live_vnc_surface=CreateWindowExW(0,L"STATIC",L"Локальный экран VNC · только просмотр",WS_CHILD,0,0,1,1,viewport,reinterpret_cast<HMENU>(26090),instance,nullptr);if(!live_vnc_surface||!SetWindowSubclass(live_vnc_surface,live_vnc_proc,73,reinterpret_cast<DWORD_PTR>(this)))throw std::runtime_error("Окно просмотра недоступно");}
+        if(live_vnc_surface&&!guided_vnc_surface_matches(live_vnc_surface,ctx))destroy_guided_vnc_surface();
+        if(!live_vnc_surface){
+            // A new exact generation gets a new HWND, never another scope's
+            // retained backing surface. Allocate hidden and clear it before show.
+            live_vnc_surface=CreateWindowExW(0,L"STATIC",L"Локальный экран VNC · только просмотр",WS_CHILD,0,0,1,1,viewport,reinterpret_cast<HMENU>(26090),instance,nullptr);live_vnc_surface_owner=ctx;
+            if(!live_vnc_surface||!SetWindowSubclass(live_vnc_surface,live_vnc_proc,73,reinterpret_cast<DWORD_PTR>(this))){revoke_guided_vnc();throw std::runtime_error("Окно просмотра недоступно");}
+            if(!clear_guided_vnc_surface(live_vnc_surface)){revoke_guided_vnc();throw std::runtime_error("Не удалось очистить окно просмотра");}
+            InvalidateRect(live_vnc_surface,nullptr,FALSE);
+        }
         live_vnc_visible=true;live_vnc_y=y;live_vnc_h=std::clamp(w*9/16,180.f,360.f);return y+live_vnc_h+18;
     }
     label("Выберите способ входа (без автоматического выбора).",0,y,w,34,13);y+=38;const auto half=(w-8)/2;

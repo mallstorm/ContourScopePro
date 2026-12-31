@@ -30,6 +30,6 @@ int main(){unsigned n=0;try{
  draft.revoke();need(!draft.valid(1)&&!draft.finish_auth(1)&&!draft.begin_auth(1),"Sticky revoke no reconnect");
  RfbLiveTicket late(100);need(late.begin_auth(99)&&!late.finish_auth(101)&&!late.valid(101),"Late native completion denied");
  RfbLiveTicket closed(100);need(closed.begin_auth(99),"Consumed start");closed.revoke();need(!closed.finish_auth(100),"Late completion after owner close denied");
- for(unsigned mask=0;mask<128;++mask)need(rfb_live_paint_allowed(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32,mask&64)==(mask==55),"Exact visible active lease/ready frame and no control");
- std::cout<<n<<" RFB checks passed; live one-use mode and 128 paint gates\n";return 0;
+ for(unsigned mask=0;mask<512;++mask)need(rfb_live_paint_allowed(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32,mask&64,mask&128,mask&256)==(mask==223),"Exact HWND/owner visible active lease/ready frame and no control");
+ std::cout<<n<<" RFB checks passed; live one-use mode and 512 surface/owner paint gates\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}
