@@ -13,15 +13,16 @@ internal class OperationJob(private val scope: CoroutineScope) {
     val busy: Boolean @Synchronized get() = current != null
 
     @Synchronized
-    fun start(onFinished: () -> Unit = {}, block: suspend CoroutineScope.() -> Unit): Boolean {
+    fun start(onFinished: () -> Unit = {}, onAccepted: (Job) -> Unit = {}, onOutcome: (Throwable?) -> Unit = {}, block: suspend CoroutineScope.() -> Unit): Boolean {
         if (current != null) return false
         val task = scope.launch(start = CoroutineStart.LAZY, block = block)
         current = task
-        task.invokeOnCompletion {
+        onAccepted(task)
+        task.invokeOnCompletion { cause ->
             synchronized(this) {
                 if (current === task) {
                     current = null
-                    onFinished()
+                    try { onFinished() } finally { onOutcome(cause) }
                 }
             }
         }

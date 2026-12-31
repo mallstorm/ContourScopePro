@@ -48,6 +48,7 @@ class UceEngine private constructor(internal val context: Context) {
     @Volatile private var referenceIp = ""
     private var scanner: Scanner? = null
     private val scanOperation = OperationJob(scope)
+    @Volatile private var registeredScanTask = 0L
     private var monitorJob: Job? = null
     @Volatile var migration: MigrationReport? = null; private set
 
@@ -221,33 +222,52 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     fun startScan(sources: List<Source>, existing: LongArray = LongArray(0), verify: Boolean = true): Boolean =
-        launchScan("Запуск") { runScan(sources, existing, verify) }
+        launchScan("Запуск") { id -> runScan(sources, existing, verify, id) }
 
-    private fun launchScan(stage: String, action: suspend () -> Unit): Boolean = scanOperation.start(onFinished = {
-        scanner = null
-        _scan.update { it.copy(running = false, paused = false, active = 0, queued = 0) }
-        changed()
-        UceService.sync(context, false)
-    }) {
-        _scan.value = ScanProgress(running = true, stage = stage)
-        UceService.sync(context, true)
-        try {
-            currentCoroutineContext().ensureActive()
-            action()
-        } catch (cancel: CancellationException) {
-            throw cancel
-        } catch (error: Exception) {
-            log("Ошибка подготовки сканера: ${error.javaClass.simpleName}")
-            _scan.update { it.copy(stage = "Не удалось запустить сканер") }
+    private fun launchScan(stage: String, action: suspend (Long) -> Unit): Boolean {
+        var taskId = 0L
+        var failed = false
+        return scanOperation.start(onFinished = {
+            scanner = null
+            _scan.update { it.copy(running = false, paused = false, active = 0, queued = 0) }
+            changed()
+            UceService.sync(context, false)
+        }, onAccepted = { job ->
+            taskId = ms.contour.scope.core.TaskCenter.start(ms.contour.scope.core.TaskCenter.Kind.UCE_SCAN,
+                "Сканирование серверов",stage) { job.cancel() }
+            registeredScanTask = taskId
+        }, onOutcome = { cause ->
+            val tasks = ms.contour.scope.core.TaskCenter
+            val state = when {
+                cause is CancellationException -> ms.contour.scope.core.TaskCenter.State.CANCELLED
+                cause != null || failed -> ms.contour.scope.core.TaskCenter.State.FAILED
+                else -> ms.contour.scope.core.TaskCenter.State.DONE
+            }
+            tasks.finish(taskId,state,if(state == ms.contour.scope.core.TaskCenter.State.DONE)
+                "Проверено ${_scan.value.checked} · рабочих ${_scan.value.working}" else _scan.value.stage)
+            if (registeredScanTask == taskId) registeredScanTask = 0L
+        }) {
+            _scan.value = ScanProgress(running = true, stage = stage)
+            UceService.sync(context, true)
+            try {
+                currentCoroutineContext().ensureActive()
+                action(taskId)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                failed = true
+                log("Ошибка подготовки сканера: ${error.javaClass.simpleName}")
+                _scan.update { it.copy(stage = it.stage.takeIf { stage -> stage == "Нет доступной прямой сети" || stage == "Прямой маршрут недоступен" } ?: "Не удалось выполнить сканирование") }
+            }
         }
     }
 
-    private suspend fun runScan(sources: List<Source>, existing: LongArray, verify: Boolean) {
+    private suspend fun runScan(sources: List<Source>, existing: LongArray, verify: Boolean, taskId: Long) {
         val bound = if (config.scanDirect) ScanNetworkBinding.select(connectivity) else null
         if (config.scanDirect && bound == null) {
             log("Нет однозначной доступной физической сети для прямой проверки. Выбери системный маршрут или подключи сеть.")
             _scan.update { it.copy(stage = "Нет доступной прямой сети") }
-            return
+            throw IllegalStateException("Нет доступной прямой сети")
         }
         var scanReference = ""
         log("Маршрут сканера: " + (bound?.label ?: "Системный"))
@@ -286,7 +306,11 @@ class UceEngine private constructor(internal val context: Context) {
                 if (now - lastSample > 3000) { lastSample = now; factor = ResourceGovernor.factor(resources()) }
                 factor
             } },
-            onProgress = { p -> _scan.value = p; val now = System.currentTimeMillis(); if (now - lastRevision > 2000 || !p.running) { lastRevision = now; changed() } },
+            onProgress = { p -> _scan.value = p; val now = System.currentTimeMillis(); if (now - lastRevision > 2000 || !p.running) {
+                lastRevision = now; changed()
+                ms.contour.scope.core.TaskCenter.progress(taskId, if (p.planned > 0 && !p.loading) p.completed.toFloat()/p.planned else -1f,
+                    "${p.stage} · проверено ${p.checked} · рабочих ${p.working}")
+            } },
             networkStamp = ::currentStamp,
             filterResult = { result -> guard.filter(result, currentStamp()) }
         )
@@ -304,14 +328,14 @@ class UceEngine private constructor(internal val context: Context) {
             if (bound != null && cause in setOf(MassFailureCause.NO_INTERNET, MassFailureCause.DNS, MassFailureCause.ROUTING)) {
                 log("Прямая сеть не подтверждена: ${cause.title}. Серверы и источники не штрафуются.")
                 _scan.update { it.copy(stage = "Прямой маршрут недоступен") }
-                return
+                throw IllegalStateException("Прямой маршрут недоступен")
             }
             currentCoroutineContext().ensureActive()
             log("Сканирование: источников ${sources.size}, на перепроверку ${existing.size}" + if (vpnPresent()) " · внимание: активен VPN" else "")
             current.run(sources, existing, protocols, verify)
             log("Сканирование завершено: проверено ${_scan.value.checked}, рабочих ${_scan.value.working}")
         } catch (e: CancellationException) { log("Сканирование остановлено"); throw e
-        } catch (e: Exception) { log("Ошибка сканера: ${e.javaClass.simpleName}")
+        } catch (e: Exception) { log("Ошибка сканера: ${e.javaClass.simpleName}"); throw e
         } finally {
             // Статистика проверки сохраняется и после остановки.
             runCatching {
@@ -323,7 +347,7 @@ class UceEngine private constructor(internal val context: Context) {
     }
 
     /** Preparation is part of the same operation: Stop also cancels a not-yet-started scan. */
-    fun scanSources(): Boolean = launchScan("Подготовка") {
+    fun scanSources(): Boolean = launchScan("Подготовка") { taskId ->
         val now = System.currentTimeMillis()
         val (enabled, existing) = completePreparation {
             runInterruptible(Dispatchers.IO) {
@@ -334,7 +358,7 @@ class UceEngine private constructor(internal val context: Context) {
         }
         val ready = enabled.filter { it.dueForFetch(now) }
         if (ready.size < enabled.size) log("Отложено после ошибок: ${enabled.size - ready.size} источн.")
-        runScan(ready, existing, true)
+        runScan(ready, existing, true, taskId)
     }
 
     fun recheck(category: Category, staleOnlyHours: Int = 0): Boolean {
@@ -349,7 +373,7 @@ class UceEngine private constructor(internal val context: Context) {
 
     fun pauseScan() { scanner?.pause() }
     fun resumeScan() { scanner?.resume() }
-    fun stopScan() { scanOperation.cancel() }
+    fun stopScan() { val id = registeredScanTask; if (id > 0) ms.contour.scope.core.TaskCenter.cancel(id) else scanOperation.cancel() }
 
     /** Короткая фоновая перепроверка очереди; возвращает число проверенных. */
     suspend fun recheckDue(limit: Int = 25): Int = withContext(Dispatchers.IO) {

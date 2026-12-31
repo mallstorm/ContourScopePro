@@ -53,6 +53,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import ms.contour.scope.core.TaskCenter
 
 class SpeedViewModel(app: Application) : AndroidViewModel(app) {
     private val context = app.applicationContext
@@ -72,8 +73,10 @@ class SpeedViewModel(app: Application) : AndroidViewModel(app) {
     var activeServer by mutableStateOf<SpeedEngine.Server?>(null); private set
     var probing by mutableStateOf(false); private set
     val probes = mutableStateMapOf<String, SpeedEngine.ServerProbe>()
-    private val cancel = AtomicBoolean(false)
-    private val cancelProbe = AtomicBoolean(false)
+    private var cancel = AtomicBoolean(false)
+    private var cancelProbe = AtomicBoolean(false)
+    private var speedTask: TaskCenter.Tracked? = null
+    private var probeTask: TaskCenter.Tracked? = null
     val running get() = phase != SpeedEngine.Phase.IDLE && phase != SpeedEngine.Phase.DONE
 
     fun update(s: SpeedEngine.Settings) {
@@ -85,27 +88,30 @@ class SpeedViewModel(app: Application) : AndroidViewModel(app) {
     fun checkServers() {
         if (running || probing) return
         probing = true
-        cancelProbe.set(false)
+        val exactCancel = AtomicBoolean(false)
+        cancelProbe = exactCancel
         net = SpeedEngine.networkLabel(context)
         probes.clear()
         val custom = settings.server().takeIf { it.id == "custom" && it.pingUrl.isNotBlank() }
-        viewModelScope.launch {
+        probeTask = TaskCenter.launchTracked(viewModelScope,TaskCenter.Kind.SPEED,"Подбор сервера скорости",beforeCancel={exactCancel.set(true)}) { task ->
             try {
                 val measured = withContext(Dispatchers.IO) {
-                    SpeedEngine.probeServers(SpeedServers.public + listOfNotNull(custom), cancelProbe) { probe, _, _ ->
-                        main.post { if (!cancelProbe.get()) probes[probe.server.id] = probe }
+                    SpeedEngine.probeServers(SpeedServers.public + listOfNotNull(custom), exactCancel) { probe, done, total ->
+                        task.progress(if(total>0) done.toFloat()/total else -1f,"Проверено $done из $total")
+                        main.post { if (cancelProbe === exactCancel && probing && !exactCancel.get()) probes[probe.server.id] = probe }
                     }
                 }
-                if (!cancelProbe.get()) measured.forEach { probes[it.server.id] = it }
-            } finally { probing = false }
+                if (!exactCancel.get()) { measured.forEach { probes[it.server.id] = it }; task.done("Проверено: ${measured.size}") } else task.cancelled()
+            } finally { if(cancelProbe===exactCancel) probing = false }
         }
     }
 
-    fun stopChecking() { cancelProbe.set(true) }
+    fun stopChecking() { probeTask?.cancel() }
 
     fun start() {
         if (running || probing) return
-        cancel.set(false)
+        val exactCancel = AtomicBoolean(false)
+        cancel = exactCancel
         current = null; live = 0.0; progress = 0f; pingNow = -1.0; pingDone = 0; downNow = -1.0; upNow = -1.0
         net = SpeedEngine.networkLabel(context)
         val s = settings
@@ -115,12 +121,14 @@ class SpeedViewModel(app: Application) : AndroidViewModel(app) {
         val listener = object : SpeedEngine.Listener {
             override fun server(server: SpeedEngine.Server) {
                 main.post {
+                    if(cancel !== exactCancel || exactCancel.get() || !running) return@post
                     activeServer = server
                     pingNow = -1.0; pingDone = 0; downNow = -1.0; upNow = -1.0
                 }
             }
             override fun serverProbe(result: SpeedEngine.ServerProbe, done: Int, total: Int) {
                 main.post {
+                    if(cancel !== exactCancel || exactCancel.get() || !running) return@post
                     probes[result.server.id] = result
                     pingDone = done
                     this@SpeedViewModel.progress = done.toFloat() / total
@@ -129,45 +137,57 @@ class SpeedViewModel(app: Application) : AndroidViewModel(app) {
             override fun phase(p: SpeedEngine.Phase) {
                 if (p == SpeedEngine.Phase.DONE) return
                 main.post {
+                    if(cancel !== exactCancel || exactCancel.get() || !running) return@post
                     if (p == SpeedEngine.Phase.DOWN && downNow < 0) downNow = 0.0
                     phase = p; live = 0.0; progress = 0f
                 }
             }
             override fun ping(ms: Double, done: Int, total: Int) {
-                main.post { pingNow = ms; pingDone = done; progress = done.toFloat() / total }
+                main.post { if(cancel===exactCancel && !exactCancel.get() && running) { pingNow = ms; pingDone = done; progress = done.toFloat() / total } }
             }
             override fun speed(p: SpeedEngine.Phase, mbps: Double, progress: Float) {
                 main.post {
+                    if(cancel !== exactCancel || exactCancel.get() || !running) return@post
                     live = mbps; this@SpeedViewModel.progress = progress
                     if (p == SpeedEngine.Phase.DOWN) downNow = mbps else if (p == SpeedEngine.Phase.UP) upNow = mbps
                 }
             }
         }
-        viewModelScope.launch {
+        speedTask = TaskCenter.launchTracked(viewModelScope,TaskCenter.Kind.SPEED,"Измерение скорости",beforeCancel={exactCancel.set(true)}) { task ->
+            val monitor = launch {
+                while (true) {
+                    task.progress(-1f,phaseTitle(phase))
+                    kotlinx.coroutines.delay(1000)
+                }
+            }
             try {
                 val result = withContext(Dispatchers.IO) {
-                    val measured = SpeedEngine.run(context, s, cancel, listener)
-                    if (!cancel.get() && (measured.down >= 0 || measured.up >= 0 || measured.ping >= 0)) {
+                    val measured = SpeedEngine.run(context, s, exactCancel, listener)
+                    if (!exactCancel.get() && (measured.down >= 0 || measured.up >= 0 || measured.ping >= 0)) {
                         SpeedStore.appendHistory(context, measured)
                     }
                     measured
                 }
-                current = result
-                history = SpeedStore.loadHistory(context)
+                if (!exactCancel.get()) {
+                    current = result
+                    history = SpeedStore.loadHistory(context)
+                    if(result.down < 0 && result.up < 0 && result.ping < 0) task.failed("Измерение не получено")
+                    else task.done("Замер завершён")
+                } else task.cancelled()
             } finally {
-                live = 0.0
-                phase = SpeedEngine.Phase.DONE
+                monitor.cancel()
+                if(cancel===exactCancel){ live = 0.0; phase = SpeedEngine.Phase.DONE }
             }
         }
     }
 
-    fun stop() { cancel.set(true) }
+    fun stop() { speedTask?.cancel() }
     fun clearHistory() { history = emptyList(); SpeedStore.saveHistory(context, history) }
     fun remove(r: SpeedEngine.Result) { SpeedStore.removeHistory(context, r); history = SpeedStore.loadHistory(context) }
 
     override fun onCleared() {
-        cancel.set(true)
-        cancelProbe.set(true)
+        cancel.set(true); speedTask?.cancel()
+        cancelProbe.set(true); probeTask?.cancel()
         super.onCleared()
     }
 }

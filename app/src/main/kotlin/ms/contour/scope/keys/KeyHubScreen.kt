@@ -87,7 +87,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
     var aliveNow by mutableIntStateOf(0); var slowNow by mutableIntStateOf(0); var deferredNow by mutableIntStateOf(0)
     private val pendingQueue = ConcurrentHashMap<String, KeyItem>()
     private val known = ConcurrentHashMap.newKeySet<String>()
-    private var job: Job? = null
+    private var job: ms.contour.scope.core.TaskCenter.Tracked? = null
 
     init {
         // База может быть огромной: читаем её в фоне, чтобы экран открывался мгновенно.
@@ -218,7 +218,8 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
         finishedNote = ""
         stage = "Проверка чёрного списка"
         cChecked.set(0); checked = 0; toCheck = candidates.size
-        job = viewModelScope.launch(Dispatchers.Default) {
+        job = ms.contour.scope.core.TaskCenter.launchTracked(viewModelScope,ms.contour.scope.core.TaskCenter.Kind.KEY_SCAN,
+            "Проверка чёрного списка ключей","Ключей: ${candidates.size}",Dispatchers.Default) { task ->
             val remaining = blocked.associateBy { it.fingerprint }.toMutableMap()
             val recovered = ArrayList<KeyItem>()
             var attempts = 0
@@ -262,6 +263,7 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     attempts++
                     cChecked.incrementAndGet(); publish(true)
+                    task.progress(attempts.toFloat()/candidates.size,"Проверено $attempts из ${candidates.size}")
                     if (attempts % 10 == 0) {
                         KeyBlocklistStore.save(context, remaining.values.toList())
                         blocked = remaining.values.toList()
@@ -269,11 +271,12 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (recovered.isNotEmpty()) KeyChecker.geo(context, recovered)
                 finishedNote = "Проверено ${attempts} · восстановлено ${recovered.size} · осталось ${remaining.size}"
-                stage = "Готово"
+                stage = "Готово"; task.done(finishedNote)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 stage = "Остановлено"
                 throw cancel
             } catch (error: Exception) {
+                task.failed("Ошибка проверки")
                 finishedNote = "Ошибка проверки: " + (error.message ?: "неизвестно")
                 stage = "Ошибка"
             } finally {
@@ -385,18 +388,28 @@ class KeyHubViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun launchRun(stageName: String, body: suspend () -> Unit) {
         running = true; finishedNote = ""; stage = stageName; crawling = false
-        job = viewModelScope.launch(Dispatchers.Default) {
+        job = ms.contour.scope.core.TaskCenter.launchTracked(viewModelScope,ms.contour.scope.core.TaskCenter.Kind.KEY_SCAN,
+            stageName,context=Dispatchers.Default) { task ->
+            val monitor = launch {
+                while (true) {
+                    task.progress(-1f,"$stage · проверено $checked")
+                    kotlinx.coroutines.delay(1500)
+                }
+            }
             try {
                 body()
-                stage = "Готово"
+                stage = "Готово"; task.done("Проверено $checked")
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 stage = "Остановлено"
                 throw cancel
             } catch (error: OutOfMemoryError) {
+                task.failed("Не хватило памяти")
                 finishedNote = "Не хватило памяти: выберите режим «Щадящая» в настройках"; stage = "Ошибка"
             } catch (error: Exception) {
+                task.failed("Ошибка сканера")
                 finishedNote = "Ошибка: " + (error.message ?: error.javaClass.simpleName); stage = "Ошибка"
             } finally {
+                monitor.cancel()
                 try { persist() } catch (_: Exception) { }
                 crawling = false; running = false; publish(true); touch()
             }

@@ -69,7 +69,7 @@ fun TasksScreen(state: AppState) {
                 }
                 items(active, key = { "task-" + it.id }) { t ->
                     TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail).filter { it.isNotBlank() }.joinToString(" · "), t.progress, if (t.state == TaskCenter.State.CANCELLING) "останавливается" else "идёт", BadgeKind.INFO,
-                        if (t.cancellable) ({ TaskCenter.cancel(t.id) }) else null) { if (t.kind.route.isNotEmpty()) state.openRoute(t.kind.route) }
+                        if (t.cancellable) ({ TaskCenter.cancel(t.id) }) else null) { if (t.kind.route.isNotEmpty()) state.openRoute(t.kind.route, t.kind.tab) }
                 }
                 if (services.isEmpty() && active.isEmpty()) item { EmptyHint("Активных задач нет", "Здесь появятся проверки сайтов, обходы, сканирования, проверка потоков и работающие службы VPN, DPI, Tor и I2P.") }
             } else {
@@ -80,7 +80,7 @@ fun TasksScreen(state: AppState) {
                         else -> "отменено" to BadgeKind.NEUTRAL
                     }
                     TaskRow(Icons.Rounded.Checklist, t.title, listOf(t.target, t.detail, whenText(t.finishedAt)).filter { it.isNotBlank() }.joinToString(" · "), -1f, word, kind, null) {
-                        if (t.kind.route.isNotEmpty()) state.openRoute(t.kind.route)
+                        if (t.kind.route.isNotEmpty()) state.openRoute(t.kind.route, t.kind.tab)
                     }
                 }
                 if (finished.isEmpty()) item { EmptyHint("История пуста", "Завершённые за этот запуск операции будут показаны здесь.") }

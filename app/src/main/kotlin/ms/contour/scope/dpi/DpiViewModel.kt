@@ -1,6 +1,8 @@
 package ms.contour.scope.dpi
 
 import android.app.Application
+import ms.contour.scope.core.TaskCenter
+import kotlinx.coroutines.flow.collect
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.compose.runtime.getValue
@@ -105,7 +107,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     private var healthMonitor: Job? = null
     var checking by mutableStateOf(false); private set
     val search = DpiSearch(app)
-    private var job: Job? = null
+    private var job: TaskCenter.Tracked? = null
 
     private val autostartListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == DpiStore.AUTOSTART || key == null) cfg = cfg.copy(autostart = DpiStore.autostart(app))
@@ -215,7 +217,10 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         note = ""
         searching = true
         search.prepare()
-        job = viewModelScope.launch {
+        job = TaskCenter.launchTracked(viewModelScope,TaskCenter.Kind.DPI_SEARCH,"Подбор DPI","Стратегий: ${strategies.size}") { task ->
+            val progress = launch { search.progress.collect { p ->
+                task.progress(if(p.total > 0) p.done.toFloat()/p.total else -1f,p.phase.ifBlank { p.message })
+            } }
             try {
                 search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList || ownStrategies, settings = cfg))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
@@ -226,12 +231,16 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                     if (best != null && p.configKey == DpiEvidence.configKey(cfg)) { applyResult(best) }
                     else if (p.verified) note = "Сеть изменилась — автоматический запуск отменён"
                 }
+                val final = search.progress.value
+                if (final.verified) task.done("Подбор завершён; воспроизведение не проверялось")
+                else task.failed(final.message.ifBlank { "Нет подтверждённого результата" })
             } catch (e: kotlinx.coroutines.CancellationException) {
                 search.finish("Подбор остановлен")
                 throw e
             } catch (e: Exception) {
                 search.finish("Не удалось выполнить подбор: " + (e.message ?: e.javaClass.simpleName))
-            } finally { searching = false }
+                task.failed("Не удалось выполнить подбор")
+            } finally { progress.cancel(); searching = false }
         }
     }
 
