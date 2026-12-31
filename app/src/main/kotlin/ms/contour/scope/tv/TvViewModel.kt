@@ -19,6 +19,8 @@ import androidx.work.WorkerParameters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
+import ms.contour.scope.core.TaskCenter
 import kotlinx.coroutines.withContext
 import ms.contour.scope.core.writeDocument
 import ms.contour.scope.site.SiteMonitor
@@ -93,16 +95,33 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
     fun addUrl(url: String, title: String = "") {
         val link = url.trim()
         if (link.isEmpty() || busy.isNotEmpty()) return
+        val normalized = if (link.startsWith("http", true)) link else "http://$link"
+        val name = title.ifBlank { try { java.net.URL(normalized).host } catch (_: Exception) { "Плейлист" } }
+        loadUrlSource(TvSource("url-" + Playlist.channelId(link, ""), name, "url", link), normalized)
+    }
+
+    private fun loadUrlSource(source: TvSource, normalized: String) {
+        if (busy.isNotEmpty()) return
         busy = "Загружаем плейлист…"
-        viewModelScope.launch(Dispatchers.IO) {
+        val tracked = TaskCenter.launchTracked(viewModelScope, TaskCenter.Kind.TV_REFRESH,
+            "Обновление плейлиста", "Источник ТВ", Dispatchers.IO) { task ->
             try {
-                val text = TvStore.download(if (link.startsWith("http", true)) link else "http://$link")
-                if (!Playlist.looksLikeM3u(text)) throw IllegalStateException("По ссылке не плейлист. Нужен файл формата M3U.")
-                val name = title.ifBlank { try { java.net.URL(link).host } catch (e: Exception) { "Плейлист" } }
-                install(TvSource("url-" + Playlist.channelId(link, ""), name, "url", link), text)
-            } catch (e: Throwable) { message = e.message ?: "Не удалось загрузить плейлист" }
-            busy = ""
+                task.progress(-1f, "Загрузка")
+                val text = TvStore.download(normalized, checkCancelled = { coroutineContext.ensureActive() })
+                coroutineContext.ensureActive()
+                if (!Playlist.looksLikeM3u(text)) throw IllegalStateException("По ссылке не плейлист. Нужен файл M3U.")
+                task.progress(-1f, "Разбор и сохранение")
+                val parsed = Playlist.parse(text, source.id)
+                coroutineContext.ensureActive()
+                installParsed(source, parsed)
+                task.done("Плейлист сохранён")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                message = "Не удалось загрузить плейлист. Проверьте источник и доступ."
+                task.failed("Не удалось загрузить плейлист")
+            }
         }
+        tracked.job.invokeOnCompletion { busy = "" }
     }
 
     fun addXtream(server: String, user: String, password: String) {
@@ -140,6 +159,10 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun install(source: TvSource, text: String) {
         val parsed = Playlist.parse(text, source.id)
+        installParsed(source, parsed)
+    }
+
+    private fun installParsed(source: TvSource, parsed: PlaylistData) {
         if (parsed.channels.isEmpty()) throw IllegalStateException("В плейлисте нет каналов")
         val count = TvStore.putSource(source, parsed)
         persist(); publish()
@@ -148,7 +171,9 @@ class TvViewModel(app: Application) : AndroidViewModel(app) {
         if (parsed.epgUrls.isNotEmpty()) refreshEpg(silent = true)
     }
 
-    fun refreshSource(source: TvSource) { if (source.type == "url") addUrl(source.url, source.name) }
+    fun refreshSource(source: TvSource) {
+        if (source.type == "url") loadUrlSource(source, if (source.url.startsWith("http", true)) source.url else "http://${source.url}")
+    }
 
     fun removeSource(source: TvSource) {
         viewModelScope.launch(Dispatchers.IO) { TvStore.removeSource(source.id); persist(); publish() }

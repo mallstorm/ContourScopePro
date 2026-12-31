@@ -28,12 +28,16 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
+import ms.contour.scope.core.TaskCenter
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ms.contour.scope.DataStore
 import ms.contour.scope.SearchMetricsEngine
 import ms.contour.scope.storage.SecureStore
 import java.util.Locale
+
 
 /** Как сайт видят поисковики: скорость по Google PageSpeed, показы и клики из Search Console, ИКС из Яндекс Вебмастера. */
 @Composable
@@ -61,22 +65,40 @@ fun MetricsScreen(startUrl: String? = null) {
         }
     }
 
-    fun run() = scope.launch {
-        running = true; result = null
-        result = withContext(Dispatchers.IO) {
-            val config = SearchMetricsEngine.Config()
-            config.targetUrl = url.trim(); config.pageSpeedKey = psKey.trim(); config.googleAccessToken = gToken.trim()
-            config.googleProperty = gProperty.trim(); config.yandexAccessToken = yToken.trim()
-            if (keep) try {
-                secrets.put("pagespeed_key", config.pageSpeedKey); secrets.put("google_token", config.googleAccessToken)
-                secrets.put("google_property", config.googleProperty); secrets.put("yandex_token", config.yandexAccessToken)
-            } catch (e: Exception) { }
-            val normalized = SearchMetricsEngine.normalizeUrl(config.targetUrl).lowercase(Locale.US)
-            val audit = try { DataStore(context.applicationContext).audits().firstOrNull { it.host.isNotEmpty() && normalized.contains(it.host.lowercase(Locale.US)) } } catch (e: Exception) { null }
-            try { SearchMetricsEngine.collect(config, audit) } catch (e: Exception) { null }
+    fun run() {
+        if (running || url.isBlank()) return
+        val config = SearchMetricsEngine.Config().apply {
+            targetUrl = url.trim(); pageSpeedKey = psKey.trim(); googleAccessToken = gToken.trim()
+            googleProperty = gProperty.trim(); yandexAccessToken = yToken.trim()
         }
-        running = false
-        if (result == null) toast(context, "Не удалось получить данные: проверьте интернет")
+        val rememberKeys = keep
+        running = true; result = null
+        val tracked = TaskCenter.launchTracked(scope, TaskCenter.Kind.METRICS, "Метрики поиска",
+            "Выбранный сайт") { task ->
+            try {
+                task.progress(-1f, "Получение метрик")
+                val collected = withContext(Dispatchers.IO) {
+                    if (rememberKeys) try {
+                        secrets.put("pagespeed_key", config.pageSpeedKey); secrets.put("google_token", config.googleAccessToken)
+                        secrets.put("google_property", config.googleProperty); secrets.put("yandex_token", config.yandexAccessToken)
+                    } catch (_: Exception) { }
+                    val normalized = SearchMetricsEngine.normalizeUrl(config.targetUrl)
+                    val audit = try { DataStore(context.applicationContext).audits().firstOrNull {
+                        sameMetricsTarget(it.target, normalized)
+                    } } catch (_: Exception) { null }
+                    coroutineContext.ensureActive()
+                    SearchMetricsEngine.collect(config, audit) { coroutineContext.ensureActive() }
+                }
+                coroutineContext.ensureActive()
+                result = collected
+                val available = listOf(collected.mobile.available, collected.desktop.available,
+                    collected.google.available, collected.yandex.available).count { it }
+                if (available == 0) task.failed("Нет подтверждённых данных")
+                else task.done("Получено источников: $available")
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { task.failed("Не удалось получить данные"); toast(context, "Не удалось получить данные: проверьте интернет") }
+        }
+        tracked.job.invokeOnCompletion { running = false }
     }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 28.dp)) {
@@ -96,6 +118,9 @@ fun MetricsScreen(startUrl: String? = null) {
         if (running) { Spacer(Modifier.height(10.dp)); LoadingCard("Спрашиваем Google и Яндекс", "Это может занять до минуты") }
 
         result?.let { r ->
+            val resultHost = runCatching { java.net.URI(r.targetUrl).host }.getOrNull() ?: "Выбранный сайт"
+            Text("Метрики: $resultHost", style = MaterialTheme.typography.titleSmall)
+            if (!sameMetricsTarget(url, r.targetUrl)) Text("Адрес изменён; результат относится к предыдущему запросу.", color = MaterialTheme.colorScheme.error)
             Spacer(Modifier.height(12.dp))
             SoftCard(color = tones.siteSoft) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -204,4 +229,16 @@ private fun Vital(label: String, value: Double, good: Double, bad: Double, milli
         Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
         Text(text, style = MaterialTheme.typography.titleSmall, color = color)
     }
+}
+
+internal fun sameMetricsTarget(first: String, second: String): Boolean {
+    fun key(value: String): List<Any?>? = runCatching {
+        val uri = java.net.URI(SearchMetricsEngine.normalizeUrl(value))
+        val scheme = uri.scheme.lowercase(java.util.Locale.US)
+        val host = uri.host?.lowercase(java.util.Locale.US) ?: return@runCatching null
+        val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+        listOf(scheme, host, port, uri.rawPath.orEmpty().ifEmpty { "/" }, uri.rawQuery)
+    }.getOrNull()
+    val a = key(first) ?: return false
+    return a == key(second)
 }

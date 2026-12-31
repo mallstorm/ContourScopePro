@@ -220,9 +220,10 @@ object TvStore {
     }
 
     /** Загружает текст плейлиста по ссылке (с учётом больших файлов). */
-    fun download(url: String, maxBytes: Int = 40_000_000): String {
+    fun download(url: String, maxBytes: Int = 40_000_000, checkCancelled: () -> Unit = {}): String {
         var current = url
         for (i in 0 until 6) {
+            checkCancelled()
             val c = ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.TV, java.net.URL(current)) as java.net.HttpURLConnection
             try {
                 c.connectTimeout = 12000; c.readTimeout = 25000; c.instanceFollowRedirects = false
@@ -238,7 +239,15 @@ object TvStore {
                 var input: java.io.InputStream = java.io.BufferedInputStream(c.inputStream)
                 input.mark(4); val b0 = input.read(); val b1 = input.read(); input.reset()
                 if (b0 == 0x1f && b1 == 0x8b) input = java.util.zip.GZIPInputStream(input)
-                while (out.size() < maxBytes) { val n = input.read(buf); if (n < 0) break; out.write(buf, 0, n) }
+                input.use { stream ->
+                    while (true) {
+                        checkCancelled()
+                        val n = stream.read(buf); if (n < 0) break
+                        if (n > maxBytes - out.size()) throw java.io.IOException("Плейлист превышает допустимый размер")
+                        out.write(buf, 0, n)
+                    }
+                }
+                checkCancelled()
                 return String(out.toByteArray(), Charsets.UTF_8)
             } finally { c.disconnect() }
         }

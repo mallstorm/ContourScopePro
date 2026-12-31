@@ -94,18 +94,27 @@ public final class SearchMetricsEngine {
     }
 
     public static Result collect(Config config, Models.AuditResult audit) {
+        return collect(config, audit, () -> {});
+    }
+
+    public static Result collect(Config config, Models.AuditResult audit, Runnable checkCancelled) {
+        checkCancelled.run();
         Result result = new Result();
         result.targetUrl = normalizeUrl(config.targetUrl);
         result.timestamp = System.currentTimeMillis();
         result.mobile = pageSpeed(result.targetUrl, "mobile", config.pageSpeedKey);
+        checkCancelled.run();
         result.desktop = pageSpeed(result.targetUrl, "desktop", config.pageSpeedKey);
+        checkCancelled.run();
         if (notEmpty(config.googleAccessToken)) {
             result.google = searchConsole(config.googleAccessToken,
                 notEmpty(config.googleProperty) ? config.googleProperty : result.targetUrl);
         }
+        checkCancelled.run();
         if (notEmpty(config.yandexAccessToken)) {
             result.yandex = yandex(config.yandexAccessToken, result.targetUrl);
         }
+        checkCancelled.run();
         result.searchReadiness = readiness(audit, result);
         result.readinessExplanation = "Расчётная метрика Contour Scope Pro: техническое SEO, индексируемость, безопасность и PageSpeed. " +
             "Не является оценкой или фактором ранжирования Google/Яндекса.";
