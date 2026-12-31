@@ -2418,11 +2418,12 @@ struct App {
 
     struct LanDeviceDraft{LanScope scope;std::string target,scope_digest,route_digest,stamp;std::uint64_t epoch=0,generation=0,expires_ms=0;unsigned short exact_port=0;};
     std::optional<LanDeviceDraft> guided_lan_ports,guided_lan_router;
-    struct GuidedRdp {LanDeviceDraft owner;unsigned short port=0;bool declared=false;};
+    std::uint64_t lan_exact_port_ticket=0;
+    struct GuidedRdp {LanDeviceDraft owner;unsigned short port=0;bool declared=false,started=false;};
     std::optional<GuidedRdp> guided_rdp;
     struct GuidedRdpConnect {std::uint64_t ticket=0,after_serial=0,requested_ms=0;};
     std::optional<GuidedRdpConnect> guided_rdp_connect;
-    std::uint64_t guided_rdp_ticket=0;
+    std::uint64_t guided_rdp_ticket=0;bool rdp_native_busy=false,rdp_stop_pending=false;
     unsigned lan_service_page=0;
     bool guided_rdp_view(){return root==1&&state().page=="rdp";}
     bool guided_rdp_current(){
@@ -2439,7 +2440,7 @@ struct App {
     std::atomic_uint64_t lan_service_view_epoch{0};std::int64_t lan_service_flow_id=0;std::optional<LanDeviceDraft> lan_service_flow_owner;
     void revoke_lan_service_view(){if(lan_service_flow_id||lan_service_current){++lan_service_view_epoch;lan_service_flow_id=0;lan_service_flow_owner.reset();lan_service_current.reset();}}
     void guard_lan_service_view(){if(lan_service_flow_id&&(root!=1||!IsWindowVisible(hwnd)||IsIconic(hwnd)||(state().page!="tool:devices"&&(state().page!="report"||state().selected!=lan_service_flow_id))))revoke_lan_service_view();}
-    void invalidate_service_port_draft(){if(guided_lan_ports&&guided_lan_ports->expires_ms>1){guided_lan_ports->expires_ms=1;if(auto ctl=GetDlgItem(viewport,26045)){auto msg=wide(guided_lan_ports->exact_port?"Объявление устройства устарело; вернитесь к списку или выберите ручной режим.":"Объявление устройства устарело; вернитесь к текущему списку или укажите другой адрес вручную.");SetWindowTextW(ctl,msg.c_str());InvalidateRect(ctl,nullptr,FALSE);}}}
+    void invalidate_service_port_draft(){if(guided_lan_ports&&guided_lan_ports->expires_ms>1){++lan_exact_port_ticket;guided_lan_ports->expires_ms=1;if(auto ctl=GetDlgItem(viewport,26045)){auto msg=wide(guided_lan_ports->exact_port?"Объявление устройства устарело; вернитесь к списку или выберите ручной режим.":"Объявление устройства устарело; вернитесь к текущему списку или укажите другой адрес вручную.");SetWindowTextW(ctl,msg.c_str());InvalidateRect(ctl,nullptr,FALSE);}}}
     bool lan_service_time_current(const LanServiceSnapshot& snapshot)const noexcept {return lan_service_receipt_current(snapshot.observed_ms,GetTickCount64(),snapshot.view_epoch,lan_service_view_epoch.load());}
     std::mutex lan_service_mutex;std::optional<LanServiceSnapshot> lan_service_pending,lan_service_current;
     std::optional<LanDeviceDraft> current_lan_owner(const LanScope& scope)const{
@@ -2564,8 +2565,10 @@ struct App {
         }
         if(guided){if(guided->exact_port&&ports!=std::vector<unsigned short>{guided->exact_port})return;if(!lan_service_draft_current(guided->expires_ms,GetTickCount64())){MessageBoxW(hwnd,L"Наблюдение устройства устарело. Вернитесь к текущему списку.",L"Контур",MB_OK);return;}if((kind!=LanJob::ports&&kind!=LanJob::services)||(kind==LanJob::ports&&(target!=guided->target||!lan_guided_target(guided->scope,target)))||(kind==LanJob::services&&!guided->scope.hardware)){MessageBoxW(hwnd,L"Адрес выбранного устройства не подтверждён.",L"Контур",MB_OK);return;}scope=guided->scope;}
         if(kind==LanJob::ports){
+            const auto ticket=lan_exact_port_ticket;
             auto message=wide("Проверить "+std::to_string(ports.size())+" TCP-портов на "+target+"? "+(guided?"Только выбранный физический интерфейс "+guided->scope.name+" · "+guided->scope.source+". ":"Только localhost или разрешённая локальная сеть. ")+"Без авторизации и прикладных команд.");
             if(MessageBoxW(hwnd,message.c_str(),L"Подтверждение TCP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+            if(guided&&guided->exact_port&&(!guided_lan_ports||guided_lan_ports->target!=target||guided_lan_ports->exact_port!=guided->exact_port||!lan_rdp_owner_current(root==1&&state().page=="tool:scanner"&&IsWindowVisible(hwnd)&&!IsIconic(hwnd)&&!running,!route_busy()||route_phase==RouteHostPhase::ready,network_ui_fresh()&&guided_scope_matches(*guided_lan_ports,network_scope_ui),ticket==lan_exact_port_ticket,guided_lan_ports->expires_ms,GetTickCount64())))return;
         }
         if(worker.joinable())worker.join();if(kind==LanJob::services){revoke_lan_service_view();std::lock_guard lock(lan_service_mutex);lan_service_pending.reset();}
         std::string route;{std::lock_guard lock(connection_mutex);route=(route_phase==RouteHostPhase::ready?"Системный маршрут Контур включён":"Текущий маршрут Windows")+std::string(" · ")+connection+" · на момент начала";}
@@ -2705,12 +2708,12 @@ struct App {
         if(!draft||draft->stamp!=stamp||selected_lan_fact!=fact||std::find(now_rows.neighbors.begin(),now_rows.neighbors.end(),fact)==now_rows.neighbors.end()||running){MessageBoxW(hwnd,L"Выбранное устройство или локальная сеть изменились.",L"Контур",MB_OK);return;}
         if(fact.find("Объявлен сервис (не ARP)")!=std::string::npos){const auto* snapshot=current_service_snapshot(scope);if(!snapshot||std::none_of(snapshot->rows.begin(),snapshot->rows.end(),[&](const auto& row){return row.ip==target;}))return;draft->expires_ms=snapshot->observed_ms+lan_service_max_age_ms;}
         if(declaration){const auto* snapshot=current_service_snapshot(scope);if(!snapshot||!lan_service_selected(*declaration,target,declaration->port)||std::find(snapshot->rows.begin(),snapshot->rows.end(),*declaration)==snapshot->rows.end())return;draft->expires_ms=snapshot->observed_ms+lan_service_max_age_ms;draft->exact_port=declaration->port;}
-        state().inputs["tool:scanner"][target_id]=target;state().inputs["tool:scanner"][code_id]=declaration?std::to_string(declaration->port):"21,22,23,80,443,554,631,3389,3390,5900,8080,8443,9100";guided_lan_ports=std::move(draft);push("tool:scanner");
+        state().inputs["tool:scanner"][target_id]=target;state().inputs["tool:scanner"][code_id]=declaration?std::to_string(declaration->port):"21,22,23,80,443,554,631,3389,3390,5900,8080,8443,9100";++lan_exact_port_ticket;guided_lan_ports=std::move(draft);push("tool:scanner");
     }
     void open_lan_rdp(const LanScope& scope,const std::string& fact,const std::string& stamp,unsigned short port,std::optional<LanServiceDeclaration> declaration={}){
         const auto host=fact.substr(0,fact.find(" · "));auto owner=current_lan_draft(scope,host);
         const auto now_rows=current_lan_rows(scope,network_scope_ui.scopes);
-        if(!owner||owner->stamp!=stamp||selected_lan_fact!=fact||std::find(now_rows.neighbors.begin(),now_rows.neighbors.end(),fact)==now_rows.neighbors.end()||running||!lan_rdp_draft_allowed(declaration.value_or(LanServiceDeclaration{}),host,port,!declaration))return;
+        if(rdp_native_busy||!owner||owner->stamp!=stamp||selected_lan_fact!=fact||std::find(now_rows.neighbors.begin(),now_rows.neighbors.end(),fact)==now_rows.neighbors.end()||running||!lan_rdp_draft_allowed(declaration.value_or(LanServiceDeclaration{}),host,port,!declaration))return;
         const auto* snapshot=current_service_snapshot(scope);
         if(declaration||fact.find("Объявлен сервис (не ARP)")!=std::string::npos){
             if(!snapshot||std::none_of(snapshot->rows.begin(),snapshot->rows.end(),[&](const auto& d){return d.ip==host;})||(declaration&&std::find(snapshot->rows.begin(),snapshot->rows.end(),*declaration)==snapshot->rows.end()))return;
@@ -2722,7 +2725,7 @@ struct App {
         const auto fact=selected_lan_fact,stamp=current.stamp;
         if(!scope||stamp.empty()||std::find(current.neighbors.begin(),current.neighbors.end(),fact)==current.neighbors.end())return y;
         const auto host=fact.substr(0,fact.find(" · "));if(!current_lan_draft(*scope,host))return y;
-        section_heading("Сервисы · "+host,0,y,w);y+=32;
+        section_heading("Сервисы · "+host,0,y,w,26053);y+=32;
         label("Объявления не подтверждают открытый порт, протокол или подлинность.",0,y,w,32,12,false,false,palette.muted);y+=37;
         std::vector<LanServiceDeclaration> rows;if(const auto* snapshot=current_service_snapshot(*scope))for(const auto& row:snapshot->rows)if(row.ip==host)rows.push_back(row);
         if(rows.empty()){label("Нет текущих объявлений этого устройства.",0,y,w,28,12,false,false,palette.muted);y+=32;}
@@ -2787,7 +2790,7 @@ struct App {
         auto current=current_lan_rows(selected,scopes);const auto& latest=current.latest;const auto& previous=current.previous;const auto& neighbors=current.neighbors;const auto& stamp=current.stamp;
         const float cw=dashboard::cell(w,3,8);const std::array<std::pair<std::string,std::string>,3> stats={{{selected_lan_scope_key.empty()?"Адаптер (авто)":"Адаптер (выбор)",selected?selected->name:"Не определён"},{"Подсеть",selected?lan_scan_subnet(*selected).cidr():"Нет локальной IPv4"},{"Устройства / ответы",latest||current.services_current?std::to_string(neighbors.size()):"Не проверено"}}};
         for(int i=0;i<3;++i){const float x=i*(cw+8);panel(x,y,cw,71);const float inset=full?50.f:12.f;if(full){auto glyph=label(" ",x+10,y+18,35,35,12,false,true,palette.accent);icon_visual(glyph,i==0?6:i==1?3:2,true);if(DWORD_PTR d=0;GetWindowSubclass(glyph,skin_proc,1,&d)){auto* st=reinterpret_cast<Skin*>(d);st->nav_center=17.f;st->nav_scale=1.6f;st->accent_icon=true;}}label(stats[i].first,x+inset,y+8,cw-inset-12,23,13,true,true,palette.muted);if(i==0){auto choose=dense_button("Выбрать LAN-адаптер · "+stats[i].second,stats[i].second+" ▾",x+inset,y+33,cw-inset-12,32,[this,scopes]{choose_lan_adapter(scopes);},false,25040,14);fit_text(choose,stats[i].second+(selected?" · "+selected->source:""));EnableWindow(choose,!scopes.empty()&&!running);}else{auto metric=label(stats[i].second,x+inset,y+35,cw-inset-12,30,17,true,true,palette.accent);if(i==2)SetWindowLongPtrW(metric,GWLP_ID,25604);fit_text(metric,stats[i].second);}}y+=80;y=lan_gateway_strip(w,y,selected);y=lan_services_action(w,y,selected);y=gateway_device_actions(w,y,selected);
-        const float tw=w*.67f-4,dx=tw+8,dw=w-dx,th=std::max(reference_body(w)?490.f:310.f,74+static_cast<float>(neighbors.size())*36);
+        const float tw=w*.67f-4,dx=tw+8,dw=w-dx,th=std::max(reference_body(w)?490.f:350.f,74+static_cast<float>(neighbors.size())*36);
         panel(0,y,tw,th);section_heading("Устройства в сети",12,y+8,tw-24,5391);
         label("IP",12,y+41,tw*.25f-12,21,12,true,true,palette.muted);label("MAC",tw*.25f,y+41,tw*.27f-4,21,12,true,true,palette.muted);label("Интерфейс",tw*.52f,y+41,tw*.18f-4,21,12,true,true,palette.muted);label("Состояние",tw*.70f,y+41,tw*.30f-12,21,12,true,true,palette.muted);
         if(neighbors.empty())label(latest?"Для выбранного адаптера в подтверждённом снимке нет соседей.":previous?"Есть предыдущий снимок, актуальность этой сети не подтверждена. Получите ARP/ND снова.":"Нет подтверждённого снимка выбранной сети. Получите ARP/ND или выполните явное сканирование.",12,y+75,tw-24,75,14,false,true,palette.muted);
@@ -2799,7 +2802,8 @@ struct App {
         const bool selected_current=selected&&!stamp.empty()&&std::find(neighbors.begin(),neighbors.end(),selected_lan_fact)!=neighbors.end()&&current_lan_draft(*selected,selected_lan_fact.substr(0,selected_lan_fact.find(" · "))).has_value();
         if(selected_current){auto action=dense_button("Проверка портов выбранного устройства","Порты устройства",dx+12,y+201,dw-24,34,[this,selected,fact=selected_lan_fact,stamp]{open_lan_ports(*selected,fact,stamp);},true,26043);EnableWindow(action,!running);}
         else dense_button("Проверка TCP-портов","Порты вручную",dx+12,y+201,dw-24,34,[&]{push("tool:scanner");});
-        if(latest||previous){const auto report=latest?*latest:*previous;dense_button(latest?"Открыть подтверждённый снимок LAN":"Открыть предыдущий снимок LAN",latest?"Сведения":"Предыдущий снимок",dx+12,y+243,dw-24,32,[this,id=report.id]{show_report(id);},false,25603);label(report.finished.empty()?report.started:report.finished,dx+12,y+280,dw-24,27,12,false,true,palette.muted);}y+=th+9;y=lan_selected_services(w,y,selected,current);
+        if(selected_current){auto services=dense_button("Сервисы выбранного устройства","Сервисы",dx+12,y+243,dw-24,34,[this]{if(auto c=GetDlgItem(viewport,26053)){RECT bounds{};GetWindowRect(c,&bounds);MapWindowPoints(nullptr,viewport,reinterpret_cast<POINT*>(&bounds),2);scroll(static_cast<int>(bounds.top/factor())-8);}});EnableWindow(services,!running);}
+        if(latest||previous){const auto report=latest?*latest:*previous;dense_button(latest?"Открыть подтверждённый снимок LAN":"Открыть предыдущий снимок LAN",latest?"Сведения":"Предыдущий снимок",dx+12,y+285,dw-24,32,[this,id=report.id]{show_report(id);},false,25603);label(report.finished.empty()?report.started:report.finished,dx+12,y+322,dw-24,27,12,false,true,palette.muted);}y+=th+9;y=lan_selected_services(w,y,selected,current);
         section_heading("Локальная подсеть · сканировать",0,y,w);y+=30;
         if(scopes.empty()){label(error.empty()?"Нет подходящей локальной IPv4-подсети":error,0,y,w,42,13,false,false,palette.muted);y+=48;}
         for(const auto& scope:scopes){dense_button(scope.name,scope.name+" · "+lan_scan_subnet(scope).cidr()+"   ▶ Сканировать",0,y,w,33,[this,scope]{selected_lan_scope_key=lan_scope_key(scope);selected_lan_fact.clear();build();start_lan_job(LanJob::discover,scope);});y+=39;}
@@ -2867,7 +2871,7 @@ struct App {
         if(guided_lan_ports&&guided_lan_ports->exact_port){for(int id:{target_id,code_id})if(auto c=GetDlgItem(viewport,id))SendMessageW(c,EM_SETREADONLY,TRUE,0);}
         auto notice=label(guided_lan_ports?(!lan_service_draft_current(guided_lan_ports->expires_ms,GetTickCount64())?(guided_lan_ports->exact_port?"Объявление устройства устарело; вернитесь к списку или выберите ручной режим.":"Объявление устройства устарело; вернитесь к текущему списку или укажите другой адрес вручную."):guided_lan_ports->exact_port?"Точный объявленный порт; проверка только после подтверждения на той же физической сети. Другие параметры — в ручном режиме.":"Адрес выбранного устройства. Проверка только после подтверждения на той же физической сети; изменение адреса переводит в ручной режим."):"Только адрес в своей активной LAN или localhost; TCP connect без подбора паролей и определения версии. Тайм-аут не доказывает блокировку.",0,229,w,82,13,false,false,palette.muted);SetWindowLongPtrW(notice,GWLP_ID,26045);
         button("Проверить порты",0,321,w,42,[&]{capture();auto target=parse_lookup_target(values()[target_id]);if(target.kind==LookupKind::asn||target.public_scope)throw std::invalid_argument("Разрешён только локальный IP");auto ports=parse_port_list(values()[code_id]);if(guided_lan_ports&&guided_lan_ports->exact_port&&(target.canonical!=guided_lan_ports->target||ports!=std::vector<unsigned short>{guided_lan_ports->exact_port})){MessageBoxW(hwnd,L"Параметры объявления изменены. Откройте ручной режим.",L"Контур",MB_OK);return;}if(guided_lan_ports&&guided_lan_ports->target==target.canonical){auto draft=*guided_lan_ports;start_lan_job(LanJob::ports,draft.scope,target.canonical,ports,draft);}else{guided_lan_ports.reset();start_lan_job(LanJob::ports,{},target.canonical,ports);}},true);
-        float y=379;if(guided_lan_ports&&guided_lan_ports->exact_port){button("Ручной режим · очистить выбранные параметры",0,y,w,34,[this]{guided_lan_ports.reset();values()[target_id].clear();values()[code_id].clear();if(auto c=GetDlgItem(viewport,target_id))SetWindowTextW(c,L"");if(auto c=GetDlgItem(viewport,code_id))SetWindowTextW(c,L"");build();});y+=42;}label("Последние проверки",0,y,w,30,16,true);y+=38;unsigned n=0;
+        float y=379;if(guided_lan_ports&&guided_lan_ports->exact_port){button("Ручной режим · очистить выбранные параметры",0,y,w,34,[this]{++lan_exact_port_ticket;guided_lan_ports.reset();values()[target_id].clear();values()[code_id].clear();if(auto c=GetDlgItem(viewport,target_id))SetWindowTextW(c,L"");if(auto c=GetDlgItem(viewport,code_id))SetWindowTextW(c,L"");build();});y+=42;}label("Последние проверки",0,y,w,30,16,true);y+=38;unsigned n=0;
         for(const auto& r:history)if(r.title=="Проверка TCP-портов"&&r.state!=TaskState::running){tile(r.target,task_result_title(r)+" · "+r.started,0,y,w,64,[this,id=r.id]{show_report(id);});y+=72;if(++n==5)break;}
         return y+12;
     }
@@ -4013,49 +4017,64 @@ struct App {
     void rdp_draft_clear(){rdp_draft_host.clear();rdp_draft_port="3389";if(!rdp_draft_user.empty())SecureZeroMemory(rdp_draft_user.data(),rdp_draft_user.size());rdp_draft_user.clear();}
     void rdp_size(unsigned w,unsigned h){rdp_draft_host=take_gateway_input(4570);rdp_draft_port=take_gateway_input(4571);rdp_draft_user=take_gateway_input(4572);rdp_width=w;rdp_height=h;build();}
     void rdp_stop(){
-        ++guided_rdp_ticket;guided_rdp_connect.reset();KillTimer(hwnd,rdp_timer);if(rdp_client)rdp_client->stop();rdp_client.reset();rdp_state={};rdp_draft_clear();if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);
+        ++guided_rdp_ticket;guided_rdp_connect.reset();KillTimer(hwnd,rdp_timer);rdp_state={};rdp_draft_clear();if(rdp_surface)ShowWindow(rdp_surface,SW_HIDE);
+        if(rdp_native_busy){rdp_stop_pending=true;return;}
+        rdp_native_busy=true;auto owned=std::move(rdp_client);if(owned)owned->stop();owned.reset();rdp_native_busy=false;rdp_stop_pending=false;
+    }
+    bool rdp_native_finished(){
+        rdp_native_busy=false;if(!rdp_stop_pending)return true;rdp_stop_pending=false;rdp_stop();
+        if(guided_rdp&&guided_rdp->owner.expires_ms==1)rdp_state.note="Локальный контекст отозван. Встроенный RDP отключён.";
+        return false;
     }
     void rdp_prepare(){
+        if(rdp_native_busy)return;
         auto host=take_gateway_input(4570),port=take_gateway_input(4571),user=take_gateway_input(4572);
         if(guided_rdp&&(!guided_rdp_current()||host!=guided_rdp->owner.target||port!=std::to_string(guided_rdp->port))){revoke_guided_rdp();return;}
         auto endpoint=rdp_endpoint(host,port,user,rdp_width,rdp_height);rdp_stop();
         try{
-            if(!rdp_surface){rdp_surface=CreateWindowExW(0,L"STATIC",L"RDP · удалённый экран",WS_CHILD|WS_TABSTOP|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,0,0,1,1,viewport,reinterpret_cast<HMENU>(4573),instance,nullptr);if(!rdp_surface)throw std::runtime_error("RDP: контейнер недоступен");}
+            rdp_native_busy=true;if(!rdp_surface){rdp_surface=CreateWindowExW(0,L"STATIC",L"RDP · удалённый экран",WS_CHILD|WS_TABSTOP|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,0,0,1,1,viewport,reinterpret_cast<HMENU>(4573),instance,nullptr);if(!rdp_surface)throw std::runtime_error("RDP: контейнер недоступен");}
             RECT area{};GetClientRect(viewport,&area);MoveWindow(rdp_surface,0,100,std::max<LONG>(1,area.right),std::max<LONG>(1,area.bottom-100),TRUE);ShowWindow(rdp_surface,SW_SHOW);
-            rdp_client=std::make_unique<NativeRdp>(rdp_surface);rdp_client->prepare(endpoint);rdp_state=rdp_client->poll();build();
-        }catch(const std::exception& e){rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};build();}
+            rdp_client=std::make_unique<NativeRdp>(rdp_surface);rdp_client->prepare(endpoint);if(rdp_stop_pending){rdp_native_finished();return;}auto result=rdp_client->poll();if(!rdp_native_finished())return;rdp_state=std::move(result);if(IsWindow(hwnd))build();
+        }catch(const std::exception& e){if(!rdp_native_finished())return;rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};if(IsWindow(hwnd))build();}
     }
     void rdp_connect_now(){
-        try{rdp_client->connect();rdp_state=rdp_client->poll();SetTimer(hwnd,rdp_timer,300,nullptr);build();}
-        catch(const std::exception& e){rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};build();}
+        if(rdp_native_busy||!rdp_client)return;
+        if(guided_rdp){if(!lan_guided_start_available(guided_rdp->started,guided_rdp_current(),rdp_state.phase==RdpPhase::ready)){revoke_guided_rdp();return;}guided_rdp->started=true;}
+        try{rdp_native_busy=true;rdp_client->connect();if(rdp_stop_pending){rdp_native_finished();return;}auto result=rdp_client->poll();if(!rdp_native_finished())return;
+            if(guided_rdp&&result.phase!=RdpPhase::connecting&&result.phase!=RdpPhase::connected){revoke_guided_rdp();rdp_state=result;if(IsWindow(hwnd))build();return;}
+            rdp_state=std::move(result);SetTimer(hwnd,rdp_timer,300,nullptr);if(IsWindow(hwnd))build();}
+        catch(const std::exception& e){if(!rdp_native_finished())return;rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};if(IsWindow(hwnd))build();}
     }
     void finish_guided_rdp_after_sample(std::uint64_t serial){
         if(!guided_rdp_connect)return;
         const auto request=*guided_rdp_connect;
         if(serial<=request.after_serial){request_network_scope(true);return;}
         guided_rdp_connect.reset();
-        if(request.ticket!=guided_rdp_ticket||!rdp_client||rdp_state.phase!=RdpPhase::ready||!guided_rdp_current()||!gateway_open_sample_current(serial,request.after_serial,network_scope_ui.observed_ms,request.requested_ms,GetTickCount64(),!route_busy()||route_phase==RouteHostPhase::ready)){revoke_guided_rdp();return;}
+        if(request.ticket!=guided_rdp_ticket||!rdp_client||!guided_rdp||!lan_guided_start_available(guided_rdp->started,guided_rdp_current(),rdp_state.phase==RdpPhase::ready)||!gateway_open_sample_current(serial,request.after_serial,network_scope_ui.observed_ms,request.requested_ms,GetTickCount64(),!route_busy()||route_phase==RouteHostPhase::ready)){revoke_guided_rdp();return;}
         // The short announcement lifetime authorizes starting only. Once started,
         // continuous exact physical scope/route observation still revokes the owned session.
         guided_rdp->owner.expires_ms=(std::numeric_limits<std::uint64_t>::max)();rdp_connect_now();
     }
     void rdp_connect(){
-        if(!rdp_client||rdp_state.phase!=RdpPhase::ready||guided_rdp_connect)return;
+        if(rdp_native_busy||!rdp_client||rdp_state.phase!=RdpPhase::ready||guided_rdp_connect||(guided_rdp&&guided_rdp->started))return;
         const auto ticket=guided_rdp_ticket;const bool guided=guided_rdp.has_value();if(guided&&!guided_rdp_current()){revoke_guided_rdp();return;}
         const auto prompt=guided?wide("Подключиться через системный маршрут Windows к "+guided_rdp->owner.target+":"+std::to_string(guided_rdp->port)+"? Привязка адаптера не гарантируется. Сервер должен пройти проверку подлинности Windows; пароль не передаётся в Контур. Перенаправления отключены."):std::wstring(L"Подключиться к указанному рабочему столу? Сервер должен успешно пройти проверку подлинности. Windows может показать собственный диалог входа; пароль не передаётся в Контур. Диски, буфер обмена и другие перенаправления отключены.");if(MessageBoxW(hwnd,prompt.c_str(),L"RDP",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
         if(guided){if(ticket!=guided_rdp_ticket||!rdp_client||rdp_state.phase!=RdpPhase::ready||!guided_rdp_current()){revoke_guided_rdp();return;}guided_rdp_connect=GuidedRdpConnect{ticket,network_scope_serial,GetTickCount64()};request_network_scope(true);build();return;}
         if(ticket==guided_rdp_ticket&&!guided_rdp&&rdp_client&&rdp_state.phase==RdpPhase::ready)rdp_connect_now();
     }
+    void rdp_resize_if_idle(){if(rdp_native_busy||!rdp_client)return;try{rdp_native_busy=true;rdp_client->resize();rdp_native_finished();}catch(...){rdp_native_finished();throw;}}
     void rdp_tick(){
-        if(!rdp_client)return;if(guided_rdp&&!guided_rdp_current()){revoke_guided_rdp();return;}try{auto now=rdp_client->poll();bool changed=now.phase!=rdp_state.phase;rdp_state=std::move(now);if(rdp_state.phase==RdpPhase::failed){KillTimer(hwnd,rdp_timer);rdp_client.reset();if(guided_rdp)guided_rdp->owner.expires_ms=1;}
+        if(rdp_native_busy||!rdp_client)return;if(guided_rdp&&!guided_rdp_current()){revoke_guided_rdp();return;}try{rdp_native_busy=true;auto now=rdp_client->poll();if(!rdp_native_finished())return;
+            if(guided_rdp&&guided_rdp->started&&now.phase!=RdpPhase::connecting&&now.phase!=RdpPhase::connected){revoke_guided_rdp();rdp_state=std::move(now);if(root==1&&state().page=="rdp"&&IsWindow(hwnd))build();return;}
+            bool changed=now.phase!=rdp_state.phase;rdp_state=std::move(now);if(rdp_state.phase==RdpPhase::failed){KillTimer(hwnd,rdp_timer);rdp_client.reset();if(guided_rdp)guided_rdp->owner.expires_ms=1;}
             if(changed&&root==1&&state().page=="rdp")build();
-        }catch(const std::exception& e){rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};if(root==1&&state().page=="rdp")build();}
+        }catch(const std::exception& e){if(!rdp_native_finished())return;rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};if(root==1&&state().page=="rdp"&&IsWindow(hwnd))build();}
     }
     float rdp_view(float w){
         label("Удалённый рабочий стол · RDP",0,8,w,38,22,true);float y=52;auto half=(w-10)/2;
         label(rdp_state.note,0,y,w,60,14,false,false,palette.muted);y+=66;
         if(guided_rdp){const auto& g=*guided_rdp;label((g.declared?"Объявлен RDP · ":"RDP вручную (не подтверждён) · ")+g.owner.target+":"+std::to_string(g.port)+" · системный маршрут Windows (не привязка адаптера). Старт в течение 3 мин.",0,y,w,60,13,false,false,palette.muted);y+=65;
-            auto manual=dense_button("Отменить привязку и открыть чистый ручной RDP","Ручной режим",0,y,w,34,[this]{revoke_guided_rdp();guided_rdp.reset();rdp_stop();build();});EnableWindow(manual,true);y+=42;
+            auto manual=dense_button("Отменить привязку и открыть чистый ручной RDP","Ручной режим",0,y,w,34,[this]{revoke_guided_rdp();guided_rdp.reset();rdp_stop();build();});EnableWindow(manual,!rdp_native_busy);y+=42;
         }
         if(rdp_state.phase==RdpPhase::off||rdp_state.phase==RdpPhase::failed){
             label("Встроенный системный RDP-контрол Windows, без внешнего клиента. Укажите свой сервер; сертификат/подлинность проверяет Windows.",0,y,w,60,14,false,false,palette.muted);y+=68;
@@ -4065,9 +4084,9 @@ struct App {
             auto third=(w-12)/3;button("1024×768",0,y,third,36,[&]{rdp_size(1024,768);},rdp_width==1024);
             button("1280×720",third+6,y,third,36,[&]{rdp_size(1280,720);},rdp_width==1280);
             button("1920×1080",2*third+12,y,third,36,[&]{rdp_size(1920,1080);},rdp_width==1920);y+=44;
-            auto prepare=button("Подготовить",0,y,w,42,[&]{rdp_prepare();},true,nullptr,guided_rdp?26052:0);EnableWindow(prepare,!guided_rdp||guided_rdp_current());return y+52;
+            auto prepare=button("Подготовить",0,y,w,42,[&]{rdp_prepare();},true,nullptr,guided_rdp?26052:0);EnableWindow(prepare,!rdp_native_busy&&(!guided_rdp||guided_rdp_current()));return y+52;
         }
-        if(rdp_state.phase==RdpPhase::ready){auto connect=button(guided_rdp_connect?"Повторная проверка пути…":"Подключиться",0,y,half,40,[&]{rdp_connect();},true);EnableWindow(connect,!guided_rdp_connect&&(!guided_rdp||guided_rdp_current()));button("Отмена",half+10,y,half,40,[&]{if(guided_rdp)revoke_guided_rdp();else rdp_stop();build();});y+=48;}
+        if(rdp_state.phase==RdpPhase::ready){auto connect=button(guided_rdp_connect?"Повторная проверка пути…":"Подключиться",0,y,half,40,[&]{rdp_connect();},true);EnableWindow(connect,!rdp_native_busy&&!guided_rdp_connect&&(!guided_rdp||(!guided_rdp->started&&guided_rdp_current())));button("Отмена",half+10,y,half,40,[&]{if(guided_rdp)revoke_guided_rdp();else rdp_stop();build();});y+=48;}
         else{button("Отключиться",0,y,w,40,[&]{if(guided_rdp)revoke_guided_rdp();else rdp_stop();build();},true);y+=48;}
         rdp_visible=true;rdp_y=y;rdp_h=std::clamp(w*9/16,230.0f,420.0f);y+=rdp_h+10;
         label("Клавиатура и мышь управляют выбранным рабочим столом. Отключение не завершает удалённую Windows-сессию.",0,y,w,52,13,false,false,palette.muted);return y+60;
@@ -7841,7 +7860,7 @@ struct App {
         if(root!=1||(state().page!="onvif"&&state().page!="camera-video")){if(camera_busy&&worker.joinable()){camera_discard=true;worker.request_stop();}clear_camera();}
         if(console&&(root!=1||state().page!="console")&&console->state().phase!=ConsoleState::Phase::off)console->stop();
         if(mqtt&&(root!=1||state().page!="mqtt")&&mqtt->state().phase!=MqttState::Phase::off)mqtt->stop();
-        if(rdp_visible&&rdp_surface&&rdp_client){MoveWindow(rdp_surface,0,px(rdp_y+offset-state().scroll),px(contentw),px(rdp_h),TRUE);SetWindowPos(rdp_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);rdp_client->resize();}else if(root!=1||state().page!="rdp"){if(rdp_client)rdp_stop();else rdp_draft_clear();}
+        if(rdp_visible&&rdp_surface&&rdp_client){MoveWindow(rdp_surface,0,px(rdp_y+offset-state().scroll),px(contentw),px(rdp_h),TRUE);SetWindowPos(rdp_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);rdp_resize_if_idle();}else if(root!=1||state().page!="rdp"){if(rdp_client)rdp_stop();else rdp_draft_clear();}
         if(camera_video_visible&&camera_surface){MoveWindow(camera_surface,0,px(camera_video_y+offset-state().scroll),px(contentw),px(camera_video_h),TRUE);SetWindowPos(camera_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(camera_surface,nullptr,FALSE);}
         refresh_camera_video();
         if(vnc_visible&&vnc_surface){MoveWindow(vnc_surface,0,px(vnc_y+offset-state().scroll),px(contentw),px(vnc_height),TRUE);SetWindowPos(vnc_surface,HWND_BOTTOM,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);InvalidateRect(vnc_surface,nullptr,FALSE);}else if(vnc&&(root!=1||state().page!="vnc")){vnc->control(false);vnc->stop();vnc_pressed_keys.clear();}
