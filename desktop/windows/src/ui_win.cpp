@@ -4041,7 +4041,7 @@ struct App {
         if(rdp_native_busy||!rdp_client)return;
         if(guided_rdp){if(!lan_guided_start_available(guided_rdp->started,guided_rdp_current(),rdp_state.phase==RdpPhase::ready)){revoke_guided_rdp();return;}guided_rdp->started=true;}
         try{rdp_native_busy=true;rdp_client->connect();if(rdp_stop_pending){rdp_native_finished();return;}auto result=rdp_client->poll();if(!rdp_native_finished())return;
-            if(guided_rdp&&result.phase!=RdpPhase::connecting&&result.phase!=RdpPhase::connected){revoke_guided_rdp();rdp_state=result;if(IsWindow(hwnd))build();return;}
+            if(guided_rdp&&result.phase!=RdpPhase::connecting&&result.phase!=RdpPhase::connected){revoke_guided_rdp();rdp_state={RdpPhase::failed,result.phase==RdpPhase::failed?result.note:"RDP завершён; требуется новый выбор устройства."};if(IsWindow(hwnd))build();return;}
             rdp_state=std::move(result);SetTimer(hwnd,rdp_timer,300,nullptr);if(IsWindow(hwnd))build();}
         catch(const std::exception& e){if(!rdp_native_finished())return;rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};if(IsWindow(hwnd))build();}
     }
@@ -4065,7 +4065,7 @@ struct App {
     void rdp_resize_if_idle(){if(rdp_native_busy||!rdp_client)return;try{rdp_native_busy=true;rdp_client->resize();rdp_native_finished();}catch(...){rdp_native_finished();throw;}}
     void rdp_tick(){
         if(rdp_native_busy||!rdp_client)return;if(guided_rdp&&!guided_rdp_current()){revoke_guided_rdp();return;}try{rdp_native_busy=true;auto now=rdp_client->poll();if(!rdp_native_finished())return;
-            if(guided_rdp&&guided_rdp->started&&now.phase!=RdpPhase::connecting&&now.phase!=RdpPhase::connected){revoke_guided_rdp();rdp_state=std::move(now);if(root==1&&state().page=="rdp"&&IsWindow(hwnd))build();return;}
+            if(guided_rdp&&guided_rdp->started&&now.phase!=RdpPhase::connecting&&now.phase!=RdpPhase::connected){revoke_guided_rdp();rdp_state={RdpPhase::failed,now.phase==RdpPhase::failed?now.note:"RDP завершён; требуется новый выбор устройства."};if(root==1&&state().page=="rdp"&&IsWindow(hwnd))build();return;}
             bool changed=now.phase!=rdp_state.phase;rdp_state=std::move(now);if(rdp_state.phase==RdpPhase::failed){KillTimer(hwnd,rdp_timer);rdp_client.reset();if(guided_rdp)guided_rdp->owner.expires_ms=1;}
             if(changed&&root==1&&state().page=="rdp")build();
         }catch(const std::exception& e){if(!rdp_native_finished())return;rdp_stop();if(guided_rdp)guided_rdp->owner.expires_ms=1;rdp_state={RdpPhase::failed,e.what()};if(root==1&&state().page=="rdp"&&IsWindow(hwnd))build();}
