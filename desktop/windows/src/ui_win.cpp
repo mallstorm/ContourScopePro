@@ -2483,7 +2483,7 @@ struct App {
     }
     std::string declared_service_summary(const LanScope& scope,const std::string& ip)const{
         const auto* snapshot=current_service_snapshot(scope);if(!snapshot)return {};
-        std::string out;unsigned count=0;for(const auto& d:snapshot->rows)if(d.ip==ip){if(count<3){if(!out.empty())out+=", ";out+=d.protocol;if(d.port)out+=":"+std::to_string(d.port);}++count;}
+        std::string out;unsigned count=0;for(const auto& d:snapshot->rows)if(d.ip==ip){if(count<3){if(!out.empty())out+=", ";out+=d.protocol;if(d.port)out+=":"+std::to_string(d.port);if(d.transport==LanServiceTransport::udp)out+=" UDP";}++count;}
         if(count>3)out+=" +"+std::to_string(count-3);return out.empty()?out:"Объявлено: "+out;
     }
     bool guided_scope_matches(const LanDeviceDraft& draft,const NetworkScopeSnapshot& snapshot)const{
@@ -2809,7 +2809,7 @@ struct App {
         const auto now_rows=current_lan_rows(scope,network_scope_ui.scopes);
         if(!draft||draft->stamp!=stamp||selected_lan_fact!=fact||std::find(now_rows.neighbors.begin(),now_rows.neighbors.end(),fact)==now_rows.neighbors.end()||running){MessageBoxW(hwnd,L"Выбранное устройство или локальная сеть изменились.",L"Контур",MB_OK);return;}
         if(fact.find("Объявлен сервис (не ARP)")!=std::string::npos){const auto* snapshot=current_service_snapshot(scope);if(!snapshot||std::none_of(snapshot->rows.begin(),snapshot->rows.end(),[&](const auto& row){return row.ip==target;}))return;draft->expires_ms=snapshot->observed_ms+lan_service_max_age_ms;}
-        if(declaration){const auto* snapshot=current_service_snapshot(scope);if(!snapshot||!lan_service_selected(*declaration,target,declaration->port)||std::find(snapshot->rows.begin(),snapshot->rows.end(),*declaration)==snapshot->rows.end())return;draft->expires_ms=snapshot->observed_ms+lan_service_max_age_ms;draft->exact_port=declaration->port;}
+        if(declaration){const auto* snapshot=current_service_snapshot(scope);if(!snapshot||!lan_tcp_draft_allowed(*declaration,target,declaration->port)||std::find(snapshot->rows.begin(),snapshot->rows.end(),*declaration)==snapshot->rows.end())return;draft->expires_ms=snapshot->observed_ms+lan_service_max_age_ms;draft->exact_port=declaration->port;}
         state().inputs["tool:scanner"][target_id]=target;state().inputs["tool:scanner"][code_id]=declaration?std::to_string(declaration->port):"21,22,23,80,443,554,631,3389,3390,5900,8080,8443,9100";++lan_exact_port_ticket;guided_lan_ports=std::move(draft);push("tool:scanner");
     }
 #include "ui_ssh_live.inc"
@@ -2834,9 +2834,9 @@ struct App {
         std::vector<LanServiceDeclaration> rows;if(const auto* snapshot=current_service_snapshot(*scope))for(const auto& row:snapshot->rows)if(row.ip==host)rows.push_back(row);
         if(rows.empty()){label("Нет текущих объявлений этого устройства.",0,y,w,28,12,false,false,palette.muted);y+=32;}
         const unsigned pages=std::max(1u,static_cast<unsigned>((rows.size()+11)/12));lan_service_page=std::min(lan_service_page,pages-1);
-        for(std::size_t n=lan_service_page*12;n<rows.size()&&n<(lan_service_page+1)*12;++n){const auto row=rows[n];const float bw=std::min(112.f,w*.29f);const bool rdp=row.protocol=="RDP"&&row.port,ssh=lan_ssh_draft_allowed(row,host,row.port),vnc_declared=lan_vnc_draft_allowed(row,host,row.port);
-            auto desc=row.protocol+(row.port?":"+std::to_string(row.port):" · порт неизвестен");auto text=label(desc,0,y,w-bw*((rdp||ssh||vnc_declared)?2:1)-12,34,13,true);fit_text(text,desc);
-            if(row.port){auto check=dense_button("Проверить TCP "+host+":"+std::to_string(row.port),"TCP порт",w-bw*((rdp||ssh||vnc_declared)?2:1)-((rdp||ssh||vnc_declared)?6:0),y,bw,32,[this,scope,fact,stamp,row]{open_lan_ports(*scope,fact,stamp,row);});EnableWindow(check,!running);}
+        for(std::size_t n=lan_service_page*12;n<rows.size()&&n<(lan_service_page+1)*12;++n){const auto row=rows[n];const float bw=std::min(112.f,w*.29f);const bool rdp=lan_rdp_draft_allowed(row,host,row.port,false),ssh=lan_ssh_draft_allowed(row,host,row.port),vnc_declared=lan_vnc_draft_allowed(row,host,row.port);
+            auto desc=row.protocol+(row.port?":"+std::to_string(row.port):" · порт неизвестен")+(row.transport==LanServiceTransport::udp?" · UDP":row.transport==LanServiceTransport::tcp?" · TCP":row.port?" · транспорт неизвестен":"");auto text=label(desc,0,y,w-bw*((rdp||ssh||vnc_declared)?2:1)-12,34,13,true);fit_text(text,desc);
+            if(lan_tcp_draft_allowed(row,host,row.port)){auto check=dense_button("Проверить TCP "+host+":"+std::to_string(row.port),"TCP порт",w-bw*((rdp||ssh||vnc_declared)?2:1)-((rdp||ssh||vnc_declared)?6:0),y,bw,32,[this,scope,fact,stamp,row]{open_lan_ports(*scope,fact,stamp,row);});EnableWindow(check,!running);}
             if(rdp){auto draft=dense_button("Параметры RDP "+host+":"+std::to_string(row.port),"RDP",w-bw,y,bw,32,[this,scope,fact,stamp,row]{open_lan_rdp(*scope,fact,stamp,row.port,row);});EnableWindow(draft,!running);}if(ssh){auto draft=dense_button("SSH / SFTP "+host+":"+std::to_string(row.port),"SSH / SFTP",w-bw,y,bw,32,[this,scope,fact,stamp,row]{open_lan_ssh(*scope,fact,stamp,row);},false,26071+static_cast<int>(n%12));EnableWindow(draft,!running);}if(vnc_declared){auto draft=dense_button("VNC · просмотр "+host+":"+std::to_string(row.port),"VNC",w-bw,y,bw,32,[this,scope,fact,stamp,row]{open_lan_vnc(*scope,fact,stamp,row);},false,26100+static_cast<int>(n%12));EnableWindow(draft,!running);}y+=39;
             const bool http=lan_device_web_allowed(row,host,row.port,false,false),https=lan_device_web_allowed(row,host,row.port,true,false);const float split=(w-8)/2;
             if(http){auto web=dense_button("Проверить HTTP корень "+host+":"+std::to_string(row.port),"Проверить HTTP /",0,y,https?split:w,32,[this,scope,fact,stamp,row]{start_device_web(*scope,fact,stamp,row.port,false,row);});EnableWindow(web,!running&&!router_prepare_busy&&!device_web_open_request&&!gateway_open_request);}

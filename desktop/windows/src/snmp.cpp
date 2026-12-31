@@ -5,6 +5,11 @@
 namespace contour {
 namespace {
 using B=std::vector<std::uint8_t>;using V=std::span<const std::uint8_t>;
+// Bounded temporary community-bearing encoder buffers are wiped on every
+// exit. The caller owns/wipes the returned packet.
+void wipe_bytes(void* data,std::size_t n)noexcept{auto* bytes=static_cast<volatile unsigned char*>(data);while(n--)*bytes++=0;}
+struct WipeVector{B& value;~WipeVector(){if(!value.empty())wipe_bytes(value.data(),value.size());}};
+
 void append(B& x,const B& y){x.insert(x.end(),y.begin(),y.end());}
 B tlv(unsigned tag,V data){if(data.size()>65535)throw std::invalid_argument("SNMP BER limit");B out{static_cast<std::uint8_t>(tag)};auto n=data.size();
     if(n<128)out.push_back(static_cast<std::uint8_t>(n));else if(n<=255){out.push_back(0x81);out.push_back(static_cast<std::uint8_t>(n));}else{out.push_back(0x82);out.push_back(static_cast<std::uint8_t>(n>>8));out.push_back(static_cast<std::uint8_t>(n));}
@@ -43,19 +48,31 @@ bool snmp_in_branch(const SnmpOid& root,const SnmpOid& value){return value.size(
 B snmp_query(std::string_view community,std::uint32_t id,const SnmpOid& oid,bool next){
     community_valid(community);if(id>0x7fffffffu)throw std::invalid_argument("SNMP request ID");auto var=oid_bytes(oid);append(var,tlv(5,{}));auto binding=tlv(0x30,var);auto list=tlv(0x30,binding);
     auto pdu=number(id);append(pdu,number(0));append(pdu,number(0));append(pdu,list);
-    auto msg=number(1);append(msg,tlv(4,{reinterpret_cast<const std::uint8_t*>(community.data()),community.size()}));append(msg,tlv(next?0xa1:0xa0,pdu));return tlv(0x30,msg);}
-SnmpValue snmp_response(V packet,std::string_view community,std::uint32_t id){
+    auto version=number(1);auto auth=tlv(4,{reinterpret_cast<const std::uint8_t*>(community.data()),community.size()});WipeVector clear_auth{auth};auto request=tlv(next?0xa1:0xa0,pdu);
+    B msg;msg.reserve(version.size()+auth.size()+request.size());WipeVector clear_msg{msg};append(msg,version);append(msg,auth);append(msg,request);return tlv(0x30,msg);}
+static SnmpValue decode_response(V packet,std::string_view community,std::uint32_t id,bool strict){
     community_valid(community);if(packet.size()>65507)throw std::invalid_argument("SNMP packet limit");Reader outer{packet};Reader message{outer.take(0x30)};outer.exact();
     if(signed_value(message.take(2))!=1)throw std::invalid_argument("Не SNMP v2c");auto auth=message.take(4);if(auth.size()!=community.size()||!std::equal(auth.begin(),auth.end(),reinterpret_cast<const std::uint8_t*>(community.data())))throw std::invalid_argument("SNMP: community ответа не совпало");
     Reader pdu{message.take(0xa2)};message.exact();if(signed_value(pdu.take(2))!=static_cast<std::int32_t>(id))throw std::invalid_argument("SNMP: другой request-id");
     auto error=signed_value(pdu.take(2));auto index=signed_value(pdu.take(2));if(error||index)throw std::runtime_error("SNMP: устройство вернуло ошибку "+std::to_string(error));
     Reader list{pdu.take(0x30)};pdu.exact();Reader item{list.take(0x30)};list.exact();SnmpValue result;result.oid=decode_oid(item.take(6));auto tag=item.peek();auto value=item.take(tag);item.exact();
     switch(tag){case 2:result.type="Integer32";result.value=std::to_string(signed_value(value));break;
-    case 4:result.type="OctetString";result.value=octets(value);break;
+    case 4:if(strict&&value.size()>1024)throw std::invalid_argument("SNMP: значение слишком велико");result.type="OctetString";result.value=octets(value);break;
     case 5:if(!value.empty())throw std::invalid_argument("SNMP NULL");result.type="Null";result.value="—";break;
     case 6:result.type="OID";result.value=snmp_oid_text(decode_oid(value));break;
     case 0x40:if(value.size()!=4)throw std::invalid_argument("SNMP IP address");result.type="IPv4";result.value=std::to_string(value[0])+"."+std::to_string(value[1])+"."+std::to_string(value[2])+"."+std::to_string(value[3]);break;
     case 0x41:case 0x42:case 0x43:case 0x46:result.type=tag==0x41?"Counter32":tag==0x42?"Gauge32":tag==0x43?"TimeTicks":"Counter64";result.value=std::to_string(unsigned_value(value,tag==0x46?64:32));if(tag==0x43)result.value+=" × 0,01 с";break;
     case 0x80:case 0x81:case 0x82:if(!value.empty())throw std::invalid_argument("SNMP exception");result.end=true;result.type=tag==0x80?"noSuchObject":tag==0x81?"noSuchInstance":"endOfMibView";result.value="—";break;
-    default:result.type="BER tag "+std::to_string(tag);result.value=octets(value);break;}return result;}
+    default:if(strict)throw std::invalid_argument("SNMP: неподдерживаемый тип");result.type="BER tag "+std::to_string(tag);result.value=octets(value);break;}return result;}
+SnmpValue snmp_response(V packet,std::string_view community,std::uint32_t id){return decode_response(packet,community,id,false);}
+SnmpValue snmp_scoped_response(V packet,std::string_view community,std::uint32_t id,const SnmpOid& requested,bool walk){
+    if(!id||id>0x7fffffffu)throw std::invalid_argument("SNMP request ID");
+    auto value=decode_response(packet,community,id,true);
+    struct WipeOnFailure{SnmpValue& value;bool keep=false;~WipeOnFailure(){if(!keep){if(!value.value.empty())wipe_bytes(value.value.data(),value.value.size());if(!value.oid.empty())wipe_bytes(value.oid.data(),value.oid.size()*sizeof(std::uint32_t));}}} guard{value};
+
+    if(value.end){
+        if(value.oid!=requested||(walk?value.type!="endOfMibView":value.type!="noSuchObject"&&value.type!="noSuchInstance"))throw std::invalid_argument("SNMP: неверное исключение для запроса");
+    }else if(walk?value.oid<=requested:value.oid!=requested)throw std::invalid_argument("SNMP: неверный OID ответа");
+    guard.keep=true;return value;
+}
 }

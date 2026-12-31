@@ -9,14 +9,17 @@ inline bool lan_service_draft_current(std::uint64_t expires,std::uint64_t now)no
 inline bool lan_service_receipt_current(std::uint64_t observed,std::uint64_t now,std::uint64_t approved_view,std::uint64_t current_view)noexcept{return observed&&now>=observed&&now-observed<=lan_service_max_age_ms&&approved_view==current_view;}
 // Only bounded numeric responder and fixed protocol metadata. No URI, name, model,
 // credential, history, advertised query/path or implied open-port proof.
-struct LanServiceDeclaration {std::string ip,protocol;unsigned short port=0;bool operator==(const LanServiceDeclaration&)const=default;};
+enum class LanServiceTransport {unknown,tcp,udp};
+struct LanServiceDeclaration {std::string ip,protocol;unsigned short port=0;LanServiceTransport transport=LanServiceTransport::unknown;bool operator==(const LanServiceDeclaration&)const=default;};
 inline bool lan_service_selected(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return port&&declaration.ip==host&&declaration.port==port;}
-inline bool lan_vnc_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return lan_service_selected(declaration,host,port)&&declaration.protocol=="VNC";}
-inline bool lan_ssh_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return lan_service_selected(declaration,host,port)&&declaration.protocol=="SSH";}
-inline bool lan_rdp_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port,bool explicit_unconfirmed)noexcept{return explicit_unconfirmed?(port==3389||port==3390):lan_service_selected(declaration,host,port)&&declaration.protocol=="RDP";}
+inline bool lan_tcp_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return declaration.transport==LanServiceTransport::tcp&&lan_service_selected(declaration,host,port);}
+inline bool lan_snmp_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return port!=5353&&declaration.transport==LanServiceTransport::udp&&lan_service_selected(declaration,host,port)&&declaration.protocol=="SNMP";}
+inline bool lan_vnc_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return lan_tcp_draft_allowed(declaration,host,port)&&declaration.protocol=="VNC";}
+inline bool lan_ssh_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return lan_tcp_draft_allowed(declaration,host,port)&&declaration.protocol=="SSH";}
+inline bool lan_rdp_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port,bool explicit_unconfirmed)noexcept{return explicit_unconfirmed?(port==3389||port==3390):lan_tcp_draft_allowed(declaration,host,port)&&declaration.protocol=="RDP";}
 inline bool lan_device_web_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port,bool https,bool manual)noexcept{
     if(manual)return port==(https?443:80);
-    if(!lan_service_selected(declaration,host,port))return false;
+    if(!lan_tcp_draft_allowed(declaration,host,port))return false;
     return declaration.protocol==(https?"HTTPS":"HTTP")||declaration.protocol=="WS-Discovery HTTP"||declaration.protocol=="WS-Discovery HTTPS";
 }
 inline bool lan_guided_start_available(bool started,bool current,bool ready)noexcept{return !started&&current&&ready;}

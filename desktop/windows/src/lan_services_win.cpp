@@ -8,20 +8,21 @@
 namespace contour {
 std::vector<LanServiceDeclaration> lan_service_declarations(const MdnsDiscovery& mdns,const WsDiscovery& ws,const LanScope* scope){
     auto allowed=[&](const std::string& ip){return scope?lan_guided_target(*scope,ip):ip=="127.0.0.1";}; // null only owned loopback fixture
-    using Key=std::tuple<std::string,std::string,unsigned short>;std::set<Key> keys;
-    auto add=[&](const std::string& ip,const std::string& protocol,unsigned short port){if(keys.size()<1024&&allowed(ip))keys.emplace(ip,protocol,port);};
+    using Key=std::tuple<std::string,std::string,unsigned short,LanServiceTransport>;std::set<Key> keys;
+    auto add=[&](const std::string& ip,const std::string& protocol,unsigned short port,LanServiceTransport transport){if(keys.size()<1024&&allowed(ip))keys.emplace(ip,protocol,port,transport);};
     for(const auto& item:mdns.services){
         if(!item.service.port||!allowed(item.responder)||std::find(item.service.ipv4.begin(),item.service.ipv4.end(),item.responder)==item.service.ipv4.end())continue;
         const auto key=mdns_key(item.service.type);std::string protocol="mDNS";
-        for(const auto& pair:std::array<std::pair<const char*,const char*>,13>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_rfb._tcp.local","VNC"},{"_vnc._tcp.local","VNC"},{"_rdp._tcp.local","RDP"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"}}})
+        const auto transport=item.service.type.size()==3&&mdns_key({item.service.type[1]})==mdns_key({"_tcp"})?LanServiceTransport::tcp:item.service.type.size()==3&&mdns_key({item.service.type[1]})==mdns_key({"_udp"})?LanServiceTransport::udp:LanServiceTransport::unknown;
+        for(const auto& pair:std::array<std::pair<const char*,const char*>,14>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_rfb._tcp.local","VNC"},{"_vnc._tcp.local","VNC"},{"_rdp._tcp.local","RDP"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"},{"_snmp._udp.local","SNMP"}}})
             if(key==mdns_key(mdns_type(pair.first))){protocol=pair.second;break;}
-        add(item.responder,protocol,item.service.port);
+        add(item.responder,protocol,item.service.port,transport);
     }
     for(const auto& item:ws.devices){if(!allowed(item.responder))continue;bool address=false;
-        for(const auto& raw:item.xaddrs)try{auto url=local_device_url(raw.string());if(url.host!=item.responder||url.host!=raw.host||url.port!=raw.port||url.scheme!=raw.scheme||url.target!=raw.target)continue;address=true;add(item.responder,url.secure()?"WS-Discovery HTTPS":"WS-Discovery HTTP",url.port);}catch(...){}
-        if(!address)add(item.responder,"WS-Discovery",0);
+        for(const auto& raw:item.xaddrs)try{auto url=local_device_url(raw.string());if(url.host!=item.responder||url.host!=raw.host||url.port!=raw.port||url.scheme!=raw.scheme||url.target!=raw.target)continue;address=true;add(item.responder,url.secure()?"WS-Discovery HTTPS":"WS-Discovery HTTP",url.port,LanServiceTransport::tcp);}catch(...){}
+        if(!address)add(item.responder,"WS-Discovery",0,LanServiceTransport::unknown);
     }
-    std::vector<LanServiceDeclaration> result;result.reserve(keys.size());for(const auto& [ip,protocol,port]:keys)result.push_back({ip,protocol,port});return result;
+    std::vector<LanServiceDeclaration> result;result.reserve(keys.size());for(const auto& [ip,protocol,port,transport]:keys)result.push_back({ip,protocol,port,transport});return result;
 }
 
 Report diagnose_lan_services(const LanScope& scope,const std::string& route,std::stop_token stop,Progress progress,std::vector<LanServiceDeclaration>* declarations,std::function<bool()> owner){
