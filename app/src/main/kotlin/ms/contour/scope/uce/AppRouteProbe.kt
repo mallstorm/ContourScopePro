@@ -1,15 +1,18 @@
 package ms.contour.scope.uce
 
+import android.content.Context
+import android.net.ConnectivityManager
+
 internal data class ExitCheck(val ok: Boolean, val text: String)
 
 /** Exit health probes used by the routing service. */
 internal object AppRouteProbe {
-    fun exitIp(via: Upstream?): Pair<Pair<String, String>?, String> {
+    fun exitIp(via: Upstream?, dialer: ProxyDialer? = null): Pair<Pair<String, String>?, String> {
         var reason = "нет ответа"
         for (target in TargetManager.BUILT_IN.filter { it.category == TargetCategory.EXIT_IP }) {
             if (Thread.currentThread().isInterrupted) break
             try {
-                val response = ProxyClient.fetch(via, target.url, 8000)
+                val response = ProxyClient.fetch(via, target.url, 8000, dialer=dialer)
                 val parsed = if (response.code == 200) TargetManager.parseExit(response.body) else null
                 if (parsed != null) return parsed to ""
                 reason = "ответ ${response.code}"
@@ -18,29 +21,45 @@ internal object AppRouteProbe {
         return null to reason
     }
 
+    /** Physical baseline, never the Android default VPN socket by accident. */
+    fun directExitIp(context: Context): Pair<Pair<String,String>?,String> {
+        val manager=context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return null to "Основная сеть недоступна"
+        val binding=ScanNetworkBinding.select(manager) ?: return null to "Физическая сеть не определена"
+        val before=AppServiceChecks.networkKey(manager,binding)
+        if(before.isBlank() || !binding.available())return null to "Основная сеть недоступна"
+        val result=exitIp(null,binding.dialer)
+        return if(binding.available() && ScanNetworkBinding.select(manager)?.network==binding.network && AppServiceChecks.networkKey(context)==before)
+            result else null to "Сеть сменилась во время проверки"
+    }
+
     /** Выход проверяется через работающее ядро: тем же сервером, которым идёт приложение. */
     fun checkExit(index: Int, probe: AppProbe, targets: List<ServiceTarget> = emptyList(),
                   serverId: Long = 0, network: String = "", direct: Boolean = false): ExitCheck {
         val via = Upstream(Protocol.SOCKS5, "127.0.0.1", probe.port, probe.user, probe.password)
-        fun serviceText(): String = ServiceQuality.next(network, serverId, targets).map { target ->
-            AppServiceChecks.sample(via, target).also { ServiceQuality.record(network, serverId, it) }.text
-        }.joinToString(" · ")
-        if (direct) return ExitCheck(true, serviceText())
+        fun serviceSamples(): List<ServiceSample> = ServiceQuality.next(network, serverId, targets).map { target ->
+            AppServiceChecks.sample(via, target).also { ServiceQuality.record(network, serverId, it) }
+        }
+        if (direct) {
+            val samples=serviceSamples()
+            return ExitCheck(samples.any { it.code != null },samples.joinToString(" · ") { it.text })
+        }
         val started = System.nanoTime()
         val (found, reason) = exitIp(via)
         val took = (System.nanoTime() - started) / 1_000_000
-        // Достаточно любого HTTP-ответа: проверяется, пропускает ли сервер соединение с DNS.
-        val dns = try {
-            val response = ProxyClient.fetch(via, AppRouteConfig.dnsUrl(index), 8000)
-            if (response.code in 200..299) "" else "DNS через сервер: HTTP ${response.code}"
-        }
-            catch (e: Exception) { "DNS через сервер недоступен: ${e.message ?: e.javaClass.simpleName}" }
-        // Сервис «мой IP» может быть недоступен через рабочий прокси: ответ DNS тоже подтверждает связь.
-        val ok = found != null || dns.isEmpty()
-        val text = (if (found != null) "Отвечает за $took мс · выход ${found.first} ${found.second}".trim()
-            else if (ok) "Отвечает, выходной IP не определён: $reason" else "Не отвечает: $reason") +
-            (if (dns.isEmpty()) "" else " · $dns")
-        val services = if (ok) serviceText() else ""
+        // A bare DoH endpoint GET is not a DNS query. Demand the documented 204 HTTPS control.
+        val target = TargetManager.BUILT_IN.filter { it.category == TargetCategory.CONNECTIVITY }
+            .let { list -> if(list.isEmpty())null else list[index.coerceAtLeast(0)%list.size] }
+        val control = try {
+            val response = target?.let { ProxyClient.fetch(via,it.url,8000) }
+            response?.code == 204
+        } catch (_: Exception) { false }
+        val ok = found != null || control
+        val proof = if(found!=null) "Отвечает за $took мс · выход ${found.first} ${found.second}".trim()
+            else if(control) "Контрольный HTTPS 204 · выходной IP не определён"
+            else "Выход не подтверждён: $reason"
+        val text = proof + if(control) " · HTTPS подтверждён" else " · контрольный HTTPS не подтверждён"
+        val services = if(ok) serviceSamples().joinToString(" · ") { it.text } else ""
         return ExitCheck(ok, if (services.isNotEmpty()) "$text · $services" else text)
     }
 }

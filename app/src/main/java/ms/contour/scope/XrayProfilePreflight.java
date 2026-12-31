@@ -1,6 +1,8 @@
 package ms.contour.scope;
 
 import java.net.InetSocketAddress;
+import java.net.InetAddress;
+import android.net.Network;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.util.concurrent.Callable;
@@ -8,7 +10,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CancellationException;
 
 /**
  * Safe profile preflight that never enters libv2ray.
@@ -23,9 +25,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class XrayProfilePreflight {
     private static final int CONNECT_TIMEOUT_MS = 8000;
     private static final long TOTAL_TIMEOUT_MS = 12000L;
-    private static final AtomicBoolean RUNNING = new AtomicBoolean(false);
-    private static volatile Socket activeSocket;
-    private static volatile Thread activeThread;
+    private static final Object LOCK = new Object();
+    private static Attempt active;
+    private interface Work { Result call(Attempt attempt) throws Exception; }
+    private static final class Attempt {
+        volatile boolean cancelled;
+        FutureTask<Result> task;
+        Socket socket;
+    }
 
     public static final class Result {
         public final String host;
@@ -36,26 +43,44 @@ public final class XrayProfilePreflight {
 
     private XrayProfilePreflight() { }
 
-    public static boolean isRunning() { return RUNNING.get(); }
+    public static boolean isRunning() { synchronized (LOCK) { return active != null; } }
 
+    /** Local/system path used by independent loopback fixtures. */
     public static Result check(String endpoint) throws Exception {
-        if (!RUNNING.compareAndSet(false, true)) throw new IllegalStateException("Проверка профиля уже выполняется");
         final HostPort target = parseEndpoint(endpoint);
-        final FutureTask<Result> task = new FutureTask<Result>(new Callable<Result>() {
-            @Override public Result call() throws Exception { return connect(target); }
-        });
-        Thread worker = new Thread(task, "ContourScopeXrayPreflight");
-        activeThread = worker;
-        worker.start();
+        return runAttempt(attempt -> connect(target, null, attempt));
+    }
+
+    /** The service knows its physical underlying network. Never silently fall back to a VPN/default route. */
+    public static Result checkOnNetwork(String endpoint, Network network) throws Exception {
+        if (network == null) throw new IllegalStateException("Физическая сеть для предпроверки не определена");
+        final HostPort target = parseEndpoint(endpoint);
+        return runAttempt(attempt -> connect(target, network, attempt));
+    }
+
+    // Fixture hook uses exactly the same ownership and cancellation path, without live external sockets.
+    static Result checkFixture(String endpoint, Callable<Result> callable) throws Exception {
+        parseEndpoint(endpoint);
+        return runAttempt(attempt -> callable.call());
+    }
+
+    private static Result runAttempt(Work work) throws Exception {
+        Attempt attempt = new Attempt();
+        attempt.task = new FutureTask<>(() -> work.call(attempt));
+        synchronized (LOCK) {
+            if (active != null) throw new IllegalStateException("Проверка профиля уже выполняется");
+            active = attempt;
+        }
         try {
-            return task.get(TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            new Thread(attempt.task, "ContourScopeXrayPreflight").start();
+            return attempt.task.get(TOTAL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            task.cancel(true);
-            cancelSocket();
+            cancel(attempt);
             throw new SocketTimeoutException("Предпроверка сервера превысила 12 секунд");
+        } catch (CancellationException e) {
+            throw new InterruptedException("Предпроверка отменена");
         } catch (InterruptedException e) {
-            task.cancel(true);
-            cancelSocket();
+            cancel(attempt);
             Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {
@@ -63,35 +88,46 @@ public final class XrayProfilePreflight {
             if (cause instanceof Exception) throw (Exception)cause;
             throw new IllegalStateException(safeMessage(cause), cause);
         } finally {
-            activeThread = null;
-            RUNNING.set(false);
+            synchronized (LOCK) { if (active == attempt) active = null; }
         }
     }
 
     public static void cancel() {
-        Thread thread = activeThread;
-        cancelSocket();
-        if (thread != null && thread != Thread.currentThread()) thread.interrupt();
-        RUNNING.set(false);
+        Attempt current;
+        synchronized (LOCK) { current = active; }
+        if (current != null) cancel(current);
     }
 
-    private static Result connect(HostPort target) throws Exception {
+    private static void cancel(Attempt attempt) {
+        Socket socket;
+        synchronized (LOCK) {
+            attempt.cancelled = true;
+            if (active == attempt) active = null;
+            socket = attempt.socket;
+            attempt.socket = null;
+        }
+        attempt.task.cancel(true);
+        if (socket != null) try { socket.close(); } catch (Exception ignored) { }
+    }
+
+    private static Result connect(HostPort target, Network network, Attempt attempt) throws Exception {
+        long started = System.nanoTime();
+        InetAddress address = network == null ? InetAddress.getByName(target.host) : network.getByName(target.host);
+        if (attempt.cancelled || Thread.currentThread().isInterrupted()) throw new InterruptedException("Предпроверка отменена");
         Socket socket = new Socket();
-        activeSocket = socket;
-        long started = System.currentTimeMillis();
         try {
-            socket.connect(new InetSocketAddress(target.host, target.port), CONNECT_TIMEOUT_MS);
-            return new Result(target.host, target.port, System.currentTimeMillis() - started);
+            synchronized (LOCK) {
+                if (attempt.cancelled || active != attempt) throw new InterruptedException("Предпроверка отменена");
+                attempt.socket = socket;
+            }
+            if (network != null) network.bindSocket(socket);
+            socket.connect(new InetSocketAddress(address, target.port), CONNECT_TIMEOUT_MS);
+            if (attempt.cancelled) throw new InterruptedException("Предпроверка отменена");
+            return new Result(target.host, target.port, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
         } finally {
-            if (activeSocket == socket) activeSocket = null;
+            synchronized (LOCK) { if (attempt.socket == socket) attempt.socket = null; }
             try { socket.close(); } catch (Exception ignored) { }
         }
-    }
-
-    private static void cancelSocket() {
-        Socket socket = activeSocket;
-        activeSocket = null;
-        if (socket != null) try { socket.close(); } catch (Exception ignored) { }
     }
 
     private static HostPort parseEndpoint(String endpoint) {

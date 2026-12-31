@@ -560,8 +560,8 @@ class AppRouteService : VpnService() {
         }, "ContourScopeAppRouteStats").also { it.start() }
     }
 
-    private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>, hints: List<List<ServiceTarget>>): Map<Int, ExitCheck> {
-        val key = AppServiceChecks.networkKey(this); ServiceQuality.begin(key)
+    private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>, hints: List<List<ServiceTarget>>, key:String): Map<Int, ExitCheck> {
+        ServiceQuality.begin(key)
         val wanted = checked.indices.filter { !checked[it].dead && it < probes.size && (!checked[it].direct || hints.getOrNull(it).orEmpty().isNotEmpty()) }
         if (wanted.isEmpty()) return emptyMap()
         val pool = Executors.newFixedThreadPool(minOf(PARALLEL_CHECKS, wanted.size))
@@ -578,16 +578,22 @@ class AppRouteService : VpnService() {
         val snapshot = cards.toList()
         monitor = Thread({
             try {
-                if (probes.isNotEmpty()) {
-                    val direct = AppRouteProbe.exitIp(null).first?.first.orEmpty()
-                    if (number == generation && direct.isNotEmpty()) sessionState.update { it.copy(directIp = direct) }
-                }
+                var previousNetwork: String? = null
                 while (number == generation) {
+                    val key=AppServiceChecks.networkKey(this)
+                    if(key!=previousNetwork) {
+                        previousNetwork=key; ServiceQuality.begin(key); watch.clear()
+                        sessionState.update { if(number==generation)AppRouteHealthRound.resetNetwork(it) else it }
+                        val direct=if(key.isNotBlank() && probes.isNotEmpty())AppRouteProbe.directExitIp(this).first?.first.orEmpty() else ""
+                        if(number==generation && AppServiceChecks.networkKey(this)==key)sessionState.update { it.copy(directIp=direct) }
+                    }
+                    if(key.isBlank() || AppServiceChecks.networkKey(this)!=key) { wake.tryAcquire(5L,TimeUnit.SECONDS);wake.drainPermits();continue }
                     val down = mutableListOf<Long>()
                     // Серверов может быть много: проверяются по нескольку сразу, иначе круг затянулся бы.
-                    val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards))
+                    val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards),key)
                     val dnsHealth = AppSmartDnsHealth.checkSmartCards(this, snapshot, smartDns, PARALLEL_CHECKS)
                     if (number != generation) return@Thread
+                    if(AppServiceChecks.networkKey(this)!=key) { ServiceQuality.begin(AppServiceChecks.networkKey(this)); watch.clear(); continue }
                     val round = AppRouteHealthRound.collect(exits, exitCards, snapshot, results, dnsHealth, sessionState.value.health)
                     if (number != generation) return@Thread
                     down += round.down
@@ -618,7 +624,7 @@ class AppRouteService : VpnService() {
     private fun failover(number: Int, down: List<Long>, snapshot: List<AppRoute>): Boolean {
         val engine = UceEngine.get(this)
         // Без основной сети серверы не виноваты и не заменяются.
-        if (!engine.online() || AppRouteProbe.exitIp(null).first == null) { note("Нет основной сети: серверы не меняются"); watch.clear(); return false }
+        if (!engine.online() || AppRouteProbe.directExitIp(this).first == null) { note("Нет основной сети: серверы не меняются"); watch.clear(); return false }
         if (limiter.waitMs() > 0) return false
         val now = System.currentTimeMillis()
         val choice = HashMap<String, Long>()
@@ -653,7 +659,7 @@ class AppRouteService : VpnService() {
         val due = snapshot.filter { it.rotateMinutes > 0 && it.chain().size > 1 && now - (since[it.id] ?: now) >= it.rotateMinutes * 60_000L }
         if (due.isEmpty()) return false
         val engine = UceEngine.get(this)
-        if (!engine.online() || AppRouteProbe.exitIp(null).first == null) return false
+        if (!engine.online() || AppRouteProbe.directExitIp(this).first == null) return false
         val excluded = failed.filterValues { it > System.currentTimeMillis() }.keys
         val choice = HashMap<String, Long>()
         val checked = HashMap<Long, Boolean>()

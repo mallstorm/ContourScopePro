@@ -45,9 +45,15 @@ internal object AppServiceChecks {
 
     fun networkKey(context: Context): String = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val n = ScanNetworkBinding.select(cm)?.network ?: return@runCatching ""
-        val link = cm.getLinkProperties(n)
-        "${n.networkHandle}:${link?.interfaceName}:${link?.dnsServers?.joinToString { it.hostAddress.orEmpty() }}"
+        val binding = ScanNetworkBinding.select(cm) ?: return@runCatching ""
+        networkKey(cm,binding)
+    }.getOrDefault("")
+
+    fun networkKey(cm:ConnectivityManager,binding:ScanNetworkBinding):String = runCatching {
+        if(!binding.available())return@runCatching ""
+        val n=binding.network
+        val link = cm.getLinkProperties(n) ?: return@runCatching ""
+        "${n.networkHandle}:${link.interfaceName}:${link.dnsServers.joinToString { it.hostAddress.orEmpty() }}:${link.linkAddresses.joinToString()}:${link.routes.joinToString()}"
     }.getOrDefault("")
 
     fun sample(via: Upstream, target: ServiceTarget): ServiceSample {

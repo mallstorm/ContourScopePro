@@ -386,7 +386,7 @@ public final class HostsVpnService extends VpnService {
         VpnDiagnostics.log(this, "XRAY_PROFILE", "type=" + config.profileType + ", endpoint=" + config.endpoint + ", " + config.transportSummary);
         updateState(STATE_STARTING, false, MODE_XRAY, "Проверка сервера через базовую сеть…", config.profileName, selectedProfile.id, config.endpoint, "");
         if (!direct) try {
-            XrayProfilePreflight.Result endpointCheck = XrayProfilePreflight.check(config.endpoint);
+            XrayProfilePreflight.Result endpointCheck = XrayProfilePreflight.checkOnNetwork(config.endpoint, underlay);
             VpnDiagnostics.log(this, "XRAY_ENDPOINT_READY", "endpoint=" + endpointCheck.host + ":" + endpointCheck.port + ", delay=" + endpointCheck.delayMs + "ms");
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

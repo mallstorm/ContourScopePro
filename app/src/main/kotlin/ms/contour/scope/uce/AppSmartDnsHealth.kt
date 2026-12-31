@@ -6,11 +6,9 @@ import java.util.concurrent.Executors
 
 internal object AppSmartDnsHealth {
     /** Provider check is not proof that the signed-in destination app is working. */
-    private fun checkSmartDns(context: Context, smart: AppSmartDnsRuntime): ExitCheck {
-        val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivity.activeNetwork?.takeIf {
-            connectivity.getNetworkCapabilities(it)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == false
-        } ?: return ExitCheck(false, "Smart DNS: основная сеть недоступна")
+    private fun checkSmartDns(binding: ScanNetworkBinding, smart: AppSmartDnsRuntime): ExitCheck {
+        val network = binding.network
+        if (!binding.available())return ExitCheck(false,"Smart DNS: физическая сеть изменилась")
         val host = smart.policy.domains.firstOrNull() ?: "chatgpt.com"
         val profile = ms.contour.scope.smartdns.DnsProfile(smart.policy.providerId, smart.policy.providerId, smart.doh, null)
         val resolved = ms.contour.scope.smartdns.SmartDnsClient.resolve(network, profile, host)
@@ -20,6 +18,10 @@ internal object AppSmartDnsHealth {
 
     /** Each card is checked against its own chosen provider and its own domains, not the global first one. */
     fun checkSmartCards(context: Context, cards: List<AppRoute>, providers: List<AppSmartDnsRuntime>, parallelism: Int): Map<String, ExitCheck> {
+        val manager=context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return emptyMap()
+        val binding=ScanNetworkBinding.select(manager) ?: return emptyMap()
+        val before=AppServiceChecks.networkKey(manager,binding)
+        if(before.isBlank())return emptyMap()
         val byProvider = providers.associateBy { it.policy.providerId }
         val work = cards.mapNotNull { card -> card.smartDns?.let { policy ->
             byProvider[policy.providerId]?.let { card.id to it.copy(policy = policy) }
@@ -27,9 +29,11 @@ internal object AppSmartDnsHealth {
         if (work.isEmpty()) return emptyMap()
         val pool = Executors.newFixedThreadPool(minOf(parallelism, work.size))
         return try {
-            pool.invokeAll(work.map { (id, runtime) -> java.util.concurrent.Callable {
-                id to checkSmartDns(context, runtime)
+            val result=pool.invokeAll(work.map { (id, runtime) -> java.util.concurrent.Callable {
+                id to checkSmartDns(binding, runtime)
             } }).associate { it.get() }
+            if(binding.available() && ScanNetworkBinding.select(manager)?.network==binding.network &&
+                AppServiceChecks.networkKey(context)==before)result else emptyMap()
         } finally { pool.shutdownNow() }
     }
 
