@@ -10,6 +10,9 @@ inline bool lan_service_receipt_current(std::uint64_t observed,std::uint64_t now
 // Only bounded numeric responder and fixed protocol metadata. No URI, name, model,
 // credential, history, advertised query/path or implied open-port proof.
 struct LanServiceDeclaration {std::string ip,protocol;unsigned short port=0;bool operator==(const LanServiceDeclaration&)const=default;};
+inline bool lan_service_selected(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port)noexcept{return port&&declaration.ip==host&&declaration.port==port;}
+inline bool lan_rdp_draft_allowed(const LanServiceDeclaration& declaration,const std::string& host,unsigned short port,bool explicit_unconfirmed)noexcept{return explicit_unconfirmed?(port==3389||port==3390):lan_service_selected(declaration,host,port)&&declaration.protocol=="RDP";}
+inline bool lan_rdp_owner_current(bool visible,bool stable_route,bool exact_scope,bool same_ticket,std::uint64_t expires,std::uint64_t now)noexcept{return visible&&stable_route&&exact_scope&&same_ticket&&expires>1&&now<=expires;}
 std::vector<LanServiceDeclaration> lan_service_declarations(const MdnsDiscovery&,const WsDiscovery&,const LanScope* scope);
 Report diagnose_lan_services(const LanScope&,const std::string& route,std::stop_token={},Progress={},std::vector<LanServiceDeclaration>* declarations=nullptr,std::function<bool()> owner={});
 }

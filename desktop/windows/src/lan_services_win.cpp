@@ -13,7 +13,7 @@ std::vector<LanServiceDeclaration> lan_service_declarations(const MdnsDiscovery&
     for(const auto& item:mdns.services){
         if(!item.service.port||!allowed(item.responder)||std::find(item.service.ipv4.begin(),item.service.ipv4.end(),item.responder)==item.service.ipv4.end())continue;
         const auto key=mdns_key(item.service.type);std::string protocol="mDNS";
-        for(const auto& pair:std::array<std::pair<const char*,const char*>,10>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"}}})
+        for(const auto& pair:std::array<std::pair<const char*,const char*>,11>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_rdp._tcp.local","RDP"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"}}})
             if(key==mdns_key(mdns_type(pair.first))){protocol=pair.second;break;}
         add(item.responder,protocol,item.service.port);
     }
