@@ -19,4 +19,5 @@ GatewayWebReceipt device_probe_web(const LanScope&,const std::string& host,unsig
 std::vector<GatewayIgd> gateway_igd_loopback_fixture(unsigned short port,std::stop_token={},std::function<bool()> owner={});
 GatewayIdentity gateway_read_igd_loopback_fixture(const GatewayIgd&,std::stop_token={},std::function<bool()> owner={});
 GatewayWebReceipt gateway_web_loopback_fixture(unsigned short port,bool https,std::stop_token={},std::function<bool()> owner={});
+GatewayWebReceipt device_web_loopback_fixture(const std::string& host,unsigned short port,bool https,std::stop_token={},std::function<bool()> owner={});
 }
