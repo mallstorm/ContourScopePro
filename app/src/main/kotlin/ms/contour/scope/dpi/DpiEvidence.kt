@@ -60,6 +60,20 @@ object DpiEvidence {
             full && rounds.size >= 2 && controlOk && noRegression && webOk && mediaOk && enough)
     }
 
+    /** A process instance and actual network, not just a reusable SOCKS port. */
+    data class Stamp(val epoch: Long, val port: Int, val line: String, val network: String, val configKey: String) {
+        fun matches(other: Stamp?): Boolean = network.isNotBlank() && this == other
+    }
+
+    /** A local process restart cannot change the already-created Android TUN. */
+    fun reloadedSettings(bound: DpiConfig, draft: DpiConfig): DpiConfig =
+        draft.copy(mode = bound.mode, port = bound.port, apps = bound.apps,
+            dns = bound.dns, dnsAuto = bound.dnsAuto, ipv6 = bound.ipv6)
+
+    fun interfaceChangePending(bound: DpiConfig, draft: DpiConfig): Boolean =
+        bound.mode != draft.mode || bound.port != draft.port || (bound.isVpn &&
+            (bound.apps != draft.apps || bound.dns != draft.dns || bound.dnsAuto != draft.dnsAuto || bound.ipv6 != draft.ipv6))
+
     // Configuration identity covers changes that alter tested process arguments or the
     // intended path. No actual user settings or network identifiers are written to logs.
     fun configKey(config: DpiConfig): String {

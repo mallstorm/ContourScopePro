@@ -58,11 +58,23 @@ object DpiRuntime {
     @Volatile private var planned = false
     @Volatile private var owner: String = ""
     @Volatile private var activeConfig: DpiConfig? = null
+    private var processEpoch = 0L
     private const val WATCH_INTERVAL_MS = 75_000L
 
     val running: Boolean get() = _state.value.phase == DpiPhase.RUNNING
     val port: Int get() = if (running) _state.value.port else 0
     fun ownedBy(who: String) = owner == who
+
+    @Synchronized fun evidenceStamp(context: Context): DpiEvidence.Stamp? {
+        val cfg = activeConfig ?: return null
+        if (!running || engine?.isAlive != true) return null
+        val network = DpiSearch.networkKey(context)
+        if (network.isBlank()) return null
+        return DpiEvidence.Stamp(processEpoch, port, cfg.effectiveLine(), network, DpiEvidence.configKey(cfg))
+    }
+
+    fun interfaceChangePending(draft: DpiConfig): Boolean =
+        activeConfig?.let { DpiEvidence.interfaceChangePending(it, draft) } == true
 
     @Synchronized
     fun start(context: Context, config: DpiConfig, who: String): Boolean {
@@ -90,6 +102,7 @@ object DpiRuntime {
             return false
         }
         engine = e
+        processEpoch++
         activeConfig = cfg
         if (who == "service" && config.mode == "proxy") DpiStore.rememberProxyPort(app, config.port, wanted)
         val portNote = if (cfg.isVpn) "Локальный прокси готов" else if (wanted != cfg.port) "Порт ${cfg.port} занят, использован $wanted" else "Локальный прокси готов"
@@ -136,6 +149,7 @@ object DpiRuntime {
                         false
                     } else {
                         engine = fresh
+                        processEpoch++
                         _state.update { it.copy(phase = DpiPhase.RUNNING, message = "Локальный прокси готов (перезапусков: $restarts)",
                             since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine(), lastCheck = "") }
                         true
@@ -155,11 +169,18 @@ object DpiRuntime {
             var bad = 0
             val tried = mutableSetOf<String>()
             var lastNetwork = DpiSearch.networkKey(app)
+            var lastEpoch = -1L
             while (current(token)) {
                 try { Thread.sleep(WATCH_INTERVAL_MS) } catch (_: InterruptedException) { break }
                 if (!current(token) || !running) continue
-                val network = DpiSearch.networkKey(app)
-                if (network != lastNetwork) { bad = 0; tried.clear(); lastNetwork = network; DpiDns.clear(); _state.update { it.copy(lastCheck = "Сеть изменилась: прежняя проверка не актуальна") } }
+                val stamp = evidenceStamp(app)
+                val network = stamp?.network.orEmpty()
+                if (network != lastNetwork) {
+                    bad = 0; tried.clear(); lastNetwork = network; DpiDns.clear()
+                    synchronized(this) { if (current(token) && running) _state.update { it.copy(lastCheck = "Сеть изменилась: прежняя проверка не актуальна") } }
+                }
+                if (stamp == null) { bad = 0; continue }
+                if (stamp.epoch != lastEpoch) { bad = 0; lastEpoch = stamp.epoch }
                 val cfg = activeConfig ?: continue
                 val saved = DpiStore.load(app)
                 if (!saved.watchdog) continue
@@ -171,18 +192,24 @@ object DpiRuntime {
                 val opened = results.count(DpiEvidence::meetsCriterion)
                 val evidence = DpiEvidence.assess(probe, listOf(control.host), emptySet(), listOf(results + control), false)
                 val coreOk = if (DpiEvidence.isYoutube(sites)) evidence.websiteOk && evidence.mediaOk else opened * 2 >= probe.size
-                if (!current(token) || network != DpiSearch.networkKey(app)) { bad = 0; continue }
-                _state.update { it.copy(lastCheck = "$opened из ${probe.size} подтверждено" +
+                val accepted = synchronized(this) {
+                    if (!current(token) || !stamp.matches(evidenceStamp(app))) false
+                    else {
+                       _state.update { it.copy(lastCheck = "$opened из ${probe.size} подтверждено" +
                     (if (DpiEvidence.isYoutube(sites)) " · сайт: ${if (evidence.websiteOk) "OK" else "нет"} · CDN HTTPS: ${if (evidence.mediaOk) "OK" else "нет"} (не видео)" else "") +
                     if (control.ok) "" else ", контрольный сайт не открылся") }
+                       true
+                    }
+                }
+                if (!accepted) { bad = 0; tried.clear(); continue }
                 if (coreOk) { bad = 0; tried.clear(); continue }
-                if (!control.ok) continue // нет сети вообще — стратегия ни при чём
+                if (!control.ok) { bad = 0; continue } // Не считать разрывы контрольной сети отказами стратегии.
                 bad++
                 if (bad < 2) continue
                 bad = 0
-                tried += cfg.line.trim()
+                tried += (if (cfg.useSimple) cfg.simple.toLine() else cfg.line).trim()
                 val next = DpiSearch.loadSavedForNetwork(app, cfg).firstOrNull { it.qualified && it.rounds >= 2 && it.line.trim() !in tried } ?: continue
-                synchronized(this) { if (current(token) && running && network == DpiSearch.networkKey(app)) switchLine(app, next.line) }
+                synchronized(this) { if (current(token) && stamp.matches(evidenceStamp(app))) switchLine(app, next.line) }
             }
         }, "dpi-watchdog")
         t.isDaemon = true
@@ -194,7 +221,7 @@ object DpiRuntime {
     @Synchronized
     fun reload(app: Context, countAsSwitch: Boolean = false) {
         val old = activeConfig ?: return
-        val fresh = DpiStore.load(app).copy(mode = old.mode, port = old.port)
+        val fresh = DpiEvidence.reloadedSettings(old, DpiStore.load(app))
         activeConfig = fresh
         planned = true
         _state.update { it.copy(phase = DpiPhase.STARTING, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine(), lastCheck = "") }

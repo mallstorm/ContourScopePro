@@ -345,15 +345,11 @@ class DpiSearch(private val context: Context) {
                 System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context).filter { it.qualified && it.rounds >= 2 } else emptyList()
         }
 
-        fun networkKey(context: Context): String { return try {
+        fun networkKey(context: Context): String = try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val n = cm.activeNetwork ?: return ""
-            val caps = cm.getNetworkCapabilities(n) ?: return ""
-            val links = cm.getLinkProperties(n)
-            val transports = listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_CELLULAR, NetworkCapabilities.TRANSPORT_ETHERNET)
-                .filter { caps.hasTransport(it) }
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) "" else "${n.networkHandle}:${transports.joinToString(",")}:${links?.interfaceName}:${links?.dnsServers?.joinToString(",") { it.hostAddress.orEmpty() }}"
-        } catch (_: Exception) { "" } }
+            val n = ms.contour.scope.network.PhysicalNetwork.select(cm, validatedOnly = false)
+            if (n == null) "" else ms.contour.scope.network.PhysicalNetwork.key(cm, n)
+        } catch (_: Exception) { "" }
 
         fun isCellular(context: Context): Boolean = try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

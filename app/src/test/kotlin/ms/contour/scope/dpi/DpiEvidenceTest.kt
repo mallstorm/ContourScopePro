@@ -84,4 +84,28 @@ class DpiEvidenceTest {
         assertTrue(DpiStore.defaultDnsAuto("1.1.1.1"))
         assertFalse(DpiStore.defaultDnsAuto("8.8.8.8"))
     }
+
+    @Test fun healthStampNeverSurvivesRestartOrNetworkHandoffEvenWithSamePort() {
+        val stamp = DpiEvidence.Stamp(9,1080,"-s1","network-wifi","config-a")
+        assertTrue(stamp.matches(stamp.copy()))
+        assertFalse(stamp.matches(stamp.copy(epoch=10)))
+        assertFalse(stamp.matches(stamp.copy(network="network-cellular")))
+        assertFalse(stamp.matches(stamp.copy(port=1081)))
+        assertFalse(stamp.matches(stamp.copy(line="-s2")))
+        assertFalse(stamp.matches(stamp.copy(configKey="config-b")))
+        assertFalse(stamp.copy(network="").matches(stamp.copy(network="")))
+        assertFalse(stamp.matches(null))
+    }
+
+    @Test fun localEngineReloadDoesNotClaimChangedVpnInterface() {
+        val applied = DpiConfig(mode="vpn_only",apps=setOf("one"),port=1081,dns="8.8.8.8",dnsAuto=false,ipv6=false,line="-s1")
+        val draft = applied.copy(mode="vpn_all",apps=setOf("two"),port=1082,dns="1.1.1.1",dnsAuto=true,ipv6=true,line="-s2",tcpFallback=true)
+        val reloaded = DpiEvidence.reloadedSettings(applied,draft)
+        assertEquals(applied.copy(line="-s2",tcpFallback=true),reloaded)
+        assertTrue(DpiEvidence.interfaceChangePending(reloaded,draft))
+        assertFalse(DpiEvidence.interfaceChangePending(applied,applied.copy(line="-s2",tcpFallback=true)))
+        assertTrue(reloaded.args().contains("--contour-block-udp443"))
+        assertNotEquals(DpiEvidence.configKey(reloaded),DpiEvidence.configKey(draft))
+    }
+
 }

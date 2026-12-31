@@ -137,11 +137,12 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
                 Pill(label, c, s)
             }
             Text("Стратегия: " + DpiPresets.titleOf(activeLine), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
-            if (running && cfg.isVpn) {
+            if (running && state.mode.startsWith("vpn")) {
                 val counters = state.tunnelCounters
                 Text(counters?.let { "TUN: TX ${it.txPackets} пак. · RX ${it.rxPackets} пак. (весь туннель, не только YouTube)" }
                     ?: "TUN: статистика пока недоступна", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            if (running && DpiRuntime.interfaceChangePending(cfg)) Text("Часть настроек сохранена, но не применена к текущему интерфейсу VPN. Перезапустите DPI.", style = MaterialTheme.typography.bodySmall, color = tones.warn)
             if (running && state.lastCheck.isNotBlank()) Text("Проверка наблюдателя: ${state.lastCheck}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (running && state.switches > 0) Text("Стратегия менялась автоматически: ${state.switches}", style = MaterialTheme.typography.bodySmall, color = tones.warn)
             Button(onToggle, Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp), enabled = DpiEngine.available(context) && state.phase != DpiPhase.STARTING && !(running && state.mode == "chain")) {
@@ -321,11 +322,13 @@ private fun SearchTab(vm: DpiViewModel) {
         if (vm.health.isNotEmpty()) item {
             SoftCard {
                 Text("Проверка активного локального SOCKS5 (не воспроизведение видео)", style = MaterialTheme.typography.titleSmall)
+                vm.healthStamp?.let { Text("Проверенная стратегия: " + DpiPresets.titleOf(it.line) + " · порт ${it.port}", style = MaterialTheme.typography.bodySmall) }
                 vm.health.forEach { r ->
+                    val passed = DpiEvidence.meetsCriterion(r)
                     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (r.ok) "✓" else "•", color = if (r.ok) tones.good else tones.warn, modifier = Modifier.width(18.dp))
+                        Text(if (passed) "✓" else "•", color = if (passed) tones.good else tones.warn, modifier = Modifier.width(18.dp))
                         Text(r.host, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(if (r.ok) "${r.ms} мс" else r.reason, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        Text(if (passed && DpiEvidence.isTransportTarget(r.host)) "HTTPS ${r.status ?: "—"} · транспорт" else if (passed) "HTTP ${r.status ?: "—"} · ${r.ms} мс" else r.reason, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
                     }
                 }
             }

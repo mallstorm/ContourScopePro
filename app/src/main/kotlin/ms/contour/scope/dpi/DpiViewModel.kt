@@ -101,6 +101,8 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     var apps by mutableStateOf<List<AppRow>>(emptyList()); private set
     var appsLoading by mutableStateOf(false); private set
     var health by mutableStateOf<List<DpiProbe.Result>>(emptyList()); private set
+    var healthStamp by mutableStateOf<DpiEvidence.Stamp?>(null); private set
+    private var healthMonitor: Job? = null
     var checking by mutableStateOf(false); private set
     val search = DpiSearch(app)
     private var job: Job? = null
@@ -125,7 +127,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Делает строку активной; если обход уже работает — сразу перезапускает движок с ней. */
     fun applyLine(line: String) {
         cfg = DpiStore.applyLine(app, line)
-        note = if (DpiRuntime.running) { DpiRuntime.reload(app); "Стратегия сохранена, перезапускаю локальный движок" }
+        note = if (DpiRuntime.running) { DpiRuntime.reload(app); reloadNote("Стратегия сохранена, перезапускаю локальный движок") }
             else if (cfg.mode == "proxy") "Стратегия сохранена. Режим прокси не маршрутизирует YouTube сам по себе."
             else "Стратегия сохранена. Чтобы проверить приложение, включите DPI VPN."
     }
@@ -148,23 +150,43 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Применяет изменённые настройки (строка, SNI, список доменов) к уже работающему обходу. */
     fun restartNow() {
-        if (DpiRuntime.running) { DpiRuntime.reload(app); note = "Обход перезапущен с новыми настройками" } else note = "Обход не запущен — настройки применятся при запуске"
+        if (DpiRuntime.running) { DpiRuntime.reload(app); note = reloadNote("Перезапускаю локальный движок") } else note = "Обход не запущен — настройки применятся при запуске"
     }
+
+    private fun reloadNote(base: String): String = if (DpiRuntime.interfaceChangePending(cfg))
+        "$base. Для изменения режима, приложений, DNS, IPv6 или порта остановите и снова запустите DPI." else base
 
     /** Проверка «работает ли сейчас»: открывает выбранные сайты через запущенный обход и показывает результат по каждому. */
     fun runHealth() {
         if (checking) return
-        val port = DpiRuntime.port
-        if (port <= 0) { note = "Сначала запустите обход"; return }
         val chosen = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
         val sites = (DpiEvidence.quickSites(chosen, 8) + DpiSites.control.first()).distinct()
         checking = true
-        health = emptyList()
+        healthMonitor?.cancel()
+        health = emptyList(); healthStamp = null
         viewModelScope.launch {
-            try { health = withContext(Dispatchers.IO) {
-                val pool = Executors.newFixedThreadPool(sites.size.coerceAtLeast(1))
-                try { sites.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, 6000) } }.map { it.get() } } finally { pool.shutdownNow() }
-            }
+            try {
+                val stamp = withContext(Dispatchers.IO) { DpiRuntime.evidenceStamp(app) }
+                if (stamp == null) { note = "Нет активного движка или однозначно определённой физической сети"; return@launch }
+                val result = withContext(Dispatchers.IO) {
+                    val pool = Executors.newFixedThreadPool(sites.size.coerceAtLeast(1))
+                    try { sites.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, stamp.port, 6000) } }.map { it.get() } } finally { pool.shutdownNow() }
+                }
+                if (!stamp.matches(withContext(Dispatchers.IO) { DpiRuntime.evidenceStamp(app) })) {
+                    note = "Движок, стратегия или сеть изменились. Результат проверки отброшен."
+                    return@launch
+                }
+                healthStamp = stamp; health = result
+                healthMonitor = viewModelScope.launch {
+                    while (healthStamp == stamp) {
+                        kotlinx.coroutines.delay(1500)
+                        val now = withContext(Dispatchers.IO) { DpiRuntime.evidenceStamp(app) }
+                        if (!stamp.matches(now)) {
+                            if (healthStamp == stamp) { health = emptyList(); healthStamp = null; note = "Прежняя проверка не актуальна: изменились движок или сеть." }
+                            break
+                        }
+                    }
+                }
             } catch (x: kotlinx.coroutines.CancellationException) { throw x }
             catch (x: Exception) { note = "Проверка прервана: " + (x.message ?: x.javaClass.simpleName) }
             finally { checking = false }
