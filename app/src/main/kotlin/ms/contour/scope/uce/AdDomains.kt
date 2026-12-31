@@ -109,16 +109,16 @@ object AppDomains {
         if (pkg.isNullOrEmpty()) return
         val name = normalizeEndpoint(host) ?: return
         val map = perPackage.getOrPut(pkg) { LinkedHashMap() }
-            synchronized(map) {
-                val seen = map[name]
-                if (seen != null) { if (seen.count < Int.MAX_VALUE) seen.count++; seen.lastAt = now }
-                else {
-                    val isIp = ProxyClient.isIpLiteral(name)
-                    val sameKind = map.entries.filter { ProxyClient.isIpLiteral(it.key) == isIp }
-                    if (sameKind.size >= if (isIp) IP_LIMIT else LIMIT) sameKind.minByOrNull { it.value.lastAt }?.let { map.remove(it.key) }
-                    map[name] = Seen(name, 1, now)
-                }
+        synchronized(map) {
+            val seen = map[name]
+            if (seen != null) { if (seen.count < Int.MAX_VALUE) seen.count++; seen.lastAt = now }
+            else {
+                val isIp = ProxyClient.isIpLiteral(name)
+                val sameKind = map.entries.filter { ProxyClient.isIpLiteral(it.key) == isIp }
+                if (sameKind.size >= (if (isIp) IP_LIMIT else LIMIT)) sameKind.minByOrNull { it.value.lastAt }?.let { map.remove(it.key) }
+                map[name] = Seen(name, 1, now)
             }
+        }
         dirty = true
         if (now - savedAt > SAVE_EVERY_MS) flush(now)
     }

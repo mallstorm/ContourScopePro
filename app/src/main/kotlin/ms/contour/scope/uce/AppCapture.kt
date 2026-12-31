@@ -140,6 +140,18 @@ object AppRouteEnv {
 internal object AppAdUidPolicy {
     fun uniquePackage(selected: Collection<String>, installed: Collection<String>?): String? =
         installed?.distinct()?.singleOrNull()?.takeIf { it in selected }
+
+    /** One card can have several UID-specific exits; report the worst result, not the last result. */
+    fun combineHealth(checks: List<CardHealth>): CardHealth {
+        val first = checks.first()
+        val ok = when {
+            checks.any { it.ok == false } -> false
+            checks.any { it.ok == null } -> null
+            else -> true
+        }
+        return first.copy(ok = ok, text = checks.distinctBy { it.text }.joinToString(" · ") { it.text },
+            checkedAt = checks.maxOf { it.checkedAt })
+    }
 }
 
 /** Дополнительные наблюдения: только явный DNS/HTTP Host из исходящего пакета с доказанным UID.

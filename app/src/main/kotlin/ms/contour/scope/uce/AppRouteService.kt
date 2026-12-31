@@ -588,25 +588,42 @@ class AppRouteService : VpnService() {
                     val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards))
                     val dnsHealth = AppSmartDnsHealth.checkSmartCards(this, snapshot, smartDns, PARALLEL_CHECKS)
                     if (number != generation) return@Thread
+                    // Одна карточка теперь может иметь несколько выходов с разными ad-правилами.
+                    // Не перезаписываем статус последним UID и не считаем несколько проверок
+                    // одного сервера отдельными раундами отказа.
+                    val byCard = LinkedHashMap<String, MutableList<CardHealth>>()
+                    val byServer = LinkedHashMap<Long, MutableList<Boolean>>()
+                    fun remember(ids: List<String>, health: CardHealth) {
+                        ids.forEach { byCard.getOrPut(it) { mutableListOf() } += health }
+                    }
                     exits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread
                         val id = sessionState.value.health[exitCards[i].first()]?.serverId ?: return@forEachIndexed
-                        if (exit.dead) { down += id; return@forEachIndexed }
+                        if (exit.dead) {
+                            down += id
+                            remember(exitCards[i], CardHealth(id, false, "Выход закрыт", System.currentTimeMillis()))
+                            return@forEachIndexed
+                        }
                         if (exit.direct) {
-                            sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith {
-                                val dns = dnsHealth[it]
-                                val policy = snapshot.firstOrNull { card -> card.id == it }?.smartDns
-                                CardHealth(id, if (policy != null) dns?.ok else true,
+                            exitCards[i].forEach { cardId ->
+                                val dns = dnsHealth[cardId]
+                                val policy = snapshot.firstOrNull { card -> card.id == cardId }?.smartDns
+                                remember(listOf(cardId), CardHealth(id, if (policy != null) dns?.ok else true,
                                     (if (policy != null) dns?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера") +
-                                    results[i]?.text.orEmpty().let { if (it.isEmpty()) "" else " · $it" }, System.currentTimeMillis()) }) }
+                                    results[i]?.text.orEmpty().let { if (it.isEmpty()) "" else " · $it" }, System.currentTimeMillis()))
+                            }
                             return@forEachIndexed
                         }
                         val result = results[i] ?: return@forEachIndexed
-                        val before = sessionState.value.health[exitCards[i].first()]?.ok
-                        sessionState.update { s -> s.copy(health = s.health + exitCards[i].associateWith { CardHealth(id, result.ok, result.text + if (exit.quicVerified) " · QUIC подтверждён" else "", System.currentTimeMillis()) }) }
-                        if (before != result.ok) note("${exitCards[i].joinToString("+")}: ${result.text}")
-                        if (watch.report(id, result.ok)) down += id
+                        remember(exitCards[i], CardHealth(id, result.ok, result.text + if (exit.quicVerified) " · QUIC подтверждён" else "", System.currentTimeMillis()))
+                        byServer.getOrPut(id) { mutableListOf() } += result.ok
                     }
+                    val combined = byCard.mapValues { (_, checks) -> AppAdUidPolicy.combineHealth(checks) }
+                    combined.forEach { (cardId, result) ->
+                        if (sessionState.value.health[cardId]?.ok != result.ok) note("$cardId: ${result.text}")
+                    }
+                    sessionState.update { s -> s.copy(health = s.health + combined) }
+                    byServer.forEach { (id, checks) -> if (watch.report(id, checks.all { it })) down += id }
                     // Серверы сайтов-исключений только проверяются: замену выбирает пользователь.
                     siteExits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread

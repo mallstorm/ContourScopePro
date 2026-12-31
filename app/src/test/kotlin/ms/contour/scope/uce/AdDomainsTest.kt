@@ -94,6 +94,15 @@ class AdDomainsTest {
         assertTrue(assigned.blocked.isEmpty())
     }
 
+    @Test fun multipleUidExitsDoNotHideFailingCardHealth() {
+        val bad = CardHealth(1,false,"failed",100)
+        val good = CardHealth(1,true,"good",200)
+        assertEquals(false,AppAdUidPolicy.combineHealth(listOf(bad,good)).ok)
+        assertEquals(false,AppAdUidPolicy.combineHealth(listOf(good,bad)).ok)
+        assertNull(AppAdUidPolicy.combineHealth(listOf(good,CardHealth(1,null))).ok)
+        assertEquals(200L,AppAdUidPolicy.combineHealth(listOf(bad,good)).checkedAt)
+    }
+
     @Test fun exactUidOwnershipDoesNotGuessFromSelectedApps() {
         assertEquals("game.a", AppAdUidPolicy.uniquePackage(listOf("game.a"), listOf("game.a")))
         assertNull(AppAdUidPolicy.uniquePackage(listOf("game.a"), listOf("game.a","game.b")))
