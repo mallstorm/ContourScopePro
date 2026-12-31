@@ -15,7 +15,7 @@ import android.widget.ScrollView
 import android.text.TextUtils
 
 /** Single native Android strip; details only on explicit tap, no full-screen overlay or app-content UI. */
-internal class AppAdQuickPill(context: Context, private val appName: String) {
+internal class AppAdQuickPill(private val context: Context, private val appName: String) {
     private val density = context.resources.displayMetrics.density
     private fun dp(n: Int) = (n * density + 0.5f).toInt()
     private fun round(color: Int, corners: Int) = GradientDrawable().apply {
