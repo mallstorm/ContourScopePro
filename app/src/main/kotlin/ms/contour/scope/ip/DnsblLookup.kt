@@ -26,7 +26,7 @@ internal object DnsblLookup {
             val direct = Executor { it.run() }
             return try {
                 // Null Network retains Android's current default resolver and Private DNS policy.
-                DnsResolver.getInstance().query(null, name, 1, 0, direct, signal,
+                DnsResolver.getInstance().query(null, name, DnsResolver.TYPE_A, DnsResolver.FLAG_EMPTY, direct, signal,
                     object : DnsResolver.Callback<List<InetAddress>> {
                         override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
                             response.complete(Answer(rcode,answer.mapNotNull { it.hostAddress }))
