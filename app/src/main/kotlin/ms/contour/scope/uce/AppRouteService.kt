@@ -339,14 +339,7 @@ class AppRouteService : VpnService() {
             AppAdUidPolicy.uniquePackage(selected, runCatching { packageManager.getPackagesForUid(uid)?.toList() }.getOrNull())
                 ?.let { uid to it }
         }.toMap()
-        // The route/server remains common to a card; ad policy is part of the grouping of each UID.
-        val groups = ownerOf.entries.groupBy { (uid, card) ->
-            val server = current.getValue(card.id)
-            val blocks = adPackages[uid]?.let(card::effectiveAds).orEmpty()
-            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, blocks)
-                else SiteKey(emptyList(), 0L, blocks, card.smartDns != null, card.smartDns?.copy(automaticDomains = null))
-            Triple(server, card.decrypt, sites)
-        }.entries.toList()
+        val groups = AppAdUidPolicy.groups(ownerOf, current, adPackages)
         val problems = HashMap<Long, String>()
         val relayedNow = HashSet<Long>()
         fun exitFor(serverId: Long, uids: List<Int>, decrypt: Boolean, smart: Boolean = false): AppExit {
@@ -588,42 +581,14 @@ class AppRouteService : VpnService() {
                     val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards))
                     val dnsHealth = AppSmartDnsHealth.checkSmartCards(this, snapshot, smartDns, PARALLEL_CHECKS)
                     if (number != generation) return@Thread
-                    // Одна карточка теперь может иметь несколько выходов с разными ad-правилами.
-                    // Не перезаписываем статус последним UID и не считаем несколько проверок
-                    // одного сервера отдельными раундами отказа.
-                    val byCard = LinkedHashMap<String, MutableList<CardHealth>>()
-                    val byServer = LinkedHashMap<Long, MutableList<Boolean>>()
-                    fun remember(ids: List<String>, health: CardHealth) {
-                        ids.forEach { byCard.getOrPut(it) { mutableListOf() } += health }
-                    }
-                    exits.forEachIndexed { i, exit ->
-                        if (number != generation) return@Thread
-                        val id = sessionState.value.health[exitCards[i].first()]?.serverId ?: return@forEachIndexed
-                        if (exit.dead) {
-                            down += id
-                            remember(exitCards[i], CardHealth(id, false, "Выход закрыт", System.currentTimeMillis()))
-                            return@forEachIndexed
-                        }
-                        if (exit.direct) {
-                            exitCards[i].forEach { cardId ->
-                                val dns = dnsHealth[cardId]
-                                val policy = snapshot.firstOrNull { card -> card.id == cardId }?.smartDns
-                                remember(listOf(cardId), CardHealth(id, if (policy != null) dns?.ok else true,
-                                    (if (policy != null) dns?.text ?: "DoH ещё не проверен" else "Напрямую, без сервера") +
-                                    results[i]?.text.orEmpty().let { if (it.isEmpty()) "" else " · $it" }, System.currentTimeMillis()))
-                            }
-                            return@forEachIndexed
-                        }
-                        val result = results[i] ?: return@forEachIndexed
-                        remember(exitCards[i], CardHealth(id, result.ok, result.text + if (exit.quicVerified) " · QUIC подтверждён" else "", System.currentTimeMillis()))
-                        byServer.getOrPut(id) { mutableListOf() } += result.ok
-                    }
-                    val combined = byCard.mapValues { (_, checks) -> AppAdUidPolicy.combineHealth(checks) }
-                    combined.forEach { (cardId, result) ->
+                    val round = AppRouteHealthRound.collect(exits, exitCards, snapshot, results, dnsHealth, sessionState.value.health)
+                    if (number != generation) return@Thread
+                    down += round.down
+                    round.health.forEach { (cardId, result) ->
                         if (sessionState.value.health[cardId]?.ok != result.ok) note("$cardId: ${result.text}")
                     }
-                    sessionState.update { s -> s.copy(health = s.health + combined) }
-                    byServer.forEach { (id, checks) -> if (watch.report(id, checks.all { it })) down += id }
+                    sessionState.update { s -> s.copy(health = s.health + round.health) }
+                    round.serverOk.forEach { (id, ok) -> if (watch.report(id, ok)) down += id }
                     // Серверы сайтов-исключений только проверяются: замену выбирает пользователь.
                     siteExits.forEachIndexed { i, exit ->
                         if (number != generation) return@Thread

@@ -141,6 +141,16 @@ internal object AppAdUidPolicy {
     fun uniquePackage(selected: Collection<String>, installed: Collection<String>?): String? =
         installed?.distinct()?.singleOrNull()?.takeIf { it in selected }
 
+    /** Keep the common route/server but group by the effective ad policy of each uniquely identified UID. */
+    fun groups(owner: Map<Int, AppRoute>, current: Map<String, Long>, adPackages: Map<Int, String>) =
+        owner.entries.groupBy { (uid, card) ->
+            val server = current.getValue(card.id)
+            val blocks = adPackages[uid]?.let(card::effectiveAds).orEmpty()
+            val sites = if (card.smartDns == null && card.siteRuleActive && card.siteServer != server) SiteKey(card.sites, card.siteServer, blocks)
+                else SiteKey(emptyList(), 0L, blocks, card.smartDns != null, card.smartDns?.copy(automaticDomains = null))
+            Triple(server, card.decrypt, sites)
+        }.entries.toList()
+
     /** One card can have several UID-specific exits; report the worst result, not the last result. */
     fun combineHealth(checks: List<CardHealth>): CardHealth {
         val first = checks.first()

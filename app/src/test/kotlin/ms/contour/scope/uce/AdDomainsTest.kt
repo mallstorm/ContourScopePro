@@ -114,9 +114,13 @@ class AdDomainsTest {
     @Test fun differentUidRulesUnderSameDirectCardHaveNoCrossAppBlock() {
         val card = AppRoute("water","Water",AppRoutes.DIRECT, extra = listOf(AppRef("slay","Slay")))
             .withBlocked("water", listOf("ads.water.example")).withBlocked("slay", listOf("ads.slay.example","203.0.113.8"))
-        val exits = card.packages.mapIndexed { index,pkg ->
-            AppRouteConfig.named(AppExit("direct", AppExit.directOutbound(), listOf(10101 + index), blocked = card.effectiveAds(pkg)), "exit")
+        val owners = linkedMapOf(10101 to card, 10102 to card)
+        val groups = AppAdUidPolicy.groups(owners, mapOf(card.id to AppRoutes.DIRECT), mapOf(10101 to "water",10102 to "slay"))
+        assertEquals(2,groups.size)
+        val exits = groups.map { (key,members) ->
+            AppRouteConfig.named(AppExit("direct", AppExit.directOutbound(), members.map{it.key}, blocked = key.third.blocked), "exit")
         }
+        assertTrue(AppAdUidPolicy.groups(owners,mapOf(card.id to AppRoutes.DIRECT),emptyMap()).all{it.key.third.blocked.isEmpty()})
         assertNotEquals(exits[0].tag, exits[1].tag)
         val rules = JSONObject(AppRouteConfig.build(exits)).getJSONObject("routing").getJSONArray("rules")
         val scoped = (0 until rules.length()).map { rules.getJSONObject(it) }.filter { it.has("process") && (it.has("domain") || it.has("ip")) && it.optString("outboundTag")==AppRouteConfig.BLOCK }
