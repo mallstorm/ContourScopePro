@@ -39,8 +39,7 @@ final class XrayHotRotation {
     }
 
     private static boolean sameRuntime(HostsVpnService service, long ticket, XrayRuntime runtime) {
-        return service.sessionTicket == ticket && service.running && service.xrayRuntime == runtime &&
-            MODE_XRAY.equals(service.activeMode) && ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(ticket);
+        return service.ownsActiveXrayRuntime(ticket,runtime);
     }
 
     static boolean current(HostsVpnService service, long ticket, int token, int starting, XrayRuntime runtime) {

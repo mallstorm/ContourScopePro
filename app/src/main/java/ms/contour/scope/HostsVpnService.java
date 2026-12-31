@@ -456,6 +456,11 @@ public final class HostsVpnService extends VpnService {
     boolean isCurrentXraySession(int token, XrayRuntime runtime) {
         return running && token == generation && MODE_XRAY.equals(activeMode) && xrayRuntime == runtime;
     }
+
+    boolean ownsActiveXrayRuntime(long ticket, XrayRuntime runtime) {
+        return sessionTicket == ticket && isCurrentXraySession(generation,runtime) &&
+            ms.contour.scope.vpn.session.VpnSessionManager.acceptsHostsStart(ticket);
+    }
     private void packetLoop(ParcelFileDescriptor localTunnel, int token) {
         byte[] buffer = new byte[32767];
         try {

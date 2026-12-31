@@ -51,9 +51,9 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
     val shown = remember(profiles,query,filter,favorites,sort) {
         GeneralVpnPresentation.visible(profiles,query,GeneralVpnFilter.valueOf(filter),favorites,GeneralVpnSort.valueOf(sort))
     }
-    val statusColor = when(vm.generalControlHealth) {
-        ms.contour.scope.VpnControlHealth.VERIFIED -> GeneralGood
-        ms.contour.scope.VpnControlHealth.FAILED -> Color(0xFFE99A91)
+    val statusColor = when {
+        vm.generalHealthVerified -> GeneralGood
+        vm.generalHealthFailed -> Color(0xFFE99A91)
         else -> GeneralAccent
     }
     val running = profiles.firstOrNull { it.running }

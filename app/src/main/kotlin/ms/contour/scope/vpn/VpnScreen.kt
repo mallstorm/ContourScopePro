@@ -105,6 +105,8 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     var generalDownRate by mutableStateOf(0L); private set
     var generalConnectedForMillis by mutableStateOf(-1L); private set
     var generalControlHealth by mutableStateOf(ms.contour.scope.VpnControlHealth.NONE); private set
+    val generalHealthVerified get() = generalControlHealth == ms.contour.scope.VpnControlHealth.VERIFIED
+    val generalHealthFailed get() = generalControlHealth == ms.contour.scope.VpnControlHealth.FAILED
     fun generalStatusTitle() = when {
         generalSelecting && active -> "Проверяем новый сервер…"
         busy -> if(lifecycle == HostsVpnService.STATE_STOPPING) "Отключаемся…" else "Подключаемся…"
