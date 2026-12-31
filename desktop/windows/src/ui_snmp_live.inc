@@ -8,14 +8,43 @@ bool guided_snmp_current(const std::shared_ptr<GuidedSnmp>& ctx){
 bool guided_snmp_idle(const std::shared_ptr<GuidedSnmp>& ctx){
     return guided_snmp_current(ctx)&&ctx->ticket.idle_serial(GetTickCount64())&&!guided_snmp_work&&wifi_idle();
 }
+static constexpr wchar_t guided_snmp_result_property[]=L"ContourScopedSnmpResultOwner";
+void clear_guided_snmp_rendered_results(const std::shared_ptr<GuidedSnmp>& expected={}){
+    // Retain the exact old generation only as long as its HWNDs are rendered.
+    // Move the registry out before synchronous WM_SETTEXT callbacks.
+    auto owner=guided_snmp_result_owner;if(expected&&owner!=expected)return;
+    auto controls=std::move(guided_snmp_result_controls);guided_snmp_result_controls.clear();guided_snmp_result_owner.reset();
+    for(const auto& [control,id]:controls){
+        const bool live=IsWindow(control)!=FALSE;
+        if(live&&snmp_live_result_control_matches(bool(owner),live,GetParent(control)==viewport,GetDlgCtrlID(control)==id,GetPropW(control,guided_snmp_result_property)==reinterpret_cast<HANDLE>(owner.get()))){
+            const bool blanked=SetWindowTextW(control,L"")!=FALSE;RemovePropW(control,guided_snmp_result_property);if(!blanked&&IsWindow(control))DestroyWindow(control);
+        }
+    }
+}
+bool tag_guided_snmp_result(HWND control,const std::shared_ptr<GuidedSnmp>& ctx){
+    // Register the empty control before sending any raw value/identifier.
+    if(!guided_snmp_current(ctx)||!IsWindow(control)||GetParent(control)!=viewport||(guided_snmp_result_owner&&guided_snmp_result_owner!=ctx))return false;
+    if(!SetPropW(control,guided_snmp_result_property,reinterpret_cast<HANDLE>(ctx.get())))return false;
+    try{guided_snmp_result_controls.emplace_back(control,GetDlgCtrlID(control));guided_snmp_result_owner=ctx;return true;}
+    catch(...){RemovePropW(control,guided_snmp_result_property);return false;}
+}
+bool show_guided_snmp_result_text(HWND control,const std::shared_ptr<GuidedSnmp>& ctx,const std::string& value){
+    // If the deadline expires during layout, leave new controls empty and
+    // request the normal revoked-context rebuild rather than throw through it.
+    if(tag_guided_snmp_result(control,ctx))try{
+        GuidedSshWide shown;shown.value=wide(value);
+        if(guided_snmp_current(ctx)&&guided_snmp_result_owner==ctx&&IsWindow(control)&&GetParent(control)==viewport&&GetPropW(control,guided_snmp_result_property)==reinterpret_cast<HANDLE>(ctx.get())&&SetWindowTextW(control,shown.value.c_str()))return true;
+    }catch(...){}
+    revoke_guided_snmp_context(ctx);return false;
+}
 void revoke_guided_snmp_context(const std::shared_ptr<GuidedSnmp>& ctx){
     if(!ctx)return;
     const bool fresh=!ctx->ui_revoked;ctx->ticket.revoke();ctx->ui_revoked=true;
     if(ctx->lease)ctx->lease->revoke();
     if(guided_snmp_work==ctx&&running&&worker.joinable())worker.request_stop();
-    clear_snmp_rows(ctx->result);ctx->result={};wipe_live_ssh_text(ctx->result_oid);wipe_live_ssh_text(ctx->oid_draft);
+    clear_guided_snmp_rendered_results(ctx);clear_snmp_rows(ctx->result);ctx->result={};wipe_live_ssh_text(ctx->result_oid);wipe_live_ssh_text(ctx->oid_draft);
     {std::lock_guard lock(ctx->mutex);if(ctx->pending){clear_snmp_rows(ctx->pending->scan);ctx->pending.reset();}}
-    if(fresh&&ctx==guided_snmp&&rendered_root==1&&rendered_page=="snmp-live"){
+    if(fresh&&ctx==guided_snmp&&((rendered_root==1&&rendered_page=="snmp-live")||(rebuilding&&guided_snmp_view()))){
         // Clear all rendered data and secret fields synchronously before any
         // subsequent HWND rebuild or hidden-window restore.
         for(auto control:widgets)if(IsWindow(control)&&GetParent(control)==viewport){SetWindowTextW(control,L"");actions.erase(GetDlgCtrlID(control));EnableWindow(control,FALSE);}
@@ -68,7 +97,7 @@ void start_guided_snmp(const std::shared_ptr<GuidedSnmp>& ctx,bool walk){
     try{
         const std::weak_ptr<GuidedSnmp> weak=ctx;
         auto lease=SnmpScopeLease::for_lan(ctx->owner.scope,ctx->owner.target,ctx->port,ctx->owner.scope_digest,ctx->owner.route_digest,[weak,operation]{auto owner=weak.lock();return owner&&owner->ticket.active(operation,GetTickCount64());});
-        ctx->lease=lease;ctx->operation=operation;ctx->oid_draft=snmp_oid_text(oid);ctx->page=0;clear_snmp_rows(ctx->result);ctx->result={};wipe_live_ssh_text(ctx->result_oid);
+        ctx->lease=lease;ctx->operation=operation;clear_guided_snmp_rendered_results(ctx);wipe_live_ssh_text(ctx->oid_draft);ctx->oid_draft=snmp_oid_text(oid);ctx->page=0;clear_snmp_rows(ctx->result);ctx->result={};wipe_live_ssh_text(ctx->result_oid);
         Report initial;initial.title=walk?"SNMP · локальная ветка":"SNMP · локальное значение";initial.target="local://snmp-live";initial.route="Точный выбранный физический интерфейс · UDP v2c";initial.started=utc_now();initial.state=TaskState::running;persist(initial);
         {std::lock_guard lock(live_mutex);live=initial;live_batch.reset();}
         ctx->report_id=initial.id;guided_snmp_work=ctx;++report_generation;running=true;done=false;
@@ -108,7 +137,7 @@ void finish_guided_snmp(){
     if(!accept||!ctx->ticket.finish(ctx->operation,GetTickCount64())||!guided_snmp_current(ctx)){
         if(pending)clear_snmp_rows(pending->scan);revoke_guided_snmp_context(ctx);report.state=TaskState::cancelled;report.result="snmp_scoped_cancelled";report.facts={{"SNMP","error","Локальный запрос отменён; данные не сохранены.",0}};
     }else if(rows){
-        clear_snmp_rows(ctx->result);ctx->result=std::move(pending->scan);ctx->result_oid=ctx->oid_draft;ctx->page=0;
+        clear_snmp_rows(ctx->result);ctx->result=std::move(pending->scan);wipe_live_ssh_text(ctx->result_oid);ctx->result_oid=ctx->oid_draft;ctx->page=0;
         report.state=ctx->result.complete?TaskState::completed:TaskState::failed;report.result=ctx->result.complete?"snmp_scoped_read":"snmp_scoped_capped";
         const auto values=std::count_if(ctx->result.rows.begin(),ctx->result.rows.end(),[](const auto& row){return !row.end;});
         report.facts={{"SNMP","observed","Строк ответа: "+std::to_string(ctx->result.rows.size())+"; значений: "+std::to_string(values)+(ctx->result.capped?"; предел 64, обход неполный":"; ответ на точный запрос")+". Содержимое не сохранено.",0}};
@@ -150,15 +179,15 @@ float guided_snmp_screen(float w){
     if(!ctx->result.note.empty()){
         label(ctx->result.note+" · строк ответа "+std::to_string(ctx->result.rows.size()),0,y,w,46,13,false,false,palette.muted);y+=52;
     }
-    if(!ctx->result_oid.empty()){label("OID предыдущего явного запроса: "+ctx->result_oid+" · сведения заявлены устройством, не проверены",0,y,w,54,13,true,false,palette.muted);y+=60;}
+    if(!ctx->result_oid.empty()){GuidedSshText text("OID предыдущего явного запроса: "+ctx->result_oid+" · сведения заявлены устройством, не проверены");auto ctl=label("",0,y,w,54,13,true,false,palette.muted);if(!show_guided_snmp_result_text(ctl,ctx,text.value))return y+60;y+=60;}
     const auto pages=std::max<std::size_t>(1,(ctx->result.rows.size()+11)/12);ctx->page=std::min(ctx->page,pages-1);
     for(std::size_t i=ctx->page*12;i<std::min(ctx->result.rows.size(),(ctx->page+1)*12);++i){
         const auto& row=ctx->result.rows[i];panel(0,y,w,93);
-        const auto* name=guided_snmp_name(row.oid);label((name?std::string(name)+" · ":std::string{})+snmp_oid_text(row.oid)+" · "+row.type,10,y+5,w-20,28,12,true,true,palette.muted);
+        const auto* name=guided_snmp_name(row.oid);GuidedSshText title((name?std::string(name)+" · ":std::string{})+snmp_oid_text(row.oid)+" · "+row.type);auto heading=label("",10,y+5,w-20,28,12,true,true,palette.muted);if(!show_guided_snmp_result_text(heading,ctx,title.value))return y+99;
         // Keep only the current transient native edit and explicitly wiped
         // conversion buffer; no tooltip, generic input, report or export.
         auto value=widget(L"EDIT","",next_id++,10,y+36,w-20,49,WS_BORDER|ES_READONLY|ES_MULTILINE|WS_VSCROLL);SendMessageW(value,WM_SETFONT,reinterpret_cast<WPARAM>(input_font),TRUE);
-        GuidedSshWide shown;shown.value=wide(row.value);SetWindowTextW(value,shown.value.c_str());y+=99;
+        if(row.end){GuidedSshText exception("Нет значения · "+row.type);if(!show_guided_snmp_result_text(value,ctx,exception.value))return y+99;}else if(!show_guided_snmp_result_text(value,ctx,row.value))return y+99;y+=99;
     }
     if(ctx->page)button("Назад",0,y,half,32,[this,ctx]{if(guided_snmp_current(ctx)){--ctx->page;build();}});
     if(ctx->page+1<pages)button("Далее",half+8,y,half,32,[this,ctx,pages]{if(guided_snmp_current(ctx)&&ctx->page+1<pages){++ctx->page;build();}});

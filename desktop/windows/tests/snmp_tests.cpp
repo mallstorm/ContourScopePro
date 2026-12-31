@@ -56,6 +56,7 @@ int main(){unsigned n=0;try{auto need=[&](bool good,const char* why){++n;if(!goo
  need(snmp_live_community_valid("owned")&&snmp_live_community_valid(std::string(128,'a'))&&!snmp_live_community_valid("")&&!snmp_live_community_valid(std::string(129,'x'))&&!snmp_live_community_valid("a\n"),"explicit bounded no-default community");
  for(unsigned mask=0;mask<64;++mask)need(snmp_live_finish_allowed(mask&1,mask&2,mask&4,mask&8,mask&16,mask&32)==(mask==15),"exact visible owner/report/operation, no stop/native cancellation");
  for(unsigned mask=0;mask<32;++mask)need(snmp_live_rows_allowed(mask&1,mask&2,mask&4,mask&8,mask&16)==(mask==11||mask==13),"rows only for exact accepted complete XOR capped and current lease");
- std::cout<<"PASS SNMP editor fixed lifetime one-use operation generation, late/revoke and 96 exact publication predicates\n";
+ for(unsigned mask=0;mask<32;++mask)need(snmp_live_result_control_matches(mask&1,mask&2,mask&4,mask&8,mask&16)==(mask==31),"only tracked same-owner exact HWND/viewport/id/property result can clear");
+ std::cout<<"PASS SNMP editor fixed lifetime one-use operation generation, late/revoke, 96 publication and 32 exact result-control wipe predicates\n";
  std::cout<<n<<" SNMP BER checks +4096 malformed datagrams each (legacy, scoped GET, scoped GETNEXT) passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

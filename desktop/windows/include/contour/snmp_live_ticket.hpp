@@ -36,6 +36,11 @@ inline bool snmp_live_community_valid(std::string_view word)noexcept{
 inline bool snmp_live_finish_allowed(bool same_owner,bool same_report,bool same_operation,bool visible_current,bool stop_requested,bool native_cancelled)noexcept{
     return same_owner&&same_report&&same_operation&&visible_current&&!stop_requested&&!native_cancelled;
 }
+// Exact tracked result controls only: recycled HWND, foreign owner/property,
+// changed control ID or different viewport must never be cleared.
+inline bool snmp_live_result_control_matches(bool owner_present,bool live_window,bool same_parent,bool same_id,bool same_property)noexcept{
+    return owner_present&&live_window&&same_parent&&same_id&&same_property;
+}
 inline bool snmp_live_rows_allowed(bool exact_finish,bool complete,bool capped,bool lease_present,bool lease_revoked)noexcept{
     return exact_finish&&(complete!=capped)&&lease_present&&!lease_revoked;
 }
