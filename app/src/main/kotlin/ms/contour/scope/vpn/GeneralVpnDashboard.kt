@@ -134,7 +134,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                 }
             }
             Row(Modifier.clip(RoundedCornerShape(8.dp)).background(GeneralCard).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
-                for(n in 1..3) GeneralChip("▥ $n",columns==n,Modifier.width(37.dp)) { vm.setGeneralColumns(n) }
+                for(n in 1..3) GeneralChip("▥ $n",columns==n,Modifier.width(37.dp)) { vm.chooseGeneralColumns(n) }
             }
         }
         Row(Modifier.fillMaxWidth().height(31.dp),verticalAlignment=Alignment.CenterVertically) {

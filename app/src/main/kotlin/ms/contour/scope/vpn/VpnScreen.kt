@@ -116,7 +116,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
             p.id == selectedServer,serverActive && p.id == runningProfileId) }
     }
     private var generalMembership by mutableStateOf<Map<String,Set<String>>>(emptyMap())
-    fun setGeneralColumns(value: Int) {
+    fun chooseGeneralColumns(value: Int) {
         generalColumns = value.coerceIn(1,3); generalPrefs.edit().putInt("columns",generalColumns).apply()
     }
     fun toggleGeneralFavorite(id: String) {
