@@ -61,10 +61,10 @@ int main(int argc,char** argv){try{
  auto w=operation("scope-walk",root,true);require(w.complete&&w.rows.size()==2&&w.rows[1].value=="42","actual strict walk/branch");
  auto e=operation("scope-exception",exact,false);require(e.complete&&e.rows.size()==1&&e.rows[0].end&&e.rows[0].type=="noSuchInstance","exact GET exception");
  auto end=operation("scope-end",root,true);require(end.complete&&end.rows.empty(),"exact GETNEXT end");
- for(auto key:{"scope-id","scope-community","scope-trunc","scope-wrong-oid","scope-exception-oid","scope-unknown","scope-large","scope-get-end"}){
+ for(auto key:{"scope-id","scope-community","scope-trunc","scope-wrong-oid","scope-exception-oid","scope-unknown","scope-large","scope-get-end","scope-get-null"}){
     auto r=operation(key,exact,false);require(!r.complete&&!r.capped&&!r.cancelled&&r.rows.empty(),key);
  }
- for(auto key:{"scope-duplicate","scope-decreasing","scope-next-nosuch","scope-next-end-oid"}){
+ for(auto key:{"scope-duplicate","scope-decreasing","scope-next-nosuch","scope-next-end-oid","scope-next-null"}){
     auto r=operation(key,root,true);require(!r.complete&&!r.capped&&!r.cancelled&&r.rows.empty(),key);
  }
  auto cap=operation("scope-cap",root,true);require(!cap.complete&&cap.capped&&!cap.cancelled&&cap.rows.size()==64,"actual 64 cap incomplete");

@@ -58,7 +58,7 @@ static SnmpValue decode_response(V packet,std::string_view community,std::uint32
     Reader list{pdu.take(0x30)};pdu.exact();Reader item{list.take(0x30)};list.exact();SnmpValue result;result.oid=decode_oid(item.take(6));auto tag=item.peek();auto value=item.take(tag);item.exact();
     switch(tag){case 2:result.type="Integer32";result.value=std::to_string(signed_value(value));break;
     case 4:if(strict&&value.size()>1024)throw std::invalid_argument("SNMP: значение слишком велико");result.type="OctetString";result.value=octets(value);break;
-    case 5:if(!value.empty())throw std::invalid_argument("SNMP NULL");result.type="Null";result.value="—";break;
+    case 5:if(strict)throw std::invalid_argument("SNMP NULL placeholder");if(!value.empty())throw std::invalid_argument("SNMP NULL");result.type="Null";result.value="—";break;
     case 6:result.type="OID";result.value=snmp_oid_text(decode_oid(value));break;
     case 0x40:if(value.size()!=4)throw std::invalid_argument("SNMP IP address");result.type="IPv4";result.value=std::to_string(value[0])+"."+std::to_string(value[1])+"."+std::to_string(value[2])+"."+std::to_string(value[3]);break;
     case 0x41:case 0x42:case 0x43:case 0x46:result.type=tag==0x41?"Counter32":tag==0x42?"Gauge32":tag==0x43?"TimeTicks":"Counter64";result.value=std::to_string(unsigned_value(value,tag==0x46?64:32));if(tag==0x43)result.value+=" × 0,01 с";break;

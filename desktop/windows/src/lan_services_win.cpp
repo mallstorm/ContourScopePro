@@ -12,7 +12,11 @@ std::vector<LanServiceDeclaration> lan_service_declarations(const MdnsDiscovery&
     auto add=[&](const std::string& ip,const std::string& protocol,unsigned short port,LanServiceTransport transport){if(keys.size()<1024&&allowed(ip))keys.emplace(ip,protocol,port,transport);};
     for(const auto& item:mdns.services){
         if(!item.service.port||!allowed(item.responder)||std::find(item.service.ipv4.begin(),item.service.ipv4.end(),item.responder)==item.service.ipv4.end())continue;
-        const auto key=mdns_key(item.service.type);std::string protocol="mDNS";
+        // Production mdns_services already requires service_type(ptr.name),
+        // including the .local suffix and exact _tcp/_udp label. Re-validate
+        // at this authorization projection as defense against malformed DTOs.
+        const auto key=mdns_key(item.service.type);try{if(item.service.type.size()!=3||mdns_key(mdns_type(mdns_display(item.service.type)))!=key)continue;}catch(const std::invalid_argument&){continue;}
+        std::string protocol="mDNS";
         const auto transport=item.service.type.size()==3&&mdns_key({item.service.type[1]})==mdns_key({"_tcp"})?LanServiceTransport::tcp:item.service.type.size()==3&&mdns_key({item.service.type[1]})==mdns_key({"_udp"})?LanServiceTransport::udp:LanServiceTransport::unknown;
         for(const auto& pair:std::array<std::pair<const char*,const char*>,14>{{{"_http._tcp.local","HTTP"},{"_https._tcp.local","HTTPS"},{"_ssh._tcp.local","SSH"},{"_rfb._tcp.local","VNC"},{"_vnc._tcp.local","VNC"},{"_rdp._tcp.local","RDP"},{"_smb._tcp.local","SMB"},{"_rtsp._tcp.local","RTSP"},{"_ipp._tcp.local","IPP"},{"_ipps._tcp.local","IPPS"},{"_googlecast._tcp.local","Cast"},{"_airplay._tcp.local","AirPlay"},{"_raop._tcp.local","RAOP"},{"_snmp._udp.local","SNMP"}}})
             if(key==mdns_key(mdns_type(pair.first))){protocol=pair.second;break;}

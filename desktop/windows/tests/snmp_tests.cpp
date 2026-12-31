@@ -32,6 +32,16 @@ int main(){unsigned n=0;try{auto need=[&](bool good,const char* why){++n;if(!goo
  reject([&]{snmp_scoped_response(sample(7,4,B(1025,'v')),"ro",7,exact,false);},"oversized OCTET not truncated");
  need(snmp_scoped_response(sample(7,4,B(1024,'v')),"ro",7,exact,false).value.size()==1024,"exact bounded OCTET");
  reject([&]{snmp_scoped_response(sample(0,4,{'v'}),"ro",0,exact,false);},"zero request id refused");
- for(unsigned seed=0;seed<4096;++seed){B bytes;unsigned z=seed+1;for(unsigned i=0;i<seed%80;++i){z=z*1664525+1013904223;bytes.push_back(static_cast<uint8_t>(z>>23));}try{snmp_response(bytes,"ro",7);}catch(const std::exception&){} }
- std::cout<<n<<" SNMP BER checks +4096 malformed datagrams passed\n";return 0;
+ need(snmp_response(sample(7,5,{}),"ro",7).type=="Null","legacy NULL display preserved");
+ reject([&]{snmp_scoped_response(sample(7,5,{}),"ro",7,exact,false);},"scoped GET NULL is not a response value");
+ reject([&]{snmp_scoped_response(sample(7,5,{}),"ro",7,root,true);},"scoped GETNEXT NULL monotone but not a response value");
+
+ unsigned accepted_scoped=0;
+ for(unsigned seed=0;seed<4096;++seed){B bytes;unsigned z=seed+1;for(unsigned i=0;i<seed%80;++i){z=z*1664525+1013904223;bytes.push_back(static_cast<uint8_t>(z>>23));}
+    try{snmp_response(bytes,"ro",7);}catch(const std::exception&){}
+    try{snmp_scoped_response(bytes,"ro",7,exact,false);++accepted_scoped;}catch(const std::exception&){}
+    try{snmp_scoped_response(bytes,"ro",7,root,true);++accepted_scoped;}catch(const std::exception&){}
+ }
+ need(accepted_scoped==0,"all deterministic malformed datagrams denied in scoped GET and GETNEXT");
+ std::cout<<n<<" SNMP BER checks +4096 malformed datagrams each (legacy, scoped GET, scoped GETNEXT) passed\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

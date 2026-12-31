@@ -54,11 +54,12 @@ class Handler(socketserver.BaseRequestHandler):
                 assert wrong.sendto(fake2,self.client_address)==len(fake2)
             self.server.foreign=True
             time.sleep(.05);answer_oid=oid;value=tlv(4,b"owned-scoped")
-        elif key in ("scope-walk","scope-inflight","scope-token-stop","scope-duplicate","scope-decreasing"):
+        elif key in ("scope-walk","scope-inflight","scope-token-stop","scope-duplicate","scope-decreasing","scope-next-null"):
             assert tag==161 and oid==(root if step==1 else first if step==2 else second)
             if step==1:answer_oid=first;value=tlv(4,b"owned")
             elif key=="scope-duplicate":answer_oid=first;value=tlv(4,b"duplicate")
             elif key=="scope-decreasing":answer_oid=root;value=tlv(4,b"decreasing")
+            elif key=="scope-next-null":assert step==2;answer_oid=second;value=tlv(5,b"")
             elif key in ("scope-inflight","scope-token-stop"):
                 assert step==2
                 gate="inflight" if key=="scope-inflight" else "token"
@@ -89,6 +90,7 @@ class Handler(socketserver.BaseRequestHandler):
             elif key=="scope-unknown":value=tlv(0x47,b"opaque")
             elif key=="scope-large":value=tlv(4,b"x"*1025)
             elif key=="scope-get-end":value=tlv(0x82,b"")
+            elif key=="scope-get-null":value=tlv(5,b"")
             elif key=="scope-next-nosuch":value=tlv(0x80,b"")
             elif key=="scope-next-end-oid":answer_oid=first;value=tlv(0x82,b"")
             else:raise AssertionError("unexpected wire request "+key)
@@ -100,8 +102,8 @@ with tempfile.TemporaryDirectory() as temp,socketserver.UDPServer(("127.0.0.1",0
         subprocess.run([sys.argv[1],str(server.server_address[1]),temp],check=True,timeout=30)
         time.sleep(.15);assert not server.errors,server.errors
         counts={"owned-read":4,"scope-get":1,"scope-walk":3,"scope-exception":1,"scope-end":1,
-            **dict.fromkeys(("scope-id","scope-community","scope-trunc","scope-wrong-oid","scope-exception-oid","scope-unknown","scope-large","scope-get-end","scope-next-nosuch","scope-next-end-oid"),1),
-            "scope-duplicate":2,"scope-decreasing":2,"scope-cap":64,"scope-inflight":2,"scope-token-stop":2}
+            **dict.fromkeys(("scope-id","scope-community","scope-trunc","scope-wrong-oid","scope-exception-oid","scope-unknown","scope-large","scope-get-end","scope-get-null","scope-next-nosuch","scope-next-end-oid"),1),
+            "scope-duplicate":2,"scope-decreasing":2,"scope-next-null":2,"scope-cap":64,"scope-inflight":2,"scope-token-stop":2}
         assert {k:len(v) for k,v in server.seen.items()}==counts
         assert [x[0] for x in server.seen["owned-read"]]==[160,161,161,161] and server.foreign
         for key,rows in server.seen.items():
