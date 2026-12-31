@@ -4,7 +4,12 @@
 #include <memory>
 #include <stop_token>
 #include <chrono>
+#include <functional>
+#include <utility>
 namespace contour {
+class RawStreamScopeLease;
+enum class RtspScopedAuth {none,digest};
+using RtspCredentials=std::pair<std::string,std::string>;
 class RtspSession {
     struct Impl;std::unique_ptr<Impl> impl_;
 public:
@@ -12,6 +17,11 @@ public:
     // Explicit optional memory-only G.711 mode; never selected by the legacy constructor.
     // All methods are owner-worker-only; cancellation comes from the exact constructor token.
     RtspSession(const rtsp::Uri&,std::string user,std::string password,std::stop_token,rtp::G711Law);
+    // Selected local, explicit H.264 video only. None or Digest, never Basic.
+    // Credentials released once after valid challenge and exact bound socket.
+    // Provider must be thread-safe/nonblocking without UI/network interaction.
+    RtspSession(const rtsp::Uri&,std::shared_ptr<RawStreamScopeLease>,RtspScopedAuth,
+                std::function<RtspCredentials()>,std::stop_token);
     ~RtspSession();
     RtspSession(const RtspSession&)=delete;RtspSession& operator=(const RtspSession&)=delete;
     // Returns a complete Annex-B H.264 access unit; timeout is not an EOF.

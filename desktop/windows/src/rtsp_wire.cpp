@@ -22,20 +22,31 @@ Bytes b64(std::string_view s){
     }return out;
 }
 }
+Reader::Reader(bool sensitive):sensitive_(sensitive){if(sensitive_)pending_.reserve(max_header+max_body+65540);}
+Reader::~Reader(){clear();}
+void Reader::clear()noexcept{if(sensitive_)for(volatile auto& byte:pending_)byte=0;pending_.clear();}
+void Reader::consume(std::size_t n){
+    if(!sensitive_){pending_.erase(pending_.begin(),pending_.begin()+n);return;}
+    std::move(pending_.begin()+n,pending_.end(),pending_.begin());
+    for(std::size_t i=pending_.size()-n;i<pending_.size();++i){volatile auto* p=&pending_[i];*p=0;}
+    pending_.resize(pending_.size()-n);
+}
 void Reader::feed(std::span<const std::uint8_t> b){if(b.size()>65536||b.size()>max_header+max_body+65540-pending_.size())invalid();pending_.insert(pending_.end(),b.begin(),b.end());}
 std::optional<Frame> Reader::next(){
     if(pending_.empty())return {};
     if(pending_[0]=='$'){
         if(pending_.size()<4)return {};
         auto n=std::size_t(pending_[2])*256+pending_[3];if(!n)invalid();if(pending_.size()<n+4)return {};
-        Interleaved f{pending_[1],Bytes(pending_.begin()+4,pending_.begin()+4+n)};pending_.erase(pending_.begin(),pending_.begin()+4+n);return Frame{std::move(f)};
+        Interleaved f{pending_[1],Bytes(pending_.begin()+4,pending_.begin()+4+n)};consume(4+n);return Frame{std::move(f)};
     }
     std::string_view data(reinterpret_cast<const char*>(pending_.data()),pending_.size());
     constexpr std::string_view boundary="\r\n\r\n";auto finish=data.find(boundary);
     if(finish==std::string_view::npos){if(data.size()>max_header)invalid();return {};}
     if(finish>max_header)invalid();auto header=data.substr(0,finish);auto eol=header.find("\r\n");auto line=header.substr(0,eol);
     if(!line.starts_with("RTSP/1.0 ")||line.size()<13||line[12]!=' '||!safe(line))invalid();
-    Response r;r.status=number(line.substr(9,3),599);if(r.status<100)invalid();
+    Response r;
+    struct CleanResponse{Response& r;bool active;~CleanResponse(){if(active){for(auto& [key,value]:r.headers)for(volatile auto& c:value)c=0;for(volatile auto& c:r.body)c=0;}}} clean{r,sensitive_};
+    r.status=number(line.substr(9,3),599);if(r.status<100)invalid();
     header=eol==std::string_view::npos?std::string_view{}:header.substr(eol+2);
     while(!header.empty()){
         eol=header.find("\r\n");line=header.substr(0,eol);header=eol==std::string_view::npos?std::string_view{}:header.substr(eol+2);
@@ -45,7 +56,7 @@ std::optional<Frame> Reader::next(){
     }
     if(!r.headers.contains("cseq"))invalid();r.cseq=number(r.headers.at("cseq"),1000000);if(!r.cseq)invalid();
     unsigned n=r.headers.contains("content-length")?number(r.headers.at("content-length"),max_body):0;
-    auto full=finish+4+n;if(data.size()<full)return {};r.body=std::string(data.substr(finish+4,n));pending_.erase(pending_.begin(),pending_.begin()+full);return Frame{std::move(r)};
+    auto full=finish+4+n;if(data.size()<full)return {};r.body=std::string(data.substr(finish+4,n));consume(full);clean.active=false;return Frame{std::move(r)};
 }
 std::string Uri::string()const{return "rtsp://"+host+(port==554?"":":"+std::to_string(port))+target;}
 Uri parse_uri(std::string_view s){
@@ -65,8 +76,22 @@ Uri resolve(const Uri& base,std::string_view ref){
     }
     if(next.host!=base.host||next.port!=base.port)invalid();return next;
 }
-VideoTrack parse_sdp(const Uri& base,std::string_view sdp){return parse_sdp(base,sdp,VideoCodec::h264);}
-VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec){
+bool scoped_path(std::string_view path)noexcept{
+    if(path.empty()||path.size()>512||path.front()!='/'||path.starts_with("//"))return false;
+    for(unsigned char c:path)if(c<33||c>126||c=='%'||c=='?'||c=='#'||c=='@'||c==92||c=='"')return false;
+    path.remove_prefix(1);while(!path.empty()){auto segment=take(path,'/');if(segment=="."||segment=="..")return false;}
+    return true;
+}
+Uri resolve_scoped(const Uri& base,std::string_view ref){
+    if(!scoped_path(base.target)||ref.empty()||ref=="*")invalid();
+    // Reject raw ambiguity BEFORE the ordinary parser normalizes a path.
+    if(ref.starts_with("rtsp://")){
+        const auto path=ref.find('/',7);if(path==std::string_view::npos||!scoped_path(ref.substr(path)))invalid();
+    }else if(ref.starts_with("/")){if(!scoped_path(ref))invalid();}
+    else {if(ref.size()>511||!scoped_path("/"+std::string(ref)))invalid();}
+    auto next=resolve(base,ref);if(!scoped_path(next.target))invalid();return next;
+}
+static VideoTrack parse_video_sdp(const Uri& base,std::string_view sdp,VideoCodec codec,bool scoped){
     if(sdp.empty()||sdp.size()>max_body)invalid();
     struct Media{bool video=false;std::vector<unsigned> pts;std::map<unsigned,std::string> rtpmap,fmtp;std::string control;};
     std::vector<Media> all;std::size_t lines=0;std::string aggregate;bool version=false;
@@ -85,10 +110,16 @@ VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec){
             bool map=line.starts_with("a=rtpmap:");auto x=line.substr(map?9:7);auto id=number(take(x,' '),127);auto val=std::string(trim(x));auto& fields=map?m.rtpmap:m.fmtp;if(!fields.emplace(id,std::move(val)).second)invalid();
         }
     }
+    if(scoped){
+        unsigned candidates=0;
+        for(const auto& m:all)if(m.video)for(auto pt:m.pts)
+            if(pt>=96&&m.rtpmap.contains(pt)&&lower(m.rtpmap.at(pt))=="h264/90000")++candidates;
+        if(candidates!=1)invalid(); // no ambiguous selected video track
+    }
     for(auto& m:all)if(m.video)for(auto pt:m.pts){
         if(pt<96||!m.rtpmap.contains(pt)||lower(m.rtpmap.at(pt))!=(codec==VideoCodec::h265?"h265/90000":"h264/90000"))continue;
         if(m.control.empty()||m.control=="*")invalid();
-        VideoTrack result{resolve(base,m.control),aggregate.empty()||aggregate=="*"?base:resolve(base,aggregate),pt,0,{},{},codec,{}};
+        VideoTrack result{scoped?resolve_scoped(base,m.control):resolve(base,m.control),aggregate.empty()||aggregate=="*"?base:(scoped?resolve_scoped(base,aggregate):resolve(base,aggregate)),pt,0,{},{},codec,{}};
         if(m.fmtp.contains(pt)){
             std::string_view f=m.fmtp.at(pt);std::map<std::string,std::string> params;
             while(!f.empty()){auto item=trim(take(f,';'));if(item.empty())continue;auto equal=item.find('=');if(equal==std::string_view::npos)invalid();auto k=lower(trim(item.substr(0,equal)));if(!params.emplace(k,trim(item.substr(equal+1))).second)invalid();}
@@ -110,6 +141,9 @@ VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec){
         }if(codec==VideoCodec::h265)invalid();return result;
     }invalid();
 }
+VideoTrack parse_sdp(const Uri& base,std::string_view sdp){return parse_video_sdp(base,sdp,VideoCodec::h264,false);}
+VideoTrack parse_sdp(const Uri& base,std::string_view sdp,VideoCodec codec){return parse_video_sdp(base,sdp,codec,false);}
+VideoTrack parse_scoped_h264_sdp(const Uri& base,std::string_view sdp){if(!scoped_path(base.target))invalid();return parse_video_sdp(base,sdp,VideoCodec::h264,true);}
 AudioTrack parse_g711_sdp(const Uri& base,std::string_view sdp,rtp::G711Law law,VideoCodec video_codec){
     if((law!=rtp::G711Law::pcmu&&law!=rtp::G711Law::pcma)||(video_codec!=VideoCodec::h264&&video_codec!=VideoCodec::h265))invalid();
     // Keep existing video parser/selection unchanged; explicit second track must

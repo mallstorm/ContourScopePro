@@ -108,6 +108,7 @@ RawStreamScopeLease::RawStreamScopeLease(std::unique_ptr<Impl> p):impl_(std::mov
 RawStreamScopeLease::~RawStreamScopeLease(){revoke();}
 void RawStreamScopeLease::revoke()noexcept{if(impl_)impl_->revoke();}
 bool RawStreamScopeLease::revoked()const noexcept{return !impl_||impl_->invalid.load();}
+bool RawStreamScopeLease::matches_endpoint(std::string_view peer,unsigned short port)const noexcept{return impl_&&impl_->peer==peer&&impl_->port==port;}
 std::optional<RawStreamReceipt> RawStreamScopeLease::receipt()const{if(!impl_)return {};std::lock_guard lock(impl_->socket_mutex);return impl_->observed;}
 std::shared_ptr<RawStreamScopeLease> RawStreamScopeLease::for_lan(const LanScope& scope,std::string peer,unsigned short port,std::string scope_digest,std::string route_digest,std::function<bool()> owner){
     if(!port||!owner||network_receipt_material(scope_digest,"raw-stream",1,1).empty()||network_receipt_material(route_digest,"raw-stream",1,1).empty()||!scope.interface_index||!lan_guided_target(scope,peer)||Subnet4::text(Subnet4::ip(peer))!=peer)throw std::invalid_argument("TCP/TLS: точный локальный адрес или владелец не подтверждён");

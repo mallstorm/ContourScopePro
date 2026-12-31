@@ -22,6 +22,15 @@ int main(){
  require(session_id("abc-123;timeout=60")=="abc-123"&&transport_tcp("RTP/AVP/TCP;unicast;interleaved=0-1;ssrc=12345678"),"session/transport");
  require(!transport_tcp("RTP/AVP;unicast;client_port=1-2")&&!transport_tcp("RTP/AVP/TCP;unicast;interleaved=0-1;destination=8.8.8.8")&&!transport_tcp("RTP/AVP/TCP;unicast;interleaved=0-1;mode=record"),"no external transport");
  reject([]{session_id("x\r\nInjected");},"session injection");
+ require(scoped_path("/")&&scoped_path("/live/trackID=1")&&scoped_path("/"+std::string(511,'a')),"scoped explicit paths");
+ for(auto path:{"","live","//other","/a/../b","/./x","/a/%2e","/a?token","/a#x","/a@x","/a\\b","/a b","/a\t","/a\"b"})require(!scoped_path(path),"scoped disallowed path");
+ require(!scoped_path("/"+std::string(512,'a')),"scoped bounded path");
+ require(resolve_scoped(uri,"trackID=1").target=="/live/trackID=1"&&resolve_scoped(uri,"rtsp://192.168.1.2:8554/live/").target=="/live/","scoped exact control");
+ for(auto ref:{"../track","./track","/live/../track","rtsp://192.168.1.2:8554/live/../track","rtsp://192.168.1.3:8554/live","rtsp://192.168.1.2:554/live","track?token","%2e","//other","*"})reject([&]{resolve_scoped(uri,ref);},"scoped rejected reference");
+ require(parse_scoped_h264_sdp(uri,sdp).control.target=="/live/trackID=1","scoped only H264");
+ auto unsafe=sdp;unsafe.replace(unsafe.find("trackID=1"),9,"../track");reject([&]{parse_scoped_h264_sdp(uri,unsafe);},"scoped SDP raw dot rejected");
+ auto ambiguous=sdp+"m=video 0 RTP/AVP 98\r\na=rtpmap:98 H264/90000\r\na=control:trackID=2\r\n";reject([&]{parse_scoped_h264_sdp(uri,ambiguous);},"scoped ambiguous H264 refused");
+ Reader sensitive(true);feed(sensitive,"RTSP/1.0 200 OK\r\nCSeq: 5\r\n\r\n");require(sensitive.next().has_value(),"sensitive reader real response");sensitive.feed(Bytes{'$',0,0});sensitive.clear();require(!sensitive.next(),"sensitive pending clear");
  for(unsigned i=0;i<4096;++i){Reader a;try{a.feed(Bytes{static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),0,1,2});a.next();}catch(...){}}
  std::cout<<count<<" RTSP frame/SDP/session checks +4096 malformed passed\n";
 }

@@ -17,17 +17,19 @@ std::optional<Packet> parse(std::span<const std::uint8_t> b){
     if(end<=offset)return {};
     return Packet{static_cast<std::uint8_t>(b[1]&127),(b[1]&128)!=0,u16(b,2),u32(b,4),u32(b,8),b.subspan(offset,end-offset)};
 }
-H264::H264(std::uint8_t type):payload_type_(type){if(type<96||type>127)throw std::invalid_argument("RTP H264: dynamic payload required");}
+H264::H264(std::uint8_t type,bool sensitive):payload_type_(type),sensitive_(sensitive){if(type<96||type>127)throw std::invalid_argument("RTP H264: dynamic payload required");}
+void H264::clear(Bytes& bytes)noexcept{if(sensitive_)for(volatile auto& byte:bytes)byte=0;bytes.clear();}
+H264::~H264(){clear_unit();clear(sps_);clear(pps_);}
 void H264::parameter_sets(std::span<const std::uint8_t> sps,std::span<const std::uint8_t> pps){
-    if(!parameter(sps,7)||!parameter(pps,8))throw std::invalid_argument("RTP H264: invalid parameter set");sps_.assign(sps.begin(),sps.end());pps_.assign(pps.begin(),pps.end());
+    if(!parameter(sps,7)||!parameter(pps,8))throw std::invalid_argument("RTP H264: invalid parameter set");if(sensitive_){clear(sps_);clear(pps_);}sps_.assign(sps.begin(),sps.end());pps_.assign(pps.begin(),pps.end());
 }
-void H264::clear_unit(){au_.clear();fu_.clear();pending_sps_.clear();pending_pps_.clear();idr_=vcl_=has_sps_=has_pps_=false;}
+void H264::clear_unit(){clear(au_);clear(fu_);clear(pending_sps_);clear(pending_pps_);idr_=vcl_=has_sps_=has_pps_=false;}
 void H264::lose(){++lost_;clear_unit();need_idr_=true;drop_timestamp_=true;}
 bool H264::append_nal(std::span<const std::uint8_t> b){
     if(b.empty()||b.size()>max_nal||b.size()+4>max_au-au_.size()||(b.front()&0x80))return false;
     auto type=b.front()&31;if(type==0||type>23)return false;
-    if(type==7){if(!parameter(b,7))return false;pending_sps_.assign(b.begin(),b.end());has_sps_=true;}
-    if(type==8){if(!parameter(b,8))return false;pending_pps_.assign(b.begin(),b.end());has_pps_=true;}
+    if(type==7){if(!parameter(b,7))return false;if(sensitive_)clear(pending_sps_);pending_sps_.assign(b.begin(),b.end());has_sps_=true;}
+    if(type==8){if(!parameter(b,8))return false;if(sensitive_)clear(pending_pps_);pending_pps_.assign(b.begin(),b.end());has_pps_=true;}
     if(type>=1&&type<=5)vcl_=true;if(type==5)idr_=true;
     nal(au_,b);return true;
 }
@@ -71,19 +73,19 @@ std::optional<AccessUnit> H264::feed(std::span<const std::uint8_t> data){
         if(start){if(!fu_.empty()){lose();return {};}fu_.push_back(header);}
         else if(fu_.empty()||fu_.front()!=header){lose();return {};}
         if(b.size()-2>max_nal-fu_.size()){lose();return {};}fu_.insert(fu_.end(),b.begin()+2,b.end());
-        if(end){if(!append_nal(fu_)){lose();return {};}fu_.clear();}
+        if(end){if(!append_nal(fu_)){lose();return {};}clear(fu_);}
     }else{lose();return {};} // non-interleaved mode only: no STAP-B/MTAP/FU-B
     if(!p->marker)return {};
     if(!fu_.empty()){lose();return {};}
-    if(has_sps_)sps_=std::move(pending_sps_);if(has_pps_)pps_=std::move(pending_pps_);
+    if(has_sps_){if(sensitive_)clear(sps_);sps_=std::move(pending_sps_);}if(has_pps_){if(sensitive_)clear(pps_);pps_=std::move(pending_pps_);}
     if(!vcl_){clear_unit();return {};}
     if(need_idr_&&!idr_){clear_unit();return {};}
     if(idr_){
         if(sps_.empty()||pps_.empty()){lose();return {};}
         Bytes prepend;
         if(!has_sps_||!has_pps_){nal(prepend,sps_);nal(prepend,pps_);}
-        if(prepend.size()>max_au-au_.size()){lose();return {};}
-        if(!prepend.empty()){prepend.insert(prepend.end(),au_.begin(),au_.end());au_=std::move(prepend);}
+        if(prepend.size()>max_au-au_.size()){clear(prepend);lose();return {};}
+        if(!prepend.empty()){prepend.insert(prepend.end(),au_.begin(),au_.end());if(sensitive_)clear(au_);au_=std::move(prepend);}
         need_idr_=false;
     }
     AccessUnit result{std::move(au_),p->timestamp,idr_};clear_unit();return result;

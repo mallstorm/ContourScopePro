@@ -23,6 +23,7 @@ public:
     static std::shared_ptr<RawStreamScopeLease> loopback_fixture(unsigned short port,std::function<bool()> owner);
     void revoke()noexcept;bool revoked()const noexcept;
     std::optional<RawStreamReceipt> receipt()const;
+    bool matches_endpoint(std::string_view peer,unsigned short port)const noexcept;
 };
 class RawStream {
     struct Impl;std::unique_ptr<Impl> impl_;
