@@ -1,4 +1,5 @@
 #include "contour/mqtt_wire.hpp"
+#include "contour/mqtt_live_ticket.hpp"
 #include <iostream>
 #include <cstdlib>
 #include <stdexcept>
@@ -35,5 +36,11 @@ int main(){
     check(scoped_preview(std::string("\x00\xff",2))=="HEX \\x00\\xFF"&&scoped_preview("x\xe2\x80\xae")=="x\\xE2\\x80\\xAE","binary/bidi escaped");
     check(scoped_preview(std::string(513,'a'))==std::string(512,'a')+" … (513 bytes)"&&scoped_preview("abcdef",3)=="abc … (6 bytes)","preview limit");
     check(scoped_preview("\xd0\xa2",1)=="HEX \\xD0 … (2 bytes)","partial utf8 escaped");
+    using namespace contour;
+    for(unsigned flags=0;flags<32;++flags){auto b=[&](unsigned i){return (flags&(1u<<i))!=0;};check(mqtt_live_native_current(b(0),b(1),b(2),b(3),b(4))==(!b(0)||flags==23),"live client gate");}
+    for(unsigned flags=0;flags<256;++flags){auto b=[&](unsigned i){return (flags&(1u<<i))!=0;};check(mqtt_live_send_allowed(b(0),b(1),b(2),b(3),b(4),b(5),b(6),b(7))==(flags==223),"live consent gate");}
+    for(unsigned flags=0;flags<32;++flags){auto b=[&](unsigned i){return (flags&(1u<<i))!=0;};check(mqtt_live_control_matches(b(0),b(1),b(2),b(3),b(4))==(flags==31),"live control gate");}
+    for(std::uint64_t submitted=0;submitted<4;++submitted)for(std::uint64_t observed=0;observed<4;++observed)check(mqtt_live_serial_matches(submitted,observed)==(submitted==observed),"exact operation receipt");
+    MqttLiveTicket ticket(180000);check(ticket.can_probe(1)&&ticket.begin_auth(1)&&!ticket.begin_auth(2)&&ticket.finish_auth(2)&&ticket.valid(180001),"one use exact startup");ticket.revoke();check(!ticket.valid(2)&&!ticket.finish_auth(2),"sticky revoke");
     std::cout<<count<<" MQTT wire checks + 4096 malformed cases per mode passed\n";
 }
