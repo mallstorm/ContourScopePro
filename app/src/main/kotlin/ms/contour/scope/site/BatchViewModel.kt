@@ -27,6 +27,18 @@ data class BatchResult(
     val done: Boolean = false,
 )
 
+internal object BatchAssessment {
+    fun usable(reachable:Boolean,code:Int,bodyRead:Boolean,error:String)=reachable&&code in 200..299&&bodyRead&&error.isBlank()
+    fun reason(reachable:Boolean,code:Int,bodyRead:Boolean,error:String):String=when {
+        error.isNotBlank()->error
+        usable(reachable,code,bodyRead,error)->""
+        code in 300..399->"Только перенаправление; конечная страница не подтверждена"
+        code>=400->"Сервер ответил HTTP $code"
+        code in 200..299->"Содержимое страницы не получено"
+        else->"Нет подтверждённого ответа"
+    }
+}
+
 class BatchViewModel(app: Application) : AndroidViewModel(app) {
     var input by mutableStateOf("")
     var running by mutableStateOf(false)
@@ -96,10 +108,10 @@ class BatchViewModel(app: Application) : AndroidViewModel(app) {
             val data = SiteExtras.collect(item.target, checkLinks = false, cancelled = cancelled)
             val code = data.chain.lastOrNull()?.code ?: 0
             item.copy(
-                up = data.reachable && code in 200..399, code = code,
+                up = BatchAssessment.usable(data.reachable,code,data.bodyRead,data.error), code = code,
                 ms = (System.nanoTime() - started) / 1_000_000,
                 certDays = data.tls?.takeIf { it.valid }?.daysLeft ?: -1,
-                error = data.error.takeUnless { data.reachable }.orEmpty(),
+                error = BatchAssessment.reason(data.reachable,code,data.bodyRead,data.error),
                 done = true,
             )
         } catch (e: Exception) {

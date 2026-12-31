@@ -51,9 +51,9 @@ internal fun GeneralVpnImportSheet(vm: VpnViewModel,
     ContourSheet(onDismissRequest={if(!vm.generalLoading)close()}) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal=20.dp).padding(bottom=24.dp),
             verticalArrangement=Arrangement.spacedBy(10.dp)) {
-            SheetHeading("Импорт профилей","HTTPS-подписка, ссылки или Xray JSON",Icons.Rounded.Add,{if(!vm.generalLoading)close()})
+            SheetHeading("Импорт профилей","HTTPS-подписка, ссылки, JSON или файл WireGuard/OpenVPN",Icons.Rounded.Add,{if(!vm.generalLoading)close()})
             OutlinedTextField(name,{name=it.take(60)},label={Text("Название подписки (необязательно)")},singleLine=true,modifier=Modifier.fillMaxWidth(),enabled=!vm.generalLoading)
-            OutlinedTextField(raw,{if(it.length<=2*1024*1024)raw=it},label={Text("HTTPS-ссылка, профили или JSON")},
+            OutlinedTextField(raw,{if(it.length<=2*1024*1024)raw=it},label={Text("HTTPS-ссылка, профили или файл конфигурации")},
                 minLines=4,maxLines=7,modifier=Modifier.fillMaxWidth(),enabled=!vm.generalLoading)
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick={
@@ -67,7 +67,7 @@ internal fun GeneralVpnImportSheet(vm: VpnViewModel,
             TextButton(onClick={qr=true},enabled=!vm.generalLoading){Icon(Icons.Rounded.QrCodeScanner,null);Text("Сканировать QR-код")}
             Text("Подписка загружается только по вашему нажатию, со стандартной проверкой TLS. Ссылка хранится зашифрованной. Профили добавляются без смены работающего VPN.",
                 style=MaterialTheme.typography.bodySmall)
-            Text("VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP CONNECT и Xray JSON; обычный или Base64-список. Не более 500 профилей за импорт.",
+            Text("Xray: VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP CONNECT и JSON. sing-box: Hysteria2, TUIC, AnyTLS, WireGuard, OpenVPN (эксп.). До 500 профилей. Импорт не подтверждает доступность сервера.",
                 style=MaterialTheme.typography.labelSmall)
             if(error.isNotEmpty())Text(error,color=MaterialTheme.colorScheme.error)
             Button(onClick={vm.importGeneral(raw,name){ issue->if(issue==null)close() else error=issue }},

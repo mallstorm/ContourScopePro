@@ -37,6 +37,14 @@ internal object GeneralVpnPresentation {
         ticket > 0 && slot.request == ticket && slot.owner == ms.contour.scope.vpn.session.VpnOwner.HOSTS_XRAY &&
             slot.phase in setOf(ms.contour.scope.vpn.session.VpnPhase.ERROR, ms.contour.scope.vpn.session.VpnPhase.BLOCKED)
     fun height(columns: Int) = when(columns) { 1 -> 56; 3 -> 55; else -> 64 }
+    /** Keep all three approved densities at normal scale. Only adapt rendering, never overwrite preference. */
+    fun responsiveColumns(requested:Int,widthDp:Int,fontScale:Float):Int {
+        val safe=columns(requested)
+        val maximum=when { widthDp<300 || fontScale>=1.5f -> 1; fontScale>=1.25f || widthDp<330 -> 2; else -> 3 }
+        return minOf(safe,maximum)
+    }
+    fun responsiveHeight(columns:Int,fontScale:Float):Int =
+        kotlin.math.ceil(height(columns)*fontScale.coerceIn(1f,2.5f)).toInt()
     fun columns(value: Int) = value.coerceIn(1,3)
     fun visible(profiles: List<GeneralVpnProfile>, query: String, filter: GeneralVpnFilter,
         favorites: Boolean, sort: GeneralVpnSort): List<GeneralVpnProfile> {

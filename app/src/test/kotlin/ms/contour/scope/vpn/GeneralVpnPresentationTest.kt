@@ -53,4 +53,14 @@ class GeneralVpnPresentationTest {
         assertEquals("1.0 МБ/с",GeneralVpnPresentation.rate(1024L*1024))
         assertEquals("00:01:02",GeneralVpnPresentation.duration(62000))
     }
+
+    @Test fun approvedDensityIsPreservedAtNormalScaleButLargeTextGetsSpace() {
+        assertEquals(3,GeneralVpnPresentation.responsiveColumns(3,360,1f))
+        assertEquals(2,GeneralVpnPresentation.responsiveColumns(3,360,1.3f))
+        assertEquals(1,GeneralVpnPresentation.responsiveColumns(3,360,1.8f))
+        assertEquals(1,GeneralVpnPresentation.responsiveColumns(3,280,1f))
+        assertEquals(55,GeneralVpnPresentation.responsiveHeight(3,1f))
+        assertEquals(101,GeneralVpnPresentation.responsiveHeight(1,1.8f))
+    }
+
 }

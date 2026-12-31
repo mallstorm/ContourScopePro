@@ -19,6 +19,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,13 +32,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ms.contour.scope.design.TextDialog
 
-internal val GeneralBg = Color(0xFF08181E)
-internal val GeneralCard = Color(0xFF102B35)
-internal val GeneralLine = Color(0xFF21444F)
-internal val GeneralText = Color(0xFFE5DFCF)
-internal val GeneralMuted = Color(0xFF9EB1B7)
-internal val GeneralAccent = Color(0xFF65CBE6)
-internal val GeneralGood = Color(0xFF7AD9AF)
+private val generalDark:Boolean @Composable get()=MaterialTheme.colorScheme.surface.luminance()<0.45f
+internal val GeneralBg:Color @Composable get()=if(generalDark)Color(0xFF08181E)else Color(0xFFF1F7F8)
+internal val GeneralCard:Color @Composable get()=if(generalDark)Color(0xFF102B35)else Color(0xFFE5F0F2)
+internal val GeneralLine:Color @Composable get()=if(generalDark)Color(0xFF21444F)else Color(0xFF9BB8BE)
+internal val GeneralText:Color @Composable get()=if(generalDark)Color(0xFFE5DFCF)else Color(0xFF19373E)
+internal val GeneralMuted:Color @Composable get()=if(generalDark)Color(0xFF9EB1B7)else Color(0xFF425E64)
+internal val GeneralAccent:Color @Composable get()=if(generalDark)Color(0xFF65CBE6)else Color(0xFF00667B)
+internal val GeneralGood:Color @Composable get()=if(generalDark)Color(0xFF7AD9AF)else Color(0xFF176447)
+private val GeneralBad:Color @Composable get()=if(generalDark)Color(0xFFE99A91)else Color(0xFFA52E34)
+private val GeneralSelected:Color @Composable get()=if(generalDark)Color(0xFF132E38)else Color(0xFFD4EAEE)
+private val GeneralRegular:Color @Composable get()=if(generalDark)Color(0xFF0D232C)else Color(0xFFF8FCFC)
+private val GeneralSelectedBorder:Color @Composable get()=if(generalDark)Color(0xFF467F91)else Color(0xFF317A8D)
 
 @Composable
 internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (Int) -> Unit,
@@ -52,13 +63,15 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
     var rename by remember { mutableStateOf<GeneralVpnProfile?>(null) }
     var remove by remember { mutableStateOf<GeneralVpnProfile?>(null) }
     val profiles = vm.generalProfiles()
-    val columns = GeneralVpnPresentation.columns(vm.generalColumns)
+    val configuration=LocalConfiguration.current
+    val fontScale=LocalDensity.current.fontScale
+    val columns = GeneralVpnPresentation.responsiveColumns(vm.generalColumns,configuration.screenWidthDp,fontScale)
     val shown = remember(profiles,query,filter,favorites,sort) {
         GeneralVpnPresentation.visible(profiles,query,GeneralVpnFilter.valueOf(filter),favorites,GeneralVpnSort.valueOf(sort))
     }
     val statusColor = when {
         vm.generalHealthVerified -> GeneralGood
-        vm.generalHealthFailed -> Color(0xFFE99A91)
+        vm.generalHealthFailed -> GeneralBad
         else -> GeneralAccent
     }
     val running = profiles.firstOrNull { it.running }
@@ -127,7 +140,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
             fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
         if(placeholders.isNotEmpty()) Text("Ошибочных записей: ${placeholders.size}. Обновите подписку или нажмите, чтобы удалить заглушку.",
             Modifier.fillMaxWidth().clickable { menu=placeholders.first() }.padding(vertical=4.dp),fontSize=11.sp,lineHeight=13.sp,
-            color=Color(0xFFE99A91),maxLines=2,overflow=TextOverflow.Ellipsis)
+            color=GeneralBad,maxLines=2,overflow=TextOverflow.Ellipsis)
         Row(Modifier.fillMaxWidth().height(48.dp),verticalAlignment=Alignment.CenterVertically) {
             Text("Профили",fontSize=19.sp,lineHeight=21.sp,fontWeight=FontWeight.Bold,color=GeneralText)
             Text(usable.size.toString(),Modifier.padding(start=9.dp).weight(1f),fontSize=12.sp,lineHeight=14.sp,color=GeneralMuted)
@@ -164,7 +177,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
                 }
             }
             Row(Modifier.clip(RoundedCornerShape(8.dp)).background(GeneralCard).padding(3.dp),horizontalArrangement=Arrangement.spacedBy(2.dp)) {
-                for(n in 1..3) GeneralChip("▥ $n",columns==n,Modifier.width(37.dp)) { vm.chooseGeneralColumns(n) }
+                for(n in 1..3) GeneralChip("▥ $n",vm.generalColumns==n,Modifier.width(37.dp).semantics{contentDescription="Столбцов: $n"}) { vm.chooseGeneralColumns(n) }
             }
         }
         Row(Modifier.fillMaxWidth().height(31.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -238,7 +251,7 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
 private fun GeneralChip(text: String, selected: Boolean, modifier: Modifier=Modifier, click: () -> Unit) {
     Surface(shape=RoundedCornerShape(8.dp),color=if(selected)Color(0xFF173D49) else Color(0xFF152E37),
         border=BorderStroke(1.dp,if(selected)GeneralAccent else GeneralLine),
-        modifier=modifier.height(30.dp).clickable(onClick=click)) {
+        modifier=modifier.height((30*LocalDensity.current.fontScale.coerceIn(1f,2f)).dp).semantics{this.selected=selected}.clickable(onClick=click)) {
         Box(Modifier.padding(horizontal=5.dp),contentAlignment=Alignment.Center) {
             Text(text,fontSize=10.sp,lineHeight=12.sp,color=if(selected)GeneralAccent else GeneralMuted,maxLines=1,overflow=TextOverflow.Ellipsis)
         }
@@ -247,12 +260,12 @@ private fun GeneralChip(text: String, selected: Boolean, modifier: Modifier=Modi
 
 @Composable
 internal fun GeneralVpnTile(p: GeneralVpnProfile, columns: Int, onSelect: () -> Unit, onMenu: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val height = GeneralVpnPresentation.height(columns)
-    val pingColor = if(p.placeholder)Color(0xFFE99A91) else if(p.ping == null)GeneralMuted else if(p.ping < 0)Color(0xFFE99A91) else GeneralGood
+    val height = GeneralVpnPresentation.responsiveHeight(columns,LocalDensity.current.fontScale)
+    val pingColor = if(p.placeholder)GeneralBad else if(p.ping == null)GeneralMuted else if(p.ping < 0)GeneralBad else GeneralGood
     val pingText = if(p.placeholder)"Ошибка" else p.ping?.let { if(it>=0)"$it мс" else "нет" } ?: "—"
-    Surface(shape=RoundedCornerShape(10.dp),color=if(p.running)GeneralCard else if(p.selected)Color(0xFF132E38) else Color(0xFF0D232C),
-        border=BorderStroke(if(p.running)1.5.dp else 1.dp,if(p.placeholder)Color(0xFFE99A91) else if(p.running)GeneralAccent else if(p.selected)Color(0xFF467F91) else GeneralLine),
-        modifier=modifier.fillMaxWidth().height(height.dp).clickable(enabled=enabled,onClick=onSelect)) {
+    Surface(shape=RoundedCornerShape(10.dp),color=if(p.running)GeneralCard else if(p.selected)GeneralSelected else GeneralRegular,
+        border=BorderStroke(if(p.running)1.5.dp else 1.dp,if(p.placeholder)GeneralBad else if(p.running)GeneralAccent else if(p.selected)GeneralSelectedBorder else GeneralLine),
+        modifier=modifier.fillMaxWidth().height(height.dp).semantics{selected=p.selected;contentDescription=p.name+", "+p.protocol+(if(p.running)", активен" else if(p.selected)", выбран" else "")}.clickable(enabled=enabled,onClick=onSelect)) {
         Box(Modifier.fillMaxSize().padding(horizontal=if(columns==1)10.dp else 7.dp,vertical=5.dp)) {
             if(columns==1) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
