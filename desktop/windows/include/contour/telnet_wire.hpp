@@ -16,7 +16,8 @@ class Decoder{
     bool cr_=false;
     void data(Decoded&,std::uint8_t);
 public:
-    Decoded feed(std::span<const std::uint8_t>);
+    Decoded feed(std::span<const std::uint8_t>,bool sensitive=false);
+    void clear() noexcept;
 };
 class TerminalText {
     enum class Escape {none,esc,csi,osc,osc_esc};
@@ -27,7 +28,8 @@ class TerminalText {
     bool raw_cr_=false;
     void byte(std::string&,std::uint8_t);
 public:
-    std::string feed(std::span<const std::uint8_t>);
+    std::string feed(std::span<const std::uint8_t>,bool sensitive=false);
+    void clear() noexcept;
     std::string finish();
 };
 Bytes line(std::string_view);

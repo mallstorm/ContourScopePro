@@ -12,7 +12,40 @@ struct Wipe{std::string& text;~Wipe(){wipe(text);}};
 struct ByteWipe{telnet::Bytes& text;~ByteWipe(){if(!text.empty())SecureZeroMemory(text.data(),text.size());}};
 }
 ConsoleClient::ConsoleClient(std::string host,unsigned short port,bool tls,ConsoleKind kind,std::stop_token stop):stream_(std::move(host),port,tls,stop),kind_(kind){}
+namespace {
+std::shared_ptr<RawStreamScopeLease> exact_scope(const std::shared_ptr<RawStreamScopeLease>& lease,const std::string& host,unsigned short port){
+    if(!lease||!lease->matches_endpoint(host,port))throw std::invalid_argument("Telnet: неверный выбранный адрес/порт");
+    return lease;
+}
+struct RxWipe {std::array<std::uint8_t,4096>& bytes;~RxWipe(){SecureZeroMemory(bytes.data(),bytes.size());}};
+}
+ConsoleClient::ConsoleClient(std::string host,unsigned short port,bool tls,std::shared_ptr<RawStreamScopeLease> scope,std::stop_token stop):
+    stream_(exact_scope(scope,host,port),tls,stop),kind_(ConsoleKind::telnet),scope_(std::move(scope)),scoped_stop_(stop){}
+ConsoleClient::~ConsoleClient(){if(scope_)clear_scoped();}
+void ConsoleClient::clear_scoped() noexcept {scope_->revoke();decoder_.clear();display_.clear();}
+bool ConsoleClient::scoped_current() noexcept {
+    if(scope_&&!scoped_stop_.stop_requested()&&stream_.scoped_current())return true;
+    if(scope_)clear_scoped();return false;
+}
+void ConsoleClient::require_current(std::stop_token stop){
+    if(stop!=scoped_stop_||!scoped_current()){clear_scoped();throw std::runtime_error("Telnet: разрешение сеанса отозвано");}
+}
 std::string ConsoleClient::receive(std::stop_token stop,std::chrono::milliseconds timeout){
+    if(scope_){
+        try{
+            require_current(stop);
+            std::array<std::uint8_t,4096> b{};RxWipe wipe_rx{b};
+            auto n=stream_.receive(b,stop,timeout);require_current(stop);
+            if(!n)return {};
+            received_+=n;if(received_>max_session_rx)throw std::runtime_error("Консоль: предел 4 МиБ на сеанс");
+            auto decoded=decoder_.feed(std::span(b.data(),n),true);ByteWipe wipe_text{decoded.text},wipe_reply{decoded.replies};
+            require_current(stop);
+            if(!decoded.replies.empty()){stream_.send(decoded.replies,stop);require_current(stop);}
+            auto result=display_.feed(decoded.text,true);
+            try{require_current(stop);}catch(...){wipe(result);throw;}
+            return result;
+        }catch(...){clear_scoped();throw;}
+    }
     std::array<std::uint8_t,4096> b{};
     auto n=stream_.receive(b,stop,timeout);
     if(!n)return {};
@@ -23,6 +56,12 @@ std::string ConsoleClient::receive(std::stop_token stop,std::chrono::millisecond
     return display_.feed(decoded.text);
 }
 void ConsoleClient::send_line(std::string_view text,std::stop_token stop){
+    if(scope_){
+        require_current(stop);
+        auto data=telnet::line(text);ByteWipe guard{data};
+        try{require_current(stop);stream_.send(data,stop);require_current(stop);}catch(...){clear_scoped();throw;}
+        return;
+    }
     auto data=telnet::line(text);ByteWipe guard{data};
     if(kind_==ConsoleKind::raw){
         // A raw text TCP session does not apply Telnet IAC escaping.

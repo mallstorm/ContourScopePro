@@ -11,8 +11,16 @@ enum class ConsoleKind {telnet,raw};
 class ConsoleClient {
     RawStream stream_;ConsoleKind kind_;telnet::Decoder decoder_;telnet::TerminalText display_;
     std::uint64_t received_=0;
+    std::shared_ptr<RawStreamScopeLease> scope_;
+    std::stop_token scoped_stop_;
+    void require_current(std::stop_token);
+    void clear_scoped() noexcept;
 public:
     ConsoleClient(std::string host,unsigned short port,bool tls,ConsoleKind,std::stop_token);
+    // Worker-only exact one-use Telnet; no raw mode or implicit TLS fallback.
+    ConsoleClient(std::string host,unsigned short port,bool tls,std::shared_ptr<RawStreamScopeLease>,std::stop_token);
+    ~ConsoleClient();
+    bool scoped_current() noexcept;
     std::string receive(std::stop_token,std::chrono::milliseconds timeout);
     void send_line(std::string_view line,std::stop_token);
 };

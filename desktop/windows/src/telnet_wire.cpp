@@ -1,14 +1,19 @@
 #include "contour/telnet_wire.hpp"
 #include <stdexcept>
 namespace contour::telnet {
+namespace {
+template<class C> void wipe(C& c) noexcept {for(auto& x:c){volatile auto* p=&x;*p=0;}}
+template<class C> struct WipeOnFailure{C& c;bool active;~WipeOnFailure(){if(active)wipe(c);}};
+}
 namespace{constexpr std::uint8_t IAC=255,DONT=254,DO=253,WONT=252,WILL=251,SB=250,SE=240;}
 void Decoder::data(Decoded& out,std::uint8_t b){
     if(cr_){cr_=false;if(b==0)return;if(b==10)return;}
     if(b==13){out.text.push_back(10);cr_=true;}
     else out.text.push_back(b);
 }
-Decoded Decoder::feed(std::span<const std::uint8_t> bytes){
-    if(bytes.size()>65536)throw std::runtime_error("Telnet: входной блок слишком велик");Decoded out;
+void Decoder::clear() noexcept {state_=State::data;verb_=0;sub_count_=0;cr_=false;}
+Decoded Decoder::feed(std::span<const std::uint8_t> bytes,bool sensitive){
+    if(bytes.size()>65536)throw std::runtime_error("Telnet: входной блок слишком велик");Decoded out;WipeOnFailure text{out.text,sensitive};WipeOnFailure replies{out.replies,sensitive};if(sensitive){out.text.reserve(bytes.size());out.replies.reserve(bytes.size()+3);}
     for(auto b:bytes)switch(state_){
         case State::data:if(b==IAC)state_=State::iac;else data(out,b);break;
         case State::iac:
@@ -25,7 +30,7 @@ Decoded Decoder::feed(std::span<const std::uint8_t> bytes){
         case State::sub_iac:
             if(++sub_count_>8192)throw std::runtime_error("Telnet: предел согласования");
             if(b==SE)state_=State::data;else state_=State::sub;break;
-    }return out;
+    }text.active=replies.active=false;return out;
 }
 namespace{
 void escaped(std::string& out,std::uint8_t b){const char* hex="0123456789ABCDEF";out+="\\x";out.push_back(hex[b>>4]);out.push_back(hex[b&15]);}
@@ -46,10 +51,11 @@ void TerminalText::byte(std::string& out,std::uint8_t b){
     if(b>=0xc2&&b<=0xdf)utf_want_=2;else if(b>=0xe0&&b<=0xef)utf_want_=3;else if(b>=0xf0&&b<=0xf4)utf_want_=4;else{escaped(out,b);return;}
     utf_[0]=b;utf_len_=1;
 }
-std::string TerminalText::feed(std::span<const std::uint8_t> b){
-    if(b.size()>65536)throw std::runtime_error("Консоль: входной блок слишком велик");std::string out;
+void TerminalText::clear() noexcept {wipe(utf_);utf_len_=utf_want_=0;escape_=Escape::none;escape_count_=0;raw_cr_=false;}
+std::string TerminalText::feed(std::span<const std::uint8_t> b,bool sensitive){
+    if(b.size()>65536)throw std::runtime_error("Консоль: входной блок слишком велик");std::string out;WipeOnFailure guard{out,sensitive};if(sensitive)out.reserve((b.size()+4)*4);
     for(auto x:b){
-        if(escape_==Escape::none){if(x==0x1b){out+=finish();escape_=Escape::esc;escape_count_=0;}else byte(out,x);continue;}
+        if(escape_==Escape::none){if(x==0x1b){if(sensitive){for(std::size_t i=0;i<utf_len_;++i)escaped(out,utf_[i]);wipe(utf_);utf_len_=utf_want_=0;}else out+=finish();escape_=Escape::esc;escape_count_=0;}else byte(out,x);continue;}
         if(++escape_count_>4096)throw std::runtime_error("Консоль: слишком длинная управляющая последовательность");
         switch(escape_){
             case Escape::esc:if(x=='[')escape_=Escape::csi;else if(x==']')escape_=Escape::osc;else if(x>=0x40&&x<=0x5f)escape_=Escape::none;else{escape_=Escape::none;escaped(out,0x1b);byte(out,x);}break;
@@ -58,13 +64,13 @@ std::string TerminalText::feed(std::span<const std::uint8_t> b){
             case Escape::osc_esc:if(x=='\\')escape_=Escape::none;else escape_=Escape::osc;break;
             case Escape::none:break;
         }
-    }return out;
+    }guard.active=false;return out;
 }
 std::string TerminalText::finish(){std::string out;for(std::size_t i=0;i<utf_len_;++i)escaped(out,utf_[i]);utf_len_=utf_want_=0;return out;}
 Bytes line(std::string_view text){
     if(text.size()>4096)throw std::runtime_error("Telnet: строка больше 4096 байт");
-    Bytes out;out.reserve(text.size()+2);for(unsigned char b:text){
-        if((b<32&&b!=9)||b==127)throw std::runtime_error("Telnet: только одна строка без управляющих символов");
+    for(unsigned char b:text)if((b<32&&b!=9)||b==127)throw std::runtime_error("Telnet: только одна строка без управляющих символов");
+    Bytes out;out.reserve(text.size()*2+2);for(unsigned char b:text){
         out.push_back(b);if(b==IAC)out.push_back(b);
     }out.push_back(13);out.push_back(10);return out;
 }

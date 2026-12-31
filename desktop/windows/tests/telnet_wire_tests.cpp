@@ -23,5 +23,14 @@ int main(){
  check(text.feed(Bytes{0xe2,0x80,0xae})=="\\xE2\\x80\\xAE");
  check(text.feed(Bytes{0xf0})==""&&text.finish()=="\\xF0");
  check(text.feed(Bytes{13})=="\n"&&text.feed(Bytes{10,'x'})=="x");
- std::cout<<"Telnet 19 wire/display checks +4096 malformed cases passed\n";
+ Decoder scoped;check(scoped.feed(Bytes{255,251},true).replies.empty());scoped.clear();
+ check(scoped.feed(Bytes{1,'x'},true).replies.empty());
+ TerminalText scoped_text;check(scoped_text.feed(Bytes{0xc3},true).empty());scoped_text.clear();
+ check(scoped_text.feed(Bytes{0xa9},true)=="\\xA9");
+ check(scoped_text.feed(Bytes{0x1b,'[','3'},true).empty());scoped_text.clear();
+ check(scoped_text.feed(Bytes{'m','x'},true)=="mx");
+ check(line(std::string(4096,static_cast<char>(255))).size()==8194);
+ try{line(std::string(4097,'x'));return 1;}catch(const std::runtime_error&){}
+ for(unsigned i=0;i<4096;++i){Decoder sensitive;try{sensitive.feed(Bytes{255,static_cast<std::uint8_t>(i),static_cast<std::uint8_t>(i>>4),255,250},true);}catch(...){}sensitive.clear();}
+ std::cout<<"Telnet 27 wire/display checks +4096 malformed cases per mode passed\n";
 }
