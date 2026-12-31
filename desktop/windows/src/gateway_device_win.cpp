@@ -16,18 +16,19 @@ constexpr std::string_view upnp="urn:schemas-upnp-org:device-1-0";
 constexpr std::size_t body_cap=256*1024;
 struct Wsa{Wsa(){WSADATA d{};if(WSAStartup(MAKEWORD(2,2),&d))throw std::runtime_error("SSDP: Winsock недоступен");}~Wsa(){WSACleanup();}};
 struct Udp{SOCKET s=INVALID_SOCKET;~Udp(){if(s!=INVALID_SOCKET)closesocket(s);}};
+enum class PeerPolicy {gateway_only,selected_device};
 struct Guard{
-    const LanScope* scope;std::string gateway;std::stop_token stop;const std::function<bool()>& owner;bool revoked=false;
+    const LanScope* scope;std::string gateway;std::stop_token stop;const std::function<bool()>& owner;bool revoked=false;PeerPolicy policy=PeerPolicy::gateway_only;
     std::string source()const{return scope?scope->source:"127.0.0.1";}
     bool current(bool exact=false)noexcept{
         try{
             if(revoked||stop.stop_requested()||(scope&&!owner)||(owner&&!owner()))throw std::runtime_error("owner");
-            if(scope){if(exact){auto snapshot=observe_network_scope();if(!scope->hardware||!snapshot.owns_exact_scope(*scope)||snapshot.scope_digest(*scope).empty()||snapshot.route_digest.empty()||!snapshot.gateway_inventory_complete||lan_gateway_address(*scope,snapshot.gateway_routes)!=gateway||!lan_endpoint_onlink(*scope,gateway))throw std::runtime_error("scope");}}
+            if(scope){if(exact){auto snapshot=observe_network_scope();if(!scope->hardware||!snapshot.owns_exact_scope(*scope)||snapshot.scope_digest(*scope).empty()||snapshot.route_digest.empty()||!lan_endpoint_onlink(*scope,gateway))throw std::runtime_error("scope");if(policy==PeerPolicy::gateway_only){if(!snapshot.gateway_inventory_complete||lan_gateway_address(*scope,snapshot.gateway_routes)!=gateway)throw std::runtime_error("gateway");}else if(!lan_guided_target(*scope,gateway))throw std::runtime_error("selected device");}}
             else if(gateway!="127.0.0.1")throw std::runtime_error("loopback");
             return true;
         }catch(...){revoked=true;return false;}
     }
-    void require(bool exact=false){if(!current(exact))throw std::runtime_error("Шлюз или локальная сеть больше не подтверждены");}
+    void require(bool exact=false){if(!current(exact))throw std::runtime_error(policy==PeerPolicy::gateway_only?"Шлюз или локальная сеть больше не подтверждены":"Локальная конечная точка или сеть больше не подтверждены");}
 };
 sockaddr_in ipv4(std::string_view host,unsigned short port){sockaddr_in a{};a.sin_family=AF_INET;a.sin_port=htons(port);std::string value(host);if(InetPtonA(AF_INET,value.c_str(),&a.sin_addr)!=1)throw std::invalid_argument("Неверный IPv4");return a;}
 std::string literal(const sockaddr_in& from){char ip[INET_ADDRSTRLEN]{};return InetNtopA(AF_INET,const_cast<IN_ADDR*>(&from.sin_addr),ip,sizeof(ip))?ip:"";}
@@ -70,7 +71,7 @@ int prereq(void* opaque,char* remote,char* local,int port,int)noexcept{
 }
 int progress(void* opaque,curl_off_t,curl_off_t,curl_off_t,curl_off_t)noexcept{return static_cast<Guard*>(opaque)->current()?0:1;}
 void transfer(Guard& owner,const DeviceUrl& url,Response& out){
-    owner.require(true);if(url.host!=owner.gateway)throw std::invalid_argument("HTTP не относится к выбранному шлюзу");
+    owner.require(true);if(url.host!=owner.gateway)throw std::invalid_argument(owner.policy==PeerPolicy::gateway_only?"HTTP не относится к выбранному шлюзу":"HTTP не относится к выбранному устройству");
     Curl curl;auto* p=curl.p;auto endpoint=url.string(),source=owner.source();Prereq receipt{owner,url};
     opt(p,CURLOPT_URL,endpoint.c_str());opt(p,CURLOPT_PROTOCOLS_STR,url.scheme.c_str());opt(p,CURLOPT_REDIR_PROTOCOLS_STR,url.scheme.c_str());opt(p,CURLOPT_PROXY,"");opt(p,CURLOPT_NOPROXY,"*");opt(p,CURLOPT_FOLLOWLOCATION,0L);
     opt(p,CURLOPT_NETRC,static_cast<long>(CURL_NETRC_IGNORED));opt(p,CURLOPT_HTTPAUTH,static_cast<long>(CURLAUTH_NONE));opt(p,CURLOPT_UNRESTRICTED_AUTH,0L);
@@ -110,7 +111,15 @@ GatewayIdentity gateway_parse_igd_description(std::string_view xml,const Gateway
 std::vector<GatewayIgd> gateway_discover_igd(const LanScope& scope,const std::string& gateway,std::stop_token stop,std::function<bool()> owner){Guard guard{&scope,gateway,stop,owner};return collect_igd(guard,0);}
 GatewayIdentity gateway_read_igd(const LanScope& scope,const std::string& gateway,const GatewayIgd& igd,std::stop_token stop,std::function<bool()> owner){Guard guard{&scope,gateway,stop,owner};return read_igd(guard,igd);}
 GatewayWebReceipt gateway_probe_web(const LanScope& scope,const std::string& gateway,bool https,std::stop_token stop,std::function<bool()> owner){Guard guard{&scope,gateway,stop,owner};return probe_web(guard,https,https?443:80);}
+GatewayWebReceipt device_probe_web(const LanScope& scope,const std::string& host,unsigned short port,bool https,std::stop_token stop,std::function<bool()> owner){
+    if(!port||!owner||!lan_guided_target(scope,host))throw std::invalid_argument("Выбранный локальный IPv4/порт не подтверждён");
+    Guard guard{&scope,host,stop,owner,false,PeerPolicy::selected_device};return probe_web(guard,https,port);
+}
 std::vector<GatewayIgd> gateway_igd_loopback_fixture(unsigned short port,std::stop_token stop,std::function<bool()> owner){if(port<1024||port==1900)throw std::invalid_argument("Некорректный fixture порт");Guard guard{nullptr,"127.0.0.1",stop,owner};return collect_igd(guard,port);}
 GatewayIdentity gateway_read_igd_loopback_fixture(const GatewayIgd& igd,std::stop_token stop,std::function<bool()> owner){Guard guard{nullptr,"127.0.0.1",stop,owner};return read_igd(guard,igd);}
 GatewayWebReceipt gateway_web_loopback_fixture(unsigned short port,bool https,std::stop_token stop,std::function<bool()> owner){if(port<1024)throw std::invalid_argument("Некорректный fixture порт");Guard guard{nullptr,"127.0.0.1",stop,owner};return probe_web(guard,https,port);}
+GatewayWebReceipt device_web_loopback_fixture(const std::string& host,unsigned short port,bool https,std::stop_token stop,std::function<bool()> owner){
+    if(port<1024||host!="127.0.0.1")throw std::invalid_argument("Некорректная fixture конечная точка");
+    Guard guard{nullptr,host,stop,owner,false,PeerPolicy::selected_device};return probe_web(guard,https,port);
+}
 }

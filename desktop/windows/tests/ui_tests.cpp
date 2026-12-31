@@ -678,7 +678,7 @@ int wmain(int argc,wchar_t** argv) {
         invoke_id(186);if(!until([&]{return child(hwnd,25040)!=nullptr;}))throw std::runtime_error("Actual network adapter selector missing");
         {
             auto lan_text=[&](int id){auto ctl=child(hwnd,id);wchar_t b[512]{};DWORD_PTR got=0;if(!ctl||!SendMessageTimeoutW(ctl,WM_GETTEXT,512,reinterpret_cast<LPARAM>(b),SMTO_ABORTIFHUNG,500,&got))return std::wstring{};return std::wstring(b);};
-            auto actual_card=[&]{return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,25041)&&child(hwnd,26044)&&child(hwnd,26046)&&child(hwnd,26047)&&child(hwnd,26048)&&child(hwnd,26049)&&!IsWindowEnabled(child(hwnd,26047))&&!child(hwnd,26050)&&!child(hwnd,26051)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
+            auto actual_card=[&]{return lan_text(26040).starts_with(L"Мой IPv4: ")&&lan_text(26041).starts_with(L"Шлюз адаптера: ")&&child(hwnd,26042)&&child(hwnd,25041)&&child(hwnd,26044)&&child(hwnd,26046)&&child(hwnd,26047)&&child(hwnd,26048)&&child(hwnd,26049)&&!IsWindowEnabled(child(hwnd,26047))&&!child(hwnd,26050)&&!child(hwnd,26051)&&!child(hwnd,26054)&&!child(hwnd,26055)&&!child(hwnd,26056)&&(!IsWindowEnabled(child(hwnd,26042))||lan_text(26041)!=L"Шлюз адаптера: Не определён");};
             if(!until(actual_card))throw std::runtime_error("Passive gateway/own device card missing or unknown action enabled");
             RECT before{};GetWindowRect(hwnd,&before);const bool maximized=IsZoomed(hwnd)!=FALSE;std::size_t reports_before=0;{contour::Store saved(data,true);reports_before=saved.reports().size();}
             snapshot(hwnd,evidence/L"network-gateway-card-wide.png");ShowWindow(hwnd,SW_RESTORE);
@@ -704,7 +704,7 @@ int wmain(int argc,wchar_t** argv) {
                 api_draft=true;invoke_id(186);if(!until(actual_card))throw std::runtime_error("Gateway draft return did not preserve passive current panel");
             }
             {contour::Store saved(data,true);if(saved.reports().size()!=reports_before)throw std::runtime_error("Opening/resizing/declining passive gateway card or API draft created a report");}
-            std::ofstream(evidence/L"network-gateway-controls-ui.txt")<<"Actual scan/IGD/HTTP/HTTPS controls, details/Open unavailable without receipt; owner prompts declined="<<gateway_declines<<"; numeric API draft/blank credentials="<<api_draft<<"; no report/scan/auth initiated.\n";
+            std::ofstream(evidence/L"network-gateway-controls-ui.txt")<<"Actual scan/IGD/HTTP/HTTPS controls, details/Open unavailable without receipt; no selected-device web actions without selection; owner prompts declined="<<gateway_declines<<"; numeric API draft/blank credentials="<<api_draft<<"; no report/scan/auth initiated.\n";
             std::ofstream(evidence/L"network-declarations-ui.txt")<<"Actual wide/compact current LAN service action; explicit decline if exact scope available, no report/scan/auth initiated. Decline exercised="<<declined_services<<"\n";
             std::ofstream(evidence/L"network-gateway-card.txt")<<"Actual passive selected adapter own IPv4 and gateway labels, wide and compact; no report created; no API/scan/auth initiated. Gateway action enabled="<<IsWindowEnabled(child(hwnd,26042))<<"\\n";
         }

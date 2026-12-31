@@ -12,12 +12,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   try:
    self.server.requests.append(self.path)
+   assert self.headers.get("Host")==f"127.0.0.1:{self.server.server_port}"
    assert not self.headers.get("Authorization") and not self.headers.get("Cookie") and not self.headers.get("Proxy-Authorization")
    mode=self.server.mode
    if mode=="main" and self.path=="/igd.xml":
     body=b"<root xmlns='urn:schemas-upnp-org:device-1-0'><URLBase>http://127.0.0.2/never</URLBase><device><deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:2</deviceType><friendlyName>Owned gateway</friendlyName><manufacturer>Fixture manufacturer</manufacturer><modelName>Fixture 188.22</modelName><serviceList><service><controlURL>http://127.0.0.2/never</controlURL></service></serviceList></device></root>"
     code=200;mime="text/xml"
-   elif mode in ("main","tls") and self.path=="/":body=b"<html>Owned local web response</html>";code=200;mime="text/html; charset=utf-8"
+   elif mode in ("main","tls","peer","peer-tls") and self.path=="/":body=b"<html>Owned local web response</html>";code=200;mime="text/html; charset=utf-8"
    elif mode=="redirect" and self.path=="/":body=b"";code=302;mime="text/plain"
    elif mode=="login" and self.path=="/":body=b"Authentication required";code=401;mime="text/plain"
    elif mode=="json" and self.path=="/":body=b"{}";code=200;mime="application/json"
@@ -36,9 +37,9 @@ with tempfile.TemporaryDirectory(prefix="contour-igd-owner-") as tmp:
  with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as udp:
   udp.bind(("127.0.0.1",0));udp.settimeout(.2)
   try:
-   for mode in ("main","redirect","tls","login","json","empty"):
+   for mode in ("main","redirect","tls","login","json","empty","peer","peer-tls"):
     srv=http.server.ThreadingHTTPServer(("127.0.0.1",0),Handler);srv.mode=mode;srv.requests=[]
-    if mode=="tls":srv.socket=tls.wrap_socket(srv.socket,server_side=True)
+    if mode in ("tls","peer-tls"):srv.socket=tls.wrap_socket(srv.socket,server_side=True)
     servers[mode]=srv;th=threading.Thread(target=srv.serve_forever,daemon=True);th.start();threads.append(th)
    def packet(st,location):
     return ("HTTP/1.1 200 OK\r\nLOCATION: "+location+"\r\nST: "+st+"\r\nUSN: uuid:owned-fixture::"+st+"\r\nSERVER: owned\r\n\r\n").encode()
@@ -61,12 +62,18 @@ with tempfile.TemporaryDirectory(prefix="contour-igd-owner-") as tmp:
    subprocess.run(args,check=True,timeout=45);time.sleep(.25)
    assert counts=={"urn:schemas-upnp-org:device:InternetGatewayDevice:1":2,"urn:schemas-upnp-org:device:InternetGatewayDevice:2":1},counts
    assert servers["main"].requests==["/igd.xml","/"] and servers["redirect"].requests==["/","/"] and servers["tls"].requests==[] and servers["login"].requests==["/"] and servers["json"].requests==["/"] and servers["empty"].requests==["/"],{m:s.requests for m,s in servers.items()}
+   subprocess.run([sys.argv[1],"peer"]+[str(servers[m].server_port) for m in ("peer","redirect","peer-tls","login","json","empty")],check=True,timeout=20)
+   assert servers["peer"].requests==["/"] and servers["peer-tls"].requests==[] and servers["redirect"].requests==["/","/","/"] and servers["login"].requests==["/","/"] and servers["json"].requests==["/","/"] and servers["empty"].requests==["/","/"] and servers["main"].requests==["/igd.xml","/"],{m:s.requests for m,s in servers.items()}
    subprocess.run(["certutil","-f","-addstore","Root",str(der)],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);trusted=True
    subprocess.run([sys.argv[1],"trusted",str(servers["tls"].server_port)],check=True,timeout=20)
    assert servers["tls"].requests==["/"],servers["tls"].requests
+   subprocess.run([sys.argv[1],"peer-trusted",str(servers["peer-tls"].server_port)],check=True,timeout=20)
+   assert servers["peer-tls"].requests==["/"],servers["peer-tls"].requests
    subprocess.run(["certutil","-f","-delstore","Root",thumb],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL);trusted=False
    subprocess.run([sys.argv[1],"untrusted",str(servers["tls"].server_port)],check=True,timeout=20)
    assert servers["tls"].requests==["/"],servers["tls"].requests
+   subprocess.run([sys.argv[1],"peer-untrusted",str(servers["peer-tls"].server_port)],check=True,timeout=20)
+   assert servers["peer-tls"].requests==["/"],servers["peer-tls"].requests
    assert not errors,errors
   finally:
    stop.set()
