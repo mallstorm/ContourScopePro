@@ -12,7 +12,7 @@ concurrency:
 jobs:
   owned-vpn-emulator:
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -46,7 +46,13 @@ jobs:
           adb version
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;x86_64' --force
           "$ANDROID_HOME/emulator/emulator" -avd ContourOwnedQA -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -cores 2 -accel on >qa-evidence/emulator.log 2>&1 &
-          timeout 420 adb wait-for-device
+          EMU_PID=$!
+          for trial in $(seq 1 60); do
+            if ! kill -0 "$EMU_PID" 2>/dev/null; then tail -100 qa-evidence/emulator.log; exit 1; fi
+            if adb devices | grep -q "emulator-.*device$"; then break; fi
+            sleep 4
+          done
+          timeout 20 adb wait-for-device
           timeout 420 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 4; done'
           adb shell getprop ro.product.cpu.abilist | tee qa-evidence/abi.txt
           adb shell getprop ro.build.version.sdk | tee qa-evidence/sdk.txt
@@ -61,6 +67,12 @@ jobs:
           set -euo pipefail
           adb install signed/ContourScopePro-1.10.60.apk
           adb shell dumpsys package ms.contour.scope | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee qa-evidence/package.txt
+          mkdir -p "$RUNNER_TEMP/qa-singbox"
+          curl --fail --location --retry 3 "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" -o "$RUNNER_TEMP/qa-singbox.tar.gz"
+          echo "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968  $RUNNER_TEMP/qa-singbox.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/qa-singbox.tar.gz" -C "$RUNNER_TEMP/qa-singbox"
+          export QA_SINGBOX="$(find "$RUNNER_TEMP/qa-singbox" -type f -name sing-box -print -quit)"
+          test -x "$QA_SINGBOX"
           python3 qa/android-vpn-owned.py
       - name: Collect device logs and screenshot
         if: always()

@@ -117,12 +117,12 @@ def xml(name="ui"):
     x=adb("shell","cat","/sdcard/qa-window.xml",timeout=15)
     (E/(name+".xml")).write_text(x)
     return ET.fromstring(x)
-def tap(wanted,timeout=35,contains=False,required=True):
+def tap(wanted,timeout=35,contains=False,required=True,last=False):
     stop=time.monotonic()+timeout
     while time.monotonic()<stop:
         try:
             root=xml()
-            for n in root.iter("node"):
+            for n in list(root.iter("node"))[::(-1 if last else 1)]:
                 vals=(n.get("text",""),n.get("content-desc",""))
                 match=any(wanted in v if contains else wanted==v for v in vals)
                 if not match or n.get("enabled")!="true":continue
@@ -139,6 +139,9 @@ def tap(wanted,timeout=35,contains=False,required=True):
 def typ(value):
     adb("shell","input text "+shlex.quote(value));time.sleep(.7)
 def back():adb("shell","input","keyevent","4");time.sleep(.7)
+def hide_keyboard():
+    info=adb("shell","dumpsys input_method",check=False)
+    if "mInputShown=true" in info or "mIsInputViewShown=true" in info:back()
 def routing():
     adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","keys","--ei","routeTab","0")
     time.sleep(3)
@@ -177,9 +180,18 @@ public class Probe extends Activity {
   try { for(InetAddress a:InetAddress.getAllByName(nonce+".qa.contour.test"))if(a.getHostAddress().equals("198.18.0.42"))return "DNS_OK";return "DNS_OTHER"; }
   catch(Exception e){return "FAIL_"+e.getClass().getSimpleName();}
  }
+ private String localSocks(){
+  try(Socket s=new Socket(new Proxy(Proxy.Type.SOCKS,new InetSocketAddress("127.0.0.1",1080)))){
+   s.connect(new InetSocketAddress("10.0.2.2",19081),4500);s.setSoTimeout(4500);
+   s.getOutputStream().write(("GET /dpi?who="+getPackageName()+" HTTP/1.1\r\nHost: qa.contour.test\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));
+   s.getOutputStream().flush();ByteArrayOutputStream b=new ByteArrayOutputStream();
+   byte[] buf=new byte[256];int n;while((n=s.getInputStream().read(buf))!=-1&&b.size()<1024)b.write(buf,0,n);
+   return b.toString("UTF-8").contains("DIRECT")?"LOCAL_SOCKS_OK":"OTHER";
+  }catch(Exception e){return "FAIL_"+e.getClass().getSimpleName();}
+ }
  @Override public void onCreate(Bundle b){super.onCreate(b);String nonce=getIntent().getStringExtra("nonce");
-  new Thread(()->{String tcp=get("198.18.0.42");String alias=get("10.0.2.2");String u=udp();String d=dns(nonce);
-   Log.i("ContourQA","RESULT "+nonce+" "+getPackageName()+" tcp="+tcp+" alias="+alias+" udp="+u+" dns="+d);runOnUiThread(()->finish());}).start();
+  new Thread(()->{String tcp=get("198.18.0.42");String alias=get("10.0.2.2");String u=udp();String d=dns(nonce);String l=nonce.startsWith("dpi")?localSocks():"NA";
+   Log.i("ContourQA","RESULT "+nonce+" "+getPackageName()+" tcp="+tcp+" alias="+alias+" udp="+u+" dns="+d+" localSocks="+l);runOnUiThread(()->finish());}).start();
  }
 }
 '''.replace("PACKAGE",pkg)
@@ -209,49 +221,214 @@ def probe(pkg,nonce,expected_tcp=None):
             return row
         time.sleep(2)
     raise RuntimeError("test app result timeout: "+pkg)
+
+def tap_scroll(wanted,contains=False):
+    if tap(wanted,timeout=3,contains=contains,required=False):return
+    size=adb("shell","wm size")
+    sizes=re.findall(r"(\d+)x(\d+)",size);w,h=map(int,sizes[-1])
+    for dy in (1,1,1,1,-1,-1,-1,-1):
+        a,b=(int(h*.78),int(h*.32)) if dy==1 else (int(h*.32),int(h*.78))
+        adb("shell","input","swipe",str(w//2),str(a),str(w//2),str(b),"500")
+        if tap(wanted,timeout=3,contains=contains,required=False):return
+    raise RuntimeError("UI control not reachable: "+wanted)
+def wait_visible(text, timeout=35):
+    end=time.monotonic()+timeout
+    while time.monotonic()<end:
+        try:
+            root=xml()
+            if any(text==n.get("text") for n in root.iter("node")):return True
+        except (RuntimeError,ET.ParseError,subprocess.TimeoutExpired):pass
+        time.sleep(1)
+    return False
+def status(label):
+    out=adb("shell","dumpsys connectivity")
+    (E/(label+"-connectivity.txt")).write_text(out)
+    logcat=adb("logcat","-d","-s","ContourQA:I","VpnDiagnostics:V","*:S",check=False)
+    (E/(label+"-filteredlog.txt")).write_text(logcat)
+    snap(label)
+def dashboard():
+    routing()
+    # Main activity route may restore an existing settings page. Expected top selector appears.
+def stop():
+    dashboard()
+    if tap("Отключить",timeout=5,required=False):
+        if not wait_visible("Подключить",25):raise RuntimeError("VPN did not stop")
+    elif tap("Отмена",timeout=2,required=False):
+        if not wait_visible("Подключить",25):raise RuntimeError("pending VPN did not stop")
+def choose_mode(label):
+    tap("Режим",contains=True,timeout=15);tap(label)
+def start(label,mode):
+    choose_mode(mode);tap("Подключить")
+    # The OS consent is only approved in this disposable test user.
+    tap("OK",timeout=5,required=False) or tap("ОК",timeout=5,required=False)
+    if not wait_visible("Отключить",45):
+        status(label+"-not-active")
+        raise RuntimeError("VPN mode did not report active")
+    time.sleep(5);status(label+"-active")
+def import_profile(uri,name):
+    tap("Импорт");tap("HTTPS-ссылка, профили или JSON");typ(uri);hide_keyboard()
+    tap("Импортировать");tap(name,contains=True,timeout=45)
+def choose_scope(mode,toggles=()):
+    tap("Приложения VPN");tap("Приложения")
+    tap(mode)
+    if mode!="Все" and toggles:
+        tap("Найти приложение");typ("ms.contour.qa.")
+        for label in toggles:tap(label)
+    hide_keyboard();tap("Сохранить");back()
+    if not wait_visible("Подключить",8):dashboard()
+def verdict(mode,detail):
+    log("MATRIX "+mode+" "+detail)
+    with (E/"matrix.txt").open("a") as f:f.write(mode+"\t"+detail+"\n")
+def server_case(name,scope,wanted,toggles=()):
+    stop();choose_scope(scope,toggles);start(name,"Через сервер")
+    rows=[]
+    for i,pkg in enumerate(PKGS):rows.append(probe(pkg,name+str(i)))
+    good=True
+    for i,row in enumerate(rows):
+        selected=i in wanted
+        tcp=("tcp=VIA_PROXY" in row)==selected
+        udp=("udp=UDP_OK" in row)==selected
+        dns=("dns=DNS_OK" in row)==selected
+        verdict(name+":"+PKGS[i],f"expected={'VPN' if selected else 'DIRECT'} tcp={'PASS' if tcp else 'FAIL'} udp={'PASS' if udp else 'FAIL'} dns={'PASS' if dns else 'FAIL'}")
+        good=good and tcp and udp and dns
+        if not selected and "alias=DIRECT" not in row:good=False
+    status(name+"-after")
+    verdict(name,"PASS" if good else "FAIL")
+    return good
+def local_case():
+    stop();choose_scope("Все");start("local","Без сервера")
+    rows=[probe(p,"local"+str(i)) for i,p in enumerate(PKGS)]
+    ok=all("alias=DIRECT" in r and "tcp=VIA_PROXY" not in r for r in rows)
+    status("local-after");verdict("LOCAL","DIRECT transport PASS; TUN owner/counters in evidence" if ok else "FAIL")
+    return ok
+def hosts_case():
+    stop();choose_scope("Все")
+    tap("Режим",contains=True);tap("Свои адреса",last=True)
+    tap("Добавить правило")
+    tap("Сайт: example.com www.example.com");typ("hosts.qa.contour.test")
+    tap("Куда вести: IP-адрес");typ(TEST);hide_keyboard();tap("Сохранить и применить")
+    dashboard();start("hosts","Свои адреса")
+    row=probe(PKGS[0],"hosts")
+    ok="dns=DNS_OK" in row and "alias=DIRECT" in row and "tcp=VIA_PROXY" not in row
+    status("hosts-after");verdict("HOSTS","DNS override and direct TCP PASS" if ok else "FAIL")
+    return ok
+def singbox_case(tmp):
+    stop();choose_scope("Все")
+    executable=os.environ.get("QA_SINGBOX")
+    if not executable:raise RuntimeError("QA server binary unavailable")
+    key=tmp/"qa-tls.key";crt=tmp/"qa-tls.crt"
+    run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=qa.contour.test","-keyout",str(key),"-out",str(crt))
+    import json,secrets
+    password=secrets.token_hex(16)
+    cfg=tmp/"anytls.json"
+    cfg.write_text(json.dumps({"log":{"level":"warn"},"inbounds":[{"type":"anytls","tag":"own-test","listen":"127.0.0.1","listen_port":19084,"users":[{"name":"disposable","password":password}],"tls":{"enabled":True,"certificate_path":str(crt),"key_path":str(key)}}],"outbounds":[{"type":"socks","tag":"only-owned-fixture","server":"127.0.0.1","server_port":SOCKS,"version":"5"}],"route":{"final":"only-owned-fixture"}}))
+    run(executable,"check","-c",str(cfg))
+    with (E/"anytls-server.txt").open("w") as f:
+        server=subprocess.Popen([executable,"run","-c",str(cfg)],stdout=f,stderr=subprocess.STDOUT)
+        try:
+            for _ in range(20):
+                try:
+                    with socket.create_connection(("127.0.0.1",19084),.2):break
+                except OSError:time.sleep(.3)
+            else:raise RuntimeError("local AnyTLS server failed")
+            # Explicit insecure only for this disposable local self-signed fixture; no shipping policy change.
+            import_profile("anytls://"+password+"@10.0.2.2:19084?insecure=1#QA-ANYTLS","QA-ANYTLS")
+            start("singbox","sing-box")
+            rows=[probe(p,"singbox"+str(i)) for i,p in enumerate(PKGS)]
+            ok=all("tcp=VIA_PROXY" in r for r in rows)
+            for i,r in enumerate(rows):verdict("SINGBOX:"+PKGS[i],"tcp="+str("tcp=VIA_PROXY" in r)+" udp="+str("udp=UDP_OK" in r)+" dns="+str("dns=DNS_OK" in r))
+            status("singbox-after");verdict("SINGBOX","TCP PASS" if ok else "TCP FAIL")
+            return ok
+        finally:
+            try:stop()
+            except Exception:pass
+            server.terminate()
+            try:server.wait(3)
+            except subprocess.TimeoutExpired:server.kill()
+def dpi_proxy_case():
+    stop()
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi")
+    time.sleep(3)
+    tap_scroll("Прокси без VPN");tap_scroll("Запустить")
+    if not wait_visible("Остановить",30):
+        status("dpi-proxy-not-active");raise RuntimeError("DPI native proxy not active")
+    row=probe(PKGS[0],"dpi-proxy")
+    ok="localSocks=LOCAL_SOCKS_OK" in row and "alias=DIRECT" in row
+    status("dpi-proxy-after")
+    # Standalone local proxy must not implicitly put ordinary application sockets into VPN.
+    verdict("DPI_PROXY","local explicit SOCKS and direct alias PASS" if ok else "FAIL")
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi")
+    tap("Остановить",timeout=12)
+    return ok
+def dpi_vpn_case(name,title,selected,toggles=()):
+    stop()
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi")
+    time.sleep(2)
+    if tap("Остановить",timeout=3,required=False):time.sleep(2)
+    tap_scroll(title)
+    if toggles:
+        tap("Приложения");tap("Поиск");typ("ms.contour.qa.")
+        for app in toggles:tap(app)
+        hide_keyboard();tap("Старт")
+    tap_scroll("Запустить")
+    tap("OK",timeout=5,required=False) or tap("ОК",timeout=4,required=False)
+    if not wait_visible("Остановить",30):
+        status(name+"-not-active");raise RuntimeError("DPI VPN native process did not activate")
+    status(name+"-active")
+    rows=[probe(pkg,name+str(i)) for i,pkg in enumerate(PKGS)]
+    status(name+"-after")
+    # Direct endpoint traffic by itself cannot establish bypass vs in-TUN for a direct DPI route.
+    # Persist OS UID-range/network and app state, label transport only; no invented scope proof.
+    ok=all("alias=DIRECT" in row and "tcp=VIA_PROXY" not in row for row in rows)
+    verdict(name,("DIRECT transport reachable; per-UID scope requires actual system evidence" if ok else "DIRECT transport failed")+" expected VPN indices="+str(selected))
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi")
+    tap_scroll("Остановить")
+    return False  # only direct transport + state, not yet proof of exact UID path
+def cards_case():
+    stop()
+    tap("Карточки приложений");tap("Добавить")
+    # Prefer unique test labels; if the picker is a paged catalogue, missing controls are reported honestly.
+    tap("Найти приложение",timeout=5,required=False)
+    if wait_visible("Найти приложение",3):typ("QA-Alpha")
+    tap("QA-Alpha");hide_keyboard()
+    if not tap("По отдельности: 1",timeout=6,required=False):tap("Добавить и выбрать серверы")
+    if not tap("Напрямую",contains=True,timeout=6,required=False):
+        back();tap_scroll("Напрямую",contains=True)
+    hide_keyboard()
+    tap("Сохранить",timeout=5,required=False)
+    tap("Включить")
+    tap("OK",timeout=5,required=False) or tap("ОК",timeout=5,required=False)
+    if not wait_visible("Выключить",35):
+        status("cards-not-active");raise RuntimeError("App routes mode did not activate")
+    time.sleep(3);status("cards-active")
+    a=probe(PKGS[0],"cards0");b=probe(PKGS[1],"cards1")
+    ok=all("alias=DIRECT" in r and "tcp=VIA_PROXY" not in r for r in (a,b))
+    status("cards-after");verdict("CARDS_DIRECT","direct transport PASS; inspect actual service ownership" if ok else "FAIL")
+    tap("Выключить",timeout=5,required=False)
+    return ok
 def main():
+    outcomes={}
     with Server(("127.0.0.1",SOCKS),Fixture) as socks,Server(("127.0.0.1",HTTP),Direct) as direct,tempfile.TemporaryDirectory() as d:
+        tmp=pathlib.Path(d)
         for srv in (socks,direct):threading.Thread(target=srv.serve_forever,daemon=True).start()
-        for p,l in zip(PKGS,["QA-Alpha","QA-Beta"]):build_probe(p,l,pathlib.Path(d))
+        for p,l in zip(PKGS,["QA-Alpha","QA-Beta"]):build_probe(p,l,tmp)
         base=probe(PKGS[0],"baseline")
         assert "alias=DIRECT" in base and "tcp=VIA_PROXY" not in base,"baseline not isolated"
-        routing()
-        tap("Импорт")
-        tap("HTTPS-ссылка, профили или JSON")
-        typ("socks5://10.0.2.2:19080#QA-OWNED")
-        back()
-        tap("Импортировать")
-        tap("QA-OWNED",contains=True,timeout=45)
-        # Only Alpha; Beta must remain outside the VPN.
-        tap("Приложения VPN")
-        tap("Приложения",contains=False)
-        tap("Только эти")
-        tap("Найти приложение")
-        typ("ms.contour.qa.alpha")
-        tap("QA-Alpha")
-        back()
-        tap("Сохранить")
-        back()
-        tap("Режим",contains=True,timeout=20)
-        tap("Через сервер")
-        tap("Подключить")
-        tap("OK",timeout=10,required=False) or tap("ОК",timeout=8,required=False)
-        deadline=time.monotonic()+45
-        while time.monotonic()<deadline:
-            out=adb("shell","dumpsys","connectivity")
-            (E/"connect-vpn.txt").write_text(out)
-            # Exact owner is independently confirmed via app's actual service log too.
-            if "ms.contour.scope" in out and "VPN" in out:break
-            time.sleep(2)
-        time.sleep(8);snap("vpn-on")
-        a=probe(PKGS[0],"onlyalpha","VIA_PROXY")
-        b=probe(PKGS[1],"excluded")
-        assert "tcp=VIA_PROXY" not in b and "alias=DIRECT" in b,"excluded app went through VPN"
-        log("SCOPED_TCP_PASS owner app versus excluded app")
-        if "udp=UDP_OK" not in a:log("SCOPED_UDP_NOT_CONFIRMED")
-        else:log("SCOPED_UDP_PASS")
-        if "dns=DNS_OK" not in a:log("SCOPED_DNS_NOT_CONFIRMED")
-        else:log("SCOPED_DNS_PASS")
-        # Do not claim DNS/UDP passed merely because TCP did.
-        if "udp=UDP_OK" not in a or "dns=DNS_OK" not in a:raise AssertionError("TCP path proved; UDP or DNS fixture not yet confirmed")
+        routing();import_profile("socks5://10.0.2.2:19080#QA-OWNED","QA-OWNED")
+        cases=[("SERVER_ONLY",lambda:server_case("only","Только эти",{0},("QA-Alpha",))),
+               ("SERVER_EXCEPT",lambda:server_case("except","Кроме этих",{0},("QA-Alpha","QA-Beta"))),
+               ("SERVER_ALL",lambda:server_case("all","Все",{0,1})),
+               ("HOSTS",hosts_case),("LOCAL",local_case),("SINGBOX",lambda:singbox_case(tmp)),
+               ("DPI_PROXY",dpi_proxy_case),("DPI_VPN_ONLY",lambda:dpi_vpn_case("dpionly","VPN: только выбранные",[0],("QA-Alpha",))),
+               ("DPI_VPN_EXCEPT",lambda:dpi_vpn_case("dpiexcept","VPN: все, кроме выбранных",[0],("QA-Alpha","QA-Beta"))),
+               ("DPI_VPN_ALL",lambda:dpi_vpn_case("dpiall","VPN: все приложения",[0,1])),("CARDS_DIRECT",cards_case)]
+        for name,f in cases:
+            try:outcomes[name]=bool(f())
+            except Exception as e:
+                outcomes[name]=False;verdict(name,"NOT_PROVED: "+type(e).__name__+" "+str(e)[:180])
+                status(name+"-failure")
+                try:adb("shell","am","force-stop","ms.contour.scope");time.sleep(2);dashboard()
+                except Exception as reset:log("reset: "+type(reset).__name__)
+        for name,ok in outcomes.items():log("SUMMARY "+name+" "+("PASS" if ok else "NOT_PROVED"))
+        if not all(outcomes.values()):raise AssertionError("Mode matrix contains unverified behavior")
 if __name__=="__main__":main()
