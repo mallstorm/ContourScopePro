@@ -28,10 +28,12 @@ bool ConsoleClient::scoped_current() noexcept {
     if(scope_)clear_scoped();return false;
 }
 void ConsoleClient::require_current(std::stop_token stop){
-    if(stop!=scoped_stop_||!scoped_current()){clear_scoped();throw std::runtime_error("Telnet: разрешение сеанса отозвано");}
+    if(stop!=scoped_stop_)throw std::invalid_argument("Telnet: неверный токен сеанса");
+    if(!scoped_current()){clear_scoped();throw std::runtime_error("Telnet: разрешение сеанса отозвано");}
 }
 std::string ConsoleClient::receive(std::stop_token stop,std::chrono::milliseconds timeout){
     if(scope_){
+        if(stop!=scoped_stop_)throw std::invalid_argument("Telnet: неверный токен сеанса");
         try{
             require_current(stop);
             std::array<std::uint8_t,4096> b{};RxWipe wipe_rx{b};

@@ -38,6 +38,11 @@ int main(int argc,char** argv){
             auto proof=lease->receipt();require(proof&&proof->source=="127.0.0.1"&&proof->peer=="127.0.0.1"&&proof->port==port&&proof->source_port&&proof->interface_index,"actual exact source/peer/index");
             reject([&]{ConsoleClient duplicate("127.0.0.1",port,tls,lease,token);},"duplicate");
             require(c.scoped_current(),"duplicate disturbed original");
+            std::stop_source foreign_token;foreign_token.request_stop();
+            reject([&]{(void)c.receive(foreign_token.get_token(),100ms);},"foreign token receive");
+            reject([&]{c.send_line("foreign token",foreign_token.get_token());},"foreign token send");
+            require(c.scoped_current()&&!lease->revoked(),"foreign token disturbed original");
+
             auto until=std::chrono::steady_clock::now()+8s;std::string text;
             while(text!="ready!\n"){require(std::chrono::steady_clock::now()<until,"greeting deadline");text+=c.receive(token,100ms);}
             reject([&]{c.send_line("no\nsecond",token);},"multiline allowed");
