@@ -46,7 +46,20 @@ jobs:
           adb version
           timeout 20 adb start-server
           trap 'echo "EMULATOR BOOT FAILURE"; tail -200 qa-evidence/emulator.log || true; timeout 10 adb devices -l || true' ERR
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;x86_64' --force
+          export ANDROID_USER_HOME="$RUNNER_TEMP/contour-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;x86_64' --path "$ANDROID_AVD_HOME/ContourOwnedQA.avd" --force
+          # Some avdmanager versions put the root index in another Android home. Only repair the index if a real generated device config exists.
+          test -s "$ANDROID_AVD_HOME/ContourOwnedQA.avd/config.ini"
+          if [ ! -s "$ANDROID_AVD_HOME/ContourOwnedQA.ini" ]; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/ContourOwnedQA.avd" > "$ANDROID_AVD_HOME/ContourOwnedQA.ini"
+          fi
+          ls -l "$ANDROID_AVD_HOME" | tee qa-evidence/avd-directory.txt
+          "$ANDROID_HOME/emulator/emulator" -list-avds | tee qa-evidence/avd-list.txt
+          grep -Fxq ContourOwnedQA qa-evidence/avd-list.txt
           "$ANDROID_HOME/emulator/emulator" -avd ContourOwnedQA -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu software -memory 3072 -cores 2 -accel on -port 5554 -verbose >qa-evidence/emulator.log 2>&1 &
           EMU_PID=$!
           for trial in $(seq 1 60); do
@@ -70,11 +83,14 @@ jobs:
           adb install signed/ContourScopePro-1.10.60.apk
           adb shell dumpsys package ms.contour.scope | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee qa-evidence/package.txt
           mkdir -p "$RUNNER_TEMP/qa-singbox"
-          curl --fail --location --retry 3 "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" -o "$RUNNER_TEMP/qa-singbox.tar.gz"
-          echo "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968  $RUNNER_TEMP/qa-singbox.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/qa-singbox.tar.gz" -C "$RUNNER_TEMP/qa-singbox"
-          export QA_SINGBOX="$(find "$RUNNER_TEMP/qa-singbox" -type f -name sing-box -print -quit)"
-          test -x "$QA_SINGBOX"
+          if curl --fail --location --retry 3 --max-time 90 "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" -o "$RUNNER_TEMP/qa-singbox.tar.gz" &&
+             echo "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968  $RUNNER_TEMP/qa-singbox.tar.gz" | sha256sum -c - &&
+             tar -xzf "$RUNNER_TEMP/qa-singbox.tar.gz" -C "$RUNNER_TEMP/qa-singbox"; then
+            export QA_SINGBOX="$(find "$RUNNER_TEMP/qa-singbox" -type f -name sing-box -print -quit)"
+            if [ ! -x "$QA_SINGBOX" ]; then unset QA_SINGBOX; fi
+          else
+            echo 'AnyTLS fixture not available; other modes still run' | tee qa-evidence/anytls-fixture-unavailable.txt
+          fi
           python3 qa/android-vpn-owned.py
       - name: Collect device logs and screenshot
         if: always()
