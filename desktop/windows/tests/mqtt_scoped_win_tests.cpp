@@ -20,7 +20,7 @@ int main(int argc,char** argv){
         auto make=[&]{return RawStreamScopeLease::loopback_fixture(port,[&]{return owner.load();});};
         auto lease=make();auto provider=[&]{
             ++providers;require(lease->receipt().has_value(),"provider before actual bound receipt");
-            if(scenario=="provider"){
+            if(scenario=="provider"||scenario=="tls-provider"){
                 owner=false;until([&]{return lease->revoked()&&std::filesystem::exists(marker);},"provider gate did not close socket");
             }
             return ScopedMqttCredentials{"fixture-user","fixture-password"};
@@ -41,10 +41,16 @@ int main(int argc,char** argv){
             owner=true;reject([&]{ScopedMqttClient c("127.0.0.1",port,mode,false,"fixture-client",ScopedMqttAuth::none,{},lease,token);},"wrong owner reuse");
             std::cout<<"PASS scoped MQTT preflight zero TCP/provider\n";return 0;
         }
-        if(scenario=="reject"||scenario=="provider"||scenario=="session"||scenario=="auth-denied"){
+        if(scenario=="reject"||scenario=="provider"||scenario=="tls-provider"||scenario=="session"||scenario=="auth-denied"||scenario=="missing-connack"){
+            const auto before=std::chrono::steady_clock::now();
             reject([&]{ScopedMqttClient c("127.0.0.1",port,mode,tls,"fixture-client",ScopedMqttAuth::credentials,provider,lease,token);},"invalid connect accepted");
             require(lease->revoked()&&lease->receipt()&&providers==(scenario=="reject"?0:1),"connect rejection proof/provider");
-            if(scenario=="provider")require(std::filesystem::exists(marker)&&!owner.load(),"provider was not actually gated");
+            if(scenario=="provider"||scenario=="tls-provider")require(std::filesystem::exists(marker)&&!owner.load(),"provider was not actually gated");
+            if(scenario=="missing-connack"){
+                const auto elapsed=std::chrono::steady_clock::now()-before;
+                require(elapsed>=7500ms&&elapsed<15s,"CONNACK did not hit native eight-second timer");
+                std::cout<<"CONNACK native timeout ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()<<"\n";
+            }
             std::cout<<"PASS scoped MQTT "<<scenario<<" source port="<<lease->receipt()->source_port<<" providers="<<providers<<"\n";return 0;
         }
         const bool authenticated=tls;
@@ -70,6 +76,15 @@ int main(int argc,char** argv){
             if(scenario=="wrong-unsuback")require(client.unsubscribe("owned/#",token)==2,"exact pending UNSUBSCRIBE");
             reject([&]{(void)wait_event();},"invalid packet accepted");
             require(lease->revoked(),"malformed session not sticky");
+        }else if(scenario=="missing-suback"){
+            auto before=std::chrono::steady_clock::now();require(client.subscribe("owned/#",token)==1,"actual pending ID");
+            bool terminal=false;while(std::chrono::steady_clock::now()-before<15s){
+                try{auto e=client.poll(token,200ms);require(!e,"unexpected ACK/event");}
+                catch(const std::exception&){terminal=lease->revoked();break;}
+            }
+            const auto elapsed=std::chrono::steady_clock::now()-before;
+            require(terminal&&elapsed>=9500ms&&elapsed<15s,"SUBACK did not hit native ten-second terminal timer");
+            std::cout<<"SUBACK native timeout ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count()<<"\n";
         }else if(scenario=="outstanding"||scenario=="outstanding-stop"){
             auto id=client.subscribe("owned/#",token);require(id,"pending ID");
             if(scenario=="outstanding-stop"){

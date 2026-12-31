@@ -51,14 +51,23 @@ def run(root,scenario,context=None):
                         if scenario=="reject":
                             assert sock.recv(1)==b"","TLS rejection leaked app data"
                             events.append("tls-reject");return
-                        if scenario=="provider":
-                            assert sock.recv(1)==b"","provider gate leaked CONNECT"
+                        if scenario in ("provider","tls-provider"):
+                            if context:
+                                try:v=sock.recv(1)
+                                except ssl.SSLEOFError:pass
+                                else:raise AssertionError(f"provider gate expected abrupt TLS EOF; {len(v)} app bytes/clean notify")
+                            else:assert sock.recv(1)==b"","provider gate leaked CONNECT"
                             events.append("provider-eof-zero-connect");marker.write_text("closed");return
-                        auth=bool(context) or scenario in ("session","auth-denied")
+                        auth=bool(context) or scenario in ("session","auth-denied","missing-connack")
                         expected=field(b"MQTT")+bytes([4,0xc2 if auth else 2,0,30])+field(b"fixture-client")
                         if auth:expected+=field(b"fixture-user")+field(b"fixture-password")
                         assert packet(sock)==(0x10,expected),"nonexact CONNECT"
                         events.append("connect")
+                        if scenario=="missing-connack":
+                            started=time.monotonic()
+                            assert sock.recv(1)==b"","app before missing CONNACK timeout"
+                            assert 7.0<=time.monotonic()-started<15,"broker did not observe bounded CONNACK timeout"
+                            events.append("connack-timeout-eof");return
                         if scenario in ("session","auth-denied"):
                             sock.sendall(b"\x20\x02\x01\x00" if scenario=="session" else b"\x20\x02\x00\x04")
                             assert sock.recv(1)==b"","app after invalid CONNACK";events.append("connack-reject-eof");return
@@ -88,6 +97,8 @@ def run(root,scenario,context=None):
                             for i in range(16):suback(request(0x82,b"owned/"+str(i).encode("ascii")))
                             eof();return
                         ident=request(0x82,b"owned/#")
+                        if scenario=="missing-suback":
+                            eof();return
                         if scenario in ("outstanding","outstanding-stop"):
                             marker.write_text("actual pending subscribe");eof();return
                         if scenario=="wrong-ack":sock.sendall(b"\x90\x03\x00\x7f\x00");eof();return
@@ -144,11 +155,12 @@ def run(root,scenario,context=None):
             assert f"source port={events[0][1]}" in result.stdout,(events,result.stdout)
             tail=["abrupt-eof","native-revoked","late-attempt"]
             if scenario=="reject":expected=["tls-reject"]
-            elif scenario=="provider":expected=["provider-eof-zero-connect"]
+            elif scenario in ("provider","tls-provider"):expected=["provider-eof-zero-connect"]
             elif scenario in ("session","auth-denied"):expected=["connect","connack-reject-eof"]
+            elif scenario=="missing-connack":expected=["connect","connack-timeout-eof"]
             elif scenario=="cap":expected=["connect"]+[("sub",i+1,f"owned/{i}") for i in range(16)]+tail
             elif scenario=="wrong-unsuback":expected=["connect",("sub",1,"owned/#"),("unsub",2,"owned/#")]+tail
-            elif scenario in ("wrong-ack","denied","duplicate-ack","qos1","bad-topic","outstanding","outstanding-stop"):expected=["connect",("sub",1,"owned/#")]+tail
+            elif scenario in ("wrong-ack","denied","duplicate-ack","qos1","bad-topic","outstanding","outstanding-stop","missing-suback"):expected=["connect",("sub",1,"owned/#")]+tail
             else:
                 expected=["connect",("sub",1,"owned/#"),("sub",2,"owned/+"),("unsub",3,"owned/#"),("unsub",4,"owned/+"),("sub",5,"#"),("unsub",6,"#"),("sub",7,"$SYS/#"),"retain","nonretain"]+(["ping"] if scenario=="ping" else [])+tail
             assert events[1:]==expected,(scenario,events)
@@ -157,11 +169,11 @@ with tempfile.TemporaryDirectory(prefix="contour-scoped-mqtt-") as directory:
     root=pathlib.Path(directory);trusted,der,thumb=cert(root,"correct","127.0.0.1");wrong,wrong_der,wrong_thumb=cert(root,"wrong","127.0.0.2")
     imported=[]
     try:
-        for scenario in ("preflight","provider","session","auth-denied","wrong-ack","denied","duplicate-ack","qos1","bad-topic","wrong-unsuback","outstanding","outstanding-stop","cap","ping"):run(root,scenario)
+        for scenario in ("preflight","provider","session","auth-denied","missing-connack","wrong-ack","denied","duplicate-ack","qos1","bad-topic","wrong-unsuback","outstanding","outstanding-stop","missing-suback","cap","ping"):run(root,scenario)
         run(root,"reject",trusted)
         for file,fingerprint in ((der,thumb),(wrong_der,wrong_thumb)):
             subprocess.run(["certutil","-f","-addstore","Root",str(file)],check=True,timeout=15);imported.append(fingerprint)
-        run(root,"reject",wrong);run(root,"full",trusted)
+        run(root,"reject",wrong);run(root,"tls-provider",trusted);run(root,"full",trusted)
     finally:
         for fingerprint in reversed(imported):subprocess.run(["certutil","-delstore","Root",fingerprint],check=True,timeout=15)
-print("PASS seventeen independent scoped MQTT cases, exact operations and no fallback/DISCONNECT")
+print("PASS twenty independent scoped MQTT cases, exact operations and no fallback/DISCONNECT")
