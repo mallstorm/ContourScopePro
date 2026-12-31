@@ -40,4 +40,27 @@ public:
     bool send(std::string line);
     void stop();
 };
+struct ScopedConsoleState {
+    ConsoleState::Phase phase=ConsoleState::Phase::off;
+    std::string note="Отключено",text;
+    std::uint64_t generation=0;
+    bool line_pending=false,cleanup_pending=false;
+};
+// Owner-thread methods only; native worker never captures App/HWND. State
+// snapshots are caller-owned (wipe after use); no passive network calls on UI.
+class ScopedNativeConsole {
+    struct Shared;
+    std::shared_ptr<Shared> shared_;
+    std::jthread worker_;
+    std::uint64_t next_generation_=0;
+public:
+    ~ScopedNativeConsole();
+    ScopedConsoleState state()const;
+    std::uint64_t start(std::string host,unsigned short port,bool tls,std::shared_ptr<RawStreamScopeLease>);
+    bool send(std::uint64_t generation,std::string line);
+    void request_stop(std::uint64_t generation); // no wait/join; stale generations ignored
+    bool poll_cleanup(); // only native-signalled join
+    void stop(); // explicit final/off-UI cleanup
+};
+
 }
