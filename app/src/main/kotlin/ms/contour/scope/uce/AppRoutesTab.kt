@@ -299,6 +299,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
 
     routes.firstOrNull { it.id == adsOf }?.let { card ->
         AdsSheet(card, live = on && state.tapped, applied = appliedRoutes.firstOrNull { it.id == card.id && it.enabled && it.assigned },
+            saving = pendingWrite != null, saveFailed = saveFailed,
             onApply = { adsOf = null; launch() }, onDismiss = { adsOf = null },
             onSave = { next -> save(routes.map { if (it.id == next.id) next else it }) })
     }

@@ -25,7 +25,7 @@ internal fun AppRoute.withBlocked(pkg: String, hosts: Collection<String>): AppRo
 /** Только правила и подтверждённые наблюдения выбранного Android-пакета. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, onApply: () -> Unit, onDismiss: () -> Unit, onSave: (AppRoute) -> Unit) {
+internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, saving: Boolean, saveFailed: Boolean, onApply: () -> Unit, onDismiss: () -> Unit, onSave: (AppRoute) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var selected by remember(card.id) { mutableStateOf(card.pkg) }
     val app = card.apps.firstOrNull { it.pkg == selected } ?: card.apps.first()
@@ -82,6 +82,8 @@ internal fun AdsSheet(card: AppRoute, live: Boolean, applied: AppRoute?, onApply
             Text(when {
                 checkingUid -> "Проверяю пакет приложения…"
                 !uniqueUid -> "Android не выделил приложению отдельный UID. Раздельно наблюдать и блокировать его нельзя."
+                saveFailed -> "Не удалось сохранить настройки. Повторите применение."
+                saving -> "Сохраняю настройки…"
                 !live -> "Маршрутизация выключена. Запустите её, откройте игру и вернитесь сюда."
                 !card.enabled || !card.assigned -> "Карточка выключена или не настроена."
                 !isApplied -> "Настройки сохранены, но ещё не применены."

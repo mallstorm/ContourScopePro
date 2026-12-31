@@ -17,8 +17,8 @@ internal class AppRouteTrafficBatch {
                 traffic = state.traffic + changed.associateWith { id ->
                     val old = state.traffic[id] ?: AppTraffic()
                     val transfer = bytes[id]
-                    old.copy(connections = add(old.connections, counts[id] ?: 0), up = old.up + (transfer?.first ?: 0),
-                        down = old.down + (transfer?.second ?: 0))
+                    old.copy(connections = add(old.connections, counts[id] ?: 0), up = old.up + (transfer?.first ?: 0L),
+                        down = old.down + (transfer?.second ?: 0L))
                 })
         }
     }

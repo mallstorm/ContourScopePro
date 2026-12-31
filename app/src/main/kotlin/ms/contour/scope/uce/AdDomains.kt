@@ -98,8 +98,8 @@ object AppDomains {
     private val lock = Any()
     private class Log {
         // Access order gives O(1) eviction, no whole-map scan or regex allocations per observation.
-        private val names = LinkedHashMap<String, Seen>(16, .75f, true)
-        private val ips = LinkedHashMap<String, Seen>(16, .75f, true)
+        private val names = LinkedHashMap<String, Seen>(16, 0.75f, true)
+        private val ips = LinkedHashMap<String, Seen>(16, 0.75f, true)
         fun put(host: String, count: Int, at: Long, accumulate: Boolean) {
             val numeric = ProxyClient.isIpLiteral(host)
             val map = if (numeric) ips else names
@@ -111,7 +111,7 @@ object AppDomains {
         }
         fun rows() = names.values.toList() + ips.values.toList()
     }
-    private val perScope = LinkedHashMap<AppAdScope, Log>(16, .75f, true)
+    private val perScope = LinkedHashMap<AppAdScope, Log>(16, 0.75f, true)
     private val retired = LinkedHashSet<AppAdScope>()
     private val io = Executors.newSingleThreadScheduledExecutor { task -> Thread(task, "ContourAdJournal").apply { isDaemon = true } }
     @Volatile private var file: java.io.File? = null
