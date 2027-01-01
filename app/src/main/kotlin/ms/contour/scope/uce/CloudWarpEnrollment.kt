@@ -4,7 +4,6 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 import ms.contour.scope.network.SafeHttpsPost
-import ms.contour.scope.network.SafeHttp
 
 /**
  * Opt-in experimental consumer WARP enrollment. Cloudflare has not published a third-party
@@ -22,68 +21,86 @@ internal object CloudWarpEnrollment {
     private const val ATTEMPTED = "warp.enrollment.attempted.v1"
     private val lock = Any()
 
-    fun enroll(engine: UceEngine, allowNewAfterUncertain:Boolean=false): Long = synchronized(lock) {
+    fun enroll(engine: UceEngine, allowNewAfterUncertain:Boolean=false, serverId:Long?=null): Long = synchronized(lock) {
         val state = engine.db.setting(PENDING)
         val cipher = KeystoreSecretCipher(engine.context)
         // An encrypted response, even if old, must be used before creating a new identity.
         if (!state.isNullOrBlank()) {
             try {
                 val saved = JSONObject(cipher.open(state))
-                return@synchronized finishProfile(engine,cipher,saved.getString("private"),saved.getJSONObject("response"))
-            } catch (e:CloudEnrollmentProblem) { throw e } catch (_:Exception) { throw CloudEnrollmentProblem("Ответ Cloudflare сохранён, но профиль имеет несовместимый формат. Повторная регистрация не требуется; используйте импорт .conf.") }
+                val response=saved.getJSONObject("response")
+                return@synchronized if(response.optJSONObject("config")!=null)
+                    finishProfile(engine,cipher,saved.getString("private"),response,null)
+                else CloudRegistrationRoute.open(engine,serverId).use { route ->
+                    finishProfile(engine,cipher,saved.getString("private"),response,route)
+                }
+            } catch(e:InterruptedException) { throw e }
+            catch (e:CloudEnrollmentProblem) { throw e }
+            catch (_:Exception) { throw CloudEnrollmentProblem("Ответ Cloudflare сохранён, но профиль имеет несовместимый формат. Повторная регистрация не требуется; используйте импорт .conf.") }
         }
-        if (engine.db.setting(ATTEMPTED) == "1" && !allowNewAfterUncertain)
+        val previousAttempt=engine.db.setting(ATTEMPTED) == "1"
+        if (previousAttempt && !allowNewAfterUncertain)
             throw CloudEnrollmentProblem("Предыдущая регистрация не подтверждена: устройство могло быть создано. Можно явно разрешить одну новую попытку.",true)
         if (engine.db.cloudWarpProfiles().any { it.protocol == Protocol.WIREGUARD }) throw CloudEnrollmentProblem("Профиль WARP уже сохранён.")
-        val manager=engine.context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-        val selected=ScanNetworkBinding.select(manager) ?: throw CloudEnrollmentProblem("Физическая сеть не определена однозначно. Временно отключите VPN или оставьте одну сеть Wi-Fi/LTE.")
-        val (privateKey, publicKey) = try { generate(engine.context) }
-            catch(_:Exception) { throw CloudEnrollmentProblem("Не удалось создать локальные ключи WireGuard. Регистрационный запрос не отправлялся.") }
-        val version=android.os.Build.VERSION.RELEASE.orEmpty().take(20).split('.').mapNotNull { it.toIntOrNull() }.take(3)
-        val osVersion=(version+listOf(0,0,0)).take(3).joinToString(".")
-        val json = request(publicKey, java.time.Instant.now().toString(),osVersion)
-        engine.db.putSetting(ATTEMPTED, "1")
-        val response = try {
-            SafeHttpsPost.onNetwork(selected.network,API,json.toString().toByteArray(Charsets.UTF_8),"ContourScopePro/1.10")
-        } catch(e:SafeHttpsPost.Failure) {
-            if (!e.maybeSent) engine.db.putSetting(ATTEMPTED,"0")
-            val phase=when(e.phase) {
-                SafeHttpsPost.Phase.DNS -> "DNS / разрешение адреса"
-                SafeHttpsPost.Phase.TCP -> "TCP / подключение"
-                SafeHttpsPost.Phase.TLS -> "TLS / защищённое соединение"
-                SafeHttpsPost.Phase.SEND -> "отправка запроса"
-                SafeHttpsPost.Phase.RESPONSE -> "получение ответа"
+        CloudRegistrationRoute.open(engine,serverId).use { route ->
+            val (privateKey, publicKey) = try { generate(engine.context) }
+                catch(_:Exception) { throw CloudEnrollmentProblem("Не удалось создать локальные ключи WireGuard. Регистрационный запрос не отправлялся.") }
+            val version=android.os.Build.VERSION.RELEASE.orEmpty().take(20).split('.').mapNotNull { it.toIntOrNull() }.take(3)
+            val osVersion=(version+listOf(0,0,0)).take(3).joinToString(".")
+            val json = request(publicKey, java.time.Instant.now().toString(),osVersion)
+            route.requireCurrent()
+            engine.db.putSetting(ATTEMPTED, "1")
+            fun restorePreviousAttempt() = engine.db.putSetting(ATTEMPTED,if(previousAttempt)"1" else "0")
+            val response = try { route.post(API,json.toString().toByteArray(Charsets.UTF_8)) }
+            catch(e:SafeHttpsPost.Failure) {
+                if (!e.maybeSent) restorePreviousAttempt()
+                val phase=when(e.phase) {
+                    SafeHttpsPost.Phase.DNS -> "DNS / разрешение адреса"
+                    SafeHttpsPost.Phase.TCP -> "TCP / подключение"
+                    SafeHttpsPost.Phase.TLS -> "TLS / защищённое соединение"
+                    SafeHttpsPost.Phase.SEND -> "отправка запроса"
+                    SafeHttpsPost.Phase.RESPONSE -> "получение ответа"
+                }
+                val uncertain=e.maybeSent || previousAttempt
+                val suffix=if(e.maybeSent) "Ответ не подтверждён; новая регистрация только после явного согласия."
+                    else if(previousAttempt) "Этот запрос не отправлен; прежняя регистрация остаётся неопределённой."
+                    else "Запрос не отправлен; можно повторить после смены сети."
+                throw CloudEnrollmentProblem("WireGuard · ${route.label} · сбой: $phase. $suffix",uncertain)
+            } catch(e:CloudEnrollmentProblem) {
+                // Route refused before making the HTTP call. Preserve any older ambiguity.
+                restorePreviousAttempt(); throw CloudEnrollmentProblem(e.message ?: "Маршрут недоступен",previousAttempt)
+            } catch(e:InterruptedException) { throw e }
+            catch(_:Exception) { throw CloudEnrollmentProblem("WireGuard · ${route.label} · запрос не завершён. Новая регистрация только после явного согласия.",true) }
+            val code=response.status
+            if(code !in 200..299) {
+                val definite=code in 400..499 && code != 408 && code != 429
+                if(definite)restorePreviousAttempt()
+                throw CloudEnrollmentProblem("Cloudflare · ${route.label} · HTTP $code. " +
+                    (if(definite && !previousAttempt) "Регистрация отклонена. Можно импортировать профиль или проверить MASQUE."
+                    else "Результат регистрации неизвестен. Не повторяйте автоматически."),!definite || previousAttempt)
             }
-            val suffix=if(e.maybeSent) "Ответ не подтверждён; новая регистрация только после явного согласия." else "Запрос не отправлен; можно повторить после смены сети."
-            throw CloudEnrollmentProblem("WireGuard · ${selected.label} · сбой: $phase. $suffix",e.maybeSent)
-        } catch(e:Exception) { throw CloudEnrollmentProblem("WireGuard · ${selected.label} · запрос не завершён. Новая регистрация только после явного согласия.",true) }
-        val code = response.status
-        if (code !in 200..299) {
-            val definite=code in 400..499 && code != 408 && code != 429
-            if(definite)engine.db.putSetting(ATTEMPTED,"0")
-            throw CloudEnrollmentProblem("Cloudflare · ${selected.label} · HTTP $code. " +
-                (if(definite) "Регистрация отклонена. Можно импортировать профиль или проверить MASQUE." else "Результат регистрации неизвестен. Не повторяйте автоматически."),!definite)
+            val reply=try { JSONObject(String(response.body,Charsets.UTF_8)) }
+                catch(_:Exception) { throw CloudEnrollmentProblem("Cloudflare ответил HTTP $code, но вернул не JSON. Устройство могло быть создано.",true) }
+            engine.db.putSetting(PENDING,cipher.seal(JSONObject().put("private",privateKey).put("response",reply).toString()))
+            finishProfile(engine,cipher,privateKey,reply,route)
         }
-        val reply=try { JSONObject(String(response.body,Charsets.UTF_8)) }
-            catch(_:Exception) { throw CloudEnrollmentProblem("Cloudflare ответил HTTP $code, но вернул не JSON. Устройство могло быть создано.",true) }
-        engine.db.putSetting(PENDING,cipher.seal(JSONObject().put("private",privateKey).put("response",reply).toString()))
-        return@synchronized finishProfile(engine,cipher,privateKey,reply)
     }
 
     /** Some registration replies have device credentials but no config. Read that exact
-     * already-created device once instead of creating a second registration. */
-    private fun finishProfile(engine:UceEngine,cipher:KeystoreSecretCipher,privateKey:String,reply:JSONObject):Long {
+     * already-created device through the same explicitly chosen route, never re-enroll. */
+    private fun finishProfile(engine:UceEngine,cipher:KeystoreSecretCipher,privateKey:String,reply:JSONObject,route:CloudRegistrationRoute?):Long {
         var response=reply
         if(response.optJSONObject("config")==null) {
             val id=response.optString("id")
             val token=response.optString("token")
             if(!id.matches(Regex("[A-Za-z0-9_-]{8,128}")) || token.isBlank() || token.length>4096 || token.any(Char::isISOControl))
                 throw CloudEnrollmentProblem("Регистрация вернула неполные параметры устройства. Ответ сохранён; новая регистрация не требуется.")
-            val manager=engine.context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
-            val selected=ScanNetworkBinding.select(manager) ?: throw CloudEnrollmentProblem("Устройство зарегистрировано; для получения параметров нужна однозначная физическая сеть Wi-Fi/LTE.")
-            val fetched=SafeHttp.onNetwork(selected.network).get(SafeHttp.Request("$API/$id",false,requireHttps=true,maxRedirects=0,maxBytes=262144,
-                headers=mapOf("Authorization" to "Bearer $token","User-Agent" to "ContourScopePro/1.10","Accept" to "application/json")))
-            if(!fetched.ok)throw CloudEnrollmentProblem("Параметры созданного устройства не получены: " + (if(fetched.status>0)"HTTP ${fetched.status}" else fetched.failure.name))
+            val path=route ?: throw CloudEnrollmentProblem("Устройство зарегистрировано; выберите доступный маршрут получения параметров.")
+            val fetched=try { path.recover("$API/$id",token) }
+                catch(e:InterruptedException) { throw e }
+                catch(_:Exception) { throw CloudEnrollmentProblem("Параметры созданного устройства не получены; ответ регистрации сохранён.") }
+            if(fetched.status !in 200..299 || fetched.body.isEmpty())
+                throw CloudEnrollmentProblem("Параметры созданного устройства не получены: " + (if(fetched.status>0)"HTTP ${fetched.status}" else "сбой сети"))
             response=try { JSONObject(String(fetched.body,Charsets.UTF_8)) }
                 catch(_:Exception) { throw CloudEnrollmentProblem("Cloudflare вернул неподдерживаемый формат параметров устройства.") }
             if(!response.has("id"))response.put("id",id)

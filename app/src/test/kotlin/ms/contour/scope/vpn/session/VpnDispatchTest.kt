@@ -29,6 +29,26 @@ class VpnDispatchTest {
         val m = VpnSessionManager
         m.slot.owner?.let { m.report(it, VpnPhase.IDLE, "", m.slot.request) }
     }
+    @Test fun temporaryRegistrationCoreDoesNotOwnOrChangeVpnAndPreventsConflictingStarts() {
+        val c=context()
+        val m=VpnSessionManager
+        val before=m.slot
+        val lease=m.reserveTemporaryCore()
+        assertTrue(lease>0)
+        try {
+            assertEquals(before,m.slot)
+            assertTrue(m.temporaryCoreBusy())
+            assertEquals(0L,m.reserveTemporaryCore())
+            assertThrows(IllegalStateException::class.java) { m.startAppRoutes(c) }
+            assertThrows(IllegalStateException::class.java) { m.reserveHosts("XRAY","uce") }
+            assertTrue(c.sent.isEmpty())
+            m.releaseTemporaryCore(lease+1)
+            assertTrue(m.ownsTemporaryCore(lease))
+        } finally { m.releaseTemporaryCore(lease) }
+        assertEquals(before,m.slot)
+        assertFalse(m.temporaryCoreBusy())
+        assertTrue(m.startAppRoutes(c))
+    }
     @Test fun refusedAppRouteLaunchDoesNotDispatchAnything() {
         val c = context(); val m = VpnSessionManager
         val ticket = m.startHosts(c, "XRAY")

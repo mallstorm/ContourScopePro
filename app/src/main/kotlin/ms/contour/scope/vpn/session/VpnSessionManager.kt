@@ -17,6 +17,23 @@ object VpnSessionManager {
     val slot: VpnSlot get() = machine.slot
     private var client = ""
     private var dispatchedTicket = 0L
+    private var temporaryCoreTicket = 0L
+    private var temporaryCoreSequence = 0L
+
+    /** A short-lived non-VPN core operation. No VPN slot/profile is changed.
+     * Reserve only after the user has released the ordinary VPN. */
+    @Synchronized fun reserveTemporaryCore(): Long {
+        if (temporaryCoreTicket != 0L || slot.phase !in setOf(VpnPhase.IDLE,VpnPhase.ERROR)) return 0L
+        temporaryCoreTicket = ++temporaryCoreSequence
+        return temporaryCoreTicket
+    }
+    @Synchronized fun releaseTemporaryCore(ticket: Long) {
+        if (ticket != 0L && temporaryCoreTicket == ticket) temporaryCoreTicket = 0L
+    }
+    @Synchronized fun temporaryCoreBusy() = temporaryCoreTicket != 0L
+    @Synchronized fun ownsTemporaryCore(ticket: Long) =
+        ticket != 0L && temporaryCoreTicket == ticket && !slot.phase.occupies
+
     private fun publish() { _state.value = machine.slot }
 
     @JvmStatic fun consentIntent(context: Context): Intent? = VpnService.prepare(context)
@@ -30,6 +47,7 @@ object VpnSessionManager {
     /** Compatibility for tests/callers: services must validate an issued ticket, not acquire again. */
     @JvmStatic @JvmOverloads @Synchronized
     fun acquire(context: Context, owner: VpnOwner, origin: VpnOrigin = VpnOrigin.USER): Boolean {
+        if (temporaryCoreBusy()) return false
         val d = machine.request(owner, origin); publish(); return d.accepted
     }
 
@@ -61,6 +79,7 @@ object VpnSessionManager {
 
     /** Reserve before UCE modifies shared profile metadata. Failure leaves the old owner untouched. */
     @Synchronized fun reserveHosts(mode: String, requester: String): Long {
+        check(!temporaryCoreBusy()) { "Идёт разовая регистрация WARP. Дождитесь завершения." }
         check(!slot.phase.occupies || client == requester) { "VPN занят другим разделом. Сначала выключите его" }
         val d = machine.request(hostsOwner(mode))
         check(d.accepted) { d.refusal }
@@ -68,6 +87,7 @@ object VpnSessionManager {
     }
 
     @Synchronized private fun start(context: Context, owner: VpnOwner, intent: Intent, origin: VpnOrigin, requester: String): Long {
+        check(!temporaryCoreBusy()) { "Идёт разовая регистрация WARP. Дождитесь завершения." }
         check(!slot.phase.occupies || client == requester) { "VPN занят другим разделом. Сначала выключите его" }
         val d = machine.request(owner, origin)
         check(d.accepted) { d.refusal }

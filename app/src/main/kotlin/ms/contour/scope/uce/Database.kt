@@ -169,6 +169,12 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
         "$select WHERE s.source_id IN (?,?) AND s.user_provided=1 AND s.protocol IN ('WIREGUARD','WARP_MASQUE') AND s.blocked=0 ORDER BY s.id DESC LIMIT 25",
         arrayOf(CloudWarp.SOURCE,CloudMasque.SOURCE)).filter(CloudWarp::isProfile)
 
+    /** Only personally imported/owned VLESS profiles, never scanner results. */
+    internal fun warpRegistrationServers(): List<ServerRecord> = list(
+        "$select WHERE s.user_provided=1 AND s.protocol='VLESS' AND s.blocked=0 AND s.status!='BLOCKLISTED' " +
+            "ORDER BY CASE WHEN s.status IN ('VERIFIED','SLOW','DEGRADED') THEN 0 ELSE 1 END,s.score DESC,s.id DESC LIMIT 100",
+        emptyArray()).filter(CloudRegistrationRoute::eligible)
+
     /** Тот же отбор, что [AppRoutes.usable], но запросом: список остаётся постраничным. */
     private val appsOnly: String by lazy {
         fun names(engine: Engine) = Protocol.entries.filter { it.engine == engine && AppRoutes.supported(it) }

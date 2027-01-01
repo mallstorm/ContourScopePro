@@ -474,6 +474,9 @@ class UceEngine private constructor(internal val context: Context) {
     private var connectJob: Job? = null
 
     @Synchronized fun connect(mode: UceMode, serverId: Long = 0) {
+        if (ms.contour.scope.vpn.session.VpnSessionManager.temporaryCoreBusy()) {
+            log("Идёт разовая регистрация WARP. Дождитесь завершения."); return
+        }
         if (connectJob?.isActive == true) return
         UceService.sync(context, true)
         connectJob = scope.launch {

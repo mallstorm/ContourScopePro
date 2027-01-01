@@ -66,6 +66,16 @@ class AndroidEngineProbe(private val context: Context) : EngineProbe {
     }
 }
 
+/** A new local-only Xray controller, never the active VPN controller. */
+internal fun newPrivateXrayController(context: Context): CoreController {
+    XrayAssets.prepare(context)
+    return Libv2ray.newCoreController(object : CoreCallbackHandler {
+        override fun onEmitStatus(code: Long, status: String?): Long = 0
+        override fun startup(): Long = 0
+        override fun shutdown(): Long = 0
+    })
+}
+
 /** Локальный SOCKS движка для режима прокси. Системную маршрутизацию не меняет. */
 internal class EngineSocks(private val context: Context, private val temporary: Boolean = false) {
     var port = 0; private set
@@ -77,6 +87,7 @@ internal class EngineSocks(private val context: Context, private val temporary: 
     private var temporaryLog: File? = null
 
     fun start(server: ServerRecord, user: String = "", password: String = "") {
+        check(!ms.contour.scope.vpn.session.VpnSessionManager.temporaryCoreBusy()) { "Идёт разовая регистрация WARP" }
         stop()
         check(!VpnState.read(context).active) { "Остановите VPN «Контур»: движок занят VPN-подключением" }
         if(CloudMasque.isProfile(server)) {

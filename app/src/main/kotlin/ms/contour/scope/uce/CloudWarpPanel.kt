@@ -12,6 +12,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import ms.contour.scope.design.SoftCard
 import ms.contour.scope.design.toast
@@ -57,13 +58,22 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
     var consent by remember { mutableStateOf(false) }
     var repeatFor by remember { mutableStateOf<Boolean?>(null) }
     var repeatConsent by remember { mutableStateOf(false) }
+    val registrationServers by engine.query(emptyList<ServerRecord>()) { db.warpRegistrationServers() }
+    var useVless by remember { mutableStateOf(false) }
+    var registrationServerId by remember { mutableStateOf<Long?>(null) }
+    var serversOpen by remember { mutableStateOf(false) }
+    val selectedRegistrationServer = registrationServers.firstOrNull { it.id == registrationServerId }
+    val routeReady = !useVless || selectedRegistrationServer != null
     fun enroll(masque:Boolean,retry:Boolean=false) {
-        if (busy || !consent) return
+        if (busy || !consent || !routeReady) return
+        val chosenServerId = if(useVless) selectedRegistrationServer?.id ?: return else null
         busy = true
         repeatFor=null;repeatConsent=false
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { if(masque) CloudMasque.enroll(engine,retry) else CloudWarpEnrollment.enroll(engine,retry) } }
-            busy = false
+            val result = try { runInterruptible(Dispatchers.IO) {
+                runCatching { if(masque) CloudMasque.enroll(engine,retry,chosenServerId)
+                    else CloudWarpEnrollment.enroll(engine,retry,chosenServerId) }
+            } } finally { busy = false }
             result.onSuccess { id ->
                 message = "Устройство зарегистрировано. Подключение WARP требует реальной проверки."
                 if (onChoose != null) { onChoose(id); onClose() }
@@ -134,10 +144,35 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
                         Checkbox(checked=consent,onCheckedChange={ consent=it },enabled=!busy)
                         Text("Я прочитал условия и согласен зарегистрировать устройство")
                     }
+                    Text("Маршрут регистрации",style=MaterialTheme.typography.titleSmall)
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                        FilterChip(!useVless,{useVless=false;repeatConsent=false},label={Text("Напрямую")},enabled=!busy)
+                        FilterChip(useVless,{useVless=true;repeatConsent=false},label={Text("Через VLESS")},enabled=!busy)
+                    }
+                    if(useVless) {
+                        Box(Modifier.fillMaxWidth()) {
+                            OutlinedButton(onClick={serversOpen=true},enabled=!busy && registrationServers.isNotEmpty(),modifier=Modifier.fillMaxWidth()) {
+                                Text(selectedRegistrationServer?.let { it.name.ifBlank { it.endpoint } } ?: "Выбрать свой VLESS-сервер",
+                                    maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            DropdownMenu(expanded=serversOpen,onDismissRequest={serversOpen=false},modifier=Modifier.heightIn(max=260.dp)) {
+                                registrationServers.forEach { server ->
+                                    DropdownMenuItem(text={Column {
+                                        Text(server.name.ifBlank { server.endpoint },maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                        Text("${server.country.ifBlank { "—" }} · ${server.status.title}",style=MaterialTheme.typography.bodySmall)
+                                    }},onClick={
+                                        registrationServerId=server.id;serversOpen=false;repeatConsent=false
+                                    })
+                                }
+                            }
+                        }
+                        if(registrationServers.isEmpty())Text("Добавьте собственный профиль VLESS с TLS/Reality.",style=MaterialTheme.typography.bodySmall)
+                        Text("VLESS используется только для запроса регистрации Cloudflare. Сохранённый WARP работает отдельно; возврата на VLESS при сбое нет. Временно выключите текущий VPN/прокси, чтобы освободить Xray. Настройки маршрутов сохранятся.",style=MaterialTheme.typography.bodySmall)
+                    }
                     if (profiles.none { it.protocol == Protocol.WIREGUARD })
-                        FilledTonalButton(onClick = { enroll(false) }, enabled = consent && !busy) { Text("Создать WireGuard") }
+                        FilledTonalButton(onClick = { enroll(false) }, enabled = consent && !busy && routeReady) { Text("Создать WireGuard") }
                     if (profiles.none(CloudMasque::isProfile))
-                        FilledTonalButton(onClick = { enroll(true) }, enabled = consent && !busy) { Text("Создать MASQUE") }
+                        FilledTonalButton(onClick = { enroll(true) }, enabled = consent && !busy && routeReady) { Text("Создать MASQUE") }
                 }
                 if (message.isNotEmpty()) Text(message,style = MaterialTheme.typography.bodySmall)
                 repeatFor?.let { masque ->
@@ -145,7 +180,7 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
                         Checkbox(checked=repeatConsent,onCheckedChange={repeatConsent=it},enabled=!busy)
                         Text("Разрешаю одну новую бесплатную регистрацию: предыдущее устройство могло быть создано")
                     }
-                    TextButton(onClick={enroll(masque,true)},enabled=consent && repeatConsent && !busy) {
+                    TextButton(onClick={enroll(masque,true)},enabled=consent && repeatConsent && !busy && routeReady) {
                         Text(if(masque) "Повторить MASQUE" else "Повторить WireGuard")
                     }
                 }
