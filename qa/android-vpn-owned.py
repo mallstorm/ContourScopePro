@@ -243,6 +243,9 @@ def wait_visible(text, timeout=35):
 def status(label):
     out=adb("shell","dumpsys connectivity")
     (E/(label+"-connectivity.txt")).write_text(out)
+    (E/(label+"-package-uids.txt")).write_text(adb("shell","pm","list","packages","-U",check=False))
+    try:xml(label+"-ui")
+    except Exception:pass
     logcat=adb("logcat","-d","-s","ContourQA:I","VpnDiagnostics:V","*:S",check=False)
     (E/(label+"-filteredlog.txt")).write_text(logcat)
     snap(label)
@@ -274,7 +277,8 @@ def choose_scope(mode,toggles=()):
     if mode!="Все" and toggles:
         tap("Найти приложение");typ("ms.contour.qa.")
         for label in toggles:tap(label)
-    hide_keyboard();tap("Сохранить");back()
+    if mode!="Все":hide_keyboard()
+    tap("Сохранить");back()
     if not wait_visible("Подключить",8):dashboard()
 def verdict(mode,detail):
     log("MATRIX "+mode+" "+detail)
@@ -377,21 +381,30 @@ def dpi_vpn_case(name,title,selected,toggles=()):
     status(name+"-active")
     rows=[probe(pkg,name+str(i)) for i,pkg in enumerate(PKGS)]
     status(name+"-after")
+    uids=adb("shell","pm","list","packages","-U")
+    probe_uids=[int(re.search(r"package:"+re.escape(pkg)+r" uid:(\d+)",uids).group(1)) for pkg in PKGS]
+    scope_text=(E/(name+"-active-connectivity.txt")).read_text()
+    vpn_lines=[line for line in scope_text.splitlines() if "ni{VPN CONNECTED" in line and "Обход DPI" in line]
+    ranges=re.search(r"Uids: <\{([^}]+)\}>",vpn_lines[0]).group(1) if len(vpn_lines)==1 else ""
+    bounds=[tuple(map(int,seg.strip().split("-"))) for seg in ranges.split(",") if re.fullmatch(r"\s*\d+-\d+\s*",seg)]
+    observed=[i for i,uid in enumerate(probe_uids) if any(lo<=uid<=hi for lo,hi in bounds)]
+    scope_ok=bool(bounds) and observed==selected
+    verdict(name+"-SCOPE",f"expected={selected} observed={observed} uids={probe_uids} {'PASS' if scope_ok else 'FAIL'}")
     # Direct endpoint traffic by itself cannot establish bypass vs in-TUN for a direct DPI route.
     # Persist OS UID-range/network and app state, label transport only; no invented scope proof.
     ok=all("alias=DIRECT" in row and "tcp=VIA_PROXY" not in row for row in rows)
-    verdict(name,("DIRECT transport reachable; per-UID scope requires actual system evidence" if ok else "DIRECT transport failed")+" expected VPN indices="+str(selected))
+    verdict(name,("DIRECT transport reachable; UID scope independently recorded" if ok else "DIRECT transport failed")+" expected VPN indices="+str(selected))
     adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi")
     tap_scroll("Остановить")
-    return False  # only direct transport + state, not yet proof of exact UID path
+    return ok and scope_ok  # Android UID ranges verify scope; no claim of public bypass or unsupported transports
 def cards_case():
     stop()
     tap("Карточки приложений");tap("Добавить")
     # Prefer unique test labels; if the picker is a paged catalogue, missing controls are reported honestly.
     tap("Найти приложение",timeout=5,required=False)
     if wait_visible("Найти приложение",3):typ("QA-Alpha")
-    tap("QA-Alpha");hide_keyboard()
-    if not tap("По отдельности: 1",timeout=6,required=False):tap("Добавить и выбрать серверы")
+    hide_keyboard();tap("QA-Alpha",last=True)
+    tap("Добавить и выбрать серверы")
     if not tap("Напрямую",contains=True,timeout=6,required=False):
         back();tap_scroll("Напрямую",contains=True)
     hide_keyboard()
