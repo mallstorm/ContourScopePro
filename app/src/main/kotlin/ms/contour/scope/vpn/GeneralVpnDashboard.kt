@@ -136,8 +136,10 @@ internal fun GeneralVpnDashboard(vm: VpnViewModel, connect: () -> Unit, page: (I
         if(vm.message.isNotBlank())Text(vm.message,Modifier.fillMaxWidth().clickable {page(5)}.padding(vertical=3.dp),fontSize=10.sp,lineHeight=12.sp,color=if(vm.active)statusColor else GeneralMuted,maxLines=3,overflow=TextOverflow.Ellipsis)
         if(recovered!=null && (recovered.optJSONArray("profiles")?.length()?:0) + (recovered.optJSONArray("sources")?.length()?:0)>0)
             Text("Метаданные из копии: повторный импорт ключей и подписок необходим ›",Modifier.fillMaxWidth().clickable { recoveryOpen=true }.padding(vertical=4.dp),fontSize=11.sp,lineHeight=13.sp,color=GeneralAccent)
-        if(vm.appliedNote.isNotEmpty()) Text(vm.appliedNote,Modifier.fillMaxWidth().clickable { vm.appliedNote="" }.padding(vertical=3.dp),
-            fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
+        GeneralVpnPresentation.distinctNote(vm.message, vm.appliedNote)?.let { note ->
+            Text(note,Modifier.fillMaxWidth().clickable { vm.appliedNote="" }.padding(vertical=3.dp),
+                fontSize=10.sp,lineHeight=12.sp,color=GeneralMuted,maxLines=2,overflow=TextOverflow.Ellipsis)
+        }
         if(placeholders.isNotEmpty()) Text("Ошибочных записей: ${placeholders.size}. Обновите подписку или нажмите, чтобы удалить заглушку.",
             Modifier.fillMaxWidth().clickable { menu=placeholders.first() }.padding(vertical=4.dp),fontSize=11.sp,lineHeight=13.sp,
             color=GeneralBad,maxLines=2,overflow=TextOverflow.Ellipsis)

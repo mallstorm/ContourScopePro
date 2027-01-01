@@ -21,6 +21,9 @@ internal object GeneralVpnPresentation {
         error -> "Ошибка подключения"
         else -> "VPN выключен"
     }
+    /** The runtime receipt is the authoritative row; only an independent UI note needs a second row. */
+    fun distinctNote(message: String, note: String): String? =
+        note.takeIf { it.isNotBlank() && it.trim() != message.trim() }
     fun rate(value: Long): String = when {
         value < 0 -> "—"
         value >= 1024*1024 -> String.format(java.util.Locale.ROOT,"%.1f МБ/с",value/(1024.0*1024))

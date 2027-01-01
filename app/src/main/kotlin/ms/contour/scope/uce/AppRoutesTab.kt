@@ -154,7 +154,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         val snapshot = routes
         value = snapshot to withContext(Dispatchers.Default) { AppRoutes.encode(snapshot) }
     }
-    val changed = on && (encoded?.first != routes || encoded?.second != state.applied || state.settings.isNotEmpty() && signature.isNotEmpty() && signature != state.settings)
+    // A missing async fingerprint is not a settings change; do not briefly offer a redundant Apply on return.
+    val changed = on && AppRoutePresentation.hasChanges(encoded?.takeIf { it.first == routes }?.second, state.applied, state.settings, signature)
     val decrypts = routes.any { it.enabled && it.decrypt }
     val certificateMissing by produceState(false, decrypts, recordsOpen) {
         while (decrypts) {
@@ -179,7 +180,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 Build.VERSION.SDK_INT < 29 -> "Нужен Android 10 или новее"
                 state.phase == AppRoutesPhase.ERROR || blockedNow -> state.message
                 smartConflict != null -> smartConflict
-                applying || state.applying -> "Применяю настройки…"
+                applying -> "Сохраняю и подготавливаю настройки…"
+                state.applying -> state.applyStage.ifBlank { "Применяю настройки…" }
                 pendingWrite != null -> "Сохраняю настройки…"
                 saveFailed -> "Не удалось сохранить настройки"
                 changed -> "Изменения ещё не применены"

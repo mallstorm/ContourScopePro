@@ -31,8 +31,17 @@ data class AppRoutesState(
     val siteHealth: Map<String, CardHealth> = emptyMap(),
     /** Рабочий сервер из любой страны для карточки, которой замены нет: применяется только по кнопке. */
     val suggest: Map<String, Long> = emptyMap(),
-    val applying: Boolean = false
+    val applying: Boolean = false,
+    /** Current measured stage while applying; never a health confirmation. */
+    val applyStage: String = ""
 )
+
+/** An unfinished fingerprint is neither a confirmed change nor a confirmed applied value. */
+internal object AppRoutePresentation {
+    fun hasChanges(encoded: String?, applied: String, settings: String, signature: String?): Boolean =
+        (encoded != null && encoded != applied) ||
+            (settings.isNotEmpty() && !signature.isNullOrEmpty() && signature != settings)
+}
 
 /** Ключ группы выхода: сайты по другому пути и запрещённые узлы. */
 internal data class SiteKey(val first: List<String>, val second: Long, val blocked: List<String>, val smartDns: Boolean = false,

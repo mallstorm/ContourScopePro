@@ -6,7 +6,7 @@ import ms.contour.scope.dpi.DpiAutostart
 
 /** Wait only for a configured local DPI endpoint, before testing the card's server. */
 internal object AppDpiStartup {
-    fun awaitIfNeeded(context: Context, engine: UceEngine, cards: List<AppRoute>): String? {
+    fun awaitIfNeeded(context: Context, engine: UceEngine, cards: List<AppRoute>, automatic: Boolean = false): String? {
         val dpi = DpiStore.load(context)
         val port = DpiStore.preferredProxyPort(context, dpi.port)
         val usesDpi = !dpi.isVpn && dpi.autostart && cards.any { card ->
@@ -15,7 +15,7 @@ internal object AppDpiStartup {
                     server.host == "127.0.0.1" && server.port == port
             } == true
         }
-        return if (usesDpi && !DpiAutostart.awaitProxy(context, port))
+        return if (usesDpi && !DpiAutostart.awaitProxy(context, port, timeoutMs = if (automatic) 9000L else 1000L))
             "Локальный DPI не готов на порту $port; остальные карточки продолжают запуск" else null
     }
 }

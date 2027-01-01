@@ -91,7 +91,7 @@ class AppRouteService : VpnService() {
     private val sessionState = SessionState()
     private val restore = AppRouteRestore(this, worker, { sessionTicket }, { tun != null },
         { VpnNetworkCoordinator.snapshot(this).let { AppRouteRestore.NetworkStatus(it.underlying != null, it.vpnPresent) } },
-        { cancel -> VpnNetworkCoordinator.awaitReady(this, 15000L, { cancel() }, null) }, ::apply, ::guarded,
+        { cancel -> VpnNetworkCoordinator.awaitReady(this, 15000L, { cancel() }, null) }, { apply(automatic = true) }, ::guarded,
         { reason, delay ->
             if (tun == null) sessionState.update { it.copy(phase = AppRoutesPhase.STARTING, message = reason) }
             foreground("$reason · повтор через $delay с")
@@ -123,11 +123,11 @@ class AppRouteService : VpnService() {
                 val sequence = restore.newRequest()
                 val automatic = intent.getBooleanExtra(ms.contour.scope.vpn.session.VpnContract.AUTOMATIC_RESTORE, false)
                 // Применение на ходу не должно выглядеть как перезапуск.
-                sessionState.update { when { tun == null -> AppRoutesState(AppRoutesPhase.STARTING, applying = true); it.phase == AppRoutesPhase.ON -> it.copy(applying = true)
-                    else -> it.copy(phase = AppRoutesPhase.STARTING, applying = true) } }
+                sessionState.update { when { tun == null -> AppRoutesState(AppRoutesPhase.STARTING, applying = true, applyStage = "Читаю карточки"); it.phase == AppRoutesPhase.ON -> it.copy(applying = true, applyStage = "Читаю карточки")
+                    else -> it.copy(phase = AppRoutesPhase.STARTING, applying = true, applyStage = "Читаю карточки") } }
                 worker.execute {
                     try { if (automatic) restore.run(sequence, 0) else guarded { apply() } }
-                    finally { sessionState.update { if (it.applying) it.copy(applying = false) else it } }
+                    finally { sessionState.update { if (it.applying) it.copy(applying = false, applyStage = "") else it } }
                 }
             }
             ACTION_RETURN -> {
@@ -189,16 +189,28 @@ class AppRouteService : VpnService() {
      * Первый запуск и «Применить». Работающее ядро не перезапускается: меняется только то, что относится
      * к изменённым карточкам, поэтому соединения остальных приложений сохраняются.
      */
-    private fun apply() {
-        check(ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)) { "VPN-сеанс отменён" }
-        check(AppRouteAutostart.wanted(this)) { "VPN-сеанс отменён" }
+    private fun ensureApplyCurrent() {
+        check(ms.contour.scope.vpn.session.VpnSessionManager.acceptsStart(ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES, sessionTicket)
+            && AppRouteAutostart.wanted(this)) { "VPN-сеанс отменён" }
+    }
+
+    private inline fun <T> applyStage(label: String, block: () -> T): T {
+        if (sessionState.value.applying) sessionState.update { it.copy(applyStage = label) }
+        val started = SystemClock.elapsedRealtime()
+        try { return block() } finally {
+            note("Этап: $label · ${SystemClock.elapsedRealtime() - started} мс")
+        }
+    }
+
+    private fun apply(automatic: Boolean = false) {
+        ensureApplyCurrent()
         check(Build.VERSION.SDK_INT >= 29) { "Маршруты по приложениям работают с Android 10" }
         val engine = UceEngine.get(this)
-        val applied = AppRoutes.load(engine.db)
+        val applied = applyStage("Читаю карточки") { AppRoutes.load(engine.db) }
         val nextCards = applied.filter { it.enabled && it.assigned }
         val conflict = AppSmartDns.conflict(nextCards)
         val smart = if (conflict == null) AppSmartDns.activePolicies(nextCards) else emptyList()
-        val resolved = runCatching { AppSmartDnsRuntime.resolve(this, smart) }
+        val resolved = runCatching { applyStage("Подготовка Smart DNS") { AppSmartDnsRuntime.resolve(this, smart) } }
         val failure = conflict ?: resolved.exceptionOrNull()?.let { it.message ?: "Не удалось подготовить Smart DNS" }
         if (failure != null) {
             note(failure)
@@ -206,7 +218,8 @@ class AppRouteService : VpnService() {
             sessionState.update { it.copy(message = failure) }
             return
         }
-        pauseWatch()
+        ensureApplyCurrent()
+        applyStage("Останавливаю прежние проверки") { pauseWatch() }
         val previous = if (core == null) emptyList() else cards
         val running = HashMap(current)
         val started = HashMap(since)
@@ -226,24 +239,25 @@ class AppRouteService : VpnService() {
         }
         if (fresh) {
             synchronized(events) { events.clear() }; trafficBatch.reset()
-            sessionState.update { AppRoutesState(AppRoutesPhase.STARTING, directIp = it.directIp, recording = it.recording, applying = true) }
+            sessionState.update { AppRoutesState(AppRoutesPhase.STARTING, directIp = it.directIp, recording = it.recording, applying = true, applyStage = "Подготовка туннеля") }
         } else {
             val kept = cards.map { it.id }.toSet()
             sessionState.update { s -> s.copy(applying = true, traffic = s.traffic.filterKeys { it in kept },
                 health = s.health.filterKeys { id -> id in kept && previous.firstOrNull { it.id == id }?.smartDns == cards.first { it.id == id }.smartDns }) }
         }
 
-        if (tun == null) AppRouteRestore.awaitFreeVpn { VpnNetworkCoordinator.snapshot(this).vpnPresent }
+        if (tun == null) applyStage("Ожидание освобождения VPN") { AppRouteRestore.awaitFreeVpn(::ensureApplyCurrent) { VpnNetworkCoordinator.snapshot(this).vpnPresent } }
         val wanted = cards.flatMap { it.packages }.filter { installed(it) }.toSet()
         // Без списка приложений Android завёл бы в туннель весь телефон.
         check(wanted.isNotEmpty()) { "Приложения из карточек не установлены" }
-        check(AppRouteAutostart.wanted(this)) { "VPN-сеанс отменён" }
-        if (tun == null || tunApps != wanted) establish(wanted)
+        ensureApplyCurrent()
+        if (tun == null || tunApps != wanted) applyStage("Создаю интерфейс Android VPN") { establish(wanted) }
         if (cards.none { it.record }) stopRecording()
-        if (fresh) AppDpiStartup.awaitIfNeeded(this, engine, cards)?.let(::note)
-        appliedOptions = AppRouteEnv.load(this, engine.db).copy(smartDns = resolved.getOrThrow())
+        if (fresh) applyStage("Проверяю локальный DPI") { AppDpiStartup.awaitIfNeeded(this, engine, cards, automatic)?.let(::note) }
+        ensureApplyCurrent()
+        appliedOptions = applyStage("Читаю сетевые настройки") { AppRouteEnv.load(this, engine.db).copy(smartDns = resolved.getOrThrow()) }
         sync()
-        sessionState.update { it.copy(applied = AppRoutes.encode(applied), applying = false) }
+        sessionState.update { it.copy(applied = AppRoutes.encode(applied), applying = false, applyStage = "") }
     }
 
     private fun installed(pkg: String) = try { packageManager.getPackageUid(pkg, 0); true }
@@ -339,7 +353,9 @@ class AppRouteService : VpnService() {
         val follows = cards.filter { uidsOf.getValue(it.id).isEmpty() }.mapNotNull { card ->
             ownerOf.entries.firstOrNull { entry -> card.packages.any { it in packagesByUid[entry.key].orEmpty() } }?.let { card.id to it.value.id }
         }.toMap()
-        follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }; AppPreflight.heal(engine, cards, current, failed) { usable(engine, it) }.forEach(::note)
+        follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }
+        applyStage("Быстрая предпроверка серверов") { AppPreflight.heal(engine, cards, current, failed) { usable(engine, it) }.forEach(::note) }
+        if (sessionState.value.applying) ensureApplyCurrent()
 
         // A shared UID is inseparable; never attribute its traffic or apply one package's ad list to another.
         val adPackages = packagesByUid.mapNotNull { (uid, selected) ->
@@ -374,11 +390,11 @@ class AppRouteService : VpnService() {
         }
         // Отдельный выход на каждый сервер сайтов-исключений. Неисправный закрывает эти сайты, а не выпускает их мимо.
         val siteIds = groups.map { it.key.third.second }.filter { it != 0L }.distinct()
-        val siteExits = siteIds.map { id ->
+        val siteExits = applyStage("Подготовка выходов сайтов") { siteIds.map { id ->
             val decrypted = groups.any { it.key.second && it.key.third.second == id }
             AppRouteConfig.named(exitFor(id, emptyList(), decrypted), "site")
-        }
-        val exits = groups.map { (key, members) ->
+        } }
+        val exits = applyStage("Подготовка выходов карточек") { groups.map { (key, members) ->
             val (serverId, decrypt, sites) = key
             val rawExit = exitFor(serverId, members.map { it.key }, decrypt, sites.smartDns)
             val scoped = sites.smartDnsPolicy?.let { rawExit.copy(tag = "${rawExit.tag}-${AppRouteConfig.digest(it.providerId + "|" + it.domains.joinToString(","))}") }
@@ -386,7 +402,7 @@ class AppRouteService : VpnService() {
             AppRouteConfig.named(scoped.copy(
                 decrypt = decrypt, sites = sites.first, blocked = sites.blocked,
                 sitesVia = if (sites.second == 0L) "" else siteExits[siteIds.indexOf(sites.second)].tag), "exit")
-        }.let { quicProof.apply(this, core.takeIf { coreSettings == AppRouteEnv.runtimeSignature(appliedOptions) }, it) }
+        }.let { quicProof.apply(this, core.takeIf { coreSettings == AppRouteEnv.runtimeSignature(appliedOptions) }, it) } }
         val number = ++generation
         fun withFollowers(ids: List<String>) = (ids + follows.filter { it.value in ids }.keys).distinct()
         val exitCards = groups.map { group -> withFollowers(group.value.map { it.value.id }) }
@@ -435,13 +451,15 @@ class AppRouteService : VpnService() {
         val apps = exits.flatMap { exit -> exit.uids.map { it to exit.tag } }.toMap()
         // DNS и «свои адреса» ядро читает только при запуске.
         if (core != null && signature != coreSettings) { note("Изменены DNS или «свои адреса»: ядро перезапускается"); stopCore(keepNumber = true) }
-        if (core == null) startCore(options, signature)
-        try { load(plan, apps) }
+        if (sessionState.value.applying) ensureApplyCurrent()
+        if (core == null) applyStage("Запуск Xray core") { startCore(options, signature) }
+        try { applyStage("Применяю правила маршрутизации") { load(plan, apps) } }
         catch (e: Exception) {
             note("Изменение на ходу не удалось (${e.message ?: e.javaClass.simpleName}): ядро перезапускается")
             stopCore(keepNumber = true)
-            startCore(options, signature)
-            load(plan, apps)
+            if (sessionState.value.applying) ensureApplyCurrent()
+            applyStage("Повторный запуск Xray core") { startCore(options, signature) }
+            applyStage("Применяю правила маршрутизации") { load(plan, apps) }
         }
         // Посредники прежних серверов закрываются только после замены правил.
         relays.retain(relayedNow)

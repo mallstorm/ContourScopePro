@@ -226,7 +226,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { reloadData() }
                 if(version!=generalSelectionVersion)return@launch
                 if(result.verified)mode=if(auxiliary)VpnMode.SINGBOX else VpnMode.SERVER
-                appliedNote=result.message
+                appliedNote=GeneralVpnPresentation.distinctNote(state.getString("message", "").orEmpty(),result.message).orEmpty()
             } catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(_: Exception) { if(version==generalSelectionVersion)appliedNote="Не удалось выбрать или проверить профиль" }
             finally { if(version==generalSelectionVersion){generalSelecting=false;generalSelectionJob=null} }
@@ -350,6 +350,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
         if(mode==VpnMode.SERVER && isGeneralPlaceholder(selectedServer)){appliedNote="Выбран ошибочный профиль. Обновите подписку и выберите настоящий сервер.";return}
         if(generalSelecting || generalLoading){appliedNote="Дождитесь завершения выбора или импорта";return}
         generalSelectionVersion++
+        appliedNote=""
         val service = when (mode) { VpnMode.HOSTS -> HostsVpnService.MODE_BASIC; VpnMode.SINGBOX -> HostsVpnService.MODE_SINGBOX; else -> HostsVpnService.MODE_XRAY }
         try { XrayProfilePreflight.cancel() } catch (e: Throwable) { }
         try {
@@ -360,7 +361,7 @@ class VpnViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stop() {
-        failoverTicket=0L;generalSelectionVersion++;generalSelectionJob?.cancel();generalSelectionJob=null;generalSelecting=false
+        failoverTicket=0L;generalSelectionVersion++;generalSelectionJob?.cancel();generalSelectionJob=null;generalSelecting=false;appliedNote=""
         try { ms.contour.scope.vpn.session.VpnSessionManager.stopHosts(context) }
         catch (e: Exception) { appliedNote = e.message ?: "Не удалось остановить VPN" }
 

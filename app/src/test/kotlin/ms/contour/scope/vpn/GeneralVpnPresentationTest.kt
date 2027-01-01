@@ -15,6 +15,15 @@ class GeneralVpnPresentationTest {
         assertFalse(GeneralVpnPresentation.canRetryFailedSession(17,failed.copy(owner=ms.contour.scope.vpn.session.VpnOwner.APP_ROUTES)))
     }
 
+    @Test fun identicalHotSwitchReceiptIsShownOnceButOtherNotesRemainVisible() {
+        val receipt="Смена Xray подтверждена: Россия · контрольный HTTPS через выбранный выход 516 мс"
+        assertNull(GeneralVpnPresentation.distinctNote(receipt,receipt))
+        assertNull(GeneralVpnPresentation.distinctNote(receipt," "+receipt+" "))
+        assertNull(GeneralVpnPresentation.distinctNote(receipt,""))
+        assertEquals("Сервер недоступен",GeneralVpnPresentation.distinctNote(receipt,"Сервер недоступен"))
+        assertEquals(receipt,GeneralVpnPresentation.distinctNote("",receipt))
+    }
+
     private val all=listOf(
         GeneralVpnProfile("active","Active","VLESS","203.0.113.1:443",ping=80,running=true,source=true),
         GeneralVpnProfile("manual","Manual","VMESS","192.0.2.1:443",ping=20,favorite=true),

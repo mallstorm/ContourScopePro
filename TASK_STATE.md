@@ -134,3 +134,12 @@ Mixed feed поддержан с skipped count, all-invalid fail, partial refres
 - Проверка root: общий XrayProfileStore теперь сериализует запись между экземплярами на время импорта и выбора. JSON с `#` не трактуется как URI; добавлены JVM-проверки настоящего SharedPreferences-каталога с инъекцией только границы секретов, включая конкурентный импорт из двух экземпляров, стабильный ID, ручное название и выбор.
 - Трафик: root независимо проверил JNIEnv TProxyGetStats точной bundled arm64 библиотеки CI330 SHA256 b80d639ba57fb557e05e17a7ecde81eca791cd1af89679adeca705de920287a4 (сигнатура/порядок 4 аргументов). Скорость — только фактические байты HEV текущего TUN, дельта по монотонному времени в действующем watchdog, отдельная эпоха при перезапуске моста; при сбросе, просрочке, смене сеанса/стопе — нет значения. Никакой эмуляции общего трафика. Длительность из действующего состояния службы.
 - Корректировки выполнены совместно с GPT-6.1 Sol. Полная CI и физическая приёмка устройства ещё впереди.
+
+## 2027-01-01 — Android card handoff latency and duplicate receipt
+- Scope: general-profile receipt rendered twice; card re-apply following a stopped general VPN felt slow on a physical phone.
+- General VPN renders identical service and UI notes only once; stale notes cleared at start/stop.
+- Card Apply no longer shows a transient false change when async fingerprints are pending.
+- Startup selected classic-proxy checks and reserve checks share a 1.8 s monotonic deadline; unfinished checks are unknown, never proof of a working reserve. Normal in-tunnel health monitoring/failover remains authoritative.
+- Manual card startup waits up to 1 s for configured local DPI; automatic boot retains the existing 9 s readiness window. No other VPN is replaced; wait for actual Android release, bounded and cancellable.
+- Display and journal actual stage timings during apply. Preserve existing per-app UID rules, explicit route assignment and protected failure.
+- Tests: duplicate/distinct receipt, pending/changed fingerprints, bounded slow probes and no late route decision, confirmed reserve within the deadline. Physical handoff latency still requires real Android ARM64 validation; never infer it from CI.

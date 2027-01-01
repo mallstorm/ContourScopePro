@@ -79,9 +79,10 @@ internal class AppRouteRestore(
         }
 
         /** Never replace another Android VPN without an explicit user stop. */
-        fun awaitFreeVpn(vpnPresent: () -> Boolean) {
-            val deadline = System.currentTimeMillis() + 4000
-            while (vpnPresent() && System.currentTimeMillis() < deadline) Thread.sleep(200)
+        fun awaitFreeVpn(cancel: () -> Unit = {}, vpnPresent: () -> Boolean) {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 4000
+            while (vpnPresent() && android.os.SystemClock.elapsedRealtime() < deadline) { cancel(); Thread.sleep(100) }
+            cancel()
             check(!vpnPresent()) { "Сначала выключите другой VPN (в том числе VPN «Контур» и защиту от утечки)" }
         }
 
