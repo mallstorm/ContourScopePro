@@ -73,7 +73,7 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
     CloudWarp.isProfile(server) -> when {
         pending -> "Облачный шлюз · применить" to CardTone.WAIT
         health?.ok == false -> "WARP · не подтверждён" to CardTone.BAD
-        health?.ok == true -> "WARP · подтверждён" to CardTone.GOOD
+        health?.ok == true -> (if (CloudMasque.isProfile(server)) "WARP MASQUE · подтверждён" else "WARP WireGuard · подтверждён") to CardTone.GOOD
         else -> "Облачный шлюз · WARP" to CardTone.IDLE
     }
     pending -> "Ждёт кнопки «Применить»" to CardTone.WAIT

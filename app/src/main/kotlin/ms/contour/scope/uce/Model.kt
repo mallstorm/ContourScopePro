@@ -16,6 +16,7 @@ enum class Protocol(val wire: String, val title: String, val engine: Engine, val
     HYSTERIA2("hysteria2", "Hysteria2", Engine.SINGBOX, false),
     TUIC("tuic", "TUIC", Engine.SINGBOX, false),
     WIREGUARD("wireguard", "WireGuard", Engine.SINGBOX, false),
+    WARP_MASQUE("warpmasque", "Cloudflare WARP · MASQUE", Engine.SINGBOX, false),
     ANYTLS("anytls", "AnyTLS", Engine.SINGBOX, false),
     OPENVPN("openvpn", "OpenVPN (экспериментально)", Engine.SINGBOX, false);
 

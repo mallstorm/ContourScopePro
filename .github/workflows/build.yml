@@ -128,6 +128,10 @@ jobs:
         shell: bash
         run: bash native/bundle-tor.sh
 
+      - name: Bundle verified independent usque MASQUE Android ARM64
+        shell: bash
+        run: bash native/bundle-usque.sh
+
       - name: Verify native DPI UDP fallback on owned isolated loopback
         shell: bash
         run: |
@@ -172,6 +176,7 @@ jobs:
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           test -s "$apk"
           unzip -p "$apk" lib/arm64-v8a/libtor.so | sha256sum | grep -Fq "2b75a5d76ee5baa739c1cf507252ce04f81d39fb3128117cf02e3c110598378e"
+          unzip -p "$apk" lib/arm64-v8a/libusque_exec.so | sha256sum | grep -Fq "23eea18dff2667940f36e9344cbfa67e385f4de29e81afab995372c5dc2de3f0"
           {
             echo "apk=$apk build-tools=$bt"
             echo "--- apksigner verify"

@@ -30,7 +30,7 @@ internal object CloudWarpEnrollment {
         require(engine.db.setting(ATTEMPTED) != "1") {
             "Предыдущая регистрация не подтверждена. Импортируйте индивидуальный профиль .conf"
         }
-        require(engine.db.cloudWarpProfiles().isEmpty()) { "Профиль WARP уже сохранён" }
+        require(engine.db.cloudWarpProfiles().none { it.protocol == Protocol.WIREGUARD }) { "Профиль WARP уже сохранён" }
         val network = requireNotNull(engine.physicalNetwork()) { "Нет доступной физической сети" }
         val (privateKey, publicKey) = generate(engine.context)
         val json = request(publicKey, java.time.Instant.now().toString())

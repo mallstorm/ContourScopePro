@@ -20,7 +20,7 @@ android {
         targetSdk = 36
         // Номер сборки CI служит кодом версии: каждая новая сборка выше предыдущей, обновление ставится поверх.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.10.74"
+        versionName = "1.10.75"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -55,7 +55,7 @@ android {
     // Максимальная совместимость установщиков (в том числе Xiaomi/HyperOS): без блока зависимостей Google Play и со сжатым dex.
     dependenciesInfo { includeInApk = false; includeInBundle = false }
     packaging {
-        jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libtor.so" }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libtor.so"; keepDebugSymbols += "**/libusque_exec.so" }
         dex { useLegacyPackaging = true }
         resources { excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
     }
@@ -136,7 +136,18 @@ val verifyTorCore = tasks.register("verifyTorCore") {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(buildCiadpi, verifyXrayCore, verifyTorCore) }
+val verifyUsqueCore = tasks.register("verifyUsqueCore") {
+    val core = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libusque_exec.so")
+    inputs.file(core)
+    doLast {
+        val hash = MessageDigest.getInstance("SHA-256").digest(core.asFile.readBytes())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        check(hash == "23eea18dff2667940f36e9344cbfa67e385f4de29e81afab995372c5dc2de3f0") {
+            "Требуется проверенный usque 5.0.0: выполните native/bundle-usque.sh"
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(buildCiadpi, verifyXrayCore, verifyTorCore, verifyUsqueCore) }
 
 dependencies {
     implementation(project(":core:common"))

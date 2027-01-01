@@ -34,10 +34,10 @@ internal fun CloudWarpPanel(engine: UceEngine, routes: List<AppRoute>, state: Ap
             Column(Modifier.weight(1f)) {
                 Text("Облачный шлюз · WARP", style = MaterialTheme.typography.titleSmall)
                 Text(when {
-                    active -> "Подтверждён · WireGuard · ↓ ${trafficBytes(down)} ↑ ${trafficBytes(up)}"
+                    active -> "Подтверждён · ↓ ${trafficBytes(down)} ↑ ${trafficBytes(up)}"
                     failed -> "Выход WARP не подтверждён"
                     selected.isNotEmpty() -> "Выбрано приложений: ${selected.sumOf { it.apps.size }} · ожидает запуска"
-                    profiles.isNotEmpty() -> "WireGuard · профиль добавлен"
+                    profiles.isNotEmpty() -> "Профилей: ${profiles.size} · выберите маршрут"
                     else -> "Cloudflare · без своего VPS"
                 },style = MaterialTheme.typography.bodySmall)
             }
@@ -55,18 +55,18 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var consent by remember { mutableStateOf(false) }
-    fun enroll() {
+    fun enroll(masque:Boolean) {
         if (busy || !consent) return
         busy = true
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { CloudWarpEnrollment.enroll(engine) } }
+            val result = withContext(Dispatchers.IO) { runCatching { if(masque) CloudMasque.enroll(engine) else CloudWarpEnrollment.enroll(engine) } }
             busy = false
             result.onSuccess { id ->
                 message = "Устройство зарегистрировано. Подключение WARP требует реальной проверки."
                 if (onChoose != null) { onChoose(id); onClose() }
             }.onFailure { error ->
                 val safe = error.message?.takeIf { it.startsWith("Cloudflare не принял экспериментальную регистрацию (HTTP ") ||
-                    it.startsWith("Предыдущая регистрация не подтверждена.") || it == "Профиль WARP уже сохранён" }
+                    it.startsWith("Предыдущая регистрация не подтверждена.") || it == "Профиль WARP уже сохранён" || it.startsWith("Регистрация MASQUE не подтверждена") || it.startsWith("Для регистрации отключите VPN") }
                 message = safe ?: "Не удалось получить профиль WARP. Бесплатная сторонняя регистрация может быть недоступна; импортируйте .conf."
             }
         }
@@ -96,7 +96,7 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
             result.onSuccess { id ->
                 message = "Профиль сохранён. Для подключения выберите его в карточке."
                 if (onChoose != null) { onChoose(id); onClose() }
-            }.onFailure { message = "Не удалось импортировать профиль. Проверьте формат .conf и адрес Cloudflare." }
+            }.onFailure { message = "Не удалось импортировать профиль. Проверьте формат .conf/JSON и адрес Cloudflare." }
         }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -107,8 +107,8 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
         title = { Text("Облачный шлюз · WARP") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Cloudflare WireGuard. Нужен индивидуальный профиль устройства (.conf), полученный с согласия с условиями Cloudflare. Ничего не оплачивается в Контуре.")
-                Text("MASQUE пока не подключён. Ключи хранятся в зашифрованном каталоге.", style = MaterialTheme.typography.bodySmall)
+                Text("Cloudflare WARP. Импортируйте индивидуальный WireGuard .conf или JSON usque, либо зарегистрируйте бесплатное устройство. Ничего не оплачивается в Контуре.")
+                Text("MASQUE автоматически проверяет HTTP/3, затем HTTP/2. Ключи хранятся в зашифрованном каталоге.", style = MaterialTheme.typography.bodySmall)
                 profiles.forEach { p ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -123,20 +123,23 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
                         }) { Text("Проверить") }
                     }
                 }
-                if (profiles.isEmpty()) {
+                if (profiles.none { it.protocol == Protocol.WIREGUARD } || profiles.none(CloudMasque::isProfile)) {
                     Text("Экспериментальная регистрация бесплатного устройства. Неофициальная совместимость; Cloudflare может отклонить запрос.")
                     TextButton(onClick = { runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse(CloudWarpEnrollment.TERMS))) } }) { Text("Условия Cloudflare") }
                     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                         Checkbox(checked=consent,onCheckedChange={ consent=it },enabled=!busy)
                         Text("Я прочитал условия и согласен зарегистрировать устройство")
                     }
-                    FilledTonalButton(onClick = ::enroll, enabled = consent && !busy) { Text("Создать бесплатный профиль") }
+                    if (profiles.none { it.protocol == Protocol.WIREGUARD })
+                        FilledTonalButton(onClick = { enroll(false) }, enabled = consent && !busy) { Text("Создать WireGuard") }
+                    if (profiles.none(CloudMasque::isProfile))
+                        FilledTonalButton(onClick = { enroll(true) }, enabled = consent && !busy) { Text("Создать MASQUE") }
                 }
                 if (message.isNotEmpty()) Text(message,style = MaterialTheme.typography.bodySmall)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { launcher.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Импорт .conf") } },
+        confirmButton = { TextButton(onClick = { launcher.launch(arrayOf("*/*")) }, enabled = !busy) { Text("Импорт профиля") } },
         dismissButton = { TextButton(onClick = onClose, enabled = !busy) { Text("Закрыть") } }
     )
 }

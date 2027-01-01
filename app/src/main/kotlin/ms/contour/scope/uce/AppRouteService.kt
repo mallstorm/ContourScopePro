@@ -382,7 +382,7 @@ class AppRouteService : VpnService() {
                     "SOCKS4 не подходит для расшифровки: имена сайтов узнал бы обычный DNS телефона. Выключите расшифровку или выберите другой сервер"
                 }
                 val relay = relays.forServer(server, address)?.also { relayedNow += serverId }
-                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong(), serverId = serverId, cloudWarp = CloudWarp.isProfile(server))
+                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong(), serverId = serverId, cloudWarp = CloudWarp.isProfile(server),warpTransport=relay?.transport.orEmpty())
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName
                 AppExit.blocked(tag, uids)

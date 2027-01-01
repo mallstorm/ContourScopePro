@@ -70,6 +70,8 @@ class AndroidEngineProbe(private val context: Context) : EngineProbe {
 internal class EngineSocks(private val context: Context, private val temporary: Boolean = false) {
     var port = 0; private set
     private var process: Process? = null
+    private var masque: CloudMasque.Runtime? = null
+    val transport: String get() = masque?.mode.orEmpty()
     private var controller: CoreController? = null
     private var config: File? = null
     private var temporaryLog: File? = null
@@ -77,6 +79,11 @@ internal class EngineSocks(private val context: Context, private val temporary: 
     fun start(server: ServerRecord, user: String = "", password: String = "") {
         stop()
         check(!VpnState.read(context).active) { "Остановите VPN «Контур»: движок занят VPN-подключением" }
+        if(CloudMasque.isProfile(server)) {
+            masque=CloudMasque.start(context,server,user,password)
+            port=requireNotNull(masque).port
+            return
+        }
         port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         if (server.engine == Engine.SINGBOX) {
             val executable = File(context.applicationInfo.nativeLibraryDir, "libsingbox_exec.so")
@@ -109,9 +116,10 @@ internal class EngineSocks(private val context: Context, private val temporary: 
         stop(); error("Локальный SOCKS движка не запустился")
     }
 
-    val alive: Boolean get() = process?.isAlive ?: (controller?.isRunning == true)
+    val alive: Boolean get() = masque?.alive ?: process?.isAlive ?: (controller?.isRunning == true)
 
     fun stop() {
+        masque?.stop(); masque=null
         process?.destroyForcibly(); process = null
         runCatching { controller?.stopLoop() }; controller = null
         config?.delete(); config = null
@@ -139,8 +147,10 @@ class ProxyTransport(
             val address = AddressGuard.resolve(server.host, server.userProvided)
             active.upstream = Upstream.fromLink(server.link, address)
         } else {
-            engine.start(server)
-            active.upstream = Upstream(Protocol.SOCKS5, "127.0.0.1", engine.port)
+            val user=if(CloudMasque.isProfile(server)) "warp" else ""
+            val password=if(user.isNotEmpty()) java.util.UUID.randomUUID().toString() else ""
+            engine.start(server,user,password)
+            active.upstream = Upstream(Protocol.SOCKS5, "127.0.0.1", engine.port,user,password)
         }
     }
 

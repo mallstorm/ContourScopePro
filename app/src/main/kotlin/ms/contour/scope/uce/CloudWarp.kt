@@ -10,10 +10,11 @@ internal object CloudWarp {
     private const val MARKER = "# ContourScope Cloudflare WARP\n"
 
     fun isProfile(server: ServerRecord?) = server?.let {
-        it.protocol == Protocol.WIREGUARD && it.userProvided && it.sourceId == SOURCE
+        (it.protocol == Protocol.WIREGUARD && it.userProvided && it.sourceId == SOURCE) || CloudMasque.isProfile(it)
     } == true
 
     fun importProfile(raw: String): ServerRecord {
+        if (raw.trimStart().startsWith("{")) return CloudMasque.importProfile(raw)
         require(raw.length in 20..12000) { "Требуется конфигурация WireGuard до 12 КБ" }
         val text = raw.trim().removePrefix("\uFEFF").removePrefix(MARKER.trimEnd()).trim()
         val imported = SingBoxConfig.importProfile(MARKER + text)

@@ -35,7 +35,7 @@ class AppRelays(private val context: Context? = null) {
                     "Cloudflare WARP не подтверждён через выбранный профиль"
                 }
             }
-            return AppProbe(core.port, USER, password).also { engines[server.id] = EngineRelay(core, it) }
+            return AppProbe(core.port, USER, password, core.transport).also { engines[server.id] = EngineRelay(core, it) }
         } catch (e: Exception) {
             core.stop()
             throw e

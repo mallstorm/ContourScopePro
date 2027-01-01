@@ -305,7 +305,8 @@ data class AppExit(
     val smartDns: Boolean = false,
     val serverId: Long = 0,
     val quicVerified: Boolean = false,
-    val cloudWarp: Boolean = false
+    val cloudWarp: Boolean = false,
+    val warpTransport: String = ""
 ) {
     /** Only unfiltered direct traffic has an intrinsically UDP-capable path.
      * For protected, local DPI or unverified proxy routes, stay on TCP until real UDP/443 evidence is available. */
@@ -334,7 +335,7 @@ data class AppRouteOptions(
 )
 
 /** Локальный вход самопроверки одного выхода: только 127.0.0.1 и только по случайному паролю. */
-data class AppProbe(val port: Int, val user: String, val password: String)
+data class AppProbe(val port: Int, val user: String, val password: String, val transport:String = "")
 
 /** Конфигурация Xray с собственным TUN: приложение определяется по UID каждого соединения. */
 object AppRouteConfig {

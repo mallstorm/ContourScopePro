@@ -24,7 +24,7 @@ data class SelectionRules(
 
     companion object {
         /** Какие протоколы реально умеет поднимать VPN-режим: Xray-цепочка и отдельный runtime sing-box. */
-        fun vpnCapable(s: ServerRecord) = s.protocol.engine != Engine.NATIVE || s.protocol.classic
+        fun vpnCapable(s: ServerRecord) = s.protocol != Protocol.WARP_MASQUE && (s.protocol.engine != Engine.NATIVE || s.protocol.classic)
 
         /** Протоколы, которые Xray сам не поднимает: для них VPN идёт через локальный ретранслятор. */
         fun needsRelay(protocol: Protocol) = protocol == Protocol.HTTPS || protocol == Protocol.SOCKS4 || protocol == Protocol.SOCKS4A
