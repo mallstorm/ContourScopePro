@@ -22,11 +22,16 @@ def echo_udp():
         assert got==b'owned-udp';s.sendto(b'owned-udp-reply',client)
 threading.Thread(target=echo_tcp,daemon=True).start()
 threading.Thread(target=echo_udp,daemon=True).start()
-server={'log':{'level':'error'},'endpoints':[{'type':'wireguard','tag':'server','system':False,'address':['10.47.0.1/24'],'listen_port':wport,'private_key':a,'peers':[{'public_key':bp,'allowed_ips':['10.47.0.2/32'],'reserved':[1,2,3]}]}], 'outbounds':[{'type':'direct','tag':'direct'}], 'route':{'rules':[{'inbound':['server'],'action':'route','outbound':'direct','override_address':'127.0.0.1'}],'final':'direct'}}
-client={'log':{'level':'error'},'inbounds':[{'type':'socks','tag':'test-in','listen':'127.0.0.1','listen_port':sport,'users':[{'username':'warp','password':'owned-test'}]}], 'endpoints':[{'type':'wireguard','tag':'test-out','system':False,'private_key':b,'address':['10.47.0.2/32'],'peers':[{'address':'127.0.0.1','port':wport,'public_key':ap,'allowed_ips':['0.0.0.0/0'],'persistent_keepalive_interval':25,'reserved':[1,2,3]}]}], 'route':{'final':'test-out'}}
+server={'log':{'level':'debug'},'endpoints':[{'type':'wireguard','tag':'server','system':False,'address':['10.47.0.1/32'],'listen_port':wport,'private_key':a,'peers':[{'public_key':bp,'allowed_ips':['10.47.0.2/32']}]}], 'outbounds':[{'type':'direct','tag':'direct'}], 'route':{'final':'direct'}}
+client={'log':{'level':'debug'},'inbounds':[{'type':'socks','tag':'test-in','listen':'127.0.0.1','listen_port':sport,'users':[{'username':'warp','password':'owned-test'}]}], 'endpoints':[{'type':'wireguard','tag':'test-out','system':False,'private_key':b,'address':['10.47.0.2/32'],'peers':[{'address':'127.0.0.1','port':wport,'public_key':ap,'allowed_ips':['0.0.0.0/0'],'persistent_keepalive_interval':25}]}], 'route':{'final':'test-out'}}
 for n,c in [('server',server),('client',client)]:
+    # WARP reserved bytes are supported configuration, but the owned remote peer is
+    # a conventional WireGuard server, not Cloudflare's reserved-byte load balancer.
+    c['endpoints'][0]['peers'][0]['reserved']=[1,2,3]
     pathlib.Path(n+'.json').write_text(json.dumps(c))
     subprocess.run([BIN,'check','-c',n+'.json'],check=True)
+    del c['endpoints'][0]['peers'][0]['reserved']
+    pathlib.Path(n+'.json').write_text(json.dumps(c))
 processes=[]
 def exact(s,n):
     b=b''
@@ -39,7 +44,7 @@ def socks(cmd,port):
     s=socket.create_connection(('127.0.0.1',sport),timeout=10)
     s.sendall(b'\x05\x01\x02');assert exact(s,2)==b'\x05\x02'
     s.sendall(b'\x01\x04warp\x0aowned-test');assert exact(s,2)==b'\x01\x00'
-    addr=socket.inet_aton('198.18.77.1') if cmd==1 else bytes(4)
+    addr=socket.inet_aton('10.47.0.1') if cmd==1 else bytes(4)
     s.sendall(bytes([5,cmd,0,1])+addr+struct.pack('!H',port))
     resp=exact(s,4);assert resp[:2]==b'\x05\x00',resp
     if resp[3]==1: host=socket.inet_ntoa(exact(s,4))
@@ -59,10 +64,15 @@ try:
     control,host,port=socks(3,0)
     with control, socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as u:
         u.settimeout(10)
-        target=b'\x00\x00\x00\x01'+socket.inet_aton('198.18.77.1')+struct.pack('!H',udp)
+        target=b'\x00\x00\x00\x01'+socket.inet_aton('10.47.0.1')+struct.pack('!H',udp)
         u.sendto(target+b'owned-udp',(host if host != '0.0.0.0' else '127.0.0.1',port))
         got,_=u.recvfrom(100);assert got.endswith(b'owned-udp-reply'),got
     print('Owned WireGuard via SOCKS5 UDP ASSOCIATE: exact round trip PASS',flush=True)
+except BaseException:
+    for n in ('server','client'):
+        log=pathlib.Path(n+'.log')
+        if log.exists(): print(n+' log: '+log.read_text()[-6000:],flush=True)
+    raise
 finally:
     for p,l in processes:
         p.terminate()
