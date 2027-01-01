@@ -411,6 +411,15 @@ class UceEngine private constructor(internal val context: Context) {
         return profiles.size to added
     }
 
+    internal fun importCloudWarp(raw: String): Long {
+        val parsed = CloudWarp.importProfile(raw)
+        db.insert(listOf(parsed))
+        val id = requireNotNull(db.idOf(parsed.fingerprint))
+        require(CloudWarp.isProfile(db.byId(id)) && db.byId(id)?.blocked == false) { "Профиль не сохранён или находится в чёрном списке" }
+        changed()
+        return id
+    }
+
     fun importGeneralAux(raw:String): Pair<Long,Boolean> {
         val parsed = LinkParser.parse(raw,"general-vpn",true)
             ?: throw IllegalArgumentException("Не удалось распознать вспомогательный профиль")

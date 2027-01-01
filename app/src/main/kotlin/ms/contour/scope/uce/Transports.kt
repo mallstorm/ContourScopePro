@@ -35,6 +35,22 @@ class AndroidEngineProbe(private val context: Context) : EngineProbe {
 
     override fun probe(server: ServerRecord, timeoutMs: Int): EngineProof {
         if (server.link.isEmpty()) return EngineProof(false, true, -1, "Секрет профиля недоступен (Keystore)")
+        if (CloudWarp.isProfile(server)) {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) == true)
+                return EngineProof(false,true,-1,"Выключите VPN перед изолированной проверкой WARP")
+            val local = EngineSocks(context, temporary = true)
+            try {
+                val password = java.util.UUID.randomUUID().toString()
+                local.start(server,"warp",password)
+                val started = System.nanoTime()
+                val trace = CloudWarp.verify(Upstream(Protocol.SOCKS5,"127.0.0.1",local.port,"warp",password),timeoutMs.coerceIn(2000,12000))
+                    ?: return EngineProof(false,false,-1,"Выход Cloudflare WARP не подтверждён")
+                return EngineProof(true,false,(System.nanoTime()-started)/1_000_000,"WARP подтверждён · ${trace.ip}")
+            } catch (e: InterruptedException) { Thread.currentThread().interrupt(); return EngineProof(false,true,-1,"Проверка отменена") }
+            catch (_: Exception) { return EngineProof(false,true,-1,"Не удалось запустить профиль WARP") }
+            finally { local.stop() }
+        }
         val result: XrayKeyValidator.Result = when (server.engine) {
             Engine.SINGBOX -> SingBoxValidator.check(context, server.link, timeoutMs)
             Engine.XRAY -> {
@@ -135,6 +151,13 @@ class ProxyTransport(
         if (current.engine != Engine.NATIVE && !engine.alive) return@runInterruptible CheckResult(Outcome.FAILURE, reason = "Транспортный движок остановился")
         val config = gatewayConfig()
         val local = Upstream(Protocol.SOCKS5, "127.0.0.1", active.socksPort, config.user, config.password)
+        if (CloudWarp.isProfile(current)) {
+            val start = System.nanoTime()
+            val trace = CloudWarp.verify(local)
+                ?: return@runInterruptible CheckResult(Outcome.FAILURE,reason = "WARP не подтверждён",https = false)
+            return@runInterruptible CheckResult(Outcome.SUCCESS,(System.nanoTime()-start)/1_000_000,
+                https = true,exitIp = trace.ip,country = trace.country)
+        }
         var reason = "Нет ответа"
         for (target in targets.pick(TargetCategory.CONNECTIVITY, 2)) {
             val started = System.nanoTime()
@@ -188,6 +211,7 @@ internal fun verifiedUceSocksPort(context: Context): Int {
 class VpnTransport(private val context: Context, private val relayFactory: () -> VpnRelay) : Transport {
     private var relay: VpnRelay? = null
     private var expected = ""
+    private var cloudWarp = false
     private var startedAt = 0L
     private var xray = false
     private var sessionTicket = 0L
@@ -198,6 +222,7 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
         val prefs = context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE)
         val mode: String
         var singBoxId: String? = null
+        cloudWarp = CloudWarp.isProfile(server)
         startedAt = System.currentTimeMillis()
         prefs.edit().remove("uceVerifiedId").remove("uceVerifiedAt").apply()
         if (server.engine == Engine.SINGBOX) {
@@ -230,7 +255,7 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
             val state = VpnState.read(context)
             if (state.active && state.verifiedId == expected && state.verifiedAt >= startedAt) {
                 // Первый такт использует подтверждение запуска, следующие выполняют новую проверку трафика.
-                if (System.currentTimeMillis() - state.verifiedAt < 15_000) return CheckResult(Outcome.SUCCESS, state.delayMs, https = true)
+                if (!cloudWarp && System.currentTimeMillis() - state.verifiedAt < 15_000) return CheckResult(Outcome.SUCCESS, state.delayMs, https = true)
                 return runInterruptible(Dispatchers.IO) { liveProbe() }
             }
             if (state.failed || (!state.active && !state.starting && System.currentTimeMillis() - startedAt > 8_000))
@@ -251,6 +276,11 @@ class VpnTransport(private val context: Context, private val relayFactory: () ->
             else context.getSharedPreferences(HostsVpnService.PREFS, Context.MODE_PRIVATE).getInt("uceSingboxPort", 0)
         if (port <= 0) return CheckResult(Outcome.INCONCLUSIVE, reason = "Порт проверки движка неизвестен")
         val local = Upstream(Protocol.SOCKS5, "127.0.0.1", port)
+        if (cloudWarp) {
+            val start = System.nanoTime()
+            val trace = CloudWarp.verify(local) ?: return CheckResult(Outcome.FAILURE,reason="WARP не подтверждён")
+            return CheckResult(Outcome.SUCCESS,(System.nanoTime()-start)/1_000_000,https=true,exitIp=trace.ip,country=trace.country)
+        }
         var reason = "Нет ответа через VPN"
         for (target in TargetManager.BUILT_IN.filter { it.category == TargetCategory.CONNECTIVITY }) {
             val started = System.nanoTime()

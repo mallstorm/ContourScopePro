@@ -30,6 +30,11 @@ class AppRelays(private val context: Context? = null) {
         val core = EngineSocks(requireNotNull(context), temporary = true)
         try {
             core.start(server, USER, password)
+            if (CloudWarp.isProfile(server)) {
+                check(CloudWarp.verify(Upstream(Protocol.SOCKS5, "127.0.0.1", core.port, USER, password)) != null) {
+                    "Cloudflare WARP не подтверждён через выбранный профиль"
+                }
+            }
             return AppProbe(core.port, USER, password).also { engines[server.id] = EngineRelay(core, it) }
         } catch (e: Exception) {
             core.stop()

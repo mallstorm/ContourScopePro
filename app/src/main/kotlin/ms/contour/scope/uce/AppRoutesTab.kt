@@ -84,6 +84,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
     var protect by remember { mutableStateOf(AppRoutes.protect(engine.db)) }
     var inheritDnsHosts by remember { mutableStateOf(AppRouteEnv.inherit(engine.db)) }
     var recordsOpen by remember { mutableStateOf(false) }
+    var cloudWarpOf by remember { mutableStateOf<String?>(null) }
     var smartDnsOf by remember { mutableStateOf<String?>(null) }
     var sitesOf by remember { mutableStateOf<String?>(null) }
     var adsOf by remember { mutableStateOf<String?>(null) }
@@ -234,6 +235,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
             Text("Локальный DPI · " + ms.contour.scope.dpi.gatewayBriefFor(dpiRuntime),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        CloudWarpPanel(engine, routes, state)
         if (on && state.directIp.isNotEmpty()) Text("IP без сервера: ${state.directIp}. На карточках «Напрямую» этот адрес ожидаем.",
             style = MaterialTheme.typography.bodySmall)
         if (certificateMissing) Text("Для расшифровки установите сертификат «Контур»: «Записи и TLS». Без него приложения с расшифровкой покажут ошибки.",
@@ -273,6 +275,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onEnabled = { v -> change { it.copy(enabled = v) } },
                     onDelete = { save(routes.filter { it.id != route.id }) },
                     onServers = { pickSaved(route.id, false) },
+                    onCloudWarp = { cloudWarpOf = route.id },
                     onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList(), smartDns = null) } },
                     onSmartDns = { smartDnsOf = route.id },
                     onRecord = { change { it.copy(record = !it.record) } },
@@ -308,6 +311,13 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         }, Modifier.fillMaxHeight(.90f), intoCard = target?.title, loading = availableApps == null, close = { addApp = false })
     }
 
+    cloudWarpOf?.let { id ->
+        val profiles by engine.query(emptyList<ServerRecord>()) { db.cloudWarpProfiles() }
+        CloudWarpDialog(engine, profiles, on, { cloudWarpOf = null }) { server ->
+            save(routes.map { route -> if (route.id == id) route.withChain(listOf(server))
+                .copy(autoReserve = false, anyCountry = false, rotateMinutes = 0) else route })
+        }
+    }
     routes.firstOrNull { it.id == smartDnsOf }?.let { card ->
         AppSmartDnsDialog(card.smartDns, card.packages, { smartDnsOf = null }) { policy ->
             save(routes.map { if (it.id == card.id) it.copy(smartDns = policy, decrypt = false) else it })

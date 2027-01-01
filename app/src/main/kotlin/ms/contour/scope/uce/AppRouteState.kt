@@ -35,7 +35,8 @@ data class AppRoutesState(
     /** Current measured stage while applying; never a health confirmation. */
     val applyStage: String = "",
     /** Only the actual DoH outbound, shared by all matching domains. */
-    val dnsTraffic: Map<String, DnsTransfer> = emptyMap()
+    val dnsTraffic: Map<String, DnsTransfer> = emptyMap(),
+    val warpTraffic: Map<String, DnsTransfer> = emptyMap()
 )
 
 /** An unfinished fingerprint is neither a confirmed change nor a confirmed applied value. */

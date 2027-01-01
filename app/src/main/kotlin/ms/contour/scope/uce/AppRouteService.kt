@@ -160,7 +160,9 @@ class AppRouteService : VpnService() {
             note("Ошибка: $reason")
             if (restoreSequence != null && !restore.current(restoreSequence)) return
             stopCore()
-            val protected = tun != null && AppRoutes.protect(UceEngine.get(this).db)
+            val engine = UceEngine.get(this)
+            val warpSelected = cards.any { card -> CloudWarp.isProfile(engine.server(card.effectiveServerId)) }
+            val protected = tun != null && (AppRoutes.protect(engine.db) || warpSelected)
             if (protected) block(reason) else closeTunnel()
             if (restoreSequence != null && restore.waitForRetry(restoreSequence, failures, reason,
                     VpnNetworkCoordinator.snapshot(this).underlying != null)) return
@@ -240,7 +242,7 @@ class AppRouteService : VpnService() {
             sessionState.update { AppRoutesState(AppRoutesPhase.STARTING, directIp = it.directIp, recording = it.recording, applying = true, applyStage = "Подготовка туннеля") }
         } else {
             val kept = cards.map { it.id }.toSet()
-            sessionState.update { s -> s.copy(applying = true, dnsTraffic = emptyMap(), traffic = s.traffic.filterKeys { it in kept },
+            sessionState.update { s -> s.copy(applying = true, dnsTraffic = emptyMap(), warpTraffic = emptyMap(), traffic = s.traffic.filterKeys { it in kept },
                 health = s.health.filterKeys { id -> id in kept && previous.firstOrNull { it.id == id }?.smartDns == cards.first { it.id == id }.smartDns }) }
         }
 
@@ -380,7 +382,7 @@ class AppRouteService : VpnService() {
                     "SOCKS4 не подходит для расшифровки: имена сайтов узнал бы обычный DNS телефона. Выключите расшифровку или выберите другой сервер"
                 }
                 val relay = relays.forServer(server, address)?.also { relayedNow += serverId }
-                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong(), serverId = serverId)
+                AppExit(tag, AppRouteConfig.outbound(server, address, relay), uids, server.latencyMs.toLong(), serverId = serverId, cloudWarp = CloudWarp.isProfile(server))
             } catch (e: Exception) {
                 problems[serverId] = e.message ?: e.javaClass.simpleName
                 AppExit.blocked(tag, uids)
@@ -418,7 +420,7 @@ class AppRouteService : VpnService() {
                 ?: CardHealth(id, if (id in problems) false else null, problems[id] ?: "Проверяю сервер в туннеле…"))
         }) }
         val dead = exits.all { it.dead }
-        if (dead && !AppRoutes.protect(engine.db)) error(problems.values.firstOrNull() ?: "Нет пригодного сервера")
+        if (dead && !AppRoutes.protect(engine.db) && cards.none { CloudWarp.isProfile(engine.server(it.effectiveServerId)) }) error(problems.values.firstOrNull() ?: "Нет пригодного сервера")
         val checked = exits + siteExits
         val probes = checked.map { exit -> probeOf.getOrPut(exit.tag) { AppProbe(freePort(), "probe", UUID.randomUUID().toString()) } }
         var options = appliedOptions
@@ -475,7 +477,7 @@ class AppRouteService : VpnService() {
             sessionState.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size} · $mode", tapped = true, settings = AppRouteEnv.signature(options), suggest = emptyMap()) }
             foreground("Приложений: ${ownerOf.size} · $mode")
         }
-        startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] }, options.smartDns)
+        startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] }, options.smartDns, exits.filter { it.cloudWarp }.map { it.tag }.toSet())
         startMonitor(number, probes, exits, exitCards, siteExits, siteCards, options.smartDns)
     }
 
@@ -550,13 +552,14 @@ class AppRouteService : VpnService() {
         }
     }
 
-    private fun startStats(number: Int, controller: CoreController, exitPackages: Map<String, List<String>>, dns: List<AppSmartDnsRuntime>) {
+    private fun startStats(number: Int, controller: CoreController, exitPackages: Map<String, List<String>>, dns: List<AppSmartDnsRuntime>, warpTags: Set<String>) {
         poller = Thread({
             try {
                 while (number == generation) {
                     Thread.sleep(2000)
                     val recording = if (ownCapture) CaptureHub.session?.let { it.flush(); AppRecording(true, it.written, it.writtenBytes) } else null
                     val bytes = HashMap<String, Pair<Long, Long>>()
+                    val warpBytes = HashMap<String, Pair<Long, Long>>()
                     exitPackages.forEach { (tag, packages) ->
                         // Счётчики Xray отдаются приращениями. Если сервер общий, объём общий для его приложений.
                         val used = synchronized(coreLock) {
@@ -564,6 +567,7 @@ class AppRouteService : VpnService() {
                             else controller.queryStats(tag, "uplink") to controller.queryStats(tag, "downlink")
                         } ?: return@forEach
                         val (up, down) = used
+                        if (tag in warpTags) warpBytes[tag] = used
                         if (up > 0 || down > 0) packages.forEach { id ->
                             val old = bytes[id]; bytes[id] = ((old?.first ?: 0L) + up) to ((old?.second ?: 0L) + down)
                         }
@@ -572,7 +576,8 @@ class AppRouteService : VpnService() {
                         AppRouteDnsTraffic.read(dns, controller::queryStats) else null } ?: return@Thread
                     if (number != generation) return@Thread
                     val delta = trafficBatch.drain(); val valid = exitPackages.values.flatten().toSet()
-                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, bytes, recording).copy(dnsTraffic = AppRouteDnsTraffic.merge(s.dnsTraffic, dnsBytes)) else s }
+                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, bytes, recording).copy(dnsTraffic = AppRouteDnsTraffic.merge(s.dnsTraffic, dnsBytes),
+                        warpTraffic = AppRouteDnsTraffic.merge(s.warpTraffic, warpBytes)) else s }
                 }
             } catch (_: InterruptedException) { }
         }, "ContourScopeAppRouteStats").also { it.start() }

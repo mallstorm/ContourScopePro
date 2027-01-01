@@ -165,6 +165,9 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
     }
 
     fun byId(id: Long): ServerRecord? = list("$select WHERE s.id=?", arrayOf(id.toString())).firstOrNull()
+    internal fun cloudWarpProfiles(): List<ServerRecord> = list(
+        "$select WHERE s.source_id=? AND s.user_provided=1 AND s.protocol='WIREGUARD' AND s.blocked=0 ORDER BY s.id DESC LIMIT 25",
+        arrayOf(CloudWarp.SOURCE)).filter(CloudWarp::isProfile)
 
     /** Тот же отбор, что [AppRoutes.usable], но запросом: список остаётся постраничным. */
     private val appsOnly: String by lazy {

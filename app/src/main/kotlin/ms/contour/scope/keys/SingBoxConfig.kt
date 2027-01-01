@@ -123,6 +123,11 @@ object SingBoxConfig {
                 .put("public_key", publicKey).put("allowed_ips", JSONArray(allowed))
             peer["presharedkey"]?.let { p.put("pre_shared_key", it) }
             peer["persistentkeepalive"]?.toIntOrNull()?.let { p.put("persistent_keepalive_interval", it) }
+            peer["reserved"]?.let { rawBytes ->
+                val bytes = csv(rawBytes).map { it.toIntOrNull() }
+                require(bytes.size == 3 && bytes.all { it != null && it in 0..255 }) { "Reserved: требуются три байта 0..255" }
+                p.put("reserved", JSONArray(bytes))
+            }
             peers.put(p)
         }
         require(peers.length() > 0) { "Нет WireGuard Peer" }

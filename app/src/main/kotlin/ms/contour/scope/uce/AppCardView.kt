@@ -70,6 +70,12 @@ internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHea
     !route.direct && server == null -> "Сервер удалён из базы" to CardTone.BAD
     !route.direct && server != null && localProxy(server) -> localCardSummary(server, health, pending, dpi)
     !route.direct && server != null && !AppRoutes.usable(server) -> "Сервер не годится, выберите другой" to CardTone.BAD
+    CloudWarp.isProfile(server) -> when {
+        pending -> "Облачный шлюз · применить" to CardTone.WAIT
+        health?.ok == false -> "WARP · не подтверждён" to CardTone.BAD
+        health?.ok == true -> "WARP · подтверждён" to CardTone.GOOD
+        else -> "Облачный шлюз · WARP" to CardTone.IDLE
+    }
     pending -> "Ждёт кнопки «Применить»" to CardTone.WAIT
     health?.ok == false -> "Не отвечает" to CardTone.BAD
     route.smartDns != null -> "Smart DNS · ${route.smartDns.providerId}" to if (health?.ok == true) CardTone.GOOD else CardTone.IDLE
@@ -93,7 +99,7 @@ internal fun AppCardView(
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit, onSmartDns: () -> Unit,
     onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
     checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
-    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}, dpi: DpiCardStatus = DpiCardStatus()
+    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}, dpi: DpiCardStatus = DpiCardStatus(), onCloudWarp: (() -> Unit)? = null
 ) {
     val health = live?.health
     val activeId = health?.serverId ?: route.serverId
@@ -125,6 +131,8 @@ internal fun AppCardView(
             CardApps(route, onAddApps, onSplitApp, onRemoveApp)
             SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
                 { if (it == 0) onServers() else if (!route.direct) onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
+            if (onCloudWarp != null) FilterChip(selected = CloudWarp.isProfile(server), onClick = onCloudWarp,
+                label = { Text("Облачный шлюз · WARP") })
             if (route.direct) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = route.smartDns == null, onClick = { if (route.smartDns != null) onDirect() },
@@ -138,6 +146,7 @@ internal fun AppCardView(
             }
             else {
                 if (route.assigned) RouteRail(route, servers, activeId, health, onServers)
+                if (CloudWarp.isProfile(server)) Note("Cloudflare WARP · независимый облачный маршрут")
                 if (server != null && dpi.identifies(server)) Note("Локальный ByeDPI · SOCKS5 · ${server.endpoint}. Не внешний VPN-сервер.")
                 else OutlinedButton(onClick = onServers, modifier = Modifier.fillMaxWidth()) { Text("Выбрать серверы") }
                 if (server != null && !AppRoutes.usable(server)) Note(

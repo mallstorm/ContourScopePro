@@ -304,7 +304,8 @@ data class AppExit(
     val blocked: List<String> = emptyList(),
     val smartDns: Boolean = false,
     val serverId: Long = 0,
-    val quicVerified: Boolean = false
+    val quicVerified: Boolean = false,
+    val cloudWarp: Boolean = false
 ) {
     /** Only unfiltered direct traffic has an intrinsically UDP-capable path.
      * For protected, local DPI or unverified proxy routes, stay on TCP until real UDP/443 evidence is available. */

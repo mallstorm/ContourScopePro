@@ -42,6 +42,9 @@ internal class RemoteQuicEvidence {
         val settings = exit.outbound.optJSONObject("settings") ?: return false
         val node = settings.optJSONArray("vnext")?.optJSONObject(0) ?: settings.optJSONArray("servers")?.optJSONObject(0) ?: settings
         val address = node.optString("address")
+        // The WARP relay is owned, authenticated and must prove Cloudflare egress before this real QUIC probe.
+        if (exit.cloudWarp) return exit.outbound.optString("protocol") == "socks" &&
+            address == "127.0.0.1" && (node.optJSONArray("users")?.length() ?: 0) > 0
         // No local DPI, local relay, loopback or unresolved user destination.
         return ProxyClient.isIpLiteral(address) && runCatching { BlockingProbe.isPublic(InetAddress.getByName(address)) }.getOrDefault(false)
     }

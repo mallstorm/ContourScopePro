@@ -36,7 +36,7 @@ internal object AppRouteProbe {
 
     /** Выход проверяется через работающее ядро: тем же сервером, которым идёт приложение. */
     fun checkExit(index: Int, probe: AppProbe, targets: List<ServiceTarget> = emptyList(),
-                  serverId: Long = 0, network: String = "", direct: Boolean = false): ExitCheck {
+                  serverId: Long = 0, network: String = "", direct: Boolean = false, cloudWarp: Boolean = false): ExitCheck {
         val via = Upstream(Protocol.SOCKS5, "127.0.0.1", probe.port, probe.user, probe.password)
         fun serviceSamples(): List<ServiceSample> = ServiceQuality.next(network, serverId, targets).map { target ->
             AppServiceChecks.sample(via, target).also { ServiceQuality.record(network, serverId, it) }
@@ -46,6 +46,13 @@ internal object AppRouteProbe {
             return ExitCheck(samples.any { it.code != null },samples.joinToString(" · ") { it.text })
         }
         val started = System.nanoTime()
+        if (cloudWarp) {
+            val trace = CloudWarp.verify(via) ?: return ExitCheck(false,"Cloudflare WARP не подтверждён")
+            val millis = (System.nanoTime() - started) / 1_000_000
+            val services = serviceSamples().joinToString(" · ") { it.text }
+            val summary = "WARP подтверждён · ${trace.ip} ${trace.country} · $millis мс"
+            return ExitCheck(true, if (services.isNotEmpty()) "$summary · $services" else summary)
+        }
         val (found, reason) = exitIp(via)
         val took = (System.nanoTime() - started) / 1_000_000
         // A bare DoH endpoint GET is not a DNS query. Demand the documented 204 HTTPS control.
@@ -69,7 +76,7 @@ internal object AppRouteProbe {
         if (wanted.isEmpty()) return emptyMap()
         val pool = Executors.newFixedThreadPool(minOf(parallel, wanted.size))
         return try {
-            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i], hints.getOrNull(i).orEmpty(), checked[i].serverId, key, checked[i].direct) } })
+            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i], hints.getOrNull(i).orEmpty(), checked[i].serverId, key, checked[i].direct, checked[i].cloudWarp) } })
             done.associate { it.get() }
         } finally { pool.shutdownNow() }
     }
