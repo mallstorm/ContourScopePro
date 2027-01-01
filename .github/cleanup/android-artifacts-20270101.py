@@ -35,7 +35,7 @@ def verify(a, m):
             and a["created_at"] == m["created_at"] and a["size_in_bytes"] == m["size_in_bytes"])
 
 plan = json.loads(pathlib.Path(".github/cleanup/android-artifacts-20270101.json").read_text())
-assert len(plan) == 330 and len({m["id"] for m in plan}) == 330, "Unexpected inventory manifest"
+assert len(plan) == 3 and len({m["id"] for m in plan}) == 3, "Unexpected inventory manifest"
 before = inventory()
 apk = sorted((a for a in before.values() if eligible(a) and a["name"].endswith("-apk")),
              key=lambda a: (a["created_at"], a["id"]), reverse=True)
@@ -46,8 +46,7 @@ for a in apk:
     if len(protected_runs) == 7:
         break
 assert len(protected_runs) == 7
-# Keep the in-progress correction's failure report until the replacement is verified.
-protected_runs.add(53188783008)
+# The replacement build 374 was verified and delivered before this final trim.
 protected_ids = {a["id"] for a in before.values() if a["workflow_run"]["id"] in protected_runs}
 # Complete every metadata and scope check before the first irreversible call.
 to_delete = []
