@@ -165,7 +165,7 @@ fun rememberRunningServices(): State<List<ServiceItem>> {
         derivedStateOf {
             buildList {
                 if (routing.on || routing.busy) add(ServiceItem("vpn", "Маршрутизация", routing.detail, routing.route, routing.tab))
-                if (dpi.phase == DpiPhase.RUNNING || dpi.phase == DpiPhase.STARTING) add(ServiceItem("dpi", "Обход блокировок (DPI)", if (dpi.phase == DpiPhase.RUNNING) "Работает, порт ${dpi.port}" else "Запуск…", "dpi"))
+                if (dpi.phase == DpiPhase.RUNNING || dpi.phase == DpiPhase.STARTING) add(ServiceItem("dpi", "Обход блокировок (DPI)", if (dpi.phase == DpiPhase.RUNNING) ms.contour.scope.dpi.gatewayBriefFor(dpi) else "Запуск…", "dpi"))
                 if (anon.tor.phase.active) add(ServiceItem("tor", "Tor", anon.tor.message, "anon"))
                 if (anon.i2p.phase.active) add(ServiceItem("i2p", "I2P", anon.i2p.message, "anon"))
                 if (scanActive) add(ServiceItem("scan", "Сканирование сети", scanDetail, "network", 1))

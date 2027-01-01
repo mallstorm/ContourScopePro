@@ -99,12 +99,18 @@ class DpiVpnService : VpnService() {
         Thread({
             val ticket = sessionTicket
             var notReadySince = 0L
+            var lastNotice = ""
             while (tun != null && sessionTicket == ticket) {
                 try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 val st = DpiRuntime.state.value
                 if (tun != null && sessionTicket == ticket && !cancelled && DpiRuntime.ownedBy("vpn") &&
                     ms.contour.scope.vpn.session.VpnSessionManager.owns(ms.contour.scope.vpn.session.VpnOwner.DPI_VPN, ticket)) {
                     DpiRuntime.reportTunnelCounters(bridge?.stats())
+                    val detail = st.gatewayBrief()
+                    if (detail != lastNotice) { lastNotice = detail
+                        (getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                            .notify(DpiService.NOTIFICATION_ID, dpiNotification(this, detail, ticket))
+                    }
                 }
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (st.phase != DpiPhase.RUNNING) { if (notReadySince == 0L) notReadySince = now } else notReadySince = 0L

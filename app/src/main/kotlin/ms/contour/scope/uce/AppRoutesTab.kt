@@ -230,6 +230,10 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     }
                 }
             })
+        if (dpiRuntime.phase == ms.contour.scope.dpi.DpiPhase.RUNNING && dpiRuntime.mode == "proxy") {
+            Text("Локальный DPI · " + ms.contour.scope.dpi.gatewayBriefFor(dpiRuntime),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         if (on && state.directIp.isNotEmpty()) Text("IP без сервера: ${state.directIp}. На карточках «Напрямую» этот адрес ожидаем.",
             style = MaterialTheme.typography.bodySmall)
         if (certificateMissing) Text("Для расшифровки установите сертификат «Контур»: «Записи и TLS». Без него приложения с расшифровкой покажут ошибки.",
@@ -260,7 +264,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 }
                 fun change(transform: (AppRoute) -> AppRoute) = save(routes.map { if (it.id == route.id) transform(it) else it })
                 AppCardView(route, servers,
-                    live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic(), state.suggest[route.id] ?: 0L) else null,
+                    live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic(), state.suggest[route.id] ?: 0L,
+                        route.smartDns?.let { state.dnsTraffic[it.providerId] }) else null,
                     pending = on && route.enabled && route.assigned && appliedCard != route,
                     open = openCard == route.id,
                     dpi = dpi,

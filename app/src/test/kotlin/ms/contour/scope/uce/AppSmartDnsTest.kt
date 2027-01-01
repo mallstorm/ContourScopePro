@@ -144,7 +144,10 @@ class AppSmartDnsTest {
         val rule = json.getJSONObject("routing").getJSONArray("rules").getJSONObject(0)
         assertEquals("app-smart-dns-direct", rule.getString("outboundTag"))
         assertEquals("app-smart-dns", rule.getJSONArray("inboundTag").getString(0))
-        assertEquals("app-smart-dns-1", rule.getJSONArray("inboundTag").getString(1))
+        assertEquals(1, rule.getJSONArray("inboundTag").length())
+        val second = json.getJSONObject("routing").getJSONArray("rules").getJSONObject(1)
+        assertEquals("app-smart-dns-1", second.getJSONArray("inboundTag").getString(0))
+        assertEquals("app-smart-dns-direct-1", second.getString("outboundTag"))
     }
 
     @Test fun fullDnsScopeHasJustOneResolver() {

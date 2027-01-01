@@ -3,6 +3,9 @@
 
 #include <stdint.h>
 
+/* Payload accepted by destination sockets; excludes SOCKS handshakes. */
+void contour_traffic_add(int upload, uint64_t bytes);
+
 #ifdef _WIN32
     #include <ws2tcpip.h>
 #else

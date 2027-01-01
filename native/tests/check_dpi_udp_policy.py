@@ -1,5 +1,5 @@
 """Owned loopback fixture. Run in an isolated CI network namespace for privileged ports."""
-import socket,struct,subprocess,threading,time,sys
+import socket,struct,subprocess,threading,time,sys,os,queue
 from pathlib import Path
 HOST="127.0.0.2"
 BINARY=str(Path(sys.argv[1]).resolve())
@@ -27,7 +27,13 @@ def request(port,cmd,target,dp):
 def start(block):
  with socket.socket() as x:x.bind(("127.0.0.1",0));port=x.getsockname()[1]
  args=[BINARY,"-i127.0.0.1",f"-p{port}"]+(["--contour-block-udp443"] if block else [])
- p=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ p=subprocess.Popen(args,stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True,env={**os.environ,"CONTOUR_TRAFFIC":"1"})
+ samples=queue.Queue()
+ def reader():
+  for line in p.stderr:
+   if line.startswith("CONTOUR_TRAFFIC_V1 "):samples.put(tuple(map(int,line.split()[1:])))
+ threading.Thread(target=reader,daemon=True).start()
+ p.samples=samples
  for i in range(100):
   if p.poll() is not None:raise RuntimeError("engine exit")
   try:
@@ -68,6 +74,7 @@ try:
  for block in (False,True):
   p,port=start(block)
   try:
+   assert p.samples.get(timeout=3)==(0,0),"Handshake must not increment payload"
    before=hits.copy()
    assert udp_request(port,DNS_PORT),"Owned non-HTTPS UDP lost"
    actual443=udp_request(port,HTTPS_PORT)
@@ -76,7 +83,15 @@ try:
    assert hits[HTTPS_PORT]-before[HTTPS_PORT]==(0 if should_block else 1),(block,hits,before)
    s,_=request(port,1,HOST,HTTPS_PORT)
    with s:s.sendall(b"owned-tcp");assert recv_exact(s,len(b"echo-owned-tcp"))==b"echo-owned-tcp"
-   print(f"block={block} owned UDP {DNS_PORT}=True UDP {HTTPS_PORT}={actual443} TCP {HTTPS_PORT}=True")
+   expected=(len(b"owned-tcp")+len(b"owned-udp")*(1+int(actual443)),len(b"echo-owned-tcp")+len(b"echo-owned-udp")*(1+int(actual443)))
+   latest=None
+   deadline=time.monotonic()+4
+   while time.monotonic()<deadline:
+    latest=p.samples.get(timeout=3)
+    if latest==expected:break
+   assert latest==expected,(expected,latest)
+   assert p.samples.get(timeout=3)==expected,"Idle heartbeat must preserve totals"
+   print(f"traffic={latest} block={block} owned UDP {DNS_PORT}=True UDP {HTTPS_PORT}={actual443} TCP {HTTPS_PORT}=True")
   finally:
    p.terminate()
    try:p.wait(timeout=2)

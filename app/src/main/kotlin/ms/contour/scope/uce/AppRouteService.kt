@@ -240,7 +240,7 @@ class AppRouteService : VpnService() {
             sessionState.update { AppRoutesState(AppRoutesPhase.STARTING, directIp = it.directIp, recording = it.recording, applying = true, applyStage = "Подготовка туннеля") }
         } else {
             val kept = cards.map { it.id }.toSet()
-            sessionState.update { s -> s.copy(applying = true, traffic = s.traffic.filterKeys { it in kept },
+            sessionState.update { s -> s.copy(applying = true, dnsTraffic = emptyMap(), traffic = s.traffic.filterKeys { it in kept },
                 health = s.health.filterKeys { id -> id in kept && previous.firstOrNull { it.id == id }?.smartDns == cards.first { it.id == id }.smartDns }) }
         }
 
@@ -475,7 +475,7 @@ class AppRouteService : VpnService() {
             sessionState.update { it.copy(phase = AppRoutesPhase.ON, message = "Приложений: ${ownerOf.size} · $mode", tapped = true, settings = AppRouteEnv.signature(options), suggest = emptyMap()) }
             foreground("Приложений: ${ownerOf.size} · $mode")
         }
-        startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] })
+        startStats(number, controller, exits.indices.associate { exits[it].tag to exitCards[it] }, options.smartDns)
         startMonitor(number, probes, exits, exitCards, siteExits, siteCards, options.smartDns)
     }
 
@@ -550,7 +550,7 @@ class AppRouteService : VpnService() {
         }
     }
 
-    private fun startStats(number: Int, controller: CoreController, exitPackages: Map<String, List<String>>) {
+    private fun startStats(number: Int, controller: CoreController, exitPackages: Map<String, List<String>>, dns: List<AppSmartDnsRuntime>) {
         poller = Thread({
             try {
                 while (number == generation) {
@@ -568,9 +568,11 @@ class AppRouteService : VpnService() {
                             val old = bytes[id]; bytes[id] = ((old?.first ?: 0L) + up) to ((old?.second ?: 0L) + down)
                         }
                     }
+                    val dnsBytes = synchronized(coreLock) { if (number == generation && core === controller)
+                        AppRouteDnsTraffic.read(dns, controller::queryStats) else null } ?: return@Thread
                     if (number != generation) return@Thread
                     val delta = trafficBatch.drain(); val valid = exitPackages.values.flatten().toSet()
-                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, bytes, recording) else s }
+                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, bytes, recording).copy(dnsTraffic = AppRouteDnsTraffic.merge(s.dnsTraffic, dnsBytes)) else s }
                 }
             } catch (_: InterruptedException) { }
         }, "ContourScopeAppRouteStats").also { it.start() }

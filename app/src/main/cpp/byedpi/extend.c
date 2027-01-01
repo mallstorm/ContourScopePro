@@ -734,6 +734,7 @@ ssize_t tcp_send_hook(struct poolhd *pool,
         return handle_err(pool, remote, get_e());
     }
     remote->pair->round_sent += sn;
+    if (sn > 0) contour_traffic_add(remote->flag == FLAG_CONN, sn);
     return sn;
 }
 

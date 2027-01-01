@@ -1,6 +1,7 @@
 #include "proxy.h"
 
 #include <stdint.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,22 @@
 #define RFD_COUNT 2
 
 int server_fd, res_fds[RFD_COUNT];
+static int contour_traffic_enabled;
+static uint64_t contour_up, contour_down;
+
+void contour_traffic_add(int upload, uint64_t bytes)
+{
+    if (!contour_traffic_enabled) return;
+    uint64_t *counter = upload ? &contour_up : &contour_down;
+    *counter = UINT64_MAX - *counter < bytes ? UINT64_MAX : *counter + bytes;
+}
+
+static void contour_traffic_report(void)
+{
+    /* This stream belongs only to the engine subprocess, never to network peers. */
+    fprintf(stderr, "CONTOUR_TRAFFIC_V1 %" PRIu64 " %" PRIu64 "\n", contour_up, contour_down);
+    fflush(stderr);
+}
 
 static void on_cancel(int sig) {
     shutdown(server_fd, SHUT_RDWR);
@@ -662,6 +679,11 @@ static inline int transp_conn(struct poolhd *pool, struct eval *val)
 
 static int on_accept(struct poolhd *pool, struct eval *val, int et)
 {
+    if (et == POLLTIMEOUT && contour_traffic_enabled) {
+        contour_traffic_report();
+        set_timer(pool, val, 1000, TV_TIMEOUT);
+        return 0;
+    }
     union sockaddr_u client;
     struct eval *rval;
     
@@ -877,6 +899,7 @@ int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
                 pair->addr = addr;
             }
             ns = udp_hook(pair, data + offs, n - offs, &pair->addr);
+            if (ns > 0) contour_traffic_add(1, ns > n - offs ? n - offs : ns);
         }
         else {
             map_fix(&addr, 0);
@@ -887,6 +910,7 @@ int on_udp_tunnel(struct poolhd *pool, struct eval *val, int et)
                 return -1;
             }
             ns = send(pair->fd, data - offs, offs + n, 0);
+            if (ns == offs + n) contour_traffic_add(0, n);
         }
         if (ns < 0) {
             int err = get_e();
@@ -1091,10 +1115,17 @@ int start_event_loop(int srvfd)
         close(srvfd);
         return -1;
     }
-    if (!add_event(pool, &on_accept, srvfd, POLLIN)) {
+    struct eval *listener = add_event(pool, &on_accept, srvfd, POLLIN);
+    if (!listener) {
         destroy_pool(pool);
         close(srvfd);
         return -1;
+    }
+    contour_traffic_enabled = getenv("CONTOUR_TRAFFIC") != NULL;
+    contour_up = contour_down = 0;
+    if (contour_traffic_enabled) {
+        contour_traffic_report();
+        set_timer(pool, listener, 1000, TV_TIMEOUT);
     }
     loop_event(pool);
     

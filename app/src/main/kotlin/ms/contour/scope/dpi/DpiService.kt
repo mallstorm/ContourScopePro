@@ -16,7 +16,7 @@ internal fun dpiNotification(context: Context, text: String, vpnTicket: Long = 0
     val open = PendingIntent.getActivity(context, 0, ms.contour.scope.core.Screens.tool(context).putExtra("screen", "dpi"), PendingIntent.FLAG_IMMUTABLE)
     val stop = ms.contour.scope.vpn.session.VpnSessionManager.dpiStopPendingIntent(context, vpnTicket)
     return Notification.Builder(context, "contour_dpi").setSmallIcon(R.drawable.ic_contour_notification).setContentTitle("Локальный шлюз").setContentText(text)
-        .setContentIntent(open).setOngoing(true).addAction(@Suppress("DEPRECATION") Notification.Action.Builder(0, "Остановить", stop).build()).build()
+        .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).addAction(@Suppress("DEPRECATION") Notification.Action.Builder(0, "Остановить", stop).build()).build()
 }
 
 /** Режим «Прокси»: byedpi работает постоянно как SOCKS5 127.0.0.1:порт, VPN не занимается. */
@@ -42,9 +42,11 @@ class DpiService : Service() {
             if (requested && DpiRuntime.start(this, cfg, "service")) {
                 if (!requested) { DpiRuntime.stopIfOwner("service"); return@Thread }
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.notify(NOTIFICATION_ID, dpiNotification(this, "Маршрут через локальный шлюз активен"))
+                var last = ""
                 while (requested && DpiRuntime.ownedBy("service") && DpiRuntime.state.value.phase !in listOf(DpiPhase.ERROR, DpiPhase.STOPPED)) {
-                    try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+                    val detail = DpiRuntime.state.value.gatewayBrief()
+                    if (detail != last && requested) { last = detail; nm.notify(NOTIFICATION_ID, dpiNotification(this, detail)) }
+                    try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
                 }
                 if (requested) { requested = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }
             } else { requested = false; stopForeground(STOP_FOREGROUND_REMOVE); stopSelf() }

@@ -23,7 +23,7 @@ import ms.contour.scope.design.SegmentedTabs
 import ms.contour.scope.design.tones
 
 /** Что известно о карточке в работающем туннеле. */
-internal data class LiveCard(val health: CardHealth?, val site: CardHealth?, val traffic: AppTraffic, val suggest: Long = 0)
+internal data class LiveCard(val health: CardHealth?, val site: CardHealth?, val traffic: AppTraffic, val suggest: Long = 0, val dnsTraffic: DnsTransfer? = null)
 
 internal enum class CardTone { GOOD, WAIT, BAD, IDLE }
 
@@ -117,6 +117,7 @@ internal fun AppCardView(
             }
             Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = when (tone) { CardTone.BAD -> t.bad; CardTone.WAIT -> t.warn; else -> MaterialTheme.colorScheme.onSurfaceVariant })
+            if (!open && live?.dnsTraffic != null) Text("DoH общий: ${live.dnsTraffic.label()}", style = MaterialTheme.typography.labelSmall)
         }
         Switch(route.enabled, onEnabled)
     }) {
@@ -169,8 +170,11 @@ internal fun AppCardView(
                         FilledTonalButton(onClick = { onSuggest(s.id) }, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Взять") }
                     }
                 }
-                Note("Через туннель: соединений ${live.traffic.connections} · получено ${bytesText(live.traffic.down)} · отправлено ${bytesText(live.traffic.up)}" +
+                if (route.smartDns != null) Note(live.dnsTraffic?.let { "DoH провайдера (общий): " + it.label() +
+                    if (it.active) " · передача" else "" } ?: "DoH: ожидание счётчиков")
+                Note((if (route.smartDns != null) "Трафик через прямой выход карточки: " else "Через туннель: ") + "соединений ${live.traffic.connections} · получено ${bytesText(live.traffic.down)} · отправлено ${bytesText(live.traffic.up)}" +
                     if (live.traffic.connections == 0) ". Закройте приложение полностью и откройте снова" else "")
+                if (route.smartDns != null) Note("DNS-байты не включают видео и другие данные приложения. Счётчик выхода может быть общим для карточек с одинаковым маршрутом.")
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ActionTile(Icons.Rounded.FiberManualRecord, "Запись", route.record, Modifier.weight(1f), onClick = onRecord)

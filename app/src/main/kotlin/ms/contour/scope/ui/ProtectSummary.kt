@@ -148,6 +148,7 @@ fun ProtectSummary(go: ProtectGo) {
 
         // DPI / обход
         SummaryCard(Icons.Rounded.LockOpen, "DPI / обход", "Обход блокировок, фильтрация трафика и режимы туннелирования", if (dpiOn) "работает" else "выключен", onOpen = { go(2, 0) }) {
+            if (dpiOn) Text(ms.contour.scope.dpi.gatewayBriefFor(dpiState), style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                 ModeTile(Icons.Rounded.Hub, "Прокси", dpi.cfg.mode == "proxy", Modifier.weight(1f)) { dpi.update(dpi.cfg.copy(mode = "proxy")) }
                 ModeTile(Icons.Rounded.Apps, "VPN: выбранные приложения", dpi.cfg.mode == "vpn_only", Modifier.weight(1f)) { dpi.update(dpi.cfg.copy(mode = "vpn_only")) }

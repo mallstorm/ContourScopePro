@@ -342,6 +342,7 @@ object AppRouteConfig {
     const val BLOCK = "app-block"
     private const val SMART_DNS = "app-smart-dns"
     private const val SMART_DNS_DIRECT = "app-smart-dns-direct"
+    internal fun smartDnsExitTag(index: Int) = if (index == 0) SMART_DNS_DIRECT else "$SMART_DNS_DIRECT-$index"
     private fun smartTag(index: Int) = if (index == 0) SMART_DNS else "$SMART_DNS-$index"
 
     private fun validateSmartDns(smart: List<AppSmartDnsRuntime>) {
@@ -525,8 +526,11 @@ object AppRouteConfig {
                 { "Для смешанных маршрутов Smart DNS нужны явные домены" }
             // Every named DNS client dispatches via the direct physical connection. Domain matching is in DNS,
             // not in packet UID rules, because Android shares its DNS cache across routed applications.
-            exitOut(SMART_DNS_DIRECT, JSONObject().put("protocol", "freedom"))
-            rules.put(rule().put("inboundTag", JSONArray(options.smartDns.indices.map(::smartTag))).put("outboundTag", SMART_DNS_DIRECT))
+            options.smartDns.indices.forEach { index ->
+                val tag = smartDnsExitTag(index)
+                exitOut(tag, JSONObject().put("protocol", "freedom"))
+                rules.put(rule().put("inboundTag", tags(smartTag(index))).put("outboundTag", tag))
+            }
             rules.put(rule().put("inboundTag", tags(TUN_TAG)).put("port", "853").put("outboundTag", BLOCK))
         }
         // DNS приложений запрашивает система, поэтому он обрабатывается встроенным DNS Xray через DoH.

@@ -137,6 +137,15 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
                 Pill(label, c, s)
             }
             Text("Стратегия: " + DpiPresets.titleOf(activeLine), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            if (running) {
+                val traffic = state.gatewayTraffic
+                Text(if (traffic == null) "Шлюз: ожидание статистики" else
+                    (if (traffic.active) "Идёт трафик · " else "Нет текущей передачи · ") + traffic.totals(),
+                    style = MaterialTheme.typography.bodyMedium)
+                if (traffic != null) Text(traffic.rates() + " · с запуска процесса", style = MaterialTheme.typography.bodySmall)
+                Text("Все клиенты локального DPI, включая проверочные запросы. SOCKS5 не сообщает имя приложения.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (running && state.mode.startsWith("vpn")) {
                 val counters = state.tunnelCounters
                 Text(counters?.let { "TUN: TX ${it.txPackets} пак. · RX ${it.rxPackets} пак. (весь туннель, не только YouTube)" }

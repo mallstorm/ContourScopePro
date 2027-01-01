@@ -33,6 +33,7 @@ data class DpiState(
     /** Итог последней проверки наблюдателя: сколько контрольных сайтов открылось. */
     val lastCheck: String = "",
     val tunnelCounters: DpiTunnelCounters? = null,
+    val gatewayTraffic: GatewayTraffic? = null,
 )
 
 /**
@@ -52,6 +53,7 @@ object DpiRuntime {
     @Volatile private var engine: DpiEngine? = null
     @Volatile private var supervisor: Thread? = null
     @Volatile private var watcher: Thread? = null
+    @Volatile private var trafficMonitor: Thread? = null
     @Volatile private var stopping = false
     @Volatile private var generation = 0L
     private fun current(token: Long) = !stopping && generation == token
@@ -93,7 +95,7 @@ object DpiRuntime {
         _state.value = DpiState(DpiPhase.STARTING, config.mode, "Запуск byedpi…", wanted, line = config.effectiveLine())
         val cfg = config
         val e = DpiEngine(app)
-        val err = e.start(cfg.args(wanted))
+        val err = e.start(cfg.args(wanted), telemetry = true)
         if (err != null) {
             e.stop()
             _state.value = DpiState(DpiPhase.ERROR, config.mode,
@@ -109,6 +111,19 @@ object DpiRuntime {
         _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine())
         supervise(app, wanted, generation)
         watch(app, wanted, generation)
+        val token = generation
+        trafficMonitor = Thread({
+            val meter = GatewayMeter()
+            while (current(token)) {
+                synchronized(this) {
+                    if (current(token) && running) {
+                        val measured = meter.update(processEpoch, engine?.traffic, android.os.SystemClock.elapsedRealtime())
+                        _state.update { it.copy(gatewayTraffic = measured) }
+                    }
+                }
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+            }
+        }, "dpi-traffic").apply { isDaemon = true; start() }
         return true
     }
 
@@ -133,7 +148,7 @@ object DpiRuntime {
                             _state.update { it.copy(phase = DpiPhase.ERROR, message = "byedpi постоянно падает: " + e.logLines.takeLast(3).joinToString(" | "), log = e.logLines) }
                             null
                         } else {
-                            _state.update { it.copy(phase = DpiPhase.STARTING, message = "Перезапуск byedpi…", restarts = restarts, log = e.logLines) }
+                            _state.update { it.copy(phase = DpiPhase.STARTING, gatewayTraffic = null, message = "Перезапуск byedpi…", restarts = restarts, log = e.logLines) }
                             activeConfig
                         }
                     }
@@ -141,7 +156,7 @@ object DpiRuntime {
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
                 if (!current(token)) break
                 val fresh = DpiEngine(app)
-                val err = try { fresh.start(config.args(wanted)) } catch (x: Exception) { x.message ?: "Сбой запуска" }
+                val err = try { fresh.start(config.args(wanted), telemetry = true) } catch (x: Exception) { x.message ?: "Сбой запуска" }
                 val accepted = synchronized(this) {
                     if (!current(token)) false
                     else if (err != null) {
@@ -151,7 +166,7 @@ object DpiRuntime {
                         engine = fresh
                         processEpoch++
                         _state.update { it.copy(phase = DpiPhase.RUNNING, message = "Локальный прокси готов (перезапусков: $restarts)",
-                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine(), lastCheck = "") }
+                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine(), lastCheck = "", gatewayTraffic = null) }
                         true
                     }
                 }
@@ -224,7 +239,7 @@ object DpiRuntime {
         val fresh = DpiEvidence.reloadedSettings(old, DpiStore.load(app))
         activeConfig = fresh
         planned = true
-        _state.update { it.copy(phase = DpiPhase.STARTING, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine(), lastCheck = "") }
+        _state.update { it.copy(phase = DpiPhase.STARTING, gatewayTraffic = null, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine(), lastCheck = "") }
         engine?.stop()
     }
 
@@ -256,6 +271,7 @@ object DpiRuntime {
         engine?.stop(); engine = null
         supervisor?.interrupt(); supervisor = null
         watcher?.interrupt(); watcher = null
+        trafficMonitor?.interrupt(); trafficMonitor = null
         activeConfig = null
     }
 

@@ -47,6 +47,8 @@ func TestSmartDnsPlanUsesDisjointResolversWithoutFallback(t *testing.T) {
     }
     config := map[string]any{
         "log": map[string]any{"loglevel": "warning"},
+        "stats": map[string]any{},
+        "policy": map[string]any{"system": map[string]any{"statsOutboundUplink": true, "statsOutboundDownlink": true}},
         "dns": map[string]any{"servers": []any{
             server(a, "app-smart-dns", "a.example.test"),
             server(b, "app-smart-dns-1", "b.example.test"),
@@ -58,7 +60,7 @@ func TestSmartDnsPlanUsesDisjointResolversWithoutFallback(t *testing.T) {
             map[string]any{"tag": "direct", "protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow"}}}},
         },
         "routing": map[string]any{"domainStrategy": "AsIs", "rules": []any{
-            map[string]any{"type": "field", "inboundTag": []string{"app-smart-dns", "app-smart-dns-1", "app-dns-0"}, "outboundTag": "direct"},
+            map[string]any{"type": "field", "inboundTag": []string{"app-dns-0"}, "outboundTag": "direct"},
             map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "block"},
         }},
     }
@@ -67,6 +69,19 @@ func TestSmartDnsPlanUsesDisjointResolversWithoutFallback(t *testing.T) {
     controller := NewCoreController(quiet{})
     must(t, controller.StartLoop(string(raw), 0))
     defer controller.StopLoop()
+    for _, tag := range []string{"app-smart-dns-direct", "app-smart-dns-direct-1"} {
+        out, err := json.Marshal(map[string]any{"tag": tag, "protocol": "freedom", "settings": map[string]any{"finalRules": []any{map[string]any{"action": "allow"}}}})
+        must(t, err)
+        must(t, controller.AddExit(string(out)))
+    }
+    rules, err := json.Marshal(map[string]any{"domainStrategy":"AsIs", "rules": []any{
+        map[string]any{"type":"field", "inboundTag":[]string{"app-smart-dns"}, "outboundTag":"app-smart-dns-direct"},
+        map[string]any{"type":"field", "inboundTag":[]string{"app-smart-dns-1"}, "outboundTag":"app-smart-dns-direct-1"},
+        map[string]any{"type":"field", "inboundTag":[]string{"app-dns-0"}, "outboundTag":"direct"},
+        map[string]any{"type":"field", "network":"tcp,udp", "outboundTag":"block"},
+    }})
+    must(t, err)
+    must(t, controller.ReplaceRules(string(rules)))
     client := controller.coreInstance.GetFeature(xd.ClientType()).(xd.Client)
     lookup := func(host, wanted string) {
         t.Helper()
@@ -77,7 +92,19 @@ func TestSmartDnsPlanUsesDisjointResolversWithoutFallback(t *testing.T) {
         }
     }
     lookup("sub.a.example.test", "203.0.113.11")
+    if controller.QueryStats("app-smart-dns-direct", "uplink") <= 0 || controller.QueryStats("app-smart-dns-direct", "downlink") <= 0 {
+        t.Fatal("first DNS provider has no measured traffic")
+    }
+    if controller.QueryStats("app-smart-dns-direct-1", "uplink") != 0 || controller.QueryStats("app-smart-dns-direct-1", "downlink") != 0 {
+        t.Fatal("unqueried provider counted traffic")
+    }
     lookup("b.example.test", "203.0.113.22")
+    if controller.QueryStats("app-smart-dns-direct-1", "uplink") <= 0 || controller.QueryStats("app-smart-dns-direct-1", "downlink") <= 0 {
+        t.Fatal("second DNS provider has no measured traffic")
+    }
+    if controller.QueryStats("app-smart-dns-direct", "uplink") != 0 || controller.QueryStats("app-smart-dns-direct", "downlink") != 0 {
+        t.Fatal("first DNS provider counted second provider or queryStats did not reset")
+    }
     lookup("unmatched.example.test", "203.0.113.33")
     if aCount.Load() == 0 || bCount.Load() == 0 || defaultCount.Load() == 0 {
         t.Fatal("not all resolver types were reached")

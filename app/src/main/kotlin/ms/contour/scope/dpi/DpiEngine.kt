@@ -19,21 +19,32 @@ class DpiEngine(private val context: Context) {
 
     val logLines: List<String> get() = tail.toList()
     val isAlive: Boolean get() = process?.isAlive == true
+    @Volatile var traffic: GatewaySample? = null
+        private set
 
     /** Запускает процесс и ждёт, пока порт начнёт принимать соединения. Возвращает null при успехе или текст ошибки. */
-    fun start(args: List<String>, readyTimeoutMs: Int = 3000): String? {
+    fun start(args: List<String>, readyTimeoutMs: Int = 3000, telemetry: Boolean = false): String? {
         stop()
         val binary = binary(context) ?: return "Не найден исполняемый файл byedpi (libciadpi_exec.so). Поддерживается только arm64."
         val p = try {
-            ProcessBuilder(listOf(binary.absolutePath) + args).directory(context.cacheDir).redirectErrorStream(true).start()
+            ProcessBuilder(listOf(binary.absolutePath) + args).directory(context.cacheDir).redirectErrorStream(true).apply {
+                if (telemetry) environment()["CONTOUR_TRAFFIC"] = "1" else environment().remove("CONTOUR_TRAFFIC")
+            }.start()
         } catch (e: Exception) {
             return "Не удалось запустить byedpi: ${e.message ?: e.javaClass.simpleName}"
         }
         process = p
         port = args.firstOrNull { it.startsWith("-p") }?.drop(2)?.toIntOrNull() ?: 1080
         tail.clear()
+        traffic = null
         Thread({
-            try { p.inputStream.bufferedReader().forEachLine { tail.addLast(it); while (tail.size > 200) tail.pollFirst() } } catch (_: Exception) { }
+            try { p.inputStream.bufferedReader().forEachLine { line ->
+                if (line.startsWith("CONTOUR_TRAFFIC_V1 ")) {
+                    if (telemetry && process === p) GatewaySample.parse(line, android.os.SystemClock.elapsedRealtime())?.let { sample ->
+                        traffic = sample
+                    }
+                } else { tail.addLast(line); while (tail.size > 200) tail.pollFirst() }
+            } } catch (_: Exception) { }
         }, "dpi-log").apply { isDaemon = true }.start()
         val deadline = android.os.SystemClock.elapsedRealtime() + readyTimeoutMs
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
