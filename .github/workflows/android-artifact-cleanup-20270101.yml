@@ -1,0 +1,20 @@
+name: One-time Android artifact cleanup (2027-01-01)
+on:
+  push:
+    branches: ['cleanup/android-artifacts-20270101']
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: contour-android-artifact-cleanup-20270101
+  cancel-in-progress: false
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete only the inventoried obsolete Android build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/cleanup/android-artifacts-20270101.py
