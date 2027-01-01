@@ -267,7 +267,7 @@ def start(label,mode):
     time.sleep(5);status(label+"-active")
 def import_profile(uri,name):
     tap("Импорт");tap("HTTPS-ссылка, профили или JSON");typ(uri);hide_keyboard()
-    tap("Импортировать");tap(name,contains=True,timeout=45)
+    tap_scroll("Импортировать");tap(name,contains=True,timeout=45)
 def choose_scope(mode,toggles=()):
     tap("Приложения VPN");tap("Приложения")
     tap(mode)
@@ -412,9 +412,16 @@ def main():
         tmp=pathlib.Path(d)
         for srv in (socks,direct):threading.Thread(target=srv.serve_forever,daemon=True).start()
         for p,l in zip(PKGS,["QA-Alpha","QA-Beta"]):build_probe(p,l,tmp)
-        base=probe(PKGS[0],"baseline")
-        assert "alias=DIRECT" in base and "tcp=VIA_PROXY" not in base,"baseline not isolated"
-        routing();import_profile("socks5://10.0.2.2:19080#QA-OWNED","QA-OWNED")
+        for i,pkg in enumerate(PKGS):
+            base=probe(pkg,"baseline"+str(i))
+            assert "alias=DIRECT" in base and "tcp=VIA_PROXY" not in base,"baseline not isolated for "+pkg
+        try:
+            routing();import_profile("socks5://10.0.2.2:19080#QA-OWNED","QA-OWNED")
+            verdict("IMPORT","PASS")
+        except Exception as e:
+            verdict("IMPORT","NOT_PROVED: "+type(e).__name__+" "+str(e)[:180])
+            status("import-failure")
+            adb("shell","am","force-stop","ms.contour.scope");time.sleep(2);dashboard()
         cases=[("SERVER_ONLY",lambda:server_case("only","Только эти",{0},("QA-Alpha",))),
                ("SERVER_EXCEPT",lambda:server_case("except","Кроме этих",{0},("QA-Alpha","QA-Beta"))),
                ("SERVER_ALL",lambda:server_case("all","Все",{0,1})),

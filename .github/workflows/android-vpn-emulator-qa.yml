@@ -73,6 +73,10 @@ jobs:
           adb shell getprop ro.build.version.sdk | tee qa-evidence/sdk.txt
           adb shell getprop ro.dalvik.vm.native.bridge | tee qa-evidence/native-bridge.txt
           adb shell input keyevent 82
+          adb shell wm size 720x1600
+          adb shell wm density 240
+          adb shell wm size | tee qa-evidence/display-size.txt
+          adb shell wm density | tee qa-evidence/display-density.txt
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
