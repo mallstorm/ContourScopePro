@@ -3,7 +3,13 @@ package ms.contour.scope.uce
 import ms.contour.scope.dpi.DpiPhase
 import org.junit.Assert.*
 import org.junit.Test
+import android.app.Application
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [28], application = Application::class)
 class DpiCardSummaryTest {
     private val local = LinkParser.parse("socks5://127.0.0.1:1080", "t", true)!!.copy(id = 1)
     private val route = AppRoute("com.google.android.youtube", "YouTube", serverId = 1L)
