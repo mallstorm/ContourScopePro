@@ -31,7 +31,7 @@ object TorRuntime {
 }
 
 /**
- * Встроенный Tor: исполняемый libtor.so (Tor 0.4.9.5) запускается отдельным процессом с собственным torrc.
+ * Встроенный Tor: закреплённый исполняемый libtor.so (Tor 0.4.9.18) запускается отдельным процессом с собственным torrc.
  * Способ выхода в сеть: напрямую, через byedpi (обход DPI) или через заданный SOCKS5; в режиме «Авто»
  * при зависании на ранней стадии один раз переключается Direct → DPI. Падение Tor не затрагивает приложение.
  */
@@ -49,6 +49,7 @@ class TorProcessService : Service() {
     @Volatile private var port = 0
     @Volatile private var lastDiag = AnonDiagnostics.Diagnosis(AnonFailure.NONE, "")
     private val tlsFailures = AtomicInteger(0)
+    @Volatile private var lastProgressAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -104,6 +105,7 @@ class TorProcessService : Service() {
         synchronized(lock) {
             activeRunId = runId; stopping = false; actual = transport
             lastDiag = AnonDiagnostics.Diagnosis(AnonFailure.NONE, ""); tlsFailures.set(0)
+            lastProgressAt = SystemClock.elapsedRealtime()
         }
         val how = when (transport) { AnonTransport.DPI -> "через обход DPI"; AnonTransport.PROXY -> "через SOCKS5"; else -> "напрямую" }
         publish(TorSnapshot(RunPhase.STARTING, 0, 0, listOfNotNull(prefix, "Подготовка Tor $how").joinToString(" · "), requested = requested, actual = transport))
@@ -116,7 +118,13 @@ class TorProcessService : Service() {
             val cache = File(root, "cache").apply { mkdirs() }
             port = if (DpiEngine.portFree(TorConf.DEFAULT_SOCKS)) TorConf.DEFAULT_SOCKS else DpiEngine.freePort()
             val bridges = TorConf.parseBridges(AnonNet.settings().torBridges)
-            if (bridges.skipped.isNotEmpty()) log("BRIDGES пропущено ${bridges.skipped.size}: нужны только простые мосты IP:порт (obfs4/snowflake/webtunnel без клиента не работают)")
+            if (bridges.skipped.isNotEmpty()) {
+                log("BRIDGES пропущено ${bridges.skipped.size}: нужны только простые мосты IP:порт (obfs4/snowflake/webtunnel без клиента не работают)")
+                if (bridges.unavailable) {
+                    fail(AnonDiagnostics.Diagnosis(AnonFailure.PROXY, "Не найдено поддерживаемых мостов Tor. Прямое подключение вместо мостов не запускается."), runId)
+                    return
+                }
+            }
             val torrc = File(root, "torrc").apply { writeText(TorConf.torrc(data.absolutePath, cache.absolutePath, port, proxy, bridges.lines)) }
             log("START run=$runId requested=$requested actual=$transport port=$port bridges=${bridges.lines.size}")
             val launched = ProcessBuilder(binary.absolutePath, "-f", torrc.absolutePath).directory(root).redirectErrorStream(true).apply {
@@ -149,22 +157,32 @@ class TorProcessService : Service() {
                     val clean = AnonDiagnostics.sanitize(line)
                     log(clean)
                     if (!isCurrent(target, runId) || stopping) return@forEach
-                    val p = TorConf.progress(line)
+                    val step = TorConf.bootstrap(line)
                     when {
-                        p != null -> {
+                        step != null -> {
                             synchronized(lock) {
                                 if (isCurrent(target, runId) && !stopping) {
                                     val prev = snap()
-                                    if (!prev.ready) publish(prev.copy(phase = RunPhase.BOOTSTRAPPING, progress = p,
-                                        port = 0, message = stage(p), requested = requested, actual = actual))
+                                    if (!prev.ready && (step.progress != prev.progress || step.tag != prev.bootstrapTag)) {
+                                        lastProgressAt = SystemClock.elapsedRealtime()
+                                        if (step.progress > prev.progress) lastDiag = AnonDiagnostics.Diagnosis(AnonFailure.NONE, "")
+                                        publish(prev.copy(phase = RunPhase.BOOTSTRAPPING, progress = step.progress, bootstrapTag = step.tag,
+                                            stalledSeconds = 0, port = 0, message = "${step.description()} · ${step.progress}%", requested = requested, actual = actual))
+                                    }
                                 }
                             }
                         }
-                        line.contains("Opening Socks listener", true) -> publish(snap().copy(message = "Локальный SOCKS Tor запущен", actual = actual))
+                        line.contains("Opening Socks listener", true) -> synchronized(lock) {
+                            if (isCurrent(target, runId) && !stopping) publish(snap().copy(message = "Локальный SOCKS Tor запущен", actual = actual))
+                        }
                         line.contains("warn", true) || line.contains("[err]", true) || line.contains("error", true) -> {
                             val d = AnonDiagnostics.tor(line)
-                            if (d.kind != AnonFailure.UNKNOWN && d.meaningful) record(d)
-                            else publish(snap().copy(message = clean.take(300), diagnostic = clean))
+                            synchronized(lock) {
+                                if (isCurrent(target, runId) && !stopping) {
+                                    if (d.kind != AnonFailure.UNKNOWN && d.meaningful) record(d)
+                                    else publish(snap().copy(message = clean.take(300), diagnostic = clean))
+                                }
+                            }
                         }
                     }
                 }
@@ -178,8 +196,7 @@ class TorProcessService : Service() {
         publish(snap().copy(message = d.message, actual = actual, failure = d.kind, bypassHelps = d.bypassHelps, diagnostic = d.raw))
     }
 
-    private fun watchdog(target: Process, runId: Long) {
-        val start = SystemClock.elapsedRealtime()
+    private fun watchdog(target: Process, runId: Long, start: Long = SystemClock.elapsedRealtime()) {
         var socksFailures = 0
         while (isCurrent(target, runId) && target.isAlive && !stopping) {
             val elapsed = SystemClock.elapsedRealtime() - start
@@ -192,7 +209,7 @@ class TorProcessService : Service() {
                     if (socksReady) {
                         socksFailures = 0
                         if (!previous.ready) publish(previous.copy(phase = RunPhase.READY, port = port,
-                            message = "Tor готов · цепочка построена", failure = AnonFailure.NONE,
+                            message = "Tor готов · цепочка построена", stalledSeconds = 0, failure = AnonFailure.NONE,
                             error = null, diagnostic = null, bypassHelps = false))
                     } else {
                         socksFailures++
@@ -202,26 +219,42 @@ class TorProcessService : Service() {
                     }
                 }
             }
-            if (!fallbackTried && AnonTransportPlanner.torStuck(progress, elapsed)) {
+            val stalled = SystemClock.elapsedRealtime() - lastProgressAt
+            if (progress < 100 && stalled >= 15_000) synchronized(lock) {
+                if (!isCurrent(target, runId) || stopping) return
+                val s = snap()
+                val seconds = ((SystemClock.elapsedRealtime() - lastProgressAt) / 5000 * 5).toInt()
+                if (!s.ready && s.progress < 100 && seconds >= 15 && seconds > s.stalledSeconds) {
+                    val detail = if (lastDiag.meaningful && lastDiag.kind != AnonFailure.UNKNOWN) lastDiag.message
+                        else TorConf.Bootstrap(s.progress, s.bootstrapTag).description()
+                    publish(s.copy(stalledSeconds = seconds, message = "$detail · ${s.progress}% · ${seconds} с"))
+                }
+            }
+            if (!fallbackTried && AnonTransportPlanner.torStuck(progress, stalled)) {
                 val next = AnonTransportPlanner.fallback(requested, actual, AnonDpi.available(this))
                 if (next != null) {
                     fallbackTried = true
-                    log("FALLBACK $actual -> $next на $progress%")
-                    worker.execute { restart(target, runId, next) }
+                    worker.execute { restart(target, runId, next, start) }
                     return
                 }
             }
             if (elapsed >= 180_000 && snap().phase != RunPhase.READY) {
-                fail(AnonDiagnostics.torTimeout(progress, lastDiag.takeIf { it.meaningful }), runId)
+                fail(AnonDiagnostics.torTimeout(progress, lastDiag.takeIf { it.meaningful }, snap().bootstrapTag), runId)
                 return
             }
             try { Thread.sleep(if (snap().ready) 5_000 else 1_000) } catch (_: InterruptedException) { return }
         }
     }
 
-    private fun restart(old: Process, runId: Long, next: AnonTransport) {
+    private fun restart(old: Process, runId: Long, next: AnonTransport, start: Long) {
         synchronized(lock) {
-            if (!isCurrent(old, runId)) return
+            if (!isCurrent(old, runId) || stopping) return
+            if (!AnonTransportPlanner.torStuck(snap().progress, SystemClock.elapsedRealtime() - lastProgressAt)) {
+                fallbackTried = false
+                daemon("anon-tor-dog-$runId") { watchdog(old, runId, start) }
+                return
+            }
+            log("FALLBACK $actual -> $next на ${snap().progress}%")
             activeRunId = runCounter.incrementAndGet()
             process = null
         }
@@ -282,13 +315,6 @@ class TorProcessService : Service() {
             target.destroy()
             if (!target.waitFor(2, TimeUnit.SECONDS)) { target.destroyForcibly(); target.waitFor(1, TimeUnit.SECONDS) }
         }
-    }
-
-    private fun stage(p: Int) = when {
-        p < 10 -> "Запуск Tor · $p%"
-        p < 20 -> "Подключение к каталогам Tor · $p%"
-        p < 80 -> "Построение цепочки Tor · $p%"
-        else -> "Проверка цепочки Tor · $p%"
     }
 
     companion object {

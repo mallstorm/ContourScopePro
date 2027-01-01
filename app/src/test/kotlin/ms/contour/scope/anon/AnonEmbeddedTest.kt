@@ -117,6 +117,14 @@ class TorConfTest {
         assertEquals(45, TorConf.progress("Nov 13 [notice] Bootstrapped 45% (loading_status): Loading"))
         assertEquals(100, TorConf.progress("Bootstrapped 100% (done): Done"))
         assertNull(TorConf.progress("Opening Socks listener"))
+        val connected = TorConf.bootstrap("Jan 01 [notice] Bootstrapped 10% (conn_done): Connected to a relay")!!
+        assertEquals("conn_done", connected.tag)
+        assertTrue(connected.description().contains("TCP"))
+        assertTrue(connected.description().contains("TLS"))
+        val report = AnonDiagnostics.torTimeout(10, null, connected.tag)
+        assertTrue(report.message.contains("TLS не завершился"))
+        assertTrue(report.message.contains("Причина ещё не подтверждена"))
+        assertNull(TorConf.progress("Bootstrapped 101% (done): Done"))
     }
 
     @Test fun torrcBasics() {
@@ -148,6 +156,9 @@ class TorConfTest {
         """.trimIndent())
         assertEquals(listOf("Bridge 1.2.3.4:443 $fp", "Bridge 5.6.7.8:9001", "Bridge [2001:db8::2]:443 $fp"), b.lines)
         assertEquals(3, b.skipped.size)
+        assertFalse(b.unavailable)
+        assertTrue(TorConf.parseBridges("obfs4 9.9.9.9:443 $fp cert=abc iat-mode=0").unavailable)
+        assertFalse(TorConf.parseBridges("# comment").unavailable)
     }
 }
 

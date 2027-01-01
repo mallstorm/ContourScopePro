@@ -180,6 +180,7 @@ private fun EngineCard(
 @Composable
 private fun TorSettingsDialog(settings: AnonSettings, running: Boolean, change: (AnonSettings) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     var showLog by remember { mutableStateOf(false) }
     var log by remember { mutableStateOf("") }
     LaunchedEffect(showLog) { while (showLog) { log = withContext(Dispatchers.IO) { TorProcessService.readLog(context) }; delay(2000) } }
@@ -195,11 +196,16 @@ private fun TorSettingsDialog(settings: AnonSettings, running: Boolean, change: 
                 label = { Text("Мосты (по одному в строке)") },
                 supportingText = { Text(when {
                     settings.torBridges.isBlank() -> "Простые мосты IP:порт [отпечаток]. Без мостов — публичная сеть Tor."
-                    bridges.skipped.isNotEmpty() -> "Принято: ${bridges.lines.size}. Пропущено: ${bridges.skipped.size} — obfs4, snowflake и webtunnel не поддерживаются."
+                    bridges.skipped.isNotEmpty() -> "Принято: ${bridges.lines.size}. Пропущено: ${bridges.skipped.size} — obfs4, snowflake и webtunnel не поддерживаются." +
+                        if (bridges.lines.isEmpty()) " Tor не запустится без допустимого моста." else ""
                     else -> "Принято мостов: ${bridges.lines.size}"
                 }) })
             TextButton({ showLog = !showLog }) { Text(if (showLog) "Скрыть журнал" else "Показать журнал") }
-            if (showLog) MonoBlock(log.ifBlank { "Загрузка…" }.takeLast(4000))
+            if (showLog) {
+                TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(log.takeLast(40_000))) },
+                    enabled = log.isNotBlank()) { Text("Копировать журнал") }
+                MonoBlock(log.ifBlank { "Загрузка…" }.takeLast(4000))
+            }
         }
     })
 }

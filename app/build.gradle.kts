@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -18,7 +20,7 @@ android {
         targetSdk = 36
         // Номер сборки CI служит кодом версии: каждая новая сборка выше предыдущей, обновление ставится поверх.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
-        versionName = "1.10.72"
+        versionName = "1.10.73"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -53,7 +55,7 @@ android {
     // Максимальная совместимость установщиков (в том числе Xiaomi/HyperOS): без блока зависимостей Google Play и со сжатым dex.
     dependenciesInfo { includeInApk = false; includeInBundle = false }
     packaging {
-        jniLibs { useLegacyPackaging = true }
+        jniLibs { useLegacyPackaging = true; keepDebugSymbols += "**/libtor.so" }
         dex { useLegacyPackaging = true }
         resources { excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/versions/9/OSGI-INF/MANIFEST.MF") }
     }
@@ -123,7 +125,18 @@ val verifyXrayCore = tasks.register("verifyXrayCore") {
         }
     }
 }
-tasks.named("preBuild") { dependsOn(buildCiadpi, verifyXrayCore) }
+val verifyTorCore = tasks.register("verifyTorCore") {
+    val core = layout.projectDirectory.file("src/main/jniLibs/arm64-v8a/libtor.so")
+    inputs.file(core)
+    doLast {
+        val hash = MessageDigest.getInstance("SHA-256").digest(core.asFile.readBytes())
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        check(hash == "2b75a5d76ee5baa739c1cf507252ce04f81d39fb3128117cf02e3c110598378e") {
+            "Требуется проверенный Tor 0.4.9.18: выполните native/bundle-tor.sh"
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(buildCiadpi, verifyXrayCore, verifyTorCore) }
 
 dependencies {
     implementation(project(":core:common"))

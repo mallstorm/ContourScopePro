@@ -110,6 +110,10 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           bash native/build-xray.sh
 
+      - name: Bundle verified Guardian Project Tor 0.4.9.18 Android ARM64
+        shell: bash
+        run: bash native/bundle-tor.sh
+
       - name: Verify native DPI UDP fallback on owned isolated loopback
         shell: bash
         run: |
@@ -153,6 +157,7 @@ jobs:
           apk=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
           test -s "$apk"
+          unzip -p "$apk" lib/arm64-v8a/libtor.so | sha256sum | grep -Fq "2b75a5d76ee5baa739c1cf507252ce04f81d39fb3128117cf02e3c110598378e"
           {
             echo "apk=$apk build-tools=$bt"
             echo "--- apksigner verify"

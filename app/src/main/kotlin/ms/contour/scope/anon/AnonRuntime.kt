@@ -54,6 +54,8 @@ data class TorSnapshot(
     val failure: AnonFailure = AnonFailure.NONE,
     val bypassHelps: Boolean = false,
     val diagnostic: String? = null,
+    val bootstrapTag: String = "",
+    val stalledSeconds: Int = 0,
 ) {
     val ready: Boolean get() = phase == RunPhase.READY && port > 0
 }
@@ -96,10 +98,10 @@ object AnonDiagnostics {
                 Diagnosis(AnonFailure.CLOCK, "Проверьте дату и время на устройстве: при неверных часах Tor не принимает сертификаты.", raw)
             "network is unreachable" in l || "network unreachable" in l || "no route to host" in l ->
                 Diagnosis(AnonFailure.NETWORK, "Сеть недоступна для Tor.", raw)
-            "socks5proxy" in l && ("connection refused" in l || "unavailable" in l || "failed" in l) ->
+            ("socks5proxy" in l || "proxy client" in l) && ("connection refused" in l || "unavailable" in l || "failed" in l || "unable to connect" in l) ->
                 Diagnosis(AnonFailure.PROXY, "Tor не смог подключиться к заданному SOCKS5-прокси.", raw)
             isTls(l) -> Diagnosis(AnonFailure.TLS_BLOCKED,
-                "TLS-соединения Tor обрываются — похоже на фильтрацию провайдера. Включите «Обход DPI» или добавьте мосты.", raw, bypassHelps = true)
+                "TLS-соединения Tor обрываются. Возможна фильтрация сети или проблема маршрута. Попробуйте другую сеть, «Обход DPI» или мост.", raw, bypassHelps = true)
             "directory" in l || "consensus" in l || "dirserver" in l ->
                 Diagnosis(AnonFailure.DIRECTORY, "Tor не получает каталог сети. Попробуйте «Обход DPI» или мосты.", raw, bypassHelps = true)
             "timed out" in l || "timeout" in l -> Diagnosis(AnonFailure.TIMEOUT, "Tor не достиг готовности за отведённое время.", raw)
@@ -108,10 +110,14 @@ object AnonDiagnostics {
         }
     }
 
-    fun torTimeout(progress: Int, previous: Diagnosis?): Diagnosis {
+    fun torTimeout(progress: Int, previous: Diagnosis?, bootstrapTag: String = ""): Diagnosis {
         val p = progress.coerceIn(0, 100)
         if (previous != null && (previous.kind == AnonFailure.TLS_BLOCKED || previous.kind == AnonFailure.DIRECTORY))
             return previous.copy(message = previous.message + " Остановилось на $p%.")
+        if (previous != null && previous.kind in setOf(AnonFailure.CLOCK, AnonFailure.NETWORK, AnonFailure.PROXY))
+            return previous.copy(message = previous.message + " Остановилось на $p%.")
+        if (bootstrapTag == "conn_done" || bootstrapTag == "conn_done_or")
+            return Diagnosis(AnonFailure.TIMEOUT, "TCP до узла Tor установлен, но TLS не завершился ($p%). Причина ещё не подтверждена. Попробуйте другую сеть или мост.", previous?.raw, true)
         return Diagnosis(AnonFailure.TIMEOUT, "Tor не достиг готовности за отведённое время. Последняя стадия: $p%.", previous?.raw)
     }
 

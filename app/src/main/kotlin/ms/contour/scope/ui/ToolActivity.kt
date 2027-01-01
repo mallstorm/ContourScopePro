@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -69,7 +70,14 @@ fun ToolContent(screen: String, tab: Int, targets: String?, state: AppState? = n
             "ipdb" -> { BackHeader("База адресов", onBack); ms.contour.scope.uce.RouteBar(ms.contour.scope.uce.RoutedArea.IP); IpDbScreen(tab) }
             "tvmask" -> { BackHeader("Поиск ТВ по маске ссылки", onBack); ms.contour.scope.uce.RouteBar(ms.contour.scope.uce.RoutedArea.TV); MaskSearchScreen() }
             "dpi" -> ProtectScreen(1, state, onBack)
-            "smartdns" -> { BackHeader("Smart DNS", onBack); ms.contour.scope.smartdns.SmartDnsScreen() }
+            "smartdns" -> {
+                BackHeader("Smart DNS", onBack)
+                val routes by ms.contour.scope.uce.AppRouteService.state.collectAsState()
+                val traffic = if (routes.phase == ms.contour.scope.uce.AppRoutesPhase.ON && !routes.applying)
+                    routes.dnsTraffic.mapValues { (_, value) -> value.label() + if (value.active) " · передача" else "" }
+                    else emptyMap()
+                ms.contour.scope.smartdns.SmartDnsScreen(traffic)
+            }
             "blocking" -> { BackHeader("Диагностика блокировок", onBack); ms.contour.scope.accessdiagnostics.BlockingScreen() }
             "anon" -> ProtectScreen(2, state, onBack)
             "keys" -> RoutingContent(tab.takeIf { it in listOf(RoutingTab.SINGLE, RoutingTab.SCANNER, RoutingTab.SERVERS, RoutingTab.SOURCES) } ?: RoutingTab.APPS,

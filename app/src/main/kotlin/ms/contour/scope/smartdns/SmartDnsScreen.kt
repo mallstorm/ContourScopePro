@@ -40,9 +40,8 @@ private val services by lazy {
 }
 
 @Composable
-internal fun SmartDnsScreen() {
+internal fun SmartDnsScreen(activeTraffic: Map<String, String> = emptyMap()) {
     val ctx = LocalContext.current
-    val routes by ms.contour.scope.uce.AppRouteService.state.collectAsState()
     val manager = remember(ctx) { ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
@@ -423,13 +422,12 @@ internal fun SmartDnsScreen() {
                     }
                 }
             } else {
-                if (routes.phase == ms.contour.scope.uce.AppRoutesPhase.ON && !routes.applying && routes.dnsTraffic.isNotEmpty()) item {
+                if (activeTraffic.isNotEmpty()) item {
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Активные Smart DNS · карточки", style = MaterialTheme.typography.titleMedium)
-                            routes.dnsTraffic.toSortedMap().forEach { (id, traffic) ->
-                                Text("${catalog?.providers?.firstOrNull { it.id == id }?.name ?: id}: ${traffic.label()}" +
-                                    if (traffic.active) " · передача" else "", style = MaterialTheme.typography.bodyMedium)
+                            activeTraffic.toSortedMap().forEach { (id, label) ->
+                                Text("${catalog?.providers?.firstOrNull { it.id == id }?.name ?: id}: $label", style = MaterialTheme.typography.bodyMedium)
                             }
                             Text("Байты соединений DoH, включая TLS; не объём скачанных видео и сайтов.", style = MaterialTheme.typography.bodySmall)
                         }
