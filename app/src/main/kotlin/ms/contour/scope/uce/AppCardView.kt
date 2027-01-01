@@ -37,6 +37,7 @@ internal data class DpiCardStatus(
         server.protocol == Protocol.SOCKS5 && server.host == "127.0.0.1" &&
         (server.port == rememberedPort || server.port == runtimePort)
     fun phaseFor(server: ServerRecord) = if (runtimePort == server.port) phase else ms.contour.scope.dpi.DpiPhase.STOPPED
+    fun availablePort(): Int? = runtimePort?.takeIf { phase == ms.contour.scope.dpi.DpiPhase.RUNNING && it in 1024..65535 }
 }
 
 private fun localProxy(server: ServerRecord) = server.protocol.classic &&
@@ -65,7 +66,7 @@ private fun localCardSummary(server: ServerRecord, health: CardHealth?, pending:
 /** Строка свёрнутой карточки: главное о маршруте и его состоянии. */
 internal fun cardSummary(route: AppRoute, server: ServerRecord?, health: CardHealth?, pending: Boolean,
                          dpi: DpiCardStatus = DpiCardStatus()): Pair<String, CardTone> = when {
-    !route.enabled -> "Выключена" to CardTone.IDLE
+    !route.enabled -> if (pending) "Выключение · применить" to CardTone.WAIT else "Выключена" to CardTone.IDLE
     !route.assigned -> "Выберите сервер" to CardTone.BAD
     !route.direct && server == null -> "Сервер удалён из базы" to CardTone.BAD
     !route.direct && server != null && localProxy(server) -> localCardSummary(server, health, pending, dpi)
@@ -99,7 +100,8 @@ internal fun AppCardView(
     onToggle: () -> Unit, onEnabled: (Boolean) -> Unit, onDelete: () -> Unit, onServers: () -> Unit, onDirect: () -> Unit, onSmartDns: () -> Unit,
     onRecord: () -> Unit, onDecrypt: () -> Unit, onSites: () -> Unit,
     checkTitle: String, onCheck: (() -> Unit)?, onReturnPrimary: (() -> Unit)?, onSuggest: (Long) -> Unit = {},
-    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}, dpi: DpiCardStatus = DpiCardStatus(), onCloudWarp: (() -> Unit)? = null
+    onAddApps: () -> Unit = {}, onSplitApp: (String) -> Unit = {}, onRemoveApp: (String) -> Unit = {}, onAds: () -> Unit = {}, dpi: DpiCardStatus = DpiCardStatus(), onCloudWarp: (() -> Unit)? = null,
+    onLocalDpi: (() -> Unit)? = null, pendingActual: String? = null
 ) {
     val health = live?.health
     val activeId = health?.serverId ?: route.serverId
@@ -123,6 +125,8 @@ internal fun AppCardView(
             }
             Text(summary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = when (tone) { CardTone.BAD -> t.bad; CardTone.WAIT -> t.warn; else -> MaterialTheme.colorScheme.onSurfaceVariant })
+            if (pendingActual != null) Text("Сейчас: $pendingActual", style = MaterialTheme.typography.labelSmall,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!open && live?.dnsTraffic != null) Text("DoH общий: ${live.dnsTraffic.label()}", style = MaterialTheme.typography.labelSmall)
         }
         Switch(route.enabled, onEnabled)
@@ -131,6 +135,8 @@ internal fun AppCardView(
             CardApps(route, onAddApps, onSplitApp, onRemoveApp)
             SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
                 { if (it == 0) onServers() else if (!route.direct) onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
+            if (onLocalDpi != null) FilterChip(selected = !route.direct && servers[route.serverId]?.let(dpi::identifies) == true,
+                onClick = onLocalDpi, enabled = dpi.availablePort() != null, label = { Text("Локальный DPI") })
             if (onCloudWarp != null) FilterChip(selected = CloudWarp.isProfile(server), onClick = onCloudWarp,
                 label = { Text("Облачный шлюз · WARP") })
             if (route.direct) {

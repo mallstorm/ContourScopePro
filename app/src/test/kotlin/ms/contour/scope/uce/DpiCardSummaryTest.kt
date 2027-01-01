@@ -12,6 +12,28 @@ class DpiCardSummaryTest {
         assertEquals("Локальный DPI · SOCKS5", cardSummary(route, local, null, false, dpi).first)
         assertEquals("Локальный DPI · применить", cardSummary(route, local, null, true, dpi).first)
     }
+    @Test fun draftOffDoesNotClaimAppliedRouteIsOffAndLocalDpiIsExplicit() {
+        val active = route.copy(serverId = 5L, reserve = listOf(6L), autoReserve = true, record = true)
+        val disabled = active.copy(enabled = false)
+        assertTrue(AppRoutePresentation.cardPending(disabled, active, true))
+        assertFalse(AppRoutePresentation.cardPending(disabled, null, true))
+        assertFalse(AppRoutePresentation.cardPending(disabled, active, false))
+        assertEquals("Выключение · применить", cardSummary(disabled, null, null, true).first)
+        val selected = disabled.withLocalDpi(local.id)
+        assertTrue(selected.enabled)
+        assertTrue(selected.record)
+        assertFalse(selected.autoReserve)
+        assertEquals(listOf(local.id), selected.chain())
+        assertTrue(AppRoutePresentation.cardPending(selected, active, true))
+        assertFalse(AppRoutePresentation.cardPending(selected, selected, true))
+        val outbound = AppRouteConfig.outbound(local, java.net.InetAddress.getByName("127.0.0.1"))
+        assertEquals("socks",outbound.getString("protocol"))
+        val proxy = outbound.getJSONObject("settings").getJSONArray("servers").getJSONObject(0)
+        assertEquals("127.0.0.1",proxy.getString("address"))
+        assertEquals(1080,proxy.getInt("port"))
+        assertEquals(1080,DpiCardStatus(1080,1080,DpiPhase.RUNNING).availablePort() ?: -1)
+        assertNull(DpiCardStatus(1080,1080,DpiPhase.ERROR).availablePort())
+    }
     @Test fun rememberedPortDoesNotClaimDpiIsRunning() {
         assertEquals("Локальный DPI · выключен", cardSummary(route, local, null, false, DpiCardStatus(1080)).first)
         assertEquals("Локальный DPI · ошибка", cardSummary(route, local, null, false,

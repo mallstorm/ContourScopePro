@@ -86,7 +86,7 @@ class UceLookTest {
         assertEquals("Выберите сервер" to CardTone.BAD, cardSummary(AppRoute("a", "A"), null, null, false))
         assertEquals("Сервер не годится, выберите другой" to CardTone.BAD, cardSummary(card, record(9, "US", 10, Protocol.HTTP, false), null, false))
         assertEquals(CardTone.WAIT, cardSummary(card, servers[1L], null, true).second)
-        assertEquals("Выключена" to CardTone.IDLE, cardSummary(card.copy(enabled = false), servers[1L], null, true))
+        assertEquals("Выключение · применить" to CardTone.WAIT, cardSummary(card.copy(enabled = false), servers[1L], null, true))
     }
 
     @Test fun appsFallIntoUnderstandableGroups() {

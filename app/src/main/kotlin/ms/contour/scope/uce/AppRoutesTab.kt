@@ -115,6 +115,24 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         return true
     }
 
+    fun pickLocalDpi(card: AppRoute, port: Int) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { runCatching {
+                check(ms.contour.scope.dpi.DpiRuntime.ownedBy("service") &&
+                    ms.contour.scope.dpi.DpiRuntime.port == port) { "Локальный DPI больше не работает на выбранном порту" }
+                val id = engine.addOwn("socks5://127.0.0.1:$port#Local-DPI", Protocol.SOCKS5).ids.single()
+                val server = requireNotNull(engine.server(id))
+                check(!server.blocked) { "Локальный прокси находится в чёрном списке" }
+                id
+            } }
+            if (routes.firstOrNull { it.id == card.id } != card) return@launch
+            result.onSuccess { id ->
+                save(routes.map { if (it.id == card.id) it.withLocalDpi(id) else it })
+                toast(context, "Локальный DPI выбран. Нажмите «Применить» вверху")
+            }.onFailure { toast(context, it.message ?: "Не удалось выбрать локальный DPI") }
+        }
+    }
+
     fun pickSaved(id: String, sites: Boolean) {
         val expected = routes
         scope.launch { if (awaitSaved(expected)) onPick(id, sites) }
@@ -169,6 +187,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         val encoded = state.applied
         value = encoded to withContext(Dispatchers.Default) { AppRoutes.decode(encoded) }
     }
+    val appliedKnown = on && state.applied.isNotBlank() && appliedSnapshot?.first == state.applied
     val appliedRoutes = appliedSnapshot?.takeIf { it.first == state.applied }?.second.orEmpty()
 
     val list = rememberLazyListState()
@@ -253,7 +272,18 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(routes, key = { it.id }) { route ->
                 // Результаты и счётчики относятся только к набору серверов, с которым запущен туннель.
-                val appliedCard = appliedRoutes.firstOrNull { it.id == route.id && it.enabled }
+                val appliedCard = appliedRoutes.firstOrNull { it.id == route.id && it.enabled && it.assigned }
+                val pendingCard = AppRoutePresentation.cardPending(route, appliedCard, appliedKnown)
+                val actualServer = appliedCard?.let { servers[state.health[route.id]?.serverId ?: it.effectiveServerId] }
+                val currentRoute = if (!pendingCard) null else when {
+                    appliedCard == null -> "вне туннеля"
+                    blockedNow -> "сеть закрыта"
+                    appliedCard.smartDns != null -> "Smart DNS"
+                    appliedCard.direct -> "напрямую"
+                    actualServer != null && dpi.identifies(actualServer) -> "локальный DPI"
+                    actualServer != null -> actualServer.protocol.wire.uppercase()
+                    else -> "прежний сервер"
+                }
                 val live = on && route.enabled && appliedCard != null && appliedCard.chain() == route.chain() && appliedCard.smartDns == route.smartDns
                 val health = if (live) state.health[route.id] else null
                 val server = servers[health?.serverId ?: route.serverId]
@@ -268,7 +298,8 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                 AppCardView(route, servers,
                     live = if (live) LiveCard(health, state.siteHealth[route.id], state.traffic[route.id] ?: AppTraffic(), state.suggest[route.id] ?: 0L,
                         route.smartDns?.let { state.dnsTraffic[it.providerId] }) else null,
-                    pending = on && route.enabled && route.assigned && appliedCard != route,
+                    pending = pendingCard,
+                    pendingActual = currentRoute,
                     open = openCard == route.id,
                     dpi = dpi,
                     onToggle = { onOpenCard(if (openCard == route.id) "" else route.id) },
@@ -276,6 +307,7 @@ internal fun AppRoutesTab(engine: UceEngine, openCard: String, onOpenCard: (Stri
                     onDelete = { save(routes.filter { it.id != route.id }) },
                     onServers = { pickSaved(route.id, false) },
                     onCloudWarp = { cloudWarpOf = route.id },
+                    onLocalDpi = { dpi.availablePort()?.let { port -> pickLocalDpi(route, port) } },
                     onDirect = { change { it.copy(serverId = AppRoutes.DIRECT, reserve = emptyList(), smartDns = null) } },
                     onSmartDns = { smartDnsOf = route.id },
                     onRecord = { change { it.copy(record = !it.record) } },
@@ -348,6 +380,10 @@ internal fun AppRoute.withChain(ids: List<Long>): AppRoute {
     val unique = ids.distinct()
     return copy(serverId = unique.firstOrNull() ?: 0, reserve = unique.drop(1).take(AppReserve.BACKUPS), smartDns = null)
 }
+
+/** Use the existing SOCKS exit, with no unexpected remote-server failover. */
+internal fun AppRoute.withLocalDpi(id: Long): AppRoute = withChain(listOf(id))
+    .copy(enabled = true, autoReserve = false, anyCountry = false, rotateMinutes = 0)
 
 internal fun rotationText(minutes: Int) = when {
     minutes <= 0 -> "смена только при сбое"

@@ -44,6 +44,10 @@ internal object AppRoutePresentation {
     fun hasChanges(encoded: String?, applied: String, settings: String, signature: String?): Boolean =
         (encoded != null && encoded != applied) ||
             (settings.isNotEmpty() && !signature.isNullOrEmpty() && signature != settings)
+
+    /** A disabled draft is not a stopped live route until Apply succeeds. */
+    fun cardPending(draft: AppRoute, applied: AppRoute?, known: Boolean): Boolean =
+        known && if (applied != null) draft != applied else draft.enabled && draft.assigned
 }
 
 /** Ключ группы выхода: сайты по другому пути и запрещённые узлы. */

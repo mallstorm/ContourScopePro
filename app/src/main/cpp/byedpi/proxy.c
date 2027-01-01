@@ -58,9 +58,16 @@ void contour_traffic_add(int upload, uint64_t bytes)
 
 static void contour_traffic_report(void)
 {
-    /* This stream belongs only to the engine subprocess, never to network peers. */
-    fprintf(stderr, "CONTOUR_TRAFFIC_V1 %" PRIu64 " %" PRIu64 "\n", contour_up, contour_down);
-    fflush(stderr);
+    /* Reporting is best effort. Never let a suspended/closed Android log reader
+     * block the single network event loop. A dropped report is recovered by the
+     * next cumulative sample. */
+    #ifndef _WIN32
+    char line[80];
+    int length = snprintf(line, sizeof(line), "CONTOUR_TRAFFIC_V1 %" PRIu64 " %" PRIu64 "\n",
+                          contour_up, contour_down);
+    if (length > 0 && (size_t)length < sizeof(line))
+        (void)write(STDERR_FILENO, line, (size_t)length);
+    #endif
 }
 
 static void on_cancel(int sig) {
@@ -1121,7 +1128,16 @@ int start_event_loop(int srvfd)
         close(srvfd);
         return -1;
     }
-    contour_traffic_enabled = getenv("CONTOUR_TRAFFIC") != NULL;
+    contour_traffic_enabled = 0;
+    #ifndef _WIN32
+    if (getenv("CONTOUR_TRAFFIC") != NULL) {
+        int flags = fcntl(STDERR_FILENO, F_GETFL);
+        if (flags >= 0 && fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK) == 0)
+            contour_traffic_enabled = 1;
+        /* If the diagnostic stream is unavailable, continue forwarding
+         * without telemetry rather than risking a blocking write. */
+    }
+    #endif
     contour_up = contour_down = 0;
     if (contour_traffic_enabled) {
         contour_traffic_report();
