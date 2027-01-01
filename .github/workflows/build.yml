@@ -100,6 +100,20 @@ jobs:
           file app/src/main/jniLibs/arm64-v8a/libsingbox_exec.so
           echo "Bundled native sing-box CLI; official release SHA256 verified"
 
+      - name: Verify WireGuard gateway TCP and UDP on owned isolated loopback
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/warp-wireguard-fixture"
+          mkdir -p "$fixture"
+          curl --fail --location --retry 3 --retry-delay 2 \
+            "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" \
+            -o "$fixture/singbox.tar.gz"
+          echo "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968  $fixture/singbox.tar.gz" | sha256sum -c -
+          tar -xzf "$fixture/singbox.tar.gz" --strip-components=1 -C "$fixture"
+          # Only throwaway keys, loopback peers and owned TCP/UDP echo sockets; no external traffic.
+          sudo unshare --net --fork bash -c 'ip link set lo up; cd "$1"; timeout 45 python3 "$2" "$1/sing-box"' _ "$fixture" "$GITHUB_WORKSPACE/native/tests/check_wireguard_gateway.py"
+
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.5', cache: false }
       - name: Build and verify pinned Xray with Contour hot routing

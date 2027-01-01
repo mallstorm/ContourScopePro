@@ -5,6 +5,7 @@ import (
     "net"
     "sync/atomic"
     "testing"
+    "time"
 
     mdns "github.com/miekg/dns"
     xd "github.com/xtls/xray-core/features/dns"
@@ -91,20 +92,30 @@ func TestSmartDnsPlanUsesDisjointResolversWithoutFallback(t *testing.T) {
             t.Fatalf("%s: got %v, want %s", host, ips, wanted)
         }
     }
+    // QueryStats returns/reset deltas, and DNS delivers its response before the
+    // last copy-stat callback is necessarily published. Accumulate both directions
+    // under a bounded wait, checking the other provider every time (never skip).
+    measured := func(wanted, other string) {
+        t.Helper()
+        var up, down int64
+        deadline := time.Now().Add(2 * time.Second)
+        quiet := 0
+        for time.Now().Before(deadline) {
+            sent, received := controller.QueryStats(wanted, "uplink"), controller.QueryStats(wanted, "downlink")
+            if sent > 0 { up += sent }; if received > 0 { down += received }
+            if controller.QueryStats(other, "uplink") != 0 || controller.QueryStats(other, "downlink") != 0 {
+                t.Fatalf("unqueried provider %s counted traffic", other)
+            }
+            if up > 0 && down > 0 && sent == 0 && received == 0 { quiet++ } else { quiet = 0 }
+            if quiet >= 5 { return }
+            time.Sleep(10 * time.Millisecond)
+        }
+        t.Fatalf("provider %s missing measured traffic or idle reset: up=%d down=%d", wanted, up, down)
+    }
     lookup("sub.a.example.test", "203.0.113.11")
-    if controller.QueryStats("app-smart-dns-direct", "uplink") <= 0 || controller.QueryStats("app-smart-dns-direct", "downlink") <= 0 {
-        t.Fatal("first DNS provider has no measured traffic")
-    }
-    if controller.QueryStats("app-smart-dns-direct-1", "uplink") != 0 || controller.QueryStats("app-smart-dns-direct-1", "downlink") != 0 {
-        t.Fatal("unqueried provider counted traffic")
-    }
+    measured("app-smart-dns-direct", "app-smart-dns-direct-1")
     lookup("b.example.test", "203.0.113.22")
-    if controller.QueryStats("app-smart-dns-direct-1", "uplink") <= 0 || controller.QueryStats("app-smart-dns-direct-1", "downlink") <= 0 {
-        t.Fatal("second DNS provider has no measured traffic")
-    }
-    if controller.QueryStats("app-smart-dns-direct", "uplink") != 0 || controller.QueryStats("app-smart-dns-direct", "downlink") != 0 {
-        t.Fatal("first DNS provider counted second provider or queryStats did not reset")
-    }
+    measured("app-smart-dns-direct-1", "app-smart-dns-direct")
     lookup("unmatched.example.test", "203.0.113.33")
     if aCount.Load() == 0 || bCount.Load() == 0 || defaultCount.Load() == 0 {
         t.Fatal("not all resolver types were reached")
