@@ -55,24 +55,28 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var consent by remember { mutableStateOf(false) }
-    fun enroll(masque:Boolean) {
+    var repeatFor by remember { mutableStateOf<Boolean?>(null) }
+    var repeatConsent by remember { mutableStateOf(false) }
+    fun enroll(masque:Boolean,retry:Boolean=false) {
         if (busy || !consent) return
         busy = true
+        repeatFor=null;repeatConsent=false
         scope.launch {
-            val result = withContext(Dispatchers.IO) { runCatching { if(masque) CloudMasque.enroll(engine) else CloudWarpEnrollment.enroll(engine) } }
+            val result = withContext(Dispatchers.IO) { runCatching { if(masque) CloudMasque.enroll(engine,retry) else CloudWarpEnrollment.enroll(engine,retry) } }
             busy = false
             result.onSuccess { id ->
                 message = "Устройство зарегистрировано. Подключение WARP требует реальной проверки."
                 if (onChoose != null) { onChoose(id); onClose() }
             }.onFailure { error ->
-                val safe = error.message?.takeIf { it.startsWith("Cloudflare не принял экспериментальную регистрацию (HTTP ") ||
-                    it.startsWith("Предыдущая регистрация не подтверждена.") || it == "Профиль WARP уже сохранён" || it.startsWith("Регистрация MASQUE не подтверждена") || it.startsWith("Для регистрации отключите VPN") }
-                message = safe ?: "Не удалось получить профиль WARP. Бесплатная сторонняя регистрация может быть недоступна; импортируйте .conf."
+                val problem=error as? CloudEnrollmentProblem
+                message = problem?.message ?: "Не удалось получить профиль WARP. Импортируйте .conf или JSON."
+                if(problem?.uncertain == true) repeatFor=masque
             }
         }
     }
     fun read(uri: android.net.Uri) {
         if (busy) return
+        repeatFor=null;repeatConsent=false
         busy = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -136,6 +140,15 @@ internal fun CloudWarpDialog(engine: UceEngine, profiles: List<ServerRecord>, on
                         FilledTonalButton(onClick = { enroll(true) }, enabled = consent && !busy) { Text("Создать MASQUE") }
                 }
                 if (message.isNotEmpty()) Text(message,style = MaterialTheme.typography.bodySmall)
+                repeatFor?.let { masque ->
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Checkbox(checked=repeatConsent,onCheckedChange={repeatConsent=it},enabled=!busy)
+                        Text("Разрешаю одну новую бесплатную регистрацию: предыдущее устройство могло быть создано")
+                    }
+                    TextButton(onClick={enroll(masque,true)},enabled=consent && repeatConsent && !busy) {
+                        Text(if(masque) "Повторить MASQUE" else "Повторить WireGuard")
+                    }
+                }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         },

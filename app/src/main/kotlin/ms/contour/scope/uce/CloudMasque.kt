@@ -23,6 +23,12 @@ internal object CloudMasque {
         it.protocol == Protocol.WARP_MASQUE && it.userProvided && it.sourceId == SOURCE
     } == true
 
+    private fun processBuilder(args:List<String>):ProcessBuilder = ProcessBuilder(args).apply {
+        // Ambient HTTP_PROXY/HTTPS_PROXY must not silently alter this selected route.
+        environment().keys.filter { it.lowercase() in setOf("http_proxy","https_proxy","all_proxy","no_proxy") }
+            .toList().forEach { environment().remove(it) }
+    }
+
     private fun binary(context:Context):File = File(context.applicationInfo.nativeLibraryDir,"libusque_exec.so")
         .also { check(it.canExecute()) { "Адаптер MASQUE недоступен" } }
 
@@ -111,7 +117,7 @@ internal object CloudMasque {
                 val args=mutableListOf(binary(context).absolutePath,"-c",config.absolutePath,"socks",
                     "-b","127.0.0.1","-p",port.toString(),"-u",user,"-w",password,"--always-reconnect")
                 if(h2)args += "--http2"
-                val process=ProcessBuilder(args).redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
+                val process=processBuilder(args).redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
                 val started=Runtime(process,port,if(h2)"MASQUE/H2" else "MASQUE/H3",config)
                 runtime=started
                 val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5)
@@ -132,29 +138,35 @@ internal object CloudMasque {
     }
 
     /** Only called after the user's explicit consent; new independent identity, never enroll an existing WG device. */
-    fun enroll(engine:UceEngine):Long = synchronized(enrollmentLock) {
+    fun enroll(engine:UceEngine, allowNewAfterUncertain:Boolean=false):Long = synchronized(enrollmentLock) {
         val cipher=KeystoreSecretCipher(engine.context)
         engine.db.setting(PENDING)?.takeIf { it.isNotBlank() }?.let {
             return@synchronized engine.importCloudWarp(cipher.open(it))
         }
-        require(engine.db.setting(ATTEMPTED)!="1") { "Регистрация MASQUE не подтверждена; импортируйте JSON-конфиг" }
-        require(engine.db.cloudWarpProfiles().none(::isProfile)) { "Профиль MASQUE уже сохранён" }
-        require(!engine.vpnPresent()) { "Для регистрации отключите VPN; маршруты не изменяются автоматически" }
-        require(engine.physicalNetwork()!=null) { "Физическая сеть недоступна" }
+        if(engine.db.setting(ATTEMPTED)=="1" && !allowNewAfterUncertain) throw CloudEnrollmentProblem("Предыдущая регистрация MASQUE не подтверждена; устройство могло быть создано. Можно явно разрешить одну новую попытку.",true)
+        if(engine.db.cloudWarpProfiles().any(::isProfile)) throw CloudEnrollmentProblem("Профиль MASQUE уже сохранён.")
+        if(engine.vpnPresent()) throw CloudEnrollmentProblem("Для регистрации MASQUE отключите VPN Контура. Маршруты автоматически не изменяются.")
+        if(engine.physicalNetwork()==null)throw CloudEnrollmentProblem("Физическая сеть недоступна. Запрос не отправлен.")
+        val executable=try { binary(engine.context) } catch(_:Exception) { throw CloudEnrollmentProblem("Адаптер MASQUE недоступен. Запрос не отправлен.") }
         val file=File.createTempFile("warp-masque-enroll-", ".json",engine.context.cacheDir)
         file.delete()
+        val log=File.createTempFile("warp-masque-enroll-", ".log",engine.context.cacheDir)
         engine.db.putSetting(ATTEMPTED,"1")
         var process:Process?=null
         try {
-            process=ProcessBuilder(binary(engine.context).absolutePath,"-c",file.absolutePath,"register",
-                "--accept-tos","--name","ContourScope","--model","ContourScope","--locale","ru_RU")
-                .redirectErrorStream(true).redirectOutput(File("/dev/null")).start()
-            check(process.waitFor(75,TimeUnit.SECONDS) && process.exitValue()==0 && file.isFile && file.length()<=12000) {
-                "Регистрация MASQUE не подтверждена; импортируйте JSON-конфиг"
+            process=processBuilder(listOf(executable.absolutePath,"-c",file.absolutePath,"register",
+                "--accept-tos","--name","ContourScope","--model","ContourScope","--locale","ru_RU"))
+                .redirectErrorStream(true).redirectOutput(log).start()
+            val finished=process.waitFor(75,TimeUnit.SECONDS)
+            if(!finished || process.exitValue()!=0 || !file.isFile || file.length()>12000) {
+                val info=runCatching { log.readText().take(16000).lowercase() }.getOrDefault("")
+                val phase=when { !finished -> "тайм-аут регистрации"; "failed to enroll" in info -> "запись ключа устройства"; "certificate" in info || "tls" in info -> "TLS"; "no such host" in info || "dns" in info -> "DNS"; "connection refused" in info || "failed to send" in info -> "соединение с Cloudflare"; "failed to register" in info -> "ответ регистрации"; else -> "получение конфигурации" }
+                throw CloudEnrollmentProblem("MASQUE · сбой: $phase. Результат запроса неизвестен; повтор только после явного согласия.",true)
             }
             val raw=validate(file.readText()).toString()
             engine.db.putSetting(PENDING,cipher.seal(raw))
             return@synchronized engine.importCloudWarp(raw)
-        } finally { process?.destroyForcibly();file.delete() }
+        } catch(e:CloudEnrollmentProblem){throw e} catch(_:Exception) { throw CloudEnrollmentProblem("MASQUE · не удалось получить совместимый профиль. Результат регистрации неизвестен.",true) }
+        finally { process?.destroyForcibly();file.delete();log.delete() }
     }
 }

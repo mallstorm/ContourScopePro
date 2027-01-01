@@ -51,6 +51,11 @@ class CloudWarpTest {
         assertEquals(peerKey,request.getString("key"))
         assertFalse(request.toString().contains(key))
         assertFalse(request.has("license"))
+        assertEquals("13.0.0",CloudWarpEnrollment.request(peerKey,"2027-01-01T00:00:00Z","13.0.0").getString("os_version"))
+        reply.getJSONObject("config").getJSONObject("interface").getJSONObject("addresses").put("v6",org.json.JSONObject.NULL)
+        val v4Only = CloudWarpEnrollment.profile(key,reply)
+        assertFalse(v4Only.contains("::/0"))
+        assertTrue(CloudWarp.isProfile(CloudWarp.importProfile(v4Only)))
     }
     @Test fun cloudflareTraceMustProveWarpAndValidExit() {
         val trace = "ip=203.0.113.10\nloc=GB\nwarp=on\n"
