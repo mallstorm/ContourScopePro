@@ -558,26 +558,18 @@ class AppRouteService : VpnService() {
                 while (number == generation) {
                     Thread.sleep(2000)
                     val recording = if (ownCapture) CaptureHub.session?.let { it.flush(); AppRecording(true, it.written, it.writtenBytes) } else null
-                    val bytes = HashMap<String, Pair<Long, Long>>()
-                    val warpBytes = HashMap<String, Pair<Long, Long>>()
-                    exitPackages.forEach { (tag, packages) ->
-                        // Счётчики Xray отдаются приращениями. Если сервер общий, объём общий для его приложений.
-                        val used = synchronized(coreLock) {
+                    val samples = AppRouteExitStats.collect(exitPackages,warpTags) { tag ->
+                        synchronized(coreLock) {
                             if (number != generation || core !== controller) null
                             else controller.queryStats(tag, "uplink") to controller.queryStats(tag, "downlink")
-                        } ?: return@forEach
-                        val (up, down) = used
-                        if (tag in warpTags) warpBytes[tag] = used
-                        if (up > 0 || down > 0) packages.forEach { id ->
-                            val old = bytes[id]; bytes[id] = ((old?.first ?: 0L) + up) to ((old?.second ?: 0L) + down)
                         }
                     }
                     val dnsBytes = synchronized(coreLock) { if (number == generation && core === controller)
                         AppRouteDnsTraffic.read(dns, controller::queryStats) else null } ?: return@Thread
                     if (number != generation) return@Thread
                     val delta = trafficBatch.drain(); val valid = exitPackages.values.flatten().toSet()
-                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, bytes, recording).copy(dnsTraffic = AppRouteDnsTraffic.merge(s.dnsTraffic, dnsBytes),
-                        warpTraffic = AppRouteDnsTraffic.merge(s.warpTraffic, warpBytes)) else s }
+                    sessionState.update { s -> if (number == generation) delta.merge(s, valid, samples.cards, recording).copy(dnsTraffic = AppRouteDnsTraffic.merge(s.dnsTraffic, dnsBytes),
+                        warpTraffic = AppRouteDnsTraffic.merge(s.warpTraffic, samples.warp)) else s }
                 }
             } catch (_: InterruptedException) { }
         }, "ContourScopeAppRouteStats").also { it.start() }

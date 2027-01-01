@@ -2,9 +2,8 @@ package ms.contour.scope.uce
 
 import org.json.JSONObject
 import java.io.File
-import java.net.URL
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HttpsURLConnection
+import ms.contour.scope.network.SafeHttpsPost
 
 /**
  * Opt-in experimental consumer WARP enrollment. Cloudflare has not published a third-party
@@ -35,41 +34,18 @@ internal object CloudWarpEnrollment {
         val network = requireNotNull(engine.physicalNetwork()) { "Нет доступной физической сети" }
         val (privateKey, publicKey) = generate(engine.context)
         val json = request(publicKey, java.time.Instant.now().toString())
-        val conn = network.openConnection(URL(API), java.net.Proxy.NO_PROXY) as HttpsURLConnection
-        // Explicit user consent precedes this function; this flag prevents silent duplicate enrollment
-        // if the request times out after Cloudflare accepted it.
+        // Explicit consent precedes this call. A timeout can mean the remote device
+        // was created, so never issue a second registration automatically.
         engine.db.putSetting(ATTEMPTED, "1")
-        try {
-            conn.requestMethod = "POST"
-            conn.connectTimeout = 8000; conn.readTimeout = 10000
-            conn.instanceFollowRedirects = false
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
-            conn.setRequestProperty("User-Agent", "ContourScopePro/1.10")
-            conn.setRequestProperty("Accept", "application/json")
-            val bytes = json.toString().toByteArray(Charsets.UTF_8)
-            conn.setFixedLengthStreamingMode(bytes.size)
-            conn.outputStream.use { it.write(bytes) }
-            val code = conn.responseCode
-            if (code !in 200..299) {
-                // Explicit HTTP rejection means no usable registration; do not circumvent it.
-                if (code in 400..499 && code != 408 && code != 429) engine.db.putSetting(ATTEMPTED, "0")
-                error("Cloudflare не принял экспериментальную регистрацию (HTTP $code). Используйте импорт .conf")
-            }
-            val reply = conn.inputStream.use { stream ->
-                val out = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(4096)
-                while (out.size() <= 262144) {
-                    val count = stream.read(buffer)
-                    if (count < 0) break
-                    if (count > 0) out.write(buffer, 0, count)
-                }
-                require(out.size() <= 262144) { "Ответ регистрации слишком большой" }
-                JSONObject(out.toString("UTF-8"))
-            }
-            engine.db.putSetting(PENDING, cipher.seal(JSONObject().put("private",privateKey).put("response",reply).toString()))
-            return@synchronized engine.importCloudWarp(profile(privateKey,reply))
-        } finally { conn.disconnect() }
+        val response = SafeHttpsPost.onNetwork(network,API,json.toString().toByteArray(Charsets.UTF_8),"ContourScopePro/1.10")
+        val code = response.status
+        if (code !in 200..299) {
+            if (code in 400..499 && code != 408 && code != 429) engine.db.putSetting(ATTEMPTED, "0")
+            error("Cloudflare не принял экспериментальную регистрацию (HTTP $code). Используйте импорт .conf")
+        }
+        val reply = JSONObject(String(response.body, Charsets.UTF_8))
+        engine.db.putSetting(PENDING, cipher.seal(JSONObject().put("private",privateKey).put("response",reply).toString()))
+        return@synchronized engine.importCloudWarp(profile(privateKey,reply))
     }
 
     private fun generate(context: android.content.Context): Pair<String,String> {
