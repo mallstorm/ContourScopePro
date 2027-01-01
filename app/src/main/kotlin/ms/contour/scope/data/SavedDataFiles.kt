@@ -29,6 +29,7 @@ internal fun savedDataFiles(context: Context, tv: Boolean): List<File> =
     if (tv) TvRecorder.recordings(context) else CaptureHub.files(File(context.filesDir, "captures"))
         .filter { it != CaptureHub.session?.file && it.length() > 0L }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SavedDataFiles(tv: Boolean, close: () -> Unit, analyze: () -> Unit) {
     val context = LocalContext.current
