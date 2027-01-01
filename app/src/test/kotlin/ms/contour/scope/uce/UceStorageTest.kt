@@ -35,6 +35,41 @@ class UceStorageTest {
 
     private fun record(i: Int) = LinkParser.parse("http://11.${i shr 16 and 255}.${i shr 8 and 255}.${i and 255}:8080", "load", false)!!
 
+    @Test fun sourceScanReceiptCannotReenableOrReorderSources() {
+        val registry = SourceRegistry(db) { bundled }
+        val first = registry.all().single()
+        val second = registry.addUser("Second", "https://example.com/second", Protocol.HTTP)
+        val order = listOf(first.id, second.id)
+        // Scanner holds the old enabled snapshot, user switches that source off.
+        registry.setEnabled(first.id, false)
+        registry.recordFetch(first.copy(fetchedAt = 100, received = 45, httpStatus = 200), 10, 3)
+        registry.recordChecks(first.id, 22, 5)
+        assertEquals(order, registry.all().map { it.id })
+        val after = registry.all().first()
+        assertFalse(after.enabled)
+        assertEquals(45, after.received)
+        assertEquals(22, after.checked)
+        assertEquals(5, after.working)
+        registry.setEnabled(first.id, true)
+        assertTrue(registry.all().first().enabled)
+        assertEquals(order, registry.all().map { it.id })
+    }
+
+    @Test fun staleFetchCannotOverwriteEditedOrRecreateDeletedSource() {
+        val registry = SourceRegistry(db) { bundled }
+        registry.all()
+        val source = registry.addUser("Original", "https://example.com/old", Protocol.HTTP)
+        registry.modify(source.id) { it.copy(name = "Edited", url = "https://example.com/new", enabled = false) }
+        registry.recordFetch(source.copy(fetchedAt = 100, received = 45), 12, 4)
+        val edited = registry.all().last()
+        assertEquals("Edited", edited.name)
+        assertFalse(edited.enabled)
+        assertEquals(0, edited.received)
+        registry.delete(edited)
+        registry.recordFetch(source.copy(fetchedAt = 100, received = 45), 12, 4)
+        assertTrue(registry.all().none { it.id == source.id })
+    }
+
     @Test fun insertDeduplicatesAndSealsSecrets() {
         val secret = LinkParser.parse("socks5://user:topsecret@1.2.3.4:1080", "s", true)!!
         assertEquals(1, db.insert(listOf(secret, secret)))

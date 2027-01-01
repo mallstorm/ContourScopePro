@@ -129,6 +129,26 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
 
     fun save(source: Source) = db.putSource(source.id, source.toJson().toString(), !source.builtIn)
 
+    /** Atomic read-modify-write so late scan receipts never undo a user's choice. */
+    internal fun modify(id: String, change: (Source) -> Source) = db.transaction {
+        rows().firstOrNull { it.id == id }?.let { save(change(it)) }
+    }
+
+    internal fun setEnabled(id: String, enabled: Boolean) =
+        modify(id) { it.copy(enabled = enabled, errors = if (enabled) 0 else it.errors) }
+
+    internal fun recordFetch(receipt: Source, checked: Int, working: Int) = modify(receipt.id) { current ->
+        // Ignore receipts for removed or reconfigured sources.
+        if (current.url != receipt.url || current.defaultProtocol != receipt.defaultProtocol) current
+        else current.copy(fetchedAt = receipt.fetchedAt, httpStatus = receipt.httpStatus,
+            received = receipt.received, unique = receipt.unique, checked = checked, working = working,
+            averageLoadMs = receipt.averageLoadMs, errors = receipt.errors, lastError = receipt.lastError,
+            etag = receipt.etag, lastModified = receipt.lastModified, importKey = receipt.importKey)
+    }
+
+    internal fun recordChecks(id: String, checked: Int, working: Int) =
+        modify(id) { it.copy(checked = checked, working = working) }
+
     fun addUser(name: String, url: String, protocol: Protocol?, periodMinutes: Int = 60): Source {
         require(SourceFetcher.validUrl(url, requireHttps = false)) { "Нужен адрес http(s) без пароля в части user@" }
         val source = Source("user-" + UUID.randomUUID(), name.ifBlank { URI(url).host }.take(80), url.trim(), protocol, periodMinutes = periodMinutes.coerceIn(10, 1440))
@@ -137,7 +157,7 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
 
     fun delete(source: Source) {
         // Встроенный источник не удаляется из реестра, а отключается: иначе он вернётся при обновлении.
-        if (source.builtIn) save(source.copy(enabled = false)) else db.deleteSource(source.id)
+        if (source.builtIn) setEnabled(source.id, false) else db.deleteSource(source.id)
     }
 
     /** Заменяет системные источники, сохраняя статистику и выбор пользователя. Пользовательские не затрагиваются. */
@@ -157,7 +177,7 @@ class SourceRegistry(private val db: UceDatabase, private val bundled: () -> Str
 
     fun restoreDefaults() {
         apply(activeRegistry())
-        all().filter { it.builtIn }.forEach { save(it.copy(enabled = true, errors = 0, lastError = "")) }
+        all().filter { it.builtIn }.forEach { source -> modify(source.id) { it.copy(enabled = true, errors = 0, lastError = "") } }
     }
 
     val version: Int get() = db.setting("registry.version")?.toIntOrNull() ?: 0

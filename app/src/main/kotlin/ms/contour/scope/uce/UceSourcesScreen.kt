@@ -1,6 +1,10 @@
 package ms.contour.scope.uce
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,6 +22,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -149,8 +155,7 @@ internal fun SourcesTab(engine: UceEngine) {
                 onExpand = { expandedId = if (expandedId == source.id) null else source.id },
                 onEdit = { edit = source },
                 onToggle = { on -> change {
-                    val current = engine.registry.all().firstOrNull { it.id == source.id }
-                    if (current != null) engine.registry.save(current.copy(enabled = on, errors = if (on) 0 else current.errors))
+                    engine.registry.setEnabled(source.id, on)
                     null
                 } }
             )
@@ -179,7 +184,7 @@ internal fun SourcesTab(engine: UceEngine) {
                         when (action) {
                             SourceBatch.DISABLE -> {
                                 val failed = engine.registry.all().filter { it.enabled && it.errors >= 3 }
-                                failed.forEach { engine.registry.save(it.copy(enabled = false)) }
+                                failed.forEach { engine.registry.setEnabled(it.id, false) }
                                 "Отключено: ${failed.size}"
                             }
                             SourceBatch.RESTORE -> { engine.registry.restoreDefaults(); "Стандартные источники восстановлены" }
@@ -192,7 +197,7 @@ internal fun SourcesTab(engine: UceEngine) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourceTile(source: Source, expanded: Boolean, onExpand: () -> Unit, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
+internal fun SourceTile(source: Source, expanded: Boolean, onExpand: () -> Unit, onEdit: () -> Unit, onToggle: (Boolean) -> Unit) {
     val t = tones
     val statusColor = when (source.state) {
         SourceState.QUARANTINE, SourceState.UNAVAILABLE -> t.bad
@@ -209,7 +214,7 @@ private fun SourceTile(source: Source, expanded: Boolean, onExpand: () -> Unit, 
                 Text(source.defaultProtocol?.wire?.uppercase(java.util.Locale.ROOT) ?: "Разные протоколы",
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Switch(source.enabled, onToggle, Modifier.semantics { contentDescription = "Источник ${source.name}" })
+            SourceToggle(source, onToggle)
             IconButton(onClick = onExpand) {
                 Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                     if (expanded) "Свернуть сведения" else "Показать сведения")
@@ -233,6 +238,28 @@ private fun SourceTile(source: Source, expanded: Boolean, onExpand: () -> Unit, 
                     Spacer(Modifier.width(6.dp)); Text("Настроить источник")
                 }
             }
+        }
+    }
+}
+
+/** One authoritative Boolean controls semantics, track and thumb. No animation state
+ * can survive a recycled list item or a background source-statistics refresh. */
+@Composable
+internal fun SourceToggle(source: Source, onToggle: (Boolean) -> Unit) {
+    val checked = source.enabled
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(width = 56.dp, height = 48.dp)
+        .toggleable(value = checked, role = Role.Switch, onValueChange = onToggle)
+        .semantics { contentDescription = "Источник ${source.name}" },
+        contentAlignment = Alignment.Center) {
+        Box(Modifier.size(width = 52.dp, height = 32.dp)
+            .background(if (checked) colors.primary else colors.surfaceContainerHighest, CircleShape)
+            .border(1.dp, if (checked) colors.primary else colors.outline, CircleShape)
+            .testTag("source-track:${source.id}")) {
+            Box(Modifier.align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
+                .padding(horizontal = 4.dp).size(24.dp)
+                .background(if (checked) colors.onPrimary else colors.onSurfaceVariant, CircleShape)
+                .testTag("source-thumb:${source.id}"))
         }
     }
 }
@@ -268,10 +295,10 @@ private fun SourceDialog(engine: UceEngine, source: Source?, close: () -> Unit) 
             TextButton(onClick = {
                 io {
                     if (source == null) engine.registry.addUser(name, url.trim(), protocol, period)
-                    else if (locked) engine.registry.save(source.copy(periodMinutes = period))
+                    else if (locked) engine.registry.modify(source.id) { it.copy(periodMinutes = period) }
                     else {
                         require(SourceFetcher.validUrl(url, false)) { "Недопустимый адрес" }
-                        engine.registry.save(source.copy(name = name, url = url.trim(), defaultProtocol = protocol, periodMinutes = period, errors = 0))
+                        engine.registry.modify(source.id) { it.copy(name = name, url = url.trim(), defaultProtocol = protocol, periodMinutes = period, errors = 0) }
                     }
                     engine.changed(); "Сохранено"
                 }

@@ -300,7 +300,7 @@ class UceEngine private constructor(internal val context: Context) {
             config.limits, { runInterruptible(Dispatchers.IO) { load(it, protocols, bound) } }, ::storeBatch, db::byId,
             validators(bound) { if (bound != null || !vpnPresent()) scanReference else "" },
             record = { server, result -> db.record(server.id, result) },
-            sourceDone = { source -> val (checked, working) = db.sourceResults(source.id); registry.save(source.copy(checked = checked, working = working)) },
+            sourceDone = { source -> val (checked, working) = db.sourceResults(source.id); registry.recordFetch(source, checked, working) },
             governor = { synchronized(resourceLock) {
                 val now = System.currentTimeMillis()
                 if (now - lastSample > 3000) { lastSample = now; factor = ResourceGovernor.factor(resources()) }
@@ -340,7 +340,7 @@ class UceEngine private constructor(internal val context: Context) {
             // Статистика проверки сохраняется и после остановки.
             runCatching {
                 for (source in sources) registry.all().firstOrNull { it.id == source.id }?.let {
-                    val (checked, working) = db.sourceResults(it.id); registry.save(it.copy(checked = checked, working = working))
+                    val (checked, working) = db.sourceResults(it.id); registry.recordChecks(it.id, checked, working)
                 }
             }
         }

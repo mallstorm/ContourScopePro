@@ -8,14 +8,19 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -228,6 +233,46 @@ class UceLookTest {
             compose.onNodeWithText("Chrome").assertIsNotEnabled()
             compose.onNodeWithText("Все").assertIsNotEnabled()
             compose.onNodeWithText("Сохранить").assertIsNotEnabled()
+        }
+    }
+
+    @Test fun sourceSwitchThumbAndSemanticsStayTogetherDuringScrollAndRefresh() {
+        val sources = mutableStateOf((0 until 30).map {
+            Source("s$it", "Source $it", "https://example.com/$it", enabled = true)
+        })
+        screen("source-switches", 2, {
+            LazyColumn(Modifier.fillMaxSize().testTag("source-list")) {
+                items(sources.value, key = { it.id }) { source ->
+                    SourceTile(source, false, {}, {}, { on ->
+                        sources.value = sources.value.map { if (it.id == source.id) it.copy(enabled = on) else it }
+                    })
+                }
+            }
+        }) {
+            fun check(i: Int, on: Boolean) {
+                val toggle = compose.onNodeWithContentDescription("Источник Source $i")
+                if (on) toggle.assertIsOn() else toggle.assertIsOff()
+                val track = compose.onNodeWithTag("source-track:s$i", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                val thumb = compose.onNodeWithTag("source-thumb:s$i", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+                assertTrue("thumb placement source $i: $thumb / $track",
+                    if (on) thumb.center.x > track.center.x else thumb.center.x < track.center.x)
+            }
+            check(0, true)
+            compose.onNodeWithTag("source-list").performScrollToIndex(20)
+            check(20, true)
+            compose.onNodeWithContentDescription("Источник Source 20").performClick()
+            check(20, false)
+            compose.runOnIdle {
+                // The scanner publishes statistics while this lazy row is active.
+                sources.value = sources.value.map { it.copy(checked = 100, working = 4) }
+            }
+            check(20, false)
+            compose.onNodeWithTag("source-list").performScrollToIndex(0)
+            check(0, true)
+            compose.onNodeWithTag("source-list").performScrollToIndex(20)
+            check(20, false)
+            compose.onNodeWithContentDescription("Источник Source 20").performClick()
+            check(20, true)
         }
     }
 

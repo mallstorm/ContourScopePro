@@ -144,3 +144,9 @@ Mixed feed поддержан с skipped count, all-invalid fail, partial refres
 - Display and journal actual stage timings during apply. Preserve existing per-app UID rules, explicit route assignment and protected failure.
 - Tests: duplicate/distinct receipt, pending/changed fingerprints, bounded slow probes and no late route decision, confirmed reserve within the deadline. Physical handoff latency still requires real Android ARM64 validation; never infer it from CI.
 - CI first attempt compiled Kotlin and ran 1009 app tests; architecture size gate rejected AppRouteService at 845 lines (budget 827). Extracted the unchanged classic proxy check to AppPreflight and existing parallel exit probes to AppRouteProbe; architecture baseline remains unchanged. Rebuild required.
+
+## 2027-01-01 — Source switches while general VPN and scanner are active
+- Redmi screenshots show all 30 sources enabled in the counter, blue tracks but mixed thumb positions and diameters. Same SourcesTab is used for both profiles. No proof the database flags were false; Material3 switch position and thumb size appeared inconsistent.
+- Source toggle now draws fixed equal-size thumb and track from a single authoritative Boolean, preserving switch role, 48dp touch height, accessible description and theme colors without animation state. No routing/card changes.
+- Found two concrete concurrent refresh defects: INSERT OR REPLACE changes rowid and reorders rows; sourceDone writes stale snapshots including enabled. Preserve rowid with transactional UPDATE/insert, merge only scan statistics on current source atomically, ignore deleted/reconfigured sources, and use atomic edits/toggles.
+- Tests: real Compose lazy source tiles scroll, toggle, refresh and scroll back, comparing thumb geometry with semantics; DB tests for scan receipts, stable ordering, edits/deletion. Physical Redmi screenshot still needed after final CI.

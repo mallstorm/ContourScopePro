@@ -338,9 +338,17 @@ class UceDatabase(context: Context, private val cipher: SecretCipher, name: Stri
         out
     }
 
-    fun putSource(id: String, json: String, secret: Boolean) {
-        writableDatabase.execSQL("INSERT OR REPLACE INTO connection_sources VALUES(?,?,?)",
-            arrayOf<Any>(id, if (secret) cipher.seal(json) else json, if (secret) 1 else 0))
+    fun putSource(id: String, json: String, secret: Boolean) = tx { db ->
+        val values = ContentValues().apply {
+            put("json", if (secret) cipher.seal(json) else json)
+            put("sealed", if (secret) 1 else 0)
+        }
+        // UPDATE preserves rowid: scan progress must not move the row under a user's finger.
+        if (db.update("connection_sources", values, "id=?", arrayOf(id)) == 0) {
+            values.put("id", id)
+            db.insertOrThrow("connection_sources", null, values)
+        }
+        Unit
     }
 
     fun deleteSource(id: String) { writableDatabase.delete("connection_sources", "id=?", arrayOf(id)) }
