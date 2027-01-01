@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -239,12 +240,16 @@ private fun RouteModeRow(tiles: List<RouteModeTile>) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val gap = 6.dp
         val padding = 4.dp
-        val style = MaterialTheme.typography.labelMedium
+        // Measure and render the identical explicit text style. Material Text
+        // inherits ambient styles; BasicText avoids different font metrics
+        // between the measurement and the label drawn in a Surface.
+        val style = MaterialTheme.typography.labelMedium.copy(textAlign = TextAlign.Center)
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
-        fun minWidth(label: String) = maxOf(48.dp,
-            with(density) { measurer.measure(label, style = style, maxLines = 1, softWrap = false).size.width.toDp() } +
-                padding * 2 + 2.dp)
+        fun textWidth(label: String) = with(density) {
+            measurer.measure(label, style = style, maxLines = 1, softWrap = false).size.width.toDp()
+        } + 2.dp // allow rounding/glyph side bearings
+        fun minWidth(label: String) = maxOf(48.dp, textWidth(label) + padding * 2 + 2.dp)
         val gaps = gap * (tiles.size - 1)
         // Keep the full main-DNS name whenever the actual measured row fits.
         // The short names are deliberate labels, never ellipsis or clipping.
@@ -278,7 +283,8 @@ private fun RouteModeRow(tiles: List<RouteModeTile>) {
                     ) {
                         Box(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = padding, vertical = 4.dp),
                             contentAlignment = Alignment.Center) {
-                            Text(labels[index], style = style, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
+                            BasicText(labels[index], modifier = Modifier.width(textWidth(labels[index])),
+                                style = style.copy(color = content), maxLines = 1, softWrap = false)
                         }
                     }
                 }

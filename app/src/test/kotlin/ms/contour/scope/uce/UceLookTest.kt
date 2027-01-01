@@ -63,15 +63,20 @@ class UceLookTest {
             val activity = controller.get()
             activity.setContent { AppTheme(shade = if (theme == 2) 0f else 1f) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() } } }
             compose.waitForIdle()
-            check()
-            val directory = System.getProperty("contour.ui.snapshots") ?: return
-            val file = File(directory, "$name.png").apply { parentFile?.mkdirs() }
-            compose.runOnIdle {
-                val view = activity.window.decorView
-                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-                view.draw(Canvas(bitmap))
-                file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                bitmap.recycle()
+            try {
+                check()
+            } finally {
+                // Preserve actual rendering on a failing layout assertion too.
+                System.getProperty("contour.ui.snapshots")?.let { directory ->
+                    val file = File(directory, "$name.png").apply { parentFile?.mkdirs() }
+                    compose.runOnIdle {
+                        val view = activity.window.decorView
+                        val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                        view.draw(Canvas(bitmap))
+                        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        bitmap.recycle()
+                    }
+                }
             }
         } finally {
             ThemePrefs.setHue(context, previousHue); ThemePrefs.setShade(context, previousShade)
@@ -195,11 +200,15 @@ class UceLookTest {
             assertTrue("full left edge: $row / $bounds", kotlin.math.abs(row.left - bounds.first().left) <= 2f)
             assertTrue("full right edge: $row / $bounds", kotlin.math.abs(row.right - bounds.last().right) <= 2f)
             assertTrue("row matches padded card width: $row / $card", kotlin.math.abs(row.width - card.width * (316f/340f)) <= 3f)
-            for (label in listOf("Лок. DPI", "CF WARP", "Основной DNS", "Smart DNS")) {
+            val mainDns = listOf("Основной DNS", "Осн. DNS", "DNS").single { label ->
+                compose.onAllNodesWithText(label, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            for (label in listOf("Лок. DPI", "CF WARP", mainDns, "Smart DNS")) {
                 val layouts = mutableListOf<TextLayoutResult>()
                 compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
                     .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
-                assertTrue("unbroken full label: $label", layouts.single().lineCount == 1 && !layouts.single().hasVisualOverflow)
+                val layout = layouts.single()
+                assertTrue("unbroken label: $label; size=${layout.size}; paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}; constraints=${layout.layoutInput.constraints}; lines=${layout.lineCount}; widthOverflow=${layout.didOverflowWidth}; heightOverflow=${layout.didOverflowHeight}", layout.lineCount == 1 && !layout.hasVisualOverflow)
             }
             compose.onNodeWithText("Smart DNS").assertIsSelected()
             compose.onNodeWithContentDescription("Основной DNS").performClick().assertIsSelected()
@@ -215,6 +224,27 @@ class UceLookTest {
             compose.onNodeWithContentDescription("Основной DNS").assertDoesNotExist()
             compose.onNodeWithText("Smart DNS").assertDoesNotExist()
             compose.runOnIdle { route.value = direct }
+        }
+    }
+
+    @Test fun wideRouteCardUsesFullMainDnsLabel() {
+        val card = cards[2].copy(smartDns = AppSmartDns("geodema", listOf("example.com")))
+        screen("cards-wide-route-chips", 2, {
+            Column(Modifier.width(369.dp)) {
+                AppCardView(card, servers, live = null, pending = false, open = true,
+                    onToggle = {}, onEnabled = {}, onDelete = {}, onServers = {}, onDirect = {}, onSmartDns = {},
+                    onRecord = {}, onDecrypt = {}, onSites = {}, checkTitle = "Проверить", onCheck = null,
+                    onReturnPrimary = null, dpi = DpiCardStatus(1080, 1080, ms.contour.scope.dpi.DpiPhase.RUNNING),
+                    onCloudWarp = {}, onLocalDpi = {})
+            }
+        }) {
+            for (label in listOf("Лок. DPI", "CF WARP", "Основной DNS", "Smart DNS")) {
+                val layouts = mutableListOf<TextLayoutResult>()
+                compose.onNodeWithText(label, useUnmergedTree = true).assertIsDisplayed()
+                    .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { action -> assertTrue(action(layouts)) }
+                val layout = layouts.single()
+                assertTrue("unbroken wide label: $label; size=${layout.size}; paragraph=${layout.multiParagraph.width}x${layout.multiParagraph.height}; constraints=${layout.layoutInput.constraints}", layout.lineCount == 1 && !layout.hasVisualOverflow)
+            }
         }
     }
 
