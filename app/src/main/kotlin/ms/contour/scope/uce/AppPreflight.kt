@@ -1,5 +1,6 @@
 package ms.contour.scope.uce
 
+import kotlinx.coroutines.runBlocking
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -85,4 +86,13 @@ internal object AppPreflight {
         }
         return out
     }
+    fun usable(engine: UceEngine, id: Long): Boolean {
+        val server = engine.server(id) ?: return false
+        if (server.blocked || !AppRoutes.supported(server.protocol) || server.engine == Engine.SINGBOX && !server.userProvided) return false
+        val result = runCatching { runBlocking { engine.checkClassic(server) } }.getOrElse { return false } ?: return true
+        engine.db.record(server.id, result); engine.changed()
+        // Прокси, ответивший только на обычный HTTP, приложению не замена.
+        return result.outcome == Outcome.SUCCESS && result.https != false
+    }
+
 }

@@ -18,7 +18,6 @@ import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.runBlocking
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
@@ -37,7 +36,6 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 /** VPN, в котором каждое приложение идёт через свой сервер. Один туннель Android, несколько выходов Xray. */
@@ -354,7 +352,7 @@ class AppRouteService : VpnService() {
             ownerOf.entries.firstOrNull { entry -> card.packages.any { it in packagesByUid[entry.key].orEmpty() } }?.let { card.id to it.value.id }
         }.toMap()
         follows.forEach { (card, owner) -> current[card] = current.getValue(owner) }
-        applyStage("Быстрая предпроверка серверов") { AppPreflight.heal(engine, cards, current, failed) { usable(engine, it) }.forEach(::note) }
+        applyStage("Быстрая предпроверка серверов") { AppPreflight.heal(engine, cards, current, failed) { AppPreflight.usable(engine, it) }.forEach(::note) }
         if (sessionState.value.applying) ensureApplyCurrent()
 
         // A shared UID is inseparable; never attribute its traffic or apply one package's ad list to another.
@@ -578,17 +576,6 @@ class AppRouteService : VpnService() {
         }, "ContourScopeAppRouteStats").also { it.start() }
     }
 
-    private fun checkMany(checked: List<AppExit>, probes: List<AppProbe>, hints: List<List<ServiceTarget>>, key:String): Map<Int, ExitCheck> {
-        ServiceQuality.begin(key)
-        val wanted = checked.indices.filter { !checked[it].dead && it < probes.size && (!checked[it].direct || hints.getOrNull(it).orEmpty().isNotEmpty()) }
-        if (wanted.isEmpty()) return emptyMap()
-        val pool = Executors.newFixedThreadPool(minOf(PARALLEL_CHECKS, wanted.size))
-        return try {
-            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i], hints.getOrNull(i).orEmpty(), checked[i].serverId, key, checked[i].direct) } })
-            done.associate { it.get() }
-        } finally { pool.shutdownNow() }
-    }
-
     /** Периодический контроль каждого выхода и замена отказавшего сервера. */
     private fun startMonitor(number: Int, probes: List<AppProbe>, exits: List<AppExit>, exitCards: List<List<String>>,
                              siteExits: List<AppExit>, siteCards: List<List<String>>, smartDns: List<AppSmartDnsRuntime>) {
@@ -608,7 +595,7 @@ class AppRouteService : VpnService() {
                     if(key.isBlank() || AppServiceChecks.networkKey(this)!=key) { wake.tryAcquire(5L,TimeUnit.SECONDS);wake.drainPermits();continue }
                     val down = mutableListOf<Long>()
                     // Серверов может быть много: проверяются по нескольку сразу, иначе круг затянулся бы.
-                    val results = checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards),key)
+                    val results = AppRouteProbe.checkMany(exits + siteExits, probes, AppServiceChecks.plan(snapshot, exitCards, siteCards), key, PARALLEL_CHECKS)
                     val dnsHealth = AppSmartDnsHealth.checkSmartCards(this, snapshot, smartDns, PARALLEL_CHECKS)
                     if (number != generation) return@Thread
                     if(AppServiceChecks.networkKey(this)!=key) { ServiceQuality.begin(AppServiceChecks.networkKey(this)); watch.clear(); continue }
@@ -656,14 +643,14 @@ class AppRouteService : VpnService() {
             val excluded = failed.filterValues { it > now }.keys
             val next = AppReserve.candidates(card, engine.server(card.serverId), pool, excluded) { id -> ServiceQuality.preference(qualityNetwork, id, AppServiceChecks.targets(card)) }.firstOrNull { id ->
                 if (number != generation) return false
-                checked.getOrPut(id) { usable(engine, id) }
+                checked.getOrPut(id) { AppPreflight.usable(engine, id) }
             }
             if (next != null) choice[card.id] = next
         }
         if (number != generation) return false
         if (choice.isEmpty()) {
             note("Замены нет: приложения остаются в туннеле и напрямую не выходят")
-            AppPreflight.suggest(engine, snapshot, current, failed.filterValues { it > now }.keys) { usable(engine, it) }.let { offer -> if (number == generation) sessionState.update { it.copy(suggest = offer) } }
+            AppPreflight.suggest(engine, snapshot, current, failed.filterValues { it > now }.keys) { AppPreflight.usable(engine, it) }.let { offer -> if (number == generation) sessionState.update { it.copy(suggest = offer) } }
             return false
         }
         limiter.attempt()
@@ -688,7 +675,7 @@ class AppRouteService : VpnService() {
             if (active in down) continue
             val next = AppReserve.rotation(card.chain(), active, excluded).firstOrNull { id ->
                 if (number != generation) return false
-                checked.getOrPut(id) { usable(engine, id) }
+                checked.getOrPut(id) { AppPreflight.usable(engine, id) }
             }
             if (next != null) choice[card.id] = next
         }
@@ -712,15 +699,6 @@ class AppRouteService : VpnService() {
     }
 
     /** Классический прокси проверяется напрямую до переключения; профиль Xray проверит уже туннель. */
-    private fun usable(engine: UceEngine, id: Long): Boolean {
-        val server = engine.server(id) ?: return false
-        if (server.blocked || !AppRoutes.supported(server.protocol) || server.engine == Engine.SINGBOX && !server.userProvided) return false
-        val result = runCatching { runBlocking { engine.checkClassic(server) } }.getOrElse { return false } ?: return true
-        engine.db.record(server.id, result); engine.changed()
-        // Прокси, ответивший только на обычный HTTP, приложению не замена.
-        return result.outcome == Outcome.SUCCESS && result.https != false
-    }
-
     private fun freePort() = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
 
     private fun count(packages: List<String>?) = trafficBatch.record(packages)

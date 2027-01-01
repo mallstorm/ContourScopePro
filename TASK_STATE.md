@@ -143,3 +143,4 @@ Mixed feed поддержан с skipped count, all-invalid fail, partial refres
 - Manual card startup waits up to 1 s for configured local DPI; automatic boot retains the existing 9 s readiness window. No other VPN is replaced; wait for actual Android release, bounded and cancellable.
 - Display and journal actual stage timings during apply. Preserve existing per-app UID rules, explicit route assignment and protected failure.
 - Tests: duplicate/distinct receipt, pending/changed fingerprints, bounded slow probes and no late route decision, confirmed reserve within the deadline. Physical handoff latency still requires real Android ARM64 validation; never infer it from CI.
+- CI first attempt compiled Kotlin and ran 1009 app tests; architecture size gate rejected AppRouteService at 845 lines (budget 827). Extracted the unchanged classic proxy check to AppPreflight and existing parallel exit probes to AppRouteProbe; architecture baseline remains unchanged. Rebuild required.

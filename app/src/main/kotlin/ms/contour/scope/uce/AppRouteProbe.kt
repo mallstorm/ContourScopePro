@@ -2,6 +2,7 @@ package ms.contour.scope.uce
 
 import android.content.Context
 import android.net.ConnectivityManager
+import java.util.concurrent.Executors
 
 internal data class ExitCheck(val ok: Boolean, val text: String)
 
@@ -62,4 +63,15 @@ internal object AppRouteProbe {
         val services = if(ok) serviceSamples().joinToString(" · ") { it.text } else ""
         return ExitCheck(ok, if (services.isNotEmpty()) "$text · $services" else text)
     }
+    fun checkMany(checked: List<AppExit>, probes: List<AppProbe>, hints: List<List<ServiceTarget>>, key: String, parallel: Int): Map<Int, ExitCheck> {
+        ServiceQuality.begin(key)
+        val wanted = checked.indices.filter { !checked[it].dead && it < probes.size && (!checked[it].direct || hints.getOrNull(it).orEmpty().isNotEmpty()) }
+        if (wanted.isEmpty()) return emptyMap()
+        val pool = Executors.newFixedThreadPool(minOf(parallel, wanted.size))
+        return try {
+            val done = pool.invokeAll(wanted.map { i -> java.util.concurrent.Callable { i to AppRouteProbe.checkExit(i, probes[i], hints.getOrNull(i).orEmpty(), checked[i].serverId, key, checked[i].direct) } })
+            done.associate { it.get() }
+        } finally { pool.shutdownNow() }
+    }
+
 }
