@@ -112,7 +112,7 @@ jobs:
           echo "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968  $fixture/singbox.tar.gz" | sha256sum -c -
           tar -xzf "$fixture/singbox.tar.gz" --strip-components=1 -C "$fixture"
           # Only throwaway keys, loopback peers and owned TCP/UDP echo sockets; no external traffic.
-          sudo unshare --net --fork bash -c 'ip link set lo up; cd "$1"; timeout 45 python3 "$2" "$1/sing-box"' _ "$fixture" "$GITHUB_WORKSPACE/native/tests/check_wireguard_gateway.py"
+          sudo unshare --net --fork bash -c 'set -e; ip link set lo up; ip link add wfixture0 type veth peer name wfixture1; ip address add 192.0.2.2/24 dev wfixture0; ip address add 192.0.2.1/24 dev wfixture1; ip link set wfixture0 up; ip link set wfixture1 up; ip route add default via 192.0.2.1 dev wfixture0; cd "$1"; timeout 45 python3 "$2" "$1/sing-box"' _ "$fixture" "$GITHUB_WORKSPACE/native/tests/check_wireguard_gateway.py"
 
       - uses: actions/setup-go@v5
         with: { go-version: '1.26.5', cache: false }
