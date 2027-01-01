@@ -18,13 +18,29 @@ func (quiet) Startup() int                { return 0 }
 func (quiet) Shutdown() int               { return 0 }
 func (quiet) OnEmitStatus(int, string) int { return 0 }
 
-func freePort(t *testing.T) int {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+// Reserve every requested port at the same time. Sequential listen/close
+// can return the same ephemeral port twice, joining two supposed app inlets.
+func freePorts(t *testing.T, n int) []int {
+	t.Helper()
+	listeners := make([]net.Listener, 0, n)
+	defer func() { for _, l := range listeners { _ = l.Close() } }()
+	ports := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil { t.Fatal(err) }
+		listeners = append(listeners, l)
+		ports = append(ports, l.Addr().(*net.TCPAddr).Port)
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	return ports
+}
+
+func freePort(t *testing.T) int { return freePorts(t, 1)[0] }
+
+func TestHotFixtureAllocatesDistinctPorts(t *testing.T) {
+	for i := 0; i < 100; i++ {
+		p := freePorts(t, 2)
+		if p[0] == p[1] { t.Fatal("fixture inlets share a port") }
+	}
 }
 
 func echoServer(t *testing.T) int {
@@ -89,7 +105,8 @@ func rules(pairs ...string) string {
 }
 
 func start(t *testing.T) (*CoreController, int, int) {
-	a, b := freePort(t), freePort(t)
+	ports := freePorts(t, 2)
+	a, b := ports[0], ports[1]
 	inbound := func(tag string, port int) string {
 		return fmt.Sprintf(`{"tag":%q,"listen":"127.0.0.1","port":%d,"protocol":"socks","settings":{"auth":"noauth"}}`, tag, port)
 	}
