@@ -29,6 +29,15 @@ class TaskHistoryArchiveTest {
         assertEquals(TaskCenter.State.DONE,restored[1].state);assertEquals("",restored[1].resultRef)
     }
 
+    @Test fun cancelledAndStoppingEntriesNeverSurviveHistoryOrLegacyMigration() {
+        val cancelled=TaskCenter.Task(901,TaskCenter.Kind.UCE_SCAN,"scanner","",TaskCenter.State.CANCELLED,startedAt=1000)
+        val stopping=cancelled.copy(id=902,state=TaskCenter.State.CANCELLING)
+        val failed=cancelled.copy(id=903,state=TaskCenter.State.FAILED)
+        assertEquals(listOf(903L),TaskHistoryCodec.decode(TaskHistoryCodec.encode(listOf(cancelled,stopping,failed)),3000).map { it.id })
+        val legacy="""[{"id":901,"kind":"UCE_SCAN","state":"CANCELLED","started":1000},{"id":902,"kind":"UCE_SCAN","state":"CANCELLING","started":1000},{"id":903,"kind":"UCE_SCAN","state":"FAILED","started":1000}]"""
+        assertEquals(listOf(903L),TaskHistoryCodec.decode(legacy,3000).map { it.id })
+    }
+
     @Test fun exactArchivedReportAndPageSpeedSurviveSaveAndReload() {
         val app=RuntimeEnvironment.getApplication()
         val report=Report("https://example.test/page","example.test",123456,true,

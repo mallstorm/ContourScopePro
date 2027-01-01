@@ -18,7 +18,7 @@ import android.content.Context
 /**
  * Единый реестр длительных операций приложения: проверки сайтов, обходы, сканирования, проверка потоков.
  * Экран «Задачи» и пилюля «Задачи: N» в шапке читают его вместе с живыми службами (VPN, DPI, Tor, I2P, сканер).
- * Реестр хранит активные операции и безопасную локальную историю; подробные результаты остаются в разделах.
+ * Реестр хранит активные операции и безопасную локальную историю без отменённых пользователем; подробные результаты остаются в разделах.
  */
 object TaskCenter {
     enum class Kind(val title: String, val route: String, val tab: Int = 0) {
@@ -99,7 +99,7 @@ object TaskCenter {
     @Synchronized fun finish(id: Long, state: State = State.DONE, detail: String = "", resultRef: String = "") {
         require(state != State.RUNNING && state != State.CANCELLING)
         cancels.remove(id)
-        _tasks.update { list -> trim(list.map { if (it.id == id && it.active) it.copy(state = state, finishedAt = System.currentTimeMillis(), progress = if (state == State.DONE) 1f else it.progress, detail = detail.ifEmpty { it.detail }, cancellable = false, resultRef = if(state==State.DONE) TaskHistoryCodec.ref(resultRef) else "") else it }) }
+        _tasks.update { list -> trim(list.map { if (it.id == id && it.active) it.copy(state = if (it.state == State.CANCELLING) State.CANCELLED else state, finishedAt = System.currentTimeMillis(), progress = if (state == State.DONE) 1f else it.progress, detail = detail.ifEmpty { it.detail }, cancellable = false, resultRef = if(state==State.DONE) TaskHistoryCodec.ref(resultRef) else "") else it }) }
         persistLocked()
     }
 
@@ -161,6 +161,6 @@ object TaskCenter {
 
     private fun trim(list: List<Task>): List<Task> {
         var finished = 0
-        return list.filter { if (it.active) true else { finished++; finished <= KEEP_FINISHED } }
+        return list.filter { if (it.state == State.CANCELLED) false else if (it.active) true else { finished++; finished <= KEEP_FINISHED } }
     }
 }

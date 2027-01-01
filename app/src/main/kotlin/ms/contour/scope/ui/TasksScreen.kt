@@ -54,7 +54,7 @@ fun TasksScreen(state: AppState) {
     val services by rememberRunningServices()
     var segment by remember { mutableIntStateOf(0) }
     val active = tasks.filter { it.active }
-    val finished = tasks.filter { !it.active }
+    val finished = tasks.filter { !it.active && it.state != TaskCenter.State.CANCELLED }
     Column(Modifier.fillMaxSize()) {
         AppHeader("Задачи", "Операции и службы", logo = true,
             actions = { HeaderMenu(listOf("Очистить завершённые" to { TaskCenter.clearFinished() })) }
@@ -87,7 +87,7 @@ fun TasksScreen(state: AppState) {
                         }
                     }
                 }
-                if (finished.isEmpty()) item { EmptyHint("История пуста", "Завершённые операции сохраняются локально в истории.") }
+                if (finished.isEmpty()) item { EmptyHint("История пуста", "Завершённые операции и ошибки сохраняются. Отменённые не попадают в историю.") }
             }
         }
     }

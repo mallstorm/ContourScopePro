@@ -56,7 +56,7 @@ internal fun StoragePanel(onDismiss: () -> Unit) {
                         Text("Только известные каталоги. Размер APK, остальное занятое место и данные других приложений не входят.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    items(report.categories, key = { it.name }) { item ->
+                    items(report.categories.filter { it.files > 0 || it.partial }, key = { it.name }) { item ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(item.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                             Text((if (item.partial) "≥ " else "") + bytes(item.bytes),
@@ -64,7 +64,7 @@ internal fun StoragePanel(onDismiss: () -> Unit) {
                         }
                         HorizontalDivider()
                     }
-                    item {
+                    if (report.categories.any { it.name == "Записи ТВ" && it.files > 0 }) item {
                         Text("Очистка", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 8.dp))
                         Text("Можно удалять только выбранные ТВ-записи старше суток. Текущие записи, дампы, базы, кэш и история не удаляются.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

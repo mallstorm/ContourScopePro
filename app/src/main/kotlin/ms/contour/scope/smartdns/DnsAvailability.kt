@@ -50,6 +50,11 @@ internal object DnsAvailability {
         if (!controlHealthy || !complete) emptySet()
         else rows.filter { it.checks.isNotEmpty() && !it.responds }.map { it.id }.toSet()
 
+    fun savedCheckCount(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all.count { (key, value) ->
+            key.startsWith("health:") && value is String && value.isNotBlank()
+        }
+
     fun note(context: Context, id: String): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("health:$id", "").orEmpty()
 

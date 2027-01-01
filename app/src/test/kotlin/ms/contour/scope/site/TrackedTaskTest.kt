@@ -21,7 +21,7 @@ class TrackedTaskTest {
             cleaning.await()
             assertEquals(TaskCenter.State.CANCELLING,TaskCenter.tasks.value.single{it.id==task.id}.state)
             release.complete(Unit);task.job.join()
-            assertEquals(TaskCenter.State.CANCELLED,TaskCenter.tasks.value.single{it.id==task.id}.state)
+            assertTrue(TaskCenter.tasks.value.none{it.id==task.id})
         } finally { release.complete(Unit);scope.cancel() }
     }
 
@@ -36,7 +36,7 @@ class TrackedTaskTest {
             scope.cancel()
             val cancelled=TaskCenter.launchTracked(scope,TaskCenter.Kind.UCE_SCAN,"fixture"){fail("must not run")}
             cancelled.job.join()
-            assertEquals(TaskCenter.State.CANCELLED,TaskCenter.tasks.value.single{it.id==cancelled.id}.state)
+            assertTrue(TaskCenter.tasks.value.none{it.id==cancelled.id})
         } finally { scope.cancel() }
     }
 }

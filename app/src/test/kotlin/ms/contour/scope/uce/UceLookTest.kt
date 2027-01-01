@@ -276,6 +276,43 @@ class UceLookTest {
         }
     }
 
+    @Test fun libraryShowsOnlyPopulatedModuleAndRemovesItAfterRefresh() {
+        val routing = ms.contour.scope.data.DataGroup(ms.contour.scope.data.DataSection.ROUTING,
+            links = listOf(ms.contour.scope.data.DataLink("Серверы в каталоге", 42, "keys", RoutingTab.SERVERS),
+                ms.contour.scope.data.DataLink("Пустой источник", 0, "keys", RoutingTab.SOURCES)))
+        val radio = ms.contour.scope.data.DataGroup(ms.contour.scope.data.DataSection.RADIO,
+            links = listOf(ms.contour.scope.data.DataLink("Сессии измерений", 2, "radio", 1)))
+        val empty = ms.contour.scope.data.DataGroup(ms.contour.scope.data.DataSection.TV)
+        val groups = java.util.concurrent.atomic.AtomicReference(listOf(empty))
+        var opened: Pair<String, Int>? = null
+        fun waitText(text: String) = compose.waitUntil(5000) {
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+        screen("data-dynamic", 2, {
+            ms.contour.scope.data.DataLibrary(openRoute = { name, tab -> opened = name to tab }, loader = { groups.get() })
+        }) {
+            waitText("Сохранённых данных пока нет")
+            compose.onNodeWithText("ТВ").assertDoesNotExist()
+            compose.onNodeWithText("Отчёты").assertDoesNotExist()
+            groups.set(listOf(empty, routing, radio))
+            compose.onNodeWithContentDescription("Обновить данные").performClick()
+            waitText("Серверы в каталоге")
+            compose.onNodeWithText("Пустой источник").assertDoesNotExist()
+            compose.onNodeWithText("ТВ").assertDoesNotExist()
+            compose.onNodeWithText("42").assertIsDisplayed()
+            compose.onNodeWithText("Серверы в каталоге").performClick()
+            assertEquals("keys" to RoutingTab.SERVERS, opened)
+            compose.onNodeWithText("Радио").performClick()
+            waitText("Сессии измерений")
+            compose.onNodeWithText("Маршрутизация").performClick()
+            waitText("Серверы в каталоге")
+            groups.set(listOf(empty, radio))
+            compose.onNodeWithContentDescription("Обновить данные").performClick()
+            waitText("Сессии измерений")
+            compose.onNodeWithText("Маршрутизация").assertDoesNotExist()
+        }
+    }
+
     private object NoEvents : PickerEvents {
         override fun category(value: Category) {}
         override fun sort(value: SortOrder) {}

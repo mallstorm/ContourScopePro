@@ -16,7 +16,7 @@ object TaskHistoryCodec {
         else -> task.target.takeIf(counts::matches).orEmpty()
     }
     fun encode(items:List<TaskCenter.Task>):String = JSONArray().apply {
-        items.take(150).forEach { task ->
+        items.filter { it.state != TaskCenter.State.CANCELLED && it.state != TaskCenter.State.CANCELLING }.take(150).forEach { task ->
             put(JSONObject().put("id",task.id).put("kind",task.kind.name).put("target",safeTarget(task))
                 .put("state",task.state.name).put("started",task.startedAt).put("finished",task.finishedAt)
                 .put("ref",ref(task.resultRef)))
@@ -27,13 +27,14 @@ object TaskHistoryCodec {
         if(raw.length>512*1024)return emptyList()
         return runCatching {
             val rows=JSONArray(raw)
-            (0 until minOf(rows.length(),150)).mapNotNull { i -> runCatching {
+            (0 until minOf(rows.length(),150)).mapNotNull { i -> runCatching row@ {
                 val row=rows.getJSONObject(i)
                 val id=row.getLong("id");check(id>0)
                 val kind=TaskCenter.Kind.valueOf(row.getString("kind"))
                 val prior=TaskCenter.State.valueOf(row.getString("state"))
                 val started=row.getLong("started");check(started>0)
-                val interrupted=prior==TaskCenter.State.RUNNING||prior==TaskCenter.State.CANCELLING
+                if(prior==TaskCenter.State.CANCELLED||prior==TaskCenter.State.CANCELLING)return@row null
+                val interrupted=prior==TaskCenter.State.RUNNING
                 val state=if(interrupted)TaskCenter.State.INTERRUPTED else prior
                 val base=TaskCenter.Task(id,kind,kind.title,row.optString("target"),state,
                     progress=if(state==TaskCenter.State.DONE)1f else -1f,

@@ -57,7 +57,8 @@ internal fun ReportsScreen() {
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri, "wt")?.use { output -> artifact.file.inputStream().use { it.copyTo(output) } } ?: error("output") }
-                    ReportLog.add(context, "ContourScopePro-report-${artifact.result.startedAt}.$format", "Журнал приложения", format.uppercase(), artifact.file.length()); status = "Отчёт сохранён · ${artifact.result.rows} строк"
+                    runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    ReportLog.add(context, "ContourScopePro-report-${artifact.result.startedAt}.$format", "Журнал приложения", format.uppercase(), artifact.file.length(), uri.toString()); status = "Отчёт сохранён · ${artifact.result.rows} строк"
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { status = "Не удалось записать документ. В выбранном месте мог остаться неполный файл; повторите сохранение." }
                 finally { saving = false }

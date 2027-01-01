@@ -36,8 +36,16 @@ class SiteOperationGateTest {
             TaskCenter.clearFinished()
             assertTrue(task(a).active)
             TaskCenter.finish(a,TaskCenter.State.CANCELLED,"worker closed")
-            assertEquals(TaskCenter.State.CANCELLED,task(a).state)
-            assertFalse(task(a).active);assertTrue(task(a).finishedAt>0)
+            assertTrue(TaskCenter.tasks.value.none { it.id == a })
+            TaskCenter.finish(a,TaskCenter.State.DONE,"late completion")
+            assertTrue(TaskCenter.tasks.value.none { it.id == a })
         } finally { TaskCenter.finish(a,TaskCenter.State.CANCELLED);TaskCenter.finish(b,TaskCenter.State.DONE) }
+    }
+    @Test fun userCancelledTaskIsNotKeptEvenWhenWorkerReturnsDone() {
+        val id = TaskCenter.start(TaskCenter.Kind.UCE_SCAN,"scanner") {}
+        TaskCenter.cancel(id)
+        assertEquals(TaskCenter.State.CANCELLING,TaskCenter.tasks.value.single { it.id==id }.state)
+        TaskCenter.finish(id,TaskCenter.State.DONE,"late success")
+        assertTrue(TaskCenter.tasks.value.none { it.id==id })
     }
 }
