@@ -3,10 +3,10 @@
 The fixture accepts TCP/UDP only for owned synthetic targets and the emulator loopback alias.
 It rejects all control/other external destinations deliberately. HTTP is not media playback.
 """
-import os, re, socket, socketserver, struct, subprocess, threading, time, shlex, zipfile, pathlib, tempfile, xml.etree.ElementTree as ET
+import os, re, ssl, hashlib, socket, socketserver, struct, subprocess, threading, time, shlex, zipfile, pathlib, tempfile, xml.etree.ElementTree as ET
 from contextlib import closing
 E=pathlib.Path("qa-evidence"); E.mkdir(exist_ok=True)
-SOCKS=19080; HTTP=19081; UDP=19082; HOST="10.0.2.2"; TEST="198.18.0.42"
+SOCKS=19080; HTTP=19081; UDP=19082; TLS=19083; TEST6="2001:db8::42"; TLS_CTX=None; HOST="10.0.2.2"; TEST="198.18.0.42"
 PKGS=["ms.contour.qa.alpha","ms.contour.qa.beta"]
 log_lock=threading.Lock()
 def log(message):
@@ -62,9 +62,11 @@ class Fixture(socketserver.BaseRequestHandler):
             v,cmd,rsv,at=readn(c,4)
             if v!=5:return
             host=address(lambda n:readn(c,n),at);port=struct.unpack("!H",readn(c,2))[0]
-            if cmd==1 and ((host in (TEST,HOST,"qa.contour.test") or host.endswith(".qa.contour.test")) and port==HTTP):
+            if cmd==1 and ((host in (TEST,TEST6,HOST,"qa.contour.test") or host.endswith(".qa.contour.test")) and port in (HTTP,TLS)):
                 c.sendall(b"\x05\x00\x00\x01"+socket.inet_aton(HOST)+struct.pack("!H",HTTP))
-                consume_http(c,"VIA_PROXY")
+                if port==TLS:
+                    with TLS_CTX.wrap_socket(c,server_side=True) as tls:consume_http(tls,"VIA_PROXY")
+                else:consume_http(c,"VIA_PROXY")
             elif cmd==3:
                 # SOCKS UDP association bound only to runner loopback.
                 with closing(socket.socket(socket.AF_INET,socket.SOCK_DGRAM)) as u:
@@ -100,6 +102,12 @@ class Direct(socketserver.BaseRequestHandler):
         self.request.settimeout(5)
         try:consume_http(self.request,"DIRECT")
         except OSError:pass
+class DirectTls(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(5)
+        try:
+            with TLS_CTX.wrap_socket(self.request,server_side=True) as tls:consume_http(tls,"DIRECT")
+        except (OSError,ssl.SSLError):pass
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address=True
     daemon_threads=True
@@ -151,7 +159,7 @@ def routing():
     adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","keys","--ei","routeTab","0")
     time.sleep(3)
     tap("Общий профиль",timeout=35)
-def build_probe(pkg,label,tmp):
+def build_probe(pkg,label,tmp,cert_pin):
     sdk=pathlib.Path(os.environ["ANDROID_HOME"])
     bt=sorted((sdk/"build-tools").glob("*"),key=lambda p:tuple(int(x) for x in re.findall(r"\d+",p.name)))[-1]
     jar=sdk/"platforms/android-34/android.jar"
@@ -162,6 +170,9 @@ import android.os.Bundle;
 import android.util.Log;
 import java.net.*;
 import java.io.*;
+import java.security.MessageDigest;
+import java.security.cert.X509Certificate;
+import javax.net.ssl.*;
 public class Probe extends Activity {
  private String get(String ip) {
   try(Socket s=new Socket()){
@@ -171,6 +182,29 @@ public class Probe extends Activity {
    o.flush();ByteArrayOutputStream b=new ByteArrayOutputStream();InputStream in=s.getInputStream();
    byte[] buf=new byte[256];int n;while((n=in.read(buf))!=-1 && b.size()<1024)b.write(buf,0,n);
    String str=b.toString("UTF-8");return str.contains("VIA_PROXY")?"VIA_PROXY":str.contains("DIRECT")?"DIRECT":"OTHER";
+  }catch(Exception e){return "FAIL_"+e.getClass().getSimpleName();}
+ }
+ private String tls(String ip) {
+  try {
+   TrustManager[] trust = {new X509TrustManager(){
+    public X509Certificate[] getAcceptedIssuers(){return new X509Certificate[0];}
+    public void checkClientTrusted(X509Certificate[] c,String a)throws java.security.cert.CertificateException {throw new java.security.cert.CertificateException();}
+    public void checkServerTrusted(X509Certificate[] c,String a)throws java.security.cert.CertificateException{
+     try{StringBuilder h=new StringBuilder();for(byte b:MessageDigest.getInstance("SHA-256").digest(c[0].getEncoded()))h.append(String.format("%02x",b&255));
+      if(!h.toString().equals("CERTPIN"))throw new java.security.cert.CertificateException("wrong fixture certificate");
+      c[0].checkValidity();
+     }catch(Exception e){throw new java.security.cert.CertificateException(e);}
+    }
+   }};
+   SSLContext ctx=SSLContext.getInstance("TLS");ctx.init(null,trust,null);
+   try(Socket raw=new Socket()){
+    raw.connect(new InetSocketAddress(ip,19083),4500);raw.setSoTimeout(4500);
+    try(SSLSocket s=(SSLSocket)ctx.getSocketFactory().createSocket(raw,"qa.contour.test",19083,true)){
+     s.startHandshake();s.getOutputStream().write(("GET /tls?who="+getPackageName()+" HTTP/1.1\r\nHost: qa.contour.test\r\nConnection: close\r\n\r\n").getBytes("US-ASCII"));s.getOutputStream().flush();
+     ByteArrayOutputStream b=new ByteArrayOutputStream();byte[] buf=new byte[256];int n;while((n=s.getInputStream().read(buf))!=-1&&b.size()<1024)b.write(buf,0,n);
+     String str=b.toString("UTF-8");return str.contains("VIA_PROXY")?"VIA_PROXY":str.contains("DIRECT")?"DIRECT":"OTHER";
+    }
+   }
   }catch(Exception e){return "FAIL_"+e.getClass().getSimpleName();}
  }
  private String udp(){
@@ -195,11 +229,11 @@ public class Probe extends Activity {
   }catch(Exception e){return "FAIL_"+e.getClass().getSimpleName();}
  }
  @Override public void onCreate(Bundle b){super.onCreate(b);String nonce=getIntent().getStringExtra("nonce");
-  new Thread(()->{String tcp=get("198.18.0.42");String alias=get("10.0.2.2");String u=udp();String d=dns(nonce);String l=nonce.startsWith("dpi")?localSocks():"NA";
-   Log.i("ContourQA","RESULT "+nonce+" "+getPackageName()+" tcp="+tcp+" alias="+alias+" udp="+u+" dns="+d+" localSocks="+l);runOnUiThread(()->finish());}).start();
+  new Thread(()->{String tcp=get("198.18.0.42");String alias=get("10.0.2.2");String u=udp();String d=dns(nonce);String l=nonce.startsWith("dpi")?localSocks():"NA";String tlsResult=tls("198.18.0.42");String tlsAlias=tls("10.0.2.2");String ipv6=get("2001:db8::42");
+   Log.i("ContourQA","RESULT "+nonce+" "+getPackageName()+" tcp="+tcp+" alias="+alias+" udp="+u+" dns="+d+" localSocks="+l+" tls="+tlsResult+" tlsAlias="+tlsAlias+" ipv6="+ipv6);runOnUiThread(()->finish());}).start();
  }
 }
-'''.replace("PACKAGE",pkg)
+'''.replace("PACKAGE",pkg).replace("CERTPIN",cert_pin)
     (dest/"Probe.java").write_text(java)
     (dest/"AndroidManifest.xml").write_text(f'<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{pkg}"><uses-permission android:name="android.permission.INTERNET"/><application android:label="{label}" android:theme="@android:style/Theme.Material.Light.NoActionBar"><activity android:name=".Probe" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>')
     run("javac","--release","8","-classpath",str(jar),"-d",str(dest/"classes"),str(dest/"Probe.java"))
@@ -215,7 +249,7 @@ public class Probe extends Activity {
 def probe(pkg,nonce,expected_tcp=None):
     adb("shell","am","force-stop",pkg)
     adb("shell","am","start","-n",pkg+"/.Probe","--es","nonce",nonce)
-    deadline=time.monotonic()+65
+    deadline=time.monotonic()+85
     while time.monotonic()<deadline:
         out=adb("logcat","-d","-s","ContourQA:I","*:S")
         matches=[l for l in out.splitlines() if "RESULT "+nonce+" " in l]
@@ -274,7 +308,7 @@ def start(label,mode):
         raise RuntimeError("VPN mode did not report active")
     time.sleep(5);status(label+"-active")
 def import_profile(uri,name):
-    tap("Импорт");tap("HTTPS-ссылка, профили или JSON");typ(uri);hide_keyboard()
+    tap("Импорт");tap("HTTPS-ссылка, профили или файл конфигурации");typ(uri);hide_keyboard()
     tap_scroll("Импортировать");tap(name,contains=True,timeout=45)
 def choose_scope(mode,toggles=()):
     tap("Приложения VPN");tap("Приложения")
@@ -299,7 +333,9 @@ def server_case(name,scope,wanted,toggles=()):
         udp=("udp=UDP_OK" in row)==selected
         dns=("dns=DNS_OK" in row)==selected
         verdict(name+":"+PKGS[i],f"expected={'VPN' if selected else 'DIRECT'} tcp={'PASS' if tcp else 'FAIL'} udp={'PASS' if udp else 'FAIL'} dns={'PASS' if dns else 'FAIL'}")
-        good=good and tcp and udp and dns
+        tls=("tls=VIA_PROXY" in row)==selected
+        verdict(name+":"+PKGS[i],f"TLS={'PASS' if tls else 'FAIL'} IPv6 observed="+re.search(r"ipv6=(\S+)",row).group(1))
+        good=good and tcp and udp and dns and tls
         if not selected and "alias=DIRECT" not in row:good=False
     status(name+"-after")
     verdict(name,"PASS" if good else "FAIL")
@@ -426,15 +462,72 @@ def cards_case():
     tap("Карточки приложений",timeout=8,required=False)
     tap("Выключить",timeout=5,required=False)
     return ok
+def cards_page():
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","keys","--ei","routeTab","0");time.sleep(3)
+    tap("Карточки приложений")
+def mixed_cards_case():
+    cards_page()
+    tap("Добавить",last=False)
+    tap("Найти приложение");typ("QA-Beta");hide_keyboard();tap("QA-Beta",last=True)
+    tap("Добавить и выбрать серверы")
+    tap_scroll("Через сервер")
+    if not wait_visible("Применить",5):tap_scroll("Выбрать серверы")
+    if not tap("QA-OWNED",contains=True,timeout=8,required=False):
+        tap_scroll("Добавить свой адрес")
+        tap_scroll("203.0.113.5:1080, vless://… или https://подписка")
+        typ("socks5://10.0.2.2:19080#QA-CARD");hide_keyboard()
+        tap_scroll("Добавить и отметить")
+    tap_scroll("Применить");time.sleep(2)
+    status("mixed-configured")
+    tap("Включить")
+    tap("OK",timeout=5,required=False) or tap("ОК",timeout=5,required=False)
+    if not wait_visible("Выключить",35):
+        status("mixed-not-active");raise RuntimeError("Mixed cards not active")
+    status("mixed-active")
+    a=probe(PKGS[0],"mixed0");b=probe(PKGS[1],"mixed1")
+    status("mixed-after")
+    ok="alias=DIRECT" in a and "tcp=VIA_PROXY" not in a and "tls=VIA_PROXY" not in a and "tcp=VIA_PROXY" in b and "tls=VIA_PROXY" in b
+    verdict("CARDS_MIXED","PASS" if ok else "FAIL")
+    cards_page();tap("Выключить")
+    return ok
+def transition_case(listener):
+    # The exact standalone DPI listener is requested or stopped through actual UI, never inferred from a setting.
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi");time.sleep(2)
+    if tap("Остановить",timeout=3,required=False):time.sleep(2)
+    if listener:
+        tap_scroll("Прокси без VPN");tap_scroll("Запустить")
+        if not wait_visible("Остановить",25):raise RuntimeError("DPI listener did not start")
+        row=probe(PKGS[0],"dpi-transition-listener")
+        if "localSocks=LOCAL_SOCKS_OK" not in row:raise RuntimeError("DPI listener not proven")
+    cards_page();tap("Включить")
+    tap("OK",timeout=5,required=False) or tap("ОК",timeout=5,required=False)
+    if not wait_visible("Выключить",35):raise RuntimeError("Cards not active before transition")
+    status("switch-cards-"+str(listener))
+    # Switch through the user-facing control; do not presume simultaneous Android VPN can coexist.
+    dashboard();tap("QA-OWNED",contains=True)
+    choose_scope("Все");start("switch-"+str(listener),"Через сервер")
+    rows=[probe(pkg,"switch"+str(listener)+str(i)) for i,pkg in enumerate(PKGS)]
+    status("switch-general-"+str(listener))
+    ok=all("tcp=VIA_PROXY" in row and "tls=VIA_PROXY" in row for row in rows)
+    stop()
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","dpi");time.sleep(2)
+    if tap("Остановить",timeout=3,required=False):time.sleep(2)
+    verdict("TRANSITION_DPI_"+str(listener),"PASS" if ok else "FAIL")
+    return ok
 def main():
+    global TLS_CTX
     outcomes={}
-    with Server(("127.0.0.1",SOCKS),Fixture) as socks,Server(("127.0.0.1",HTTP),Direct) as direct,tempfile.TemporaryDirectory() as d:
+    with Server(("127.0.0.1",SOCKS),Fixture) as socks,Server(("127.0.0.1",HTTP),Direct) as direct,Server(("127.0.0.1",TLS),DirectTls) as tls_server,tempfile.TemporaryDirectory() as d:
         tmp=pathlib.Path(d)
-        for srv in (socks,direct):threading.Thread(target=srv.serve_forever,daemon=True).start()
-        for p,l in zip(PKGS,["QA-Alpha","QA-Beta"]):build_probe(p,l,tmp)
+        key=tmp/"probe-key.pem"; crt=tmp/"probe-cert.pem"
+        run("openssl","req","-x509","-newkey","rsa:2048","-nodes","-days","1","-subj","/CN=qa.contour.test","-keyout",str(key),"-out",str(crt))
+        TLS_CTX=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);TLS_CTX.load_cert_chain(str(crt),str(key))
+        pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(crt.read_text())).hexdigest()
+        for srv in (socks,direct,tls_server):threading.Thread(target=srv.serve_forever,daemon=True).start()
+        for p,l in zip(PKGS,["QA-Alpha","QA-Beta"]):build_probe(p,l,tmp,pin)
         for i,pkg in enumerate(PKGS):
             base=probe(pkg,"baseline"+str(i))
-            assert "alias=DIRECT" in base and "tcp=VIA_PROXY" not in base,"baseline not isolated for "+pkg
+            assert "alias=DIRECT" in base and "tlsAlias=DIRECT" in base and "tcp=VIA_PROXY" not in base and "tls=VIA_PROXY" not in base,"baseline not isolated for "+pkg
         try:
             routing();import_profile("socks5://10.0.2.2:19080#QA-OWNED","QA-OWNED")
             verdict("IMPORT","PASS")
@@ -456,6 +549,17 @@ def main():
                 status(name+"-failure")
                 try:adb("shell","am","force-stop","ms.contour.scope");time.sleep(2);dashboard()
                 except Exception as reset:log("reset: "+type(reset).__name__)
+        if outcomes.get("CARDS_DIRECT"):
+            for name,f in [("CARDS_MIXED",mixed_cards_case),("TRANSITION_DPI_OFF",lambda:transition_case(False)),("TRANSITION_DPI_ON",lambda:transition_case(True))]:
+                try:outcomes[name]=bool(f())
+                except Exception as e:
+                    outcomes[name]=False;verdict(name,"NOT_PROVED: "+type(e).__name__+" "+str(e)[:180])
+                    status(name+"-failure")
+                    try:adb("shell","am","force-stop","ms.contour.scope");time.sleep(2);dashboard()
+                    except Exception:pass
+        else:
+            for name in ("CARDS_MIXED","TRANSITION_DPI_OFF","TRANSITION_DPI_ON"):
+                outcomes[name]=False;verdict(name,"BLOCKED: direct card prerequisite not active")
         for name,ok in outcomes.items():log("SUMMARY "+name+" "+("PASS" if ok else "NOT_PROVED"))
         if not all(outcomes.values()):raise AssertionError("Mode matrix contains unverified behavior")
 if __name__=="__main__":main()

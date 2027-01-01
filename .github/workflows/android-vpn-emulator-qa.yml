@@ -140,7 +140,12 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           test -d "$ANDROID_HOME"
           test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools 'platforms;android-34' 'system-images;android-34;google_apis;arm64-v8a'
+          # AOSP ARM64 images use the standard Android SDK license already provisioned on the runner.
+          # The separate Google APIs ARM image license was not accepted; do not silently skip the package.
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --install emulator platform-tools 'platforms;android-34' 'system-images;android-34;default;arm64-v8a'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --list_installed >qa-evidence/sdk-installed.txt
+          grep -F 'system-images;android-34;default;arm64-v8a' qa-evidence/sdk-installed.txt
+          test -s "$ANDROID_HOME/system-images/android-34/default/arm64-v8a/system.img"
           file "$ANDROID_HOME/emulator/emulator" | tee qa-evidence/emulator-host-binary.txt
           "$ANDROID_HOME/emulator/emulator" -accel-check | tee qa-evidence/acceleration.txt
       - name: Boot native ARM64 Android
@@ -160,7 +165,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo "ANDROID_USER_HOME=$ANDROID_USER_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
-          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name ContourOwnedQA --package 'system-images;android-34;google_apis;arm64-v8a' --path "$ANDROID_AVD_HOME/ContourOwnedQA.avd" --force
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --name ContourOwnedQA --package 'system-images;android-34;default;arm64-v8a' --path "$ANDROID_AVD_HOME/ContourOwnedQA.avd" --force
           test -s "$ANDROID_AVD_HOME/ContourOwnedQA.avd/config.ini"
           if [ ! -s "$ANDROID_AVD_HOME/ContourOwnedQA.ini" ]; then
             printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$ANDROID_AVD_HOME/ContourOwnedQA.avd" > "$ANDROID_AVD_HOME/ContourOwnedQA.ini"
@@ -181,6 +186,7 @@ jobs:
           adb shell getprop ro.dalvik.vm.native.bridge | tee qa-evidence/native-bridge.txt
           adb shell getprop ro.build.version.sdk | tee qa-evidence/sdk.txt
           grep -q arm64-v8a qa-evidence/abi.txt
+          if grep -Eq "x86|ndk_translation|houdini" qa-evidence/abi.txt qa-evidence/native-bridge.txt; then echo "Native ABI requirement failed"; exit 1; fi
           adb shell input keyevent 82
           adb shell wm size 720x1600
           adb shell wm density 240
