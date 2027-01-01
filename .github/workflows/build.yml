@@ -144,6 +144,7 @@ jobs:
           # 53 and 443 do not touch the runner's ordinary network or public hosts.
           sudo unshare --net --fork bash -c 'ip link set lo up; python3 "$1" "$2"' _ "$GITHUB_WORKSPACE/native/tests/check_dpi_udp_policy.py" "$RUNNER_TEMP/contour-dpi-host-fixture"
           sudo unshare --net --fork bash -c 'ip link set lo up; python3 "$1" "$2"' _ "$GITHUB_WORKSPACE/native/tests/check_dpi_telemetry_backpressure.py" "$RUNNER_TEMP/contour-dpi-host-fixture"
+          sudo unshare --net --fork bash -c 'ip link set lo up; python3 "$1" "$2"' _ "$GITHUB_WORKSPACE/native/tests/check_dpi_split_order.py" "$RUNNER_TEMP/contour-dpi-host-fixture"
 
       - name: Test and build
         env:

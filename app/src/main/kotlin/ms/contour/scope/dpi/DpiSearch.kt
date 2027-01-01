@@ -98,6 +98,7 @@ class DpiSearch(private val context: Context) {
         val sni: String = "google.com",
         val compareAllSites: Boolean = false,
         val settings: DpiConfig? = null,
+        val preExcluded: Int = 0,
     )
 
     private val _progress = MutableStateFlow(SearchProgress())
@@ -107,7 +108,7 @@ class DpiSearch(private val context: Context) {
 
     private fun post(block: (SearchProgress) -> SearchProgress) { _progress.update(block) }
 
-    @Synchronized private fun publish(scores: Collection<StrategyScore>) { _results.value = DpiScoring.rank(scores.toList()) }
+    @Synchronized private fun publish(scores: Collection<StrategyScore>) { _results.value = DpiScoring.rank(scores.filter { it.controlOk && it.ok > 0 }) }
 
     fun prepare() {
         _results.value = emptyList()
@@ -147,8 +148,8 @@ class DpiSearch(private val context: Context) {
             val all = (config.sites + DpiSites.control).distinct()
             var engineError = ""
             val base = withContext(Dispatchers.IO) {
-                withEngine(engines, emptyList(), onError = { engineError = it }) {
-                    checkAll(all, it, timeoutMs, if (mobile) 3 else 5)
+                withEngine(engines, emptyList(), onError = { engineError = it }) { _, port ->
+                    checkAll(all, port, timeoutMs, if (mobile) 3 else 5)
                 }
             }
             if (base == null) { finish("Не удалось запустить проверочный byedpi: $engineError"); return@coroutineScope }
@@ -164,7 +165,7 @@ class DpiSearch(private val context: Context) {
             val denied = base.filter { it.host in targets && !it.ok && it.httpReachable }
             val baseAssess = DpiEvidence.assess(targets, controls, good, listOf(base), false)
             baseMsg = "Транспортные сбои: ${blocked.size}; HTTP-ответы без подтверждённого контента: ${denied.size}. " +
-                "Узлов: ${targets.size}. Проверяется исходный DNS/имя, не фиксированный IPv4." +
+                "Узлов: ${targets.size}. Контроль без DPI: ${controls.size}/${DpiSites.control.size} доступно, все они обязательны. Проверяется исходный DNS/имя, не фиксированный IPv4." +
                 (if (DpiEvidence.isYoutube(targets)) "\nYouTube: сайт ${if (baseAssess.websiteOk) "отвечает содержимым" else "не подтверждён"}, " +
                     "CDN ${if (baseAssess.mediaOk) "отвечает" else "не подтверждён"}; это не проверка видеовоспроизведения." else "") +
                 (if (blocked.isNotEmpty()) "\n" + blocked.take(4).joinToString("\n") { it.host + " — " + it.reason } else "")
@@ -183,12 +184,14 @@ class DpiSearch(private val context: Context) {
             val controlHosts = controls
             // Always sample the actual website, API and a media edge, not just
             // whichever happened to fail in the first baseline.
-            val quickSites = DpiEvidence.quickSites(targets, 6) + controlHosts.take(1)
-            val strategies = config.strategies
+            val quickSites = DpiEvidence.quickSites(targets, 6)
+            val strategies = DpiStrategySafety.usable(config.strategies)
+            val excluded = config.preExcluded + config.strategies.distinct().size - strategies.size
+            if (strategies.isEmpty()) { finish("Нет допустимых стратегий: исключены конфликтующие разрезы ($excluded)."); return@coroutineScope }
             val quick = ConcurrentLinkedQueue<StrategyScore>()
             val effectiveParallel = if (mobile) 1 else config.parallel.coerceIn(1, 3)
             post { it.copy(phase = "Быстрый прогон", done = 0, total = strategies.size,
-                message = "Стратегий: ${strategies.size}, параллельно: $effectiveParallel" +
+                message = "Стратегий: ${strategies.size}, исключено до сетевой проверки: $excluded, параллельно: $effectiveParallel" +
                     (if (mobile) " (мобильная сеть: последовательный запуск)" else "") + "\n$baseMsg") }
             val gate = Semaphore(effectiveParallel)
             strategies.map { line ->
@@ -196,7 +199,7 @@ class DpiSearch(private val context: Context) {
                     gate.withPermit {
                         if (!isActive) return@withPermit
                         checkNetwork()
-                        val score = evaluate(engines, line, quickSites, targets, controlHosts.take(1), good, timeoutMs, settings, mobile, full = false, checkNetwork = ::checkNetwork)
+                        val score = evaluate(engines, line, quickSites, targets, controlHosts, good, timeoutMs, settings, mobile, full = false, checkNetwork = ::checkNetwork)
                         checkNetwork()
                         quick += score
                         post { it.copy(done = it.done + 1) }
@@ -222,7 +225,7 @@ class DpiSearch(private val context: Context) {
                         gate.withPermit {
                             if (!isActive) return@withPermit
                             checkNetwork()
-                            val score = evaluate(engines, candidate.line, targets + controlHosts, targets, controlHosts,
+                            val score = evaluate(engines, candidate.line, targets, targets, controlHosts,
                                 good, timeoutMs, settings, mobile, full = true, checkNetwork = ::checkNetwork)
                             checkNetwork()
                             fullResults += score
@@ -234,14 +237,15 @@ class DpiSearch(private val context: Context) {
                 if (fullResults.any { it.qualified }) break
             }
             checkNetwork()
-            val ranked = DpiScoring.rank(fullResults.toList()) +
-                DpiScoring.rank(quick.filter { q -> fullResults.none { it.line == q.line } })
+            val rejected = (fullResults.toList() + quick.filter { q -> fullResults.none { it.line == q.line } }).count { !it.controlOk }
+            val ranked = DpiScoring.rank(fullResults.filter { it.controlOk && it.ok > 0 }) +
+                DpiScoring.rank(quick.filter { q -> q.controlOk && q.ok > 0 && fullResults.none { it.line == q.line } })
             _results.value = ranked
             val best = ranked.firstOrNull { it.qualified }
             save(ranked, network, targets, configKey)
             post { it.copy(running = false, finished = true, verified = best != null,
-                message = if (best == null) "Подтверждённой стратегии нет. Частичные результаты доступны только для пробного применения.\n$baseMsg"
-                          else "Подтверждено в двух прогонах: ${best.ok} из ${best.total}. " +
+                message = if (best == null) "Подтверждённой стратегии нет. Отсеяно по контролю/запуску: $rejected; до сетевой проверки: $excluded. Частичные результаты требуют повторного контроля.\n$baseMsg"
+                          else "Подтверждено в двух прогонах: ${best.ok} из ${best.total}. Отсеяно по контролю/запуску: $rejected. " +
                               "Проверен локальный SOCKS5; фактическое воспроизведение YouTube в приложении ещё нужно подтвердить.") }
         } catch (_: NetworkChanged) {
             _results.value = emptyList()
@@ -259,6 +263,7 @@ class DpiSearch(private val context: Context) {
     }
 
     private fun checkAll(hosts: List<String>, port: Int, timeoutMs: Int, concurrency: Int): List<DpiProbe.Result> {
+        if (hosts.isEmpty()) return emptyList()
         val pool = java.util.concurrent.Executors.newFixedThreadPool(concurrency.coerceAtMost(hosts.size).coerceAtLeast(1))
         try {
             val futures = hosts.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, timeoutMs) } }
@@ -273,16 +278,26 @@ class DpiSearch(private val context: Context) {
         // just the naked test string. The candidate itself replaces the draft.
         val args = settings.copy(line = line, useSimple = false).args(0).drop(2)
         val rounds = mutableListOf<List<DpiProbe.Result>>()
+        val measuredTargets = if (full) targets else sites.filter { it in targets }
         repeat(if (full) 2 else 1) {
             checkNetwork()
-            val result = withEngine(engines, args) { port ->
-                checkAll(sites, port, timeoutMs, if (mobile) 3 else 4)
-            } ?: return StrategyScore(line, 0, sites.count { it in targets }.coerceAtLeast(1), 0,
-                false, full, note = "процесс не запустился или строка не принята")
+            var rejected = ""
+            var engineError = ""
+            val result = withEngine(engines, args, onError = { engineError = it }) { engine, port ->
+                // Every baseline-good control is checked FIRST. No target probes
+                // for a strategy that broke ordinary HTTPS on this network.
+                val round = DpiControlGate.controlFirst(controls, measuredTargets,
+                    probe = { hosts -> checkAll(hosts, port, timeoutMs, if (mobile) 3 else 4) },
+                    invalid = { checkNetwork(); engine.splitOrderError })
+                rejected = round.error.orEmpty()
+                round.results
+            } ?: return StrategyScore(line, 0, measuredTargets.size, 0, false, full,
+                note = engineError.ifBlank { "процесс не запустился или строка не принята" })
             checkNetwork()
+            if (rejected.isNotBlank()) return StrategyScore(line, 0, measuredTargets.size, 0, false, full,
+                note = rejected, rounds = rounds.size + 1)
             rounds += result
         }
-        val measuredTargets = if (full) targets else sites.filter { it in targets }
         val assessment = DpiEvidence.assess(measuredTargets, controls, baselineGood, rounds, full)
         val measured = rounds.flatten().filter { it.host in measuredTargets }
         val successMs = measured.filter { it.host in assessment.passed }.map { it.ms }
@@ -299,14 +314,16 @@ class DpiSearch(private val context: Context) {
             assessment.controlsOk, full, failed, note, assessment.qualified, rounds.size, assessment.websiteOk, assessment.mediaOk)
     }
 
-    private fun <T> withEngine(engines: ConcurrentLinkedQueue<DpiEngine>, extra: List<String>, onError: (String) -> Unit = {}, block: (Int) -> T): T? {
+    private fun <T> withEngine(engines: ConcurrentLinkedQueue<DpiEngine>, extra: List<String>, onError: (String) -> Unit = {}, block: (DpiEngine, Int) -> T): T? {
         val engine = DpiEngine(context)
         engines += engine
         try {
             val port = DpiEngine.freePort()
             val err = engine.start(listOf("-i127.0.0.1", "-p$port") + extra, 2500)
             if (err != null) { onError(err); return null }
-            return block(port)
+            val result = block(engine, port)
+            if (engine.splitOrderError) { onError("Движок отменил разрезы: обратный порядок позиций"); return null }
+            return result
         } finally {
             engine.stop()
             engines -= engine
@@ -331,7 +348,7 @@ class DpiSearch(private val context: Context) {
             val a = JSONArray(context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).getString("results", "[]"))
             (0 until a.length()).map { i ->
                 val o = a.getJSONObject(i)
-                StrategyScore(o.getString("line"), o.getInt("ok"), o.getInt("total"), o.optLong("ms"), o.optBoolean("control", true), o.optBoolean("full"),
+                StrategyScore(o.getString("line"), o.getInt("ok"), o.getInt("total"), o.optLong("ms"), o.optBoolean("control", false), o.optBoolean("full"),
                     o.optJSONArray("failed")?.let { f -> (0 until f.length()).map { f.getString(it) } } ?: emptyList(),
                     o.optString("note"), o.optBoolean("qualified", false), o.optInt("rounds", 0), o.optBoolean("websiteOk"), o.optBoolean("mediaOk"))
             }
@@ -342,7 +359,7 @@ class DpiSearch(private val context: Context) {
             val current = networkKey(context)
             return if (current.isNotEmpty() && current == prefs.getString("resultsNetwork", "") &&
                 DpiEvidence.configKey(settings) == prefs.getString("resultsConfigKey", "") &&
-                System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context).filter { it.qualified && it.rounds >= 2 } else emptyList()
+                System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context).filter { it.controlOk && it.qualified && it.rounds >= 2 && DpiStrategySafety.reason(it.line) == null } else emptyList()
         }
 
         fun networkKey(context: Context): String = try {

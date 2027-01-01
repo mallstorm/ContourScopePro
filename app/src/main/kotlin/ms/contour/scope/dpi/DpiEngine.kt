@@ -19,6 +19,8 @@ class DpiEngine(private val context: Context) {
 
     val logLines: List<String> get() = tail.toList()
     val isAlive: Boolean get() = process?.isAlive == true
+    @Volatile var splitOrderError: Boolean = false
+        private set
     @Volatile var traffic: GatewaySample? = null
         private set
 
@@ -36,6 +38,7 @@ class DpiEngine(private val context: Context) {
         process = p
         port = args.firstOrNull { it.startsWith("-p") }?.drop(2)?.toIntOrNull() ?: 1080
         tail.clear()
+        splitOrderError = false
         traffic = null
         Thread({
             try { p.inputStream.bufferedReader().forEachLine { line ->
@@ -43,7 +46,10 @@ class DpiEngine(private val context: Context) {
                     if (telemetry && process === p) GatewaySample.parse(line, android.os.SystemClock.elapsedRealtime())?.let { sample ->
                         traffic = sample
                     }
-                } else { tail.addLast(line); while (tail.size > 200) tail.pollFirst() }
+                } else {
+                    if (DpiStrategySafety.backwardsLog(line)) splitOrderError = true
+                    tail.addLast(line); while (tail.size > 200) tail.pollFirst()
+                }
             } } catch (_: Exception) { }
         }, "dpi-log").apply { isDaemon = true }.start()
         val deadline = android.os.SystemClock.elapsedRealtime() + readyTimeoutMs

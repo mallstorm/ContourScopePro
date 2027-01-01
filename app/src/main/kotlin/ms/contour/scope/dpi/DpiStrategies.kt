@@ -29,12 +29,12 @@ object DpiStrategies {
         for (ttl in listOf(4, 6, 8, 10)) {
             out += "-f-1 -t$ttl"
             out += "-f1+s -t$ttl -n {sni} -Qr"
-            out += "-f-1 -t$ttl -n {sni} -Qr -s1+s"
-            out += "-f1+s -t$ttl -S -s1+s"
-            out += "-f-1 -t$ttl -d1+s -r1+s"
+            out += "-f1+s -t$ttl -n {sni} -Qr -s3+s"
+            out += "-f1+s -t$ttl -S -s3+s"
+            out += "-f1+s -t$ttl -d3+s -r1+s"
         }
         out += "-n {sni} -Qr -f-204 -s1:5+sm -a1 -As -d1 -s3+s -s5+s -q7 -a1 -As -o2 -f-43 -a1 -As -r5 -Mh -s1:5+s -s3:7+sm -a1"
-        out += "-f-1 -Qr -n {sni} -t5 -d1+s -s3+s -a1"
+        out += "-f1+s -Qr -n {sni} -t5 -d3+s -s5+s -a1"
         out += "-f1+nme -t6 -a1 -As -n {sni} -Qr -s1:6+sm -a1 -As -s5:12+sm -a1 -As -d3 -q7 -r6 -Mh -a1"
         return out
     }
@@ -67,9 +67,11 @@ object DpiStrategies {
         "-Qr -f-1 -t8 -n {sni} -An -s1+s -Ar -d3+s -As -o1+s",
     )
 
-    val all: List<String> by lazy {
+    private val candidates by lazy {
         (DpiOfficialList.lines + fake() + tlsRecordPlus() + chains() + auto() + single() + http()).distinct()
     }
+    val all: List<String> by lazy { DpiStrategySafety.usable(candidates) }
+    val excludedCount: Int get() = candidates.size - all.size
 
     /** Быстрый подбор: официальный список ByeByeDPI (проверенные связки) + наши поддельные пакеты и цепочки. Одиночные -s/-d/-o идут в полный список. */
     fun quick(n: Int = DpiOfficialList.lines.size + 40): List<String> = all.take(n)

@@ -75,13 +75,37 @@ object DpiRuntime {
         return DpiEvidence.Stamp(processEpoch, port, cfg.effectiveLine(), network, DpiEvidence.configKey(cfg))
     }
 
+    fun reloadCandidate(draft: DpiConfig): DpiConfig =
+        activeConfig?.let { DpiEvidence.reloadedSettings(it, draft) } ?: draft
+
     fun interfaceChangePending(draft: DpiConfig): Boolean =
         activeConfig?.let { DpiEvidence.interfaceChangePending(it, draft) } == true
 
-    @Synchronized
     fun start(context: Context, config: DpiConfig, who: String): Boolean {
-        if (running) return owner == who // Shared clients use the existing port without acquiring ownership.
-        if (_state.value.phase == DpiPhase.STARTING && owner.isNotEmpty()) return false
+        val token = synchronized(this) {
+            if (running) return owner == who
+            if (_state.value.phase == DpiPhase.STARTING && owner.isNotEmpty()) return false
+            stopLocked()
+            stopping = false
+            owner = who
+            _state.value = DpiState(DpiPhase.STARTING, config.mode, "Проверяю контрольные сайты…", line = config.effectiveLine())
+            generation
+        }
+        // No locks while doing network checks: Stop/cancellation must remain responsive.
+        val control = DpiControlGate.verify(context.applicationContext, config)
+        return synchronized(this) {
+            if (!current(token) || owner != who) return@synchronized false
+            if (!control.ok || !DpiControlGate.verified(context, config)) {
+                owner = ""
+                _state.value = DpiState(DpiPhase.ERROR, config.mode,
+                    if (!control.ok) control.message else "Сеть изменилась — повторите контроль", line = config.effectiveLine())
+                return@synchronized false
+            }
+            startChecked(context, config, who, control.message)
+        }
+    }
+
+    private fun startChecked(context: Context, config: DpiConfig, who: String, controlMessage: String): Boolean {
         stopLocked()
         stopping = false
         planned = false
@@ -108,7 +132,7 @@ object DpiRuntime {
         activeConfig = cfg
         if (who == "service" && config.mode == "proxy") DpiStore.rememberProxyPort(app, config.port, wanted)
         val portNote = if (cfg.isVpn) "Локальный прокси готов" else if (wanted != cfg.port) "Порт ${cfg.port} занят, использован $wanted" else "Локальный прокси готов"
-        _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine())
+        _state.value = DpiState(DpiPhase.RUNNING, cfg.mode, portNote, wanted, System.currentTimeMillis(), log = e.logLines, line = cfg.effectiveLine(), lastCheck = controlMessage)
         supervise(app, wanted, generation)
         watch(app, wanted, generation)
         val token = generation
@@ -155,8 +179,12 @@ object DpiRuntime {
                 } ?: break
                 try { Thread.sleep(500) } catch (_: InterruptedException) { break }
                 if (!current(token)) break
+                val control = DpiControlGate.verify(app, config)
+                if (!current(token)) break
                 val fresh = DpiEngine(app)
-                val err = try { fresh.start(config.args(wanted), telemetry = true) } catch (x: Exception) { x.message ?: "Сбой запуска" }
+                val err = if (!control.ok || !DpiControlGate.verified(app, config)) {
+                    if (control.ok) "Сеть изменилась — повторите контроль" else control.message
+                } else try { fresh.start(config.args(wanted), telemetry = true) } catch (x: Exception) { x.message ?: "Сбой запуска" }
                 val accepted = synchronized(this) {
                     if (!current(token)) false
                     else if (err != null) {
@@ -166,7 +194,7 @@ object DpiRuntime {
                         engine = fresh
                         processEpoch++
                         _state.update { it.copy(phase = DpiPhase.RUNNING, message = "Локальный прокси готов (перезапусков: $restarts)",
-                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine(), lastCheck = "", gatewayTraffic = null) }
+                            since = System.currentTimeMillis(), restarts = restarts, log = fresh.logLines, line = config.effectiveLine(), lastCheck = control.message, gatewayTraffic = null) }
                         true
                     }
                 }
@@ -200,30 +228,42 @@ object DpiRuntime {
                 val saved = DpiStore.load(app)
                 if (!saved.watchdog) continue
                 val sites = DpiSites.parse(saved.searchSites)
-                if (sites.isEmpty()) continue
                 val probe = (DpiEvidence.quickSites(sites, 6) + sites.filter(DpiEvidence::isMediaEdge)).distinct()
                 val results = probe.map { DpiProbe.https(it, wanted, 6000) }
-                val control = DpiProbe.https(DpiSites.control.first(), wanted, 6000)
+                val controlHosts = DpiControlGate.verifiedControls(app, cfg).ifEmpty { DpiSites.control }
+                val controlResults = controlHosts.map { DpiProbe.https(it, wanted, 6000) }
                 val opened = results.count(DpiEvidence::meetsCriterion)
-                val evidence = DpiEvidence.assess(probe, listOf(control.host), emptySet(), listOf(results + control), false)
+                val evidence = DpiEvidence.assess(probe, controlHosts, emptySet(), listOf(results + controlResults), false)
                 val coreOk = if (DpiEvidence.isYoutube(sites)) evidence.websiteOk && evidence.mediaOk else opened * 2 >= probe.size
                 val accepted = synchronized(this) {
                     if (!current(token) || !stamp.matches(evidenceStamp(app))) false
                     else {
                        _state.update { it.copy(lastCheck = "$opened из ${probe.size} подтверждено" +
                     (if (DpiEvidence.isYoutube(sites)) " · сайт: ${if (evidence.websiteOk) "OK" else "нет"} · CDN HTTPS: ${if (evidence.mediaOk) "OK" else "нет"} (не видео)" else "") +
-                    if (control.ok) "" else ", контрольный сайт не открылся") }
+                    if (evidence.controlsOk) " · контроль OK" else " · контроль не пройден: " + controlResults.filterNot { it.ok }.joinToString(", ") { it.host }) }
                        true
                     }
                 }
                 if (!accepted) { bad = 0; tried.clear(); continue }
-                if (coreOk) { bad = 0; tried.clear(); continue }
-                if (!control.ok) { bad = 0; continue } // Не считать разрывы контрольной сети отказами стратегии.
+                if (coreOk && evidence.controlsOk) { bad = 0; tried.clear(); continue }
+                // Distinguish general network problems from an actually unsafe strategy.
+                if (!evidence.controlsOk) {
+                    val currentControl = DpiControlGate.verify(app, cfg, force = true)
+                    if (!current(token) || !stamp.matches(evidenceStamp(app))) continue
+                    if (currentControl.ok) {
+                        synchronized(this) { if (current(token) && stamp.matches(evidenceStamp(app))) _state.update { it.copy(lastCheck = currentControl.message) } }
+                        if (coreOk) { bad = 0; tried.clear(); continue }
+                    } else if (currentControl.controls.isEmpty()) { bad = 0; continue }
+                }
+                // Every proposed replacement must pass a fresh independent control first.
                 bad++
                 if (bad < 2) continue
                 bad = 0
                 tried += (if (cfg.useSimple) cfg.simple.toLine() else cfg.line).trim()
                 val next = DpiSearch.loadSavedForNetwork(app, cfg).firstOrNull { it.qualified && it.rounds >= 2 && it.line.trim() !in tried } ?: continue
+                val candidate = cfg.copy(line = next.line, useSimple = false)
+                val checked = DpiControlGate.verify(app, candidate, force = true)
+                if (!checked.ok) { tried += next.line.trim(); continue }
                 synchronized(this) { if (current(token) && stamp.matches(evidenceStamp(app))) switchLine(app, next.line) }
             }
         }, "dpi-watchdog")
@@ -234,19 +274,27 @@ object DpiRuntime {
 
     /** Подхватывает сохранённые настройки на ходу: перезапускает процесс (без учёта в падениях). [countAsSwitch] — смена сделана автоматически. */
     @Synchronized
-    fun reload(app: Context, countAsSwitch: Boolean = false) {
-        val old = activeConfig ?: return
+    fun reload(app: Context, countAsSwitch: Boolean = false): Boolean {
+        val old = activeConfig ?: return false
         val fresh = DpiEvidence.reloadedSettings(old, DpiStore.load(app))
+        if (!DpiControlGate.verified(app, fresh)) {
+            _state.update { it.copy(lastCheck = "Новая стратегия не прошла текущий контроль; прежняя сохранена") }
+            return false
+        }
         activeConfig = fresh
         planned = true
         _state.update { it.copy(phase = DpiPhase.STARTING, gatewayTraffic = null, message = "Смена стратегии…", switches = it.switches + if (countAsSwitch) 1 else 0, line = fresh.effectiveLine(), lastCheck = "") }
         engine?.stop()
+        return true
     }
 
     /** Автоматическая смена стратегии наблюдателем. */
     private fun switchLine(app: Context, line: String) {
+        val before = DpiStore.load(app)
+        val candidate = before.copy(line = line, useSimple = false)
+        if (!DpiControlGate.verified(app, reloadCandidate(candidate))) return
         DpiStore.applyLine(app, line)
-        reload(app, true)
+        if (!reload(app, true)) DpiStore.save(app, before)
     }
 
     @Synchronized fun reportTunnelCounters(values: LongArray?) {

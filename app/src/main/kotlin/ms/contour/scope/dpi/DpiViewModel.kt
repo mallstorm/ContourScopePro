@@ -106,6 +106,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     var healthStamp by mutableStateOf<DpiEvidence.Stamp?>(null); private set
     private var healthMonitor: Job? = null
     var checking by mutableStateOf(false); private set
+    var applyingStrategy by mutableStateOf(false); private set
     val search = DpiSearch(app)
     private var job: TaskCenter.Tracked? = null
 
@@ -119,44 +120,75 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     }
     fun update(n: DpiConfig) {
         cfg = n.copy(autostart = DpiStore.autostart(app))
-        DpiStore.save(app, cfg)
+        // Constructor edits remain drafts until the control gate accepts them.
+        // Other settings (mode, autostart, app selection) retain their existing lifecycle.
+        DpiStore.save(app, DpiControlGate.persistedWhileEditing(DpiStore.load(app), cfg))
     }
+    fun strategyDraftPending(): Boolean = DpiControlGate.strategyDiffers(DpiStore.load(app), cfg)
+
     fun changeAutostart(enabled: Boolean) {
         DpiStore.setAutostart(app, enabled)
         cfg = cfg.copy(autostart = enabled)
     }
 
-    /** Делает строку активной; если обход уже работает — сразу перезапускает движок с ней. */
-    fun applyLine(line: String) {
-        cfg = DpiStore.applyLine(app, line)
-        note = if (DpiRuntime.running) { DpiRuntime.reload(app); reloadNote("Стратегия сохранена, перезапускаю локальный движок") }
-            else if (cfg.mode == "proxy") "Стратегия сохранена. Режим прокси не маршрутизирует YouTube сам по себе."
-            else "Стратегия сохранена. Чтобы проверить приложение, включите DPI VPN."
+    /** Verify candidate controls before replacing persisted or running strategy. */
+    private fun applyCandidate(candidate: DpiConfig, startAfter: Boolean = false) {
+        if (applyingStrategy) return
+        viewModelScope.launch { applyCandidateNow(candidate, startAfter) }
     }
 
+    private suspend fun applyCandidateNow(candidate: DpiConfig, startAfter: Boolean = false): Boolean {
+        if (applyingStrategy) return false
+        val expected = cfg
+        applyingStrategy = true
+        note = "Проверяю контрольные сайты до применения…"
+        try {
+            val tested = DpiRuntime.reloadCandidate(candidate)
+            val result = withContext(Dispatchers.IO) { DpiControlGate.verify(app, tested, force = true) }
+            if (cfg != expected || tested != DpiRuntime.reloadCandidate(candidate)) {
+                note = "Настройки изменились — повторите проверку"; return false
+            }
+            if (!result.ok || !DpiControlGate.verified(app, tested)) {
+                note = (if (!result.ok) result.message else "Сеть изменилась") + ". Прежняя стратегия не заменена."; return false
+            }
+            if (DpiRuntime.state.value.phase == DpiPhase.STARTING) {
+                note = "Движок переключается — повторите применение после запуска"; return false
+            }
+            val before = DpiStore.load(app)
+            val wasRunning = DpiRuntime.running
+            DpiStore.save(app, candidate)
+            if (wasRunning && !DpiRuntime.reload(app)) {
+                DpiStore.save(app, before)
+                note = "Новая стратегия не применена; прежняя сохранена"; return false
+            }
+            cfg = candidate
+            note = result.message + if (wasRunning) ". Перезапускаю шлюз с проверенной стратегией." else ". Стратегия сохранена."
+            if (startAfter && !wasRunning) requestStart = true
+            return true
+        } finally { applyingStrategy = false }
+    }
+
+    private fun candidate(line: String) = cfg.copy(line = line, useSimple = false,
+        history = (listOf(line) + cfg.history.filter { it != line }).take(15))
+
+    fun applyLine(line: String) = applyCandidate(candidate(line))
+
     fun applyResult(score: StrategyScore) {
+        if (!score.controlOk || DpiStrategySafety.reason(score.line) != null) {
+            note = "Эта стратегия не прошла контроль. Применение запрещено."; return
+        }
         val p = search.progress.value
         val current = p.verified && p.finished && !p.running && score.qualified && score.rounds >= 2 &&
             p.network.isNotEmpty() && p.network == DpiSearch.networkKey(app) &&
             p.configKey == DpiEvidence.configKey(cfg) &&
             search.results.value.any { it.line == score.line && it.qualified } && !DpiSearch.vpnActive(app)
-        applyLine(score.line)
-        if (current && !DpiRuntime.running) {
-            requestStart = true
-            note = if (cfg.mode == "proxy") "Запускаю локальный прокси. Для YouTube выберите DPI VPN или карточку DPI."
-            else "Запускаю выбранный режим DPI; воспроизведение YouTube проверяется отдельно."
-        } else if (!current) note = "Пробная стратегия сохранена. Повторное подтверждение для текущего режима/сети отсутствует."
+        applyCandidate(candidate(score.line), startAfter = current)
     }
 
     fun applyPreset(p: DpiPresets.Preset) = applyLine(p.line)
 
-    /** Применяет изменённые настройки (строка, SNI, список доменов) к уже работающему обходу. */
-    fun restartNow() {
-        if (DpiRuntime.running) { DpiRuntime.reload(app); note = reloadNote("Перезапускаю локальный движок") } else note = "Обход не запущен — настройки применятся при запуске"
-    }
-
-    private fun reloadNote(base: String): String = if (DpiRuntime.interfaceChangePending(cfg))
-        "$base. Для изменения режима, приложений, DNS, IPv6 или порта остановите и снова запустите DPI." else base
+    /** Constructor and command line stay available; only a passing candidate is applied. */
+    fun restartNow() = applyCandidate(cfg)
 
     /** Проверка «работает ли сейчас»: открывает выбранные сайты через запущенный обход и показывает результат по каждому. */
     fun runHealth() {
@@ -198,18 +230,19 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Пробный запуск движка с текущей строкой: ловит неверные ключи до реального включения. */
     fun validateLine() {
         val line = cfg.effectiveLine()
+        DpiStrategySafety.reason(if (cfg.useSimple) cfg.simple.toLine() else cfg.line)?.let { note = it; return }
         note = "Проверяю строку…"
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
                 val e = DpiEngine(app)
                 try { e.start(DpiArgs.build(line, DpiEngine.freePort(), cfg.sni), 1500) } finally { e.stop() }
             }
-            note = err ?: "Строка принята byedpi"
+            note = err ?: "Ключи приняты byedpi. Доступ к сайтам проверяется при применении."
         }
     }
 
     fun startSearch(autoApply: Boolean) {
-        if (searching) return
+        if (searching || applyingStrategy) return
         val sites = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
         val strategies = if (ownStrategies) try { DpiStrategyImport.parse(strategyDraft).lines }
             catch (e: IllegalArgumentException) { note = "Свой список: " + e.message; return }
@@ -222,13 +255,14 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                 task.progress(if(p.total > 0) p.done.toFloat()/p.total else -1f,p.phase.ifBlank { p.message })
             } }
             try {
-                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList || ownStrategies, settings = cfg))
+                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList || ownStrategies, settings = cfg,
+                    preExcluded = if (ownStrategies) 0 else DpiStrategies.excludedCount))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
-                cfg = DpiStore.load(app)
+                cfg = cfg.copy(searchSites = DpiStore.load(app).searchSites)
                 if (autoApply) {
                     val p = search.progress.value
                     val best = DpiScoring.bestForAuto(p, DpiSearch.networkKey(app), DpiSearch.vpnActive(app), search.results.value)
-                    if (best != null && p.configKey == DpiEvidence.configKey(cfg)) { applyResult(best) }
+                    if (best != null && p.configKey == DpiEvidence.configKey(cfg)) { applyCandidateNow(candidate(best.line), startAfter = true) }
                     else if (p.verified) note = "Сеть изменилась — автоматический запуск отменён"
                 }
                 val final = search.progress.value

@@ -53,6 +53,7 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
 
     fun launch() {
         val cfg = vm.cfg
+        if (vm.strategyDraftPending()) { vm.note = "Стратегия изменена: сначала нажмите «Применить сейчас» во вкладке «Стратегия»."; return }
         if (!DpiEngine.available(context)) { vm.note = "byedpi недоступен: устройство не arm64 или файл не найден"; return }
         try { if (!DpiRuntime.startService(context, cfg)) vm.note = "VPN занят другим режимом. Сначала остановите его." }
         catch (e: Exception) { vm.note = e.message ?: "Android отклонил запуск" }
@@ -157,6 +158,7 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
             Button(onToggle, Modifier.fillMaxWidth().padding(top = 8.dp).height(44.dp), enabled = DpiEngine.available(context) && state.phase != DpiPhase.STARTING && !(running && state.mode == "chain")) {
                 Text(if (running && state.mode == "chain") "Используется другим разделом" else if (running) "Остановить" else "Запустить")
             }
+            if (vm.strategyDraftPending()) Text("Черновик стратегии: требуется применение с контролем", style = MaterialTheme.typography.bodySmall, color = tones.warn)
             if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
             if (DpiRuntimeFail.last.isNotBlank() && !running) Text("Сбой VPN: " + DpiRuntimeFail.last, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
         }
@@ -269,8 +271,10 @@ private fun SearchTab(vm: DpiViewModel) {
     val strategyImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importStrategies(uri)
     }
-    val shown = if (progress.running || results.isNotEmpty()) results else vm.saved
-    val historical = !progress.running && results.isEmpty() && vm.saved.isNotEmpty()
+    val historical = !progress.running && !progress.finished && results.isEmpty() && vm.saved.isNotEmpty()
+    val rawShown = if (historical) vm.saved else results
+    val shown = rawShown.filter { it.controlOk && it.ok > 0 && DpiStrategySafety.reason(it.line) == null }
+    val excluded = rawShown.size - shown.size
     val currentEvidence = progress.verified && progress.network.isNotEmpty() &&
         progress.network == DpiSearch.networkKey(context) && progress.configKey == DpiEvidence.configKey(vm.cfg) &&
         !DpiSearch.vpnActive(context)
@@ -319,7 +323,7 @@ private fun SearchTab(vm: DpiViewModel) {
                 }
                 if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 Button(onClick = { if (vm.searching) vm.stopSearch() else vm.startSearch(vm.autoApply) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !vm.applyingStrategy) {
                     Text(if (vm.searching) "Остановить подбор" else "Подобрать стратегию")
                 }
                 OutlinedButton(onClick = { vm.runHealth() }, modifier = Modifier.fillMaxWidth(),
@@ -342,6 +346,10 @@ private fun SearchTab(vm: DpiViewModel) {
                 }
             }
         }
+        if (excluded > 0) item {
+            Text("Исключено из результатов: $excluded. Стратегии с провалом контроля или конфликтом разрезов не применяются.",
+                style = MaterialTheme.typography.bodySmall, color = tones.warn)
+        }
         if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Результаты") }
         items(shown.take(30), key = { it.line + it.full }) { s ->
             SoftCard {
@@ -356,7 +364,7 @@ private fun SearchTab(vm: DpiViewModel) {
                 if (s.note.isNotBlank()) Text(s.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.failed.isNotEmpty()) Text("Не подтверждены:\n" + s.failed.take(4).joinToString("\n") + if (s.failed.size > 4) "\n…" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    Button({ vm.applyResult(s) }, enabled = !vm.searching) { Text(if (s.qualified && currentEvidence && !historical) { if (vm.cfg.isVpn) "Применить и включить VPN" else "Применить и запустить SOCKS5" } else "Пробное применение") }
+                    Button({ vm.applyResult(s) }, enabled = !vm.searching && !vm.applyingStrategy && s.controlOk) { Text(if (s.qualified && currentEvidence && !historical) { if (vm.cfg.isVpn) "Применить и включить VPN" else "Применить и запустить SOCKS5" } else "Проверить и применить") }
                     OutlinedButton({ copyText(context, s.line) }) { Text("Копировать") }
                 }
             }
@@ -387,7 +395,7 @@ private fun StrategyTab(vm: DpiViewModel) {
             } else SimpleBuilder(vm)
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton({ vm.validateLine() }, Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Проверить строку") }
-                Button({ vm.restartNow() }, Modifier.weight(1f).height(38.dp), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Применить сейчас") }
+                Button({ vm.restartNow() }, Modifier.weight(1f).height(38.dp), enabled = !vm.applyingStrategy, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Применить сейчас") }
             }
             if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
             Text("Итог: ${cfg.effectiveLine()}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
