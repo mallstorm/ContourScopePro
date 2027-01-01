@@ -107,6 +107,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     private var healthMonitor: Job? = null
     var checking by mutableStateOf(false); private set
     var applyingStrategy by mutableStateOf(false); private set
+    private var lifecycleRevision = 0L
     val search = DpiSearch(app)
     private var job: TaskCenter.Tracked? = null
 
@@ -131,6 +132,17 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         cfg = cfg.copy(autostart = enabled)
     }
 
+    /** Starting or stopping is a new user operation. Discard old one-shot
+     * notes and prevent in-flight verification from reviving an old action. */
+    fun manualLifecycleAction() {
+        lifecycleRevision++
+        note = ""
+        requestStart = false
+        healthMonitor?.cancel()
+        healthStamp = null
+        health = emptyList()
+    }
+
     /** Verify candidate controls before replacing persisted or running strategy. */
     private fun applyCandidate(candidate: DpiConfig, startAfter: Boolean = false) {
         if (applyingStrategy) return
@@ -140,11 +152,13 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     private suspend fun applyCandidateNow(candidate: DpiConfig, startAfter: Boolean = false): Boolean {
         if (applyingStrategy) return false
         val expected = cfg
+        val revision = lifecycleRevision
         applyingStrategy = true
         note = "Проверяю контрольные сайты до применения…"
         try {
             val tested = DpiRuntime.reloadCandidate(candidate)
             val result = withContext(Dispatchers.IO) { DpiControlGate.verify(app, tested, force = true) }
+            if (revision != lifecycleRevision) return false
             if (cfg != expected || tested != DpiRuntime.reloadCandidate(candidate)) {
                 note = "Настройки изменились — повторите проверку"; return false
             }
@@ -162,7 +176,9 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                 note = "Новая стратегия не применена; прежняя сохранена"; return false
             }
             cfg = candidate
-            note = result.message + if (wasRunning) ". Перезапускаю шлюз с проверенной стратегией." else ". Стратегия сохранена."
+            // The restarting message belongs only to DpiRuntime.STARTING.
+            // It must never linger in a ViewModel note after RUNNING or STOPPED.
+            note = if (wasRunning) "" else result.message + ". Стратегия сохранена."
             if (startAfter && !wasRunning) requestStart = true
             return true
         } finally { applyingStrategy = false }
@@ -196,17 +212,22 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         val chosen = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
         val sites = (DpiEvidence.quickSites(chosen, 8) + DpiSites.control.first()).distinct()
         checking = true
+        val revision = lifecycleRevision
         healthMonitor?.cancel()
         health = emptyList(); healthStamp = null
         viewModelScope.launch {
             try {
                 val stamp = withContext(Dispatchers.IO) { DpiRuntime.evidenceStamp(app) }
+                if (revision != lifecycleRevision) return@launch
                 if (stamp == null) { note = "Нет активного движка или однозначно определённой физической сети"; return@launch }
                 val result = withContext(Dispatchers.IO) {
                     val pool = Executors.newFixedThreadPool(sites.size.coerceAtLeast(1))
                     try { sites.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, stamp.port, 6000) } }.map { it.get() } } finally { pool.shutdownNow() }
                 }
-                if (!stamp.matches(withContext(Dispatchers.IO) { DpiRuntime.evidenceStamp(app) })) {
+                if (revision != lifecycleRevision) return@launch
+                val actualStamp = withContext(Dispatchers.IO) { DpiRuntime.evidenceStamp(app) }
+                if (revision != lifecycleRevision) return@launch
+                if (!stamp.matches(actualStamp)) {
                     note = "Движок, стратегия или сеть изменились. Результат проверки отброшен."
                     return@launch
                 }
@@ -222,7 +243,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                     }
                 }
             } catch (x: kotlinx.coroutines.CancellationException) { throw x }
-            catch (x: Exception) { note = "Проверка прервана: " + (x.message ?: x.javaClass.simpleName) }
+            catch (x: Exception) { if (revision == lifecycleRevision) note = "Проверка прервана: " + (x.message ?: x.javaClass.simpleName) }
             finally { checking = false }
         }
     }
@@ -231,13 +252,14 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     fun validateLine() {
         val line = cfg.effectiveLine()
         DpiStrategySafety.reason(if (cfg.useSimple) cfg.simple.toLine() else cfg.line)?.let { note = it; return }
+        val revision = lifecycleRevision
         note = "Проверяю строку…"
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
                 val e = DpiEngine(app)
                 try { e.start(DpiArgs.build(line, DpiEngine.freePort(), cfg.sni), 1500) } finally { e.stop() }
             }
-            note = err ?: "Ключи приняты byedpi. Доступ к сайтам проверяется при применении."
+            if (revision == lifecycleRevision) note = err ?: "Ключи приняты byedpi. Доступ к сайтам проверяется при применении."
         }
     }
 
@@ -249,6 +271,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
             else if (fullList) DpiStrategies.all else DpiStrategies.quick()
         note = ""
         searching = true
+        val revision = lifecycleRevision
         search.prepare()
         job = TaskCenter.launchTracked(viewModelScope,TaskCenter.Kind.DPI_SEARCH,"Подбор DPI","Стратегий: ${strategies.size}") { task ->
             val progress = launch { search.progress.collect { p ->
@@ -259,7 +282,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                     preExcluded = if (ownStrategies) 0 else DpiStrategies.excludedCount))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
                 cfg = cfg.copy(searchSites = DpiStore.load(app).searchSites)
-                if (autoApply) {
+                if (autoApply && revision == lifecycleRevision) {
                     val p = search.progress.value
                     val best = DpiScoring.bestForAuto(p, DpiSearch.networkKey(app), DpiSearch.vpnActive(app), search.results.value)
                     if (best != null && p.configKey == DpiEvidence.configKey(cfg)) { applyCandidateNow(candidate(best.line), startAfter = true) }

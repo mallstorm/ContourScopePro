@@ -1,12 +1,14 @@
 package ms.contour.scope.uce
 
 import ms.contour.scope.design.AppIcon
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -19,7 +21,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -139,26 +146,19 @@ internal fun AppCardView(
             CardApps(route, onAddApps, onSplitApp, onRemoveApp)
             SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
                 { if (it == 0) onServers() else if (!route.direct) onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
-            // One compact row. On narrow displays or large text, scroll instead of wrapping or shrinking touch targets.
-            if (onLocalDpi != null || onCloudWarp != null || route.direct) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (onLocalDpi != null) FilterChip(selected = !route.direct && servers[route.serverId]?.let(dpi::identifies) == true,
-                        onClick = onLocalDpi, enabled = dpi.availablePort() != null,
-                        modifier = Modifier.semantics { contentDescription = "Локальный DPI" },
-                        label = { Text("DPI", maxLines = 1, softWrap = false) })
-                    if (onCloudWarp != null) FilterChip(selected = CloudWarp.isProfile(server), onClick = onCloudWarp,
-                        modifier = Modifier.semantics { contentDescription = "Облачный шлюз WARP" },
-                        label = { Text("WARP", maxLines = 1, softWrap = false) })
-                    if (route.direct) {
-                        FilterChip(selected = route.smartDns == null, onClick = { if (route.smartDns != null) onDirect() },
-                            modifier = Modifier.semantics { contentDescription = "Обычный DNS" },
-                            label = { Text("DNS", maxLines = 1, softWrap = false) })
-                        FilterChip(selected = route.smartDns != null, onClick = onSmartDns,
-                            label = { Text("Smart DNS", maxLines = 1, softWrap = false) })
-                    }
+            val routeModes = buildList {
+                if (onLocalDpi != null) add(RouteModeTile("Локальный DPI", "Лок. DPI",
+                    !route.direct && servers[route.serverId]?.let(dpi::identifies) == true,
+                    dpi.availablePort() != null, onLocalDpi))
+                if (onCloudWarp != null) add(RouteModeTile("Cloudflare WARP", "CF WARP",
+                    CloudWarp.isProfile(server), true, onCloudWarp))
+                if (route.direct) {
+                    add(RouteModeTile("Основной DNS", "DNS", route.smartDns == null, true,
+                        { if (route.smartDns != null) onDirect() }))
+                    add(RouteModeTile("Smart DNS", "Smart DNS", route.smartDns != null, true, onSmartDns))
                 }
             }
+            if (routeModes.isNotEmpty()) RouteModeRow(routeModes)
             if (route.direct) {
                 if (route.smartDns != null) {
                     Note(if (route.smartDns.domains.isEmpty()) "Smart DNS · ${route.smartDns.providerId} · все домены"
@@ -224,6 +224,64 @@ internal fun AppCardView(
                 if (spare && onReturnPrimary != null) TextButton(onClick = onReturnPrimary) { Text("Вернуть основной") }
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDelete) { Text("Удалить карточку", color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+}
+
+private data class RouteModeTile(val title: String, val label: String, val selected: Boolean,
+                                 val enabled: Boolean, val onClick: () -> Unit)
+
+/** Full-width compact tiles with centered unbroken labels. Prefer equal
+ * widths, distribute space according to label width when needed. */
+@Composable
+private fun RouteModeRow(tiles: List<RouteModeTile>) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val gap = 6.dp
+        val padding = 4.dp
+        val style = MaterialTheme.typography.labelMedium
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        fun minWidth(label: String) = maxOf(48.dp,
+            with(density) { measurer.measure(label, style = style, maxLines = 1, softWrap = false).size.width.toDp() } +
+                padding * 2 + 2.dp)
+        val gaps = gap * (tiles.size - 1)
+        // Keep the full main-DNS name whenever the actual measured row fits.
+        // The short names are deliberate labels, never ellipsis or clipping.
+        val options = listOf("Основной DNS", "Осн. DNS", "DNS")
+        val labels = options.asSequence().map { mainDns ->
+            tiles.map { if (it.title == "Основной DNS") mainDns else it.label }
+        }.firstOrNull { labels -> labels.fold(gaps) { total, label -> total + minWidth(label) } <= maxWidth }
+            ?: tiles.map { it.label }
+        val widths = labels.map(::minWidth)
+        val minRowWidth = widths.fold(gaps) { total, width -> total + width }
+        val rowWidth = maxOf(maxWidth, minRowWidth)
+        val extra = (rowWidth - minRowWidth) / tiles.size
+        val equal = (rowWidth - gaps) / tiles.size >= widths.maxOrNull()!!
+        val colors = MaterialTheme.colorScheme
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            Row(Modifier.width(rowWidth).testTag("route-mode-row"), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                tiles.forEachIndexed { index, tile ->
+                    val content = (if (tile.selected) colors.onSecondaryContainer else colors.onSurfaceVariant)
+                        .let { if (tile.enabled) it else it.copy(alpha = 0.38f) }
+                    val outline = (if (tile.selected) colors.secondaryContainer else colors.outline)
+                        .let { if (tile.enabled) it else it.copy(alpha = 0.38f) }
+                    Surface(
+                        modifier = Modifier.weight(if (equal) 1f else (widths[index] + extra).value)
+                            .selectable(selected = tile.selected, enabled = tile.enabled, role = Role.Button, onClick = tile.onClick)
+                            .semantics { contentDescription = tile.title }
+                            .minimumInteractiveComponentSize(),
+                        shape = RoundedCornerShape(6.dp),
+                        color = if (tile.selected) colors.secondaryContainer else colors.surface,
+                        contentColor = content,
+                        border = BorderStroke(1.dp, outline),
+                    ) {
+                        Box(Modifier.fillMaxWidth().heightIn(min = 36.dp).padding(horizontal = padding, vertical = 4.dp),
+                            contentAlignment = Alignment.Center) {
+                            Text(labels[index], style = style, textAlign = TextAlign.Center, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
             }
         }
     }

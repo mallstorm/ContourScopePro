@@ -36,6 +36,14 @@ data class DpiState(
     val gatewayTraffic: GatewayTraffic? = null,
 )
 
+/** Only live transitional/failure state is shown below the strategy controls.
+ * RUNNING and STOPPED never reuse a previous restart message. */
+internal fun dpiStrategyRuntimeMessage(state: DpiState): String? =
+    when (state.phase) {
+        DpiPhase.STARTING, DpiPhase.ERROR -> state.message.takeIf { it.isNotBlank() }
+        DpiPhase.RUNNING, DpiPhase.STOPPED -> null
+    }
+
 /**
  * Общий для сервисов движок: запускает ciadpi по настройкам, следит за процессом и перезапускает его при падении.
  * Один экземпляр на приложение — «основной» SOCKS5-порт, который используют режим прокси, VPN, браузер и цепочка Xray.

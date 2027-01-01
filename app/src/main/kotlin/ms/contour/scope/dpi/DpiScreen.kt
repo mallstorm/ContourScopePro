@@ -62,6 +62,7 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
         if (r.resultCode == Activity.RESULT_OK) launch() else vm.note = "Разрешение VPN не выдано"
     }
     fun begin() {
+        vm.note = ""
         if (vm.cfg.isVpn) {
             if (DpiRuntime.contourScopeVpnBusy(context)) { conflict = true; return }
             val intent = DpiRuntime.vpnConsent(context)
@@ -95,9 +96,13 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
             tabs.forEachIndexed { i, t -> MiniChip(t, tab == i) { tab = i } }
         }
         when (tab) {
-            0 -> RunTab(vm, state, onSearch = { tab = 1 }, onToggle = { if (state.phase == DpiPhase.STOPPED || state.phase == DpiPhase.ERROR) begin() else DpiRuntime.stopService(context) })
+            0 -> RunTab(vm, state, onSearch = { tab = 1 }, onToggle = {
+                vm.manualLifecycleAction()
+                if (state.phase == DpiPhase.STOPPED || state.phase == DpiPhase.ERROR) begin()
+                else DpiRuntime.stopService(context)
+            })
             1 -> SearchTab(vm)
-            2 -> StrategyTab(vm)
+            2 -> StrategyTab(vm, state)
             3 -> AppsTab(vm)
             else -> LogTab(state)
         }
@@ -373,7 +378,7 @@ private fun SearchTab(vm: DpiViewModel) {
 }
 
 @Composable
-private fun StrategyTab(vm: DpiViewModel) {
+private fun StrategyTab(vm: DpiViewModel, state: DpiState) {
     val cfg = vm.cfg
     var raw by remember(cfg.line) { mutableStateOf(cfg.line) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -398,6 +403,10 @@ private fun StrategyTab(vm: DpiViewModel) {
                 Button({ vm.restartNow() }, Modifier.weight(1f).height(38.dp), enabled = !vm.applyingStrategy, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Применить сейчас") }
             }
             if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+            dpiStrategyRuntimeMessage(state)?.takeIf { it != vm.note }?.let { message ->
+                Text(message, style = MaterialTheme.typography.bodySmall, color = if (state.phase == DpiPhase.ERROR)
+                    MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
+            }
             Text("Итог: ${cfg.effectiveLine()}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
         }
         SoftCard {
