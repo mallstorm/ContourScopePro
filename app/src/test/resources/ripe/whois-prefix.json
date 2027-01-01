@@ -1,0 +1,47 @@
+{
+  "status": "ok",
+  "status_code": 200,
+  "data": {
+    "authorities": [
+      "ripe"
+    ],
+    "resource": "2001:678:724::/48",
+    "query_time": "2027-01-01T14:57:00",
+    "records": [
+      [
+        {
+          "key": "inet6num",
+          "value": "2001:678:724::/48"
+        },
+        {
+          "key": "netname",
+          "value": "UA-EUROLIR-20180608"
+        },
+        {
+          "key": "country",
+          "value": "UA"
+        },
+        {
+          "key": "org",
+          "value": "ORG-AKTE1-RIPE"
+        },
+        {
+          "key": "status",
+          "value": "ASSIGNED PI"
+        },
+        {
+          "key": "created",
+          "value": "2018-06-08T15:11:28Z"
+        },
+        {
+          "key": "last-modified",
+          "value": "2021-12-21T08:20:39Z"
+        },
+        {
+          "key": "source",
+          "value": "RIPE"
+        }
+      ]
+    ]
+  }
+}

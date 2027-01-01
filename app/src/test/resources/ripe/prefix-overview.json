@@ -1,0 +1,17 @@
+{
+  "status": "ok",
+  "status_code": 200,
+  "data": {
+    "is_less_specific": false,
+    "announced": true,
+    "asns": [
+      {
+        "asn": 202383,
+        "holder": "EL-K-STIL-AS EL.K.STIL LLC"
+      }
+    ],
+    "resource": "2001:678:724::/48",
+    "type": "prefix",
+    "query_time": "2027-01-01T08:00:00"
+  }
+}

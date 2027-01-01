@@ -1,0 +1,31 @@
+{
+  "status": "ok",
+  "status_code": 200,
+  "data": {
+    "prefixes": [
+      {
+        "prefix": "2001:678:6c4::/48",
+        "timelines": [
+          {
+            "starttime": "2026-12-18T08:00:00",
+            "endtime": "2027-01-01T08:00:00"
+          }
+        ]
+      },
+      {
+        "prefix": "2001:678:724::/48",
+        "timelines": [
+          {
+            "starttime": "2026-12-18T08:00:00",
+            "endtime": "2027-01-01T08:00:00"
+          }
+        ]
+      }
+    ],
+    "query_starttime": "2026-12-18T08:00:00",
+    "query_endtime": "2027-01-01T08:00:00",
+    "resource": "202383",
+    "latest_time": "2027-01-01T08:00:00",
+    "earliest_time": "2000-08-01T00:00:00"
+  }
+}

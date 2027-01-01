@@ -1,0 +1,43 @@
+{
+  "status": "ok",
+  "status_code": 200,
+  "data": {
+    "authorities": [
+      "ripe"
+    ],
+    "resource": "202383",
+    "query_time": "2027-01-01T14:57:00",
+    "records": [
+      [
+        {
+          "key": "aut-num",
+          "value": "202383"
+        },
+        {
+          "key": "as-name",
+          "value": "EL-K-STIL-AS"
+        },
+        {
+          "key": "org",
+          "value": "ORG-EL312-RIPE"
+        },
+        {
+          "key": "status",
+          "value": "ASSIGNED"
+        },
+        {
+          "key": "created",
+          "value": "2018-05-23T08:28:39Z"
+        },
+        {
+          "key": "last-modified",
+          "value": "2021-12-21T08:20:36Z"
+        },
+        {
+          "key": "source",
+          "value": "RIPE"
+        }
+      ]
+    ]
+  }
+}

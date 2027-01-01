@@ -1,0 +1,41 @@
+{
+  "objects": {
+    "object": [
+      {
+        "type": "aut-num",
+        "attributes": {
+          "attribute": [
+            {
+              "name": "aut-num",
+              "value": "AS202383"
+            },
+            {
+              "name": "as-name",
+              "value": "EL-K-STIL-AS"
+            },
+            {
+              "name": "org",
+              "value": "ORG-EL312-RIPE"
+            },
+            {
+              "name": "status",
+              "value": "ASSIGNED"
+            },
+            {
+              "name": "created",
+              "value": "2018-05-23T08:28:39Z"
+            },
+            {
+              "name": "last-modified",
+              "value": "2021-12-21T08:20:36Z"
+            },
+            {
+              "name": "source",
+              "value": "RIPE"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

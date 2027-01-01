@@ -68,7 +68,13 @@ public final class RipeStatClient {
                     output.announced = pd.optBoolean("announced", false);
                     output.holder = pd.optString("holder", "");
                     JSONArray asns = pd.optJSONArray("asns");
-                    if (output.asn.length() == 0 && asns != null && asns.length() > 0) output.asn = "AS" + asns.optString(0).replace("AS", "");
+                    if (asns != null && asns.length() > 0) {
+                        JSONObject origin = asns.optJSONObject(0);
+                        if (origin != null) {
+                            if (output.asn.length() == 0 && origin.optString("asn", "").matches("[0-9]+")) output.asn = normalizeAsn(origin.optString("asn", ""));
+                            if (output.holder.length() == 0 && output.asn.equals(normalizeAsn(origin.optString("asn", "")))) output.holder = origin.optString("holder", "");
+                        } else if (output.asn.length() == 0) output.asn = normalizeAsn(asns.optString(0));
+                    }
                 }
 
                 JSONObject geo = safeEndpoint("maxmind-geo-lite", output.resource);
@@ -125,7 +131,13 @@ public final class RipeStatClient {
                 output.announced = pd.optBoolean("announced", false);
                 output.holder = pd.optString("holder", "");
                 JSONArray asns = pd.optJSONArray("asns");
-                if (output.asn.length() == 0 && asns != null && asns.length() > 0) output.asn = "AS" + asns.optString(0).replace("AS", "");
+                if (asns != null && asns.length() > 0) {
+                        JSONObject origin = asns.optJSONObject(0);
+                        if (origin != null) {
+                            if (output.asn.length() == 0 && origin.optString("asn", "").matches("[0-9]+")) output.asn = normalizeAsn(origin.optString("asn", ""));
+                            if (output.holder.length() == 0 && output.asn.equals(normalizeAsn(origin.optString("asn", "")))) output.holder = origin.optString("holder", "");
+                        } else if (output.asn.length() == 0) output.asn = normalizeAsn(asns.optString(0));
+                    }
             }
             JSONObject reverse = safeEndpoint("reverse-dns-ip", stripPrefix(output.resource));
             if (reverse != null && !output.resource.contains("/")) parseReverse(reverse, output);
@@ -156,6 +168,33 @@ public final class RipeStatClient {
         return output.announcedPrefixes;
     }
 
+    /** Small, explicit detail requests; no third-party geolocation, IP probes or arbitrary URLs. */
+    public static JSONObject detailEndpoint(String name, String resource) throws Exception {
+        if (!java.util.Arrays.asList("as-overview", "prefix-overview", "announced-prefixes", "whois").contains(name))
+            throw new IllegalArgumentException("Неизвестный запрос RIPEstat");
+        return getJson(API + name + "/data.json?resource=" + encode(resource), true);
+    }
+
+    public static JSONObject detailOrganization(String handle) throws Exception {
+        if (handle == null || !handle.matches("ORG-[A-Z0-9-]{1,60}-RIPE"))
+            throw new IllegalArgumentException("Некорректная организация RIPE");
+        return getJson("https://rest.db.ripe.net/ripe/organisation/" + handle + ".json", true);
+    }
+
+    public static JSONObject detailSearch(String query) throws Exception {
+        String term = query == null ? "" : query.trim();
+        if (term.length() < 2 || term.length() > 80) throw new IllegalArgumentException("Нужны 2–80 символов");
+        return getJson("https://rest.db.ripe.net/search.json?query-string=" + encode(term)
+            + "&type-filter=organisation&type-filter=aut-num&flags=no-referenced", true);
+    }
+
+    public static JSONObject detailOrganizationAsns(String handle) throws Exception {
+        if (handle == null || !handle.matches("ORG-[A-Z0-9-]{1,60}-RIPE"))
+            throw new IllegalArgumentException("Некорректная организация RIPE");
+        return getJson("https://rest.db.ripe.net/search.json?query-string=" + encode(handle)
+            + "&inverse-attribute=org&type-filter=aut-num&flags=no-referenced", true);
+    }
+
     private static JSONObject endpoint(String name, String resource) throws Exception {
         return getJson(API + name + "/data.json?resource=" + encode(resource));
     }
@@ -165,12 +204,15 @@ public final class RipeStatClient {
         catch (Exception ignored) { return null; }
     }
 
-    private static JSONObject getJson(String address) throws Exception {
+    private static JSONObject getJson(String address) throws Exception { return getJson(address, false); }
+
+    private static JSONObject getJson(String address, boolean detail) throws Exception {
         HttpURLConnection connection = null;
         try {
             connection = (HttpURLConnection) ms.contour.scope.uce.ToolRoutes.open(ms.contour.scope.uce.RoutedArea.IP, new java.net.URL(address));
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(18000);
+            connection.setConnectTimeout(detail ? 7000 : 12000);
+            connection.setReadTimeout(detail ? 10000 : 18000);
+            if (detail) connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept", "application/json");
             connection.setRequestProperty("User-Agent", "ContourScopePro/1.0 IP-Intelligence");
             int code = connection.getResponseCode();

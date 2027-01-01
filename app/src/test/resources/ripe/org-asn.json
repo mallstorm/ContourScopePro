@@ -1,0 +1,45 @@
+{
+  "objects": {
+    "object": [
+      {
+        "type": "organisation",
+        "attributes": {
+          "attribute": [
+            {
+              "name": "organisation",
+              "value": "ORG-EL312-RIPE"
+            },
+            {
+              "name": "org-name",
+              "value": "EL.K.STIL LLC"
+            },
+            {
+              "name": "country",
+              "value": "UA"
+            },
+            {
+              "name": "org-type",
+              "value": "OTHER"
+            },
+            {
+              "name": "address",
+              "value": "Ukraine, 02121, Kiev, Architect Verbitsky 30a"
+            },
+            {
+              "name": "created",
+              "value": "2018-05-21T10:55:36Z"
+            },
+            {
+              "name": "last-modified",
+              "value": "2026-05-13T05:05:17Z"
+            },
+            {
+              "name": "source",
+              "value": "RIPE"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

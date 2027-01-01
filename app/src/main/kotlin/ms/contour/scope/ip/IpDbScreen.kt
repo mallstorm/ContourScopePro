@@ -370,18 +370,25 @@ private fun PlaceTab() {
     var providers by remember { mutableStateOf<List<IpDataStore.ProviderSummary>>(emptyList()) }
     var online by remember { mutableStateOf<RipeStatClient.CountryResources?>(null) }
     var pick by remember { mutableStateOf(0) }
+    var ripe by remember { mutableStateOf<RipeSelection?>(null) }
+    var generation by remember { mutableIntStateOf(0) }
     val code = country.substringBefore(" — ").trim()
     LaunchedEffect(Unit) { countries = withContext(Dispatchers.IO) { try { db.countries(400) } catch (e: Exception) { emptyList() } } }
     LaunchedEffect(code) { region = ""; city = ""; regions = if (code.isEmpty()) emptyList() else withContext(Dispatchers.IO) { try { db.regions(code, 500) } catch (e: Exception) { emptyList() } } }
     LaunchedEffect(code, region) { city = ""; cities = if (code.isEmpty()) emptyList() else withContext(Dispatchers.IO) { try { db.cities(code, region, 800) } catch (e: Exception) { emptyList() } } }
 
     fun load(more: Boolean) = scope.launch {
+        val ticket = ++generation
+        val selectedCountry = code; val selectedRegion = region; val selectedCity = city
         busy = true
         val offset = if (more) ranges?.size ?: 0 else 0
-        val page = withContext(Dispatchers.IO) { try { db.searchGeo(code, region, city, 100, offset) } catch (e: Exception) { emptyList() } }
+        val page = withContext(Dispatchers.IO) { try { db.searchGeo(selectedCountry, selectedRegion, selectedCity, 100, offset) } catch (e: Exception) { emptyList() } }
+        if (ticket != generation) return@launch
         ranges = if (more) (ranges ?: emptyList()) + page else page
         if (!more) {
-            providers = withContext(Dispatchers.IO) { try { db.providersForGeo(code, region, city, 5000) } catch (e: Exception) { emptyList() } }
+            val rows = withContext(Dispatchers.IO) { try { db.providersForGeo(selectedCountry, selectedRegion, selectedCity, 3000) } catch (e: Exception) { emptyList() } }
+            if (ticket != generation) return@launch
+            providers = rows
             online = null
         }
         busy = false
@@ -398,7 +405,12 @@ private fun PlaceTab() {
         if (cities.isNotEmpty()) PickRow("Город", city.ifEmpty { "Любой" }) { pick = 3 }
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { load(false) }, enabled = code.isNotEmpty() && !busy, modifier = Modifier.weight(1f)) { Text("Показать адреса") }
-            OutlinedButton(onClick = { scope.launch { busy = true; online = withContext(Dispatchers.IO) { try { RipeStatClient.countryResources(code) } catch (e: Exception) { null } }; busy = false } },
+            OutlinedButton(onClick = { scope.launch {
+                val ticket = ++generation; val selectedCode = code
+                busy = true
+                val result = withContext(Dispatchers.IO) { try { RipeStatClient.countryResources(selectedCode) } catch (e: Exception) { null } }
+                if (ticket == generation) { online = result; busy = false }
+            } },
                 enabled = code.isNotEmpty() && !busy) { Text("Вся страна") }
         }
     }
@@ -407,7 +419,7 @@ private fun PlaceTab() {
         SectionTitle("Все сети страны ${r.countryCode}")
         if (r.error.isNotEmpty()) ErrorCard("Не удалось получить список: проверьте интернет")
         else SoftCard {
-            Text("Сетей IPv4: ${r.ipv4.size} · IPv6: ${r.ipv6.size} · провайдеров: ${r.asns.size}", style = MaterialTheme.typography.bodyMedium)
+            Text("Сетей IPv4: ${r.ipv4.size} · IPv6: ${r.ipv6.size} · ASN: ${r.asns.size}", style = MaterialTheme.typography.bodyMedium)
             Text("По данным RIPEstat", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { copyText(context, r.ipv4.joinToString("\n"), "Список IPv4 скопирован") }) { Text("Копировать IPv4") }
@@ -416,14 +428,26 @@ private fun PlaceTab() {
         }
     }
     if (providers.isNotEmpty()) {
-        SectionTitle("Провайдеры здесь")
+        SectionTitle("Сети по данным DB-IP")
+        Text("Выборка по начальным IP до 3 000 геодиапазонов. Это не перечень местных интернет-провайдеров. Нажмите сеть для сверки RIPE.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        var shown by remember(providers) { mutableIntStateOf(40) }
         SoftCard(padding = 8.dp) {
-            providers.take(40).forEach { p ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { copyText(context, "AS" + p.asn) }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(p.organization.ifEmpty { "AS" + p.asn }, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("AS" + p.asn, style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            providers.take(shown).forEach { p ->
+                val asn = "AS" + p.asn
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
+                    ripe = RipeSelection(listOf(asn), asn, p.organization, listOf(country, region, city).filter { it.isNotBlank() }.joinToString(" · "),
+                        IpDbWork.status?.city?.version.orEmpty(), IpDbWork.status?.asn?.version.orEmpty())
+                }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(p.organization.ifEmpty { asn }, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("$asn · диапазонов в выборке: " + p.sampledRanges, style = MaterialTheme.typography.labelSmall)
+                    }
+                    Text("RIPE", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                    Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.outline)
                 }
             }
+            if (shown < providers.size) TextButton(onClick = { shown += 40 }) { Text("Показать ещё сети") }
         }
     }
     ranges?.let { list ->
@@ -431,9 +455,17 @@ private fun PlaceTab() {
         if (list.isEmpty()) Text("Ничего не найдено.", style = MaterialTheme.typography.bodyMedium)
         else SoftCard(padding = 12.dp) {
             list.forEach { r ->
-                Column(Modifier.fillMaxWidth().clickable { copyText(context, r.cidrs()) }.padding(vertical = 5.dp)) {
-                    Text(r.cidrs(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text(listOf(r.city, r.region, r.organization).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable {
+                        ripe = RipeSelection(r.cidrs().split(",").map { it.trim() }, r.asn, r.organization,
+                            listOf(r.country, r.region, r.city).filter { it.isNotBlank() }.joinToString(" · "),
+                            IpDbWork.status?.city?.version.orEmpty(), IpDbWork.status?.asn?.version.orEmpty())
+                    }) {
+                        Text(r.cidrs(), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(listOf(r.city, r.region, r.organization).filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { copyText(context, r.cidrs()) }) { Icon(Icons.Rounded.ContentCopy, "Копировать диапазон") }
+                    Icon(Icons.Rounded.ChevronRight, "Сверить префикс в RIPE", tint = MaterialTheme.colorScheme.primary)
                 }
             }
             if (list.size % 100 == 0) TextButton(onClick = { load(true) }, enabled = !busy) { Text("Показать ещё") }
@@ -441,8 +473,9 @@ private fun PlaceTab() {
     }
     if (pick != 0) PickSheet(when (pick) { 1 -> "Страна"; 2 -> "Регион"; else -> "Город" }, when (pick) { 1 -> countries; 2 -> regions; else -> cities }, pick != 1, { pick = 0 }) { value ->
         when (pick) { 1 -> country = value; 2 -> region = value; else -> city = value }
-        ranges = null; providers = emptyList(); pick = 0
+        generation++; busy = false; ranges = null; providers = emptyList(); online = null; pick = 0
     }
+    ripe?.let { RipeDetailSheet(it) { ripe = null } }
 }
 
 @Composable
@@ -481,14 +514,14 @@ private fun ProviderTab() {
     var query by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var local by remember { mutableStateOf<List<IpDataStore.AsnRange>?>(null) }
-    var online by remember { mutableStateOf<List<String>>(emptyList()) }
+    var searchedAsn by remember { mutableStateOf<String?>(null) }
+    var ripe by remember { mutableStateOf<RipeSelection?>(null) }
 
     fun search() = scope.launch {
         val q = query.trim(); if (q.isEmpty()) return@launch
         busy = true
         local = withContext(Dispatchers.IO) { try { db.searchAsn(q, 1000, 0) } catch (e: Exception) { emptyList() } }
-        val number = q.removePrefix("AS").removePrefix("as").trim()
-        online = if (number.isNotEmpty() && number.all { it.isDigit() }) withContext(Dispatchers.IO) { try { RipeStatClient.announcedPrefixes("AS$number") } catch (e: Exception) { emptyList() } } else emptyList()
+        searchedAsn = RipeResource.asn(q)
         busy = false
     }
 
@@ -496,25 +529,31 @@ private fun ProviderTab() {
     BigField(query, { query = it }, "Название провайдера или номер: Ростелеком, AS12389", onGo = { search() }, keyboard = KeyboardType.Text)
     Button(onClick = { search() }, enabled = query.isNotBlank() && !busy, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Найти сети") }
     if (busy) { Spacer(Modifier.height(10.dp)); LoadingCard("Ищем сети провайдера…") }
-    if (online.isNotEmpty()) {
-        SectionTitle("Сети в интернете сейчас: ${online.size}", action = "Копировать", onAction = { copyText(context, online.joinToString("\n"), "Список скопирован") })
-        Text("Что провайдер объявляет прямо сейчас, по данным RIPEstat", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-        MonoBlock(online.take(200).joinToString("\n") + (if (online.size > 200) "\n… ещё ${online.size - 200}" else ""), Modifier.padding(top = 6.dp))
-    }
+    searchedAsn?.let { asn -> RipeDetailsPanel(asn) }
+    RipeNameSearch(query) { hit -> ripe = RipeSelection(listOf(hit.asn)) }
     local?.let { list ->
         val byOrg = list.groupBy { "AS" + it.asn + " · " + it.organization }
         SectionTitle("В базе на телефоне: ${list.size}", action = if (list.isNotEmpty()) "Копировать" else null, onAction = { copyText(context, list.joinToString("\n") { it.cidrs().replace(", ", "\n") }, "Список скопирован") })
-        if (list.isEmpty() && online.isEmpty()) Text(if (IpDbWork.status?.asn?.installed == true) "Ничего не найдено. Попробуйте другое написание или номер AS." else "База провайдеров не установлена — поставьте её на вкладке «База» или введите номер AS.",
+        if (list.isEmpty() && searchedAsn == null) Text(if (IpDbWork.status?.asn?.installed == true) "Ничего не найдено. Попробуйте другое написание или номер AS." else "База провайдеров не установлена — поставьте её на вкладке «База» или введите номер AS.",
             style = MaterialTheme.typography.bodyMedium)
         byOrg.entries.take(30).forEach { (org, items) ->
             Spacer(Modifier.height(8.dp))
             SoftCard(padding = 12.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(org, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(org, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f).clickable {
+                        val first = items.first()
+                        ripe = RipeSelection(listOf("AS" + first.asn), "AS" + first.asn, first.organization,
+                            asnVersion = IpDbWork.status?.asn?.version.orEmpty())
+                    }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = {
+                        val first = items.first()
+                        ripe = RipeSelection(listOf("AS" + first.asn), "AS" + first.asn, first.organization, asnVersion = IpDbWork.status?.asn?.version.orEmpty())
+                    }) { Text("RIPE") }
                     IconButton(onClick = { copyText(context, items.joinToString("\n") { it.cidrs().replace(", ", "\n") }, "Сети скопированы") }) { Icon(Icons.Rounded.ContentCopy, "Копировать") }
                 }
                 Text(items.take(12).joinToString("\n") { it.cidrs() } + (if (items.size > 12) "\n… ещё ${items.size - 12}" else ""), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
+    ripe?.let { RipeDetailSheet(it) { ripe = null } }
 }

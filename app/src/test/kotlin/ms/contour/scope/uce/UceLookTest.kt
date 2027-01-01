@@ -313,6 +313,26 @@ class UceLookTest {
         }
     }
 
+    @Test fun ripePanelShowsBgpOriginAndRegisteredOrganizationSeparately() {
+        val prefix = "2001:678:724::/48"
+        val normalized = requireNotNull(ms.contour.scope.ip.RipeResource.normalize(prefix))
+        val details = ms.contour.scope.ip.RipeDetails(normalized, 1000L,
+            ms.contour.scope.ip.RipeRouting(prefix, true, "", listOf(ms.contour.scope.ip.RipeOrigin("AS202383", "EL.K.STIL LLC")), false, "2027-01-01T08:00:00"),
+            ms.contour.scope.ip.RipeRegistration(prefix, "RIPE", "UA-EUROLIR-20180608", "ORG-AKTE1-RIPE", "EXPRESS CREDIT LLC",
+                "UA", "ASSIGNED PI", "2018-06-08", "2021-12-21"), null, emptyList())
+        screen("ripe-prefix-details", 2, {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                ms.contour.scope.ip.RipeDetailsPanel(prefix, "AS202383", loader = { _, _ -> details })
+            }
+        }) {
+            compose.waitUntil(5000) { compose.onAllNodesWithText("Регистрация ресурса · WHOIS").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Маршрутизация · RIPE RIS").assertExists()
+            compose.onNodeWithText("AS202383 · EL.K.STIL LLC").assertExists()
+            compose.onNodeWithText("EXPRESS CREDIT LLC").assertExists()
+            compose.onNodeWithText("ASN DB-IP присутствует в анонсе RIPE RIS").assertExists()
+        }
+    }
+
     private object NoEvents : PickerEvents {
         override fun category(value: Category) {}
         override fun sort(value: SortOrder) {}
