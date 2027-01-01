@@ -22,7 +22,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ContourScopePro-apk
-          run-id: 53049075869
+          run-id: 53063984815
           github-token: ${{ github.token }}
           path: signed
       - name: Verify signed input and enable emulator acceleration
@@ -30,7 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p qa-evidence
-          echo 'b6b5543c352c6f6c7cce9383c047e80b12dcf008b85a6a191d658a8467e4994b  signed/ContourScopePro-1.10.60.apk' | sha256sum -c -
+          echo 'dcb0b8c20b7f39a4908c5f84c2d198312ffbdf546092e1c11e8e7ae1388d9565  signed/ContourScopePro-1.10.67.apk' | sha256sum -c -
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install emulator
@@ -84,7 +84,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          adb install signed/ContourScopePro-1.10.60.apk
+          adb install signed/ContourScopePro-1.10.67.apk
           adb shell dumpsys package ms.contour.scope | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee qa-evidence/package.txt
           mkdir -p "$RUNNER_TEMP/qa-singbox"
           if curl --fail --location --retry 3 --max-time 90 "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz" -o "$RUNNER_TEMP/qa-singbox.tar.gz" &&
@@ -125,7 +125,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: ContourScopePro-apk
-          run-id: 53049075869
+          run-id: 53063984815
           github-token: ${{ github.token }}
           path: signed
       - name: Verify native ARM host and signed input
@@ -135,7 +135,7 @@ jobs:
           mkdir -p qa-evidence
           uname -m | tee qa-evidence/host-abi.txt
           test "$(uname -m)" = arm64
-          echo 'b6b5543c352c6f6c7cce9383c047e80b12dcf008b85a6a191d658a8467e4994b  signed/ContourScopePro-1.10.60.apk' | shasum -a 256 -c -
+          echo 'dcb0b8c20b7f39a4908c5f84c2d198312ffbdf546092e1c11e8e7ae1388d9565  signed/ContourScopePro-1.10.67.apk' | shasum -a 256 -c -
           export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           test -d "$ANDROID_HOME"
@@ -147,11 +147,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PATH="/opt/homebrew/opt/coreutils/libexec/gnubin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          echo "/opt/homebrew/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+          if ! brew list --versions coreutils; then brew install coreutils; fi
+          GNU_BIN="$(brew --prefix coreutils)/libexec/gnubin"
+          export PATH="$GNU_BIN:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$GNU_BIN" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          command -v timeout
+          command -v timeout | tee qa-evidence/timeout-path.txt
+          trap 'echo "NATIVE ARM BOOT FAILURE"; tail -200 qa-evidence/emulator.log || true; timeout 10 adb devices -l || true' ERR
           export ANDROID_USER_HOME="$RUNNER_TEMP/contour-android-user"
           export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
           mkdir -p "$ANDROID_AVD_HOME"
@@ -165,7 +168,7 @@ jobs:
           "$ANDROID_HOME/emulator/emulator" -list-avds | tee qa-evidence/avd-list.txt
           grep -Fxq ContourOwnedQA qa-evidence/avd-list.txt
           adb start-server
-          "$ANDROID_HOME/emulator/emulator" -avd ContourOwnedQA -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader_indirect -memory 3072 -cores 2 -accel on -port 5554 -verbose >qa-evidence/emulator.log 2>&1 &
+          "$ANDROID_HOME/emulator/emulator" -avd ContourOwnedQA -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu software -memory 3072 -cores 2 -accel on -port 5554 -verbose >qa-evidence/emulator.log 2>&1 &
           EMU_PID=$!
           for trial in $(seq 1 60); do
             if ! kill -0 "$EMU_PID" 2>/dev/null; then tail -100 qa-evidence/emulator.log; exit 1; fi
@@ -188,8 +191,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          adb install signed/ContourScopePro-1.10.60.apk
+          adb install signed/ContourScopePro-1.10.67.apk
           adb shell dumpsys package ms.contour.scope | grep -E 'versionCode=|versionName=|primaryCpuAbi=' | tee qa-evidence/package.txt
+          mkdir -p "$RUNNER_TEMP/qa-singbox"
+          if curl --fail --location --retry 3 --max-time 90 "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-darwin-arm64.tar.gz" -o "$RUNNER_TEMP/qa-singbox.tar.gz" &&
+             echo "0d8c7f5ed5d587b0f1a5e9772a708ec3bfa4ac4c9329604b01d8d9c2ba406838  $RUNNER_TEMP/qa-singbox.tar.gz" | shasum -a 256 -c - &&
+             tar -xzf "$RUNNER_TEMP/qa-singbox.tar.gz" -C "$RUNNER_TEMP/qa-singbox"; then
+            export QA_SINGBOX="$(find "$RUNNER_TEMP/qa-singbox" -type f -name sing-box | head -1)"
+            if [ ! -x "$QA_SINGBOX" ]; then unset QA_SINGBOX; fi
+          else
+            echo 'AnyTLS fixture not available; other modes still run' | tee qa-evidence/anytls-fixture-unavailable.txt
+          fi
           python3 qa/android-vpn-owned.py
       - name: Collect native ARM evidence
         if: always()

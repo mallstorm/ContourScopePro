@@ -136,6 +136,11 @@ def tap(wanted,timeout=35,contains=False,required=True,last=False):
     snap("missing-"+str(len(list(E.glob('*.png')))))
     if required:raise RuntimeError("UI control missing: "+wanted)
     return False
+def tap_edit(index,count):
+    nodes=[n for n in xml().iter("node") if n.get("class")=="android.widget.EditText" and n.get("enabled")=="true"]
+    if len(nodes)!=count:raise RuntimeError("Unexpected edit field count: "+str(len(nodes)))
+    x1,y1,x2,y2=map(int,re.findall(r"\d+",nodes[index].get("bounds")))
+    adb("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2));time.sleep(.8)
 def typ(value):
     adb("shell","input text "+shlex.quote(value));time.sleep(.7)
 def back():adb("shell","input","keyevent","4");time.sleep(.7)
@@ -309,8 +314,9 @@ def hosts_case():
     stop();choose_scope("Все")
     tap("Режим",contains=True);tap("Свои адреса",last=True)
     tap("Добавить правило")
-    tap("Сайт: example.com www.example.com");typ("hosts.qa.contour.test")
-    tap("Куда вести: IP-адрес");typ(TEST);hide_keyboard();tap("Сохранить и применить")
+    tap_edit(0,3);typ("hosts.qa.contour.test");hide_keyboard()
+    tap_edit(1,3);typ(TEST);hide_keyboard();tap("Сохранить и применить")
+    status("hosts-rule-saved")
     dashboard();start("hosts","Свои адреса")
     row=probe(PKGS[0],"hosts")
     ok="dns=DNS_OK" in row and "alias=DIRECT" in row and "tcp=VIA_PROXY" not in row
@@ -405,10 +411,9 @@ def cards_case():
     if wait_visible("Найти приложение",3):typ("QA-Alpha")
     hide_keyboard();tap("QA-Alpha",last=True)
     tap("Добавить и выбрать серверы")
-    if not tap("Напрямую",contains=True,timeout=6,required=False):
-        back();tap_scroll("Напрямую",contains=True)
-    hide_keyboard()
-    tap("Сохранить",timeout=5,required=False)
+    tap_scroll("Напрямую");time.sleep(2)
+    # Direct selection persists immediately; no keyboard or save dialog here.
+    status("cards-direct-configured")
     tap("Включить")
     tap("OK",timeout=5,required=False) or tap("ОК",timeout=5,required=False)
     if not wait_visible("Выключить",35):
@@ -417,6 +422,8 @@ def cards_case():
     a=probe(PKGS[0],"cards0");b=probe(PKGS[1],"cards1")
     ok=all("alias=DIRECT" in r and "tcp=VIA_PROXY" not in r for r in (a,b))
     status("cards-after");verdict("CARDS_DIRECT","direct transport PASS; inspect actual service ownership" if ok else "FAIL")
+    adb("shell","am","start","-n","ms.contour.scope/.ui.ShellActivity","--es","route","keys","--ei","routeTab","0");time.sleep(2)
+    tap("Карточки приложений",timeout=8,required=False)
     tap("Выключить",timeout=5,required=False)
     return ok
 def main():
