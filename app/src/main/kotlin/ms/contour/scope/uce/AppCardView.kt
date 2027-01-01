@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -18,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import ms.contour.scope.design.SegmentedTabs
 import ms.contour.scope.design.tones
@@ -135,16 +139,27 @@ internal fun AppCardView(
             CardApps(route, onAddApps, onSplitApp, onRemoveApp)
             SegmentedTabs(listOf("Через сервер", "Напрямую"), if (route.direct) 1 else if (route.assigned) 0 else -1,
                 { if (it == 0) onServers() else if (!route.direct) onDirect() }, listOf(Icons.Rounded.Public, Icons.Rounded.PhoneAndroid))
-            if (onLocalDpi != null) FilterChip(selected = !route.direct && servers[route.serverId]?.let(dpi::identifies) == true,
-                onClick = onLocalDpi, enabled = dpi.availablePort() != null, label = { Text("Локальный DPI") })
-            if (onCloudWarp != null) FilterChip(selected = CloudWarp.isProfile(server), onClick = onCloudWarp,
-                label = { Text("Облачный шлюз · WARP") })
-            if (route.direct) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(selected = route.smartDns == null, onClick = { if (route.smartDns != null) onDirect() },
-                        label = { Text("Обычный DNS") })
-                    FilterChip(selected = route.smartDns != null, onClick = onSmartDns, label = { Text("Smart DNS") })
+            // One compact row. On narrow displays or large text, scroll instead of wrapping or shrinking touch targets.
+            if (onLocalDpi != null || onCloudWarp != null || route.direct) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onLocalDpi != null) FilterChip(selected = !route.direct && servers[route.serverId]?.let(dpi::identifies) == true,
+                        onClick = onLocalDpi, enabled = dpi.availablePort() != null,
+                        modifier = Modifier.semantics { contentDescription = "Локальный DPI" },
+                        label = { Text("DPI", maxLines = 1, softWrap = false) })
+                    if (onCloudWarp != null) FilterChip(selected = CloudWarp.isProfile(server), onClick = onCloudWarp,
+                        modifier = Modifier.semantics { contentDescription = "Облачный шлюз WARP" },
+                        label = { Text("WARP", maxLines = 1, softWrap = false) })
+                    if (route.direct) {
+                        FilterChip(selected = route.smartDns == null, onClick = { if (route.smartDns != null) onDirect() },
+                            modifier = Modifier.semantics { contentDescription = "Обычный DNS" },
+                            label = { Text("DNS", maxLines = 1, softWrap = false) })
+                        FilterChip(selected = route.smartDns != null, onClick = onSmartDns,
+                            label = { Text("Smart DNS", maxLines = 1, softWrap = false) })
+                    }
                 }
+            }
+            if (route.direct) {
                 if (route.smartDns != null) {
                     Note(if (route.smartDns.domains.isEmpty()) "Smart DNS · ${route.smartDns.providerId} · все домены"
                         else "Smart DNS · ${route.smartDns.providerId} · доменов: ${route.smartDns.domains.size}")

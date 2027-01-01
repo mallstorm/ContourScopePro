@@ -154,13 +154,54 @@ class UceLookTest {
         }
         screen("cards-smart-dns", 2, { CardsScreen("com.android.chrome") }) {
             compose.onNodeWithText("Напрямую").assertExists()
-            compose.onNodeWithText("Обычный DNS").assertExists()
+            compose.onNodeWithText("DNS").assertExists()
             compose.onNodeWithText("Smart DNS").assertExists()
         }
         for ((suffix, theme) in listOf("yellow" to YELLOW, "dark" to 2)) screen("cards-open-$suffix", theme, { CardsScreen("org.telegram.messenger") }) {
             compose.onNodeWithText("Изменить серверы").assertExists()
             compose.onNodeWithText("Smart DNS").assertDoesNotExist()
             compose.onNodeWithText("Все 5").assertExists()
+        }
+    }
+
+    @Test fun compactRouteChipsFitOneLineAndKeepTheirActions() {
+        val direct = cards[2].copy(smartDns = AppSmartDns("geodema", listOf("example.com")))
+        val route = mutableStateOf(direct)
+        val dpi = mutableStateOf(DpiCardStatus(1080, 1080, ms.contour.scope.dpi.DpiPhase.RUNNING))
+        var dpiClicks = 0
+        var warpClicks = 0
+        var dnsClicks = 0
+        var smartClicks = 0
+        screen("cards-compact-route-chips", 2, {
+            Column(Modifier.width(340.dp)) {
+                AppCardView(route.value, servers, live = null, pending = false, open = true,
+                    onToggle = {}, onEnabled = {}, onDelete = {}, onServers = {},
+                    onDirect = { dnsClicks++; route.value = route.value.copy(smartDns = null) },
+                    onSmartDns = { smartClicks++; route.value = direct }, onRecord = {}, onDecrypt = {},
+                    onSites = {}, checkTitle = "Проверить", onCheck = null, onReturnPrimary = null,
+                    dpi = dpi.value, onCloudWarp = { warpClicks++ }, onLocalDpi = { dpiClicks++ })
+            }
+        }) {
+            val labels = listOf("DPI", "WARP", "DNS", "Smart DNS")
+            val bounds = labels.map { label ->
+                compose.onNodeWithText(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            }
+            assertTrue("single row: $bounds", bounds.all { kotlin.math.abs(it.center.y - bounds.first().center.y) < 1f })
+            assertTrue("ordered without overlap: $bounds", bounds.zipWithNext().all { (a, b) -> a.right <= b.left })
+            compose.onNodeWithText("Smart DNS").assertIsSelected()
+            compose.onNodeWithContentDescription("Обычный DNS").performClick().assertIsSelected()
+            compose.onNodeWithText("Smart DNS").performClick().assertIsSelected()
+            compose.onNodeWithContentDescription("Локальный DPI").assertIsEnabled().performClick()
+            compose.onNodeWithContentDescription("Облачный шлюз WARP").performClick()
+            assertEquals(listOf(1, 1, 1, 1), listOf(dpiClicks, warpClicks, dnsClicks, smartClicks))
+            compose.runOnIdle { dpi.value = DpiCardStatus(1080) }
+            compose.onNodeWithText("DPI").assertIsNotEnabled()
+            compose.runOnIdle { route.value = cards[0] }
+            compose.onNodeWithText("DPI").assertExists()
+            compose.onNodeWithText("WARP").assertExists()
+            compose.onNodeWithText("DNS").assertDoesNotExist()
+            compose.onNodeWithText("Smart DNS").assertDoesNotExist()
+            compose.runOnIdle { route.value = direct }
         }
     }
 
