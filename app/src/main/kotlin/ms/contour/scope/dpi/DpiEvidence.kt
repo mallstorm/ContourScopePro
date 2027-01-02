@@ -35,7 +35,8 @@ object DpiEvidence {
     }
 
     data class Assessment(val passed: Set<String>, val controlsOk: Boolean, val noRegression: Boolean,
-        val websiteOk: Boolean, val mediaOk: Boolean, val qualified: Boolean)
+        val websiteOk: Boolean, val mediaOk: Boolean, val qualified: Boolean,
+        val apiOk: Boolean = false, val worstRate: Double = 0.0)
 
     /**
      * The same named SOCKS path is measured on every round. All baseline-good required
@@ -54,10 +55,14 @@ object DpiEvidence {
         val youtube = isYoutube(targetSet)
         val webOk = !youtube || YOUTUBE in passed
         val mediaOk = !youtube || passed.any(::isMediaEdge)
+        val apiOk = !youtube || "youtubei.googleapis.com" !in targetSet || "youtubei.googleapis.com" in passed
+        val worstRate = if (targetSet.isEmpty() || byRound.isEmpty()) 0.0 else byRound.minOf { row ->
+            targetSet.count { host -> row[host]?.let(::meetsCriterion) == true }.toDouble() / targetSet.size
+        }
         val essential = targetSet.filterNot(::isMediaEdge)
         val enough = essential.isNotEmpty() && essential.count { it in passed } * 5 >= essential.size * 4
         return Assessment(passed, controlOk, noRegression, webOk, mediaOk,
-            full && rounds.size >= 2 && controlOk && noRegression && webOk && mediaOk && enough)
+            full && rounds.size >= 2 && controlOk && noRegression && webOk && mediaOk && apiOk && enough, apiOk, worstRate)
     }
 
     /** A process instance and actual network, not just a reusable SOCKS port. */
@@ -77,7 +82,7 @@ object DpiEvidence {
     // Configuration identity covers changes that alter tested process arguments or the
     // intended path. No actual user settings or network identifiers are written to logs.
     fun configKey(config: DpiConfig): String {
-        val parts = listOf("comparison-v3", config.mode, config.apps.sorted().joinToString("\u001f"),
+        val parts = listOf("video-rank-v4", config.mode, config.apps.sorted().joinToString("\u001f"),
             config.sni, config.hostsOnly.toString(), DpiSites.parse(config.hosts).sorted().joinToString("\u001f"),
             config.dns, config.dnsAuto.toString(), config.tcpFallback.toString(), config.ipv6.toString(), config.chainXray.toString())
         return java.security.MessageDigest.getInstance("SHA-256")

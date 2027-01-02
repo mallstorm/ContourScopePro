@@ -41,6 +41,8 @@ data class StrategyScore(
     val mediaOk: Boolean = false,
     val controlUncertain: Boolean = false,
     val targetChecked: Int = total,
+    val apiOk: Boolean = false,
+    val worstRate: Double = 0.0,
 ) {
     val rate: Double get() = if (total == 0) 0.0 else ok.toDouble() / total
 }
@@ -49,7 +51,7 @@ data class StrategyScore(
 object DpiScoring {
     /** Сначала не ломающие контрольные сайты, затем по доле открывшихся, затем полные проверки, затем по скорости. */
     val comparator: Comparator<StrategyScore> =
-        compareByDescending<StrategyScore> { it.qualified }.thenByDescending { it.controlOk }.thenByDescending { it.websiteOk && it.mediaOk }.thenByDescending { it.rate }.thenByDescending { it.full }.thenBy { if (it.avgMs <= 0) Long.MAX_VALUE else it.avgMs }
+        compareByDescending<StrategyScore> { it.qualified }.thenByDescending { it.controlOk }.thenByDescending { it.websiteOk && it.mediaOk && it.apiOk }.thenByDescending { it.apiOk }.thenByDescending { it.worstRate }.thenByDescending { it.rate }.thenByDescending { it.full }.thenBy { if (it.avgMs <= 0) Long.MAX_VALUE else it.avgMs }
 
     fun rank(list: List<StrategyScore>): List<StrategyScore> = list.sortedWith(comparator)
 
@@ -110,6 +112,7 @@ data class SearchProgress(
     val preExcluded: Int = 0,
     val baselineControls: List<String> = emptyList(),
     val ownVpn: Boolean = false,
+    val finishedAt: Long = 0L,
 )
 
 /** Temporary byedpi children share Contour's UID. Only use the actual default
@@ -169,7 +172,7 @@ class DpiSearch(private val context: Context) {
         val strategies: List<String>,
         val parallel: Int = DpiSearchConcurrency.MAX_WORKERS,
         val timeoutSec: Int = 5,
-        val finalists: Int = 8,
+        val finalists: Int = 7,
         val sni: String = "google.com",
         val compareAllSites: Boolean = false,
         val settings: DpiConfig? = null,
@@ -319,9 +322,9 @@ class DpiSearch(private val context: Context) {
             val candidates = if (controlHosts.isEmpty()) emptyList() else DpiScoring.rank(quick.toList()).filter(DpiScoring::finalist)
                 .take(config.finalists.coerceIn(1, 12) * 3)
             val fullResults = ConcurrentLinkedQueue<StrategyScore>()
-            for (batch in candidates.chunked(config.finalists.coerceIn(1, 12))) {
+            for (batch in candidates.chunked(config.finalists.coerceIn(1, 7))) {
                 checkNetwork()
-                post { it.copy(phase = "Два полных прогона", done = fullResults.size, total = fullResults.size + batch.size,
+                post { it.copy(phase = "Три полных прогона", done = fullResults.size, total = fullResults.size + batch.size,
                     message = "Проверяю все ${targets.size} узлов и контрольные сайты повторно.\n$baseMsg") }
                 DpiSearchConcurrency.forEach(batch, effectiveParallel) { candidate ->
                     checkNetwork()
@@ -332,7 +335,7 @@ class DpiSearch(private val context: Context) {
                     post { it.copy(done = it.done + 1) }
                     publish(score)
                 }
-                if (fullResults.any { it.qualified }) break
+                if (fullResults.count { it.qualified } >= config.finalists.coerceIn(1,7)) break
             }
             checkNetwork()
             val rejected = _progress.value.failedControl
@@ -343,9 +346,9 @@ class DpiSearch(private val context: Context) {
             // A search with no recommendation must not erase the previous archive.
             // Its network/config receipt was already invalidated on start.
             if (ranked.isNotEmpty()) save(ranked, network, targets, configKey)
-            post { it.copy(running = false, finished = true, verified = best != null,
+            post { it.copy(running = false, finished = true, verified = best != null, finishedAt = System.currentTimeMillis(),
                 message = if (best == null) "Подтверждённой стратегии нет. Отсеяно по контролю/запуску: $rejected; до сетевой проверки: $excluded. Частичные результаты требуют повторного контроля.\n$baseMsg"
-                          else "Подтверждено в двух прогонах: ${best.ok} из ${best.total}. Отсеяно по контролю/запуску: $rejected. " +
+                          else "Подтверждено в трёх прогонах: ${best.ok} из ${best.total}. Отсеяно по контролю/запуску: $rejected. " +
                               "Проверен локальный SOCKS5; фактическое воспроизведение YouTube в приложении ещё нужно подтвердить.") }
         } catch (_: NetworkChanged) {
             _results.value = emptyList()
@@ -381,7 +384,7 @@ class DpiSearch(private val context: Context) {
         val measuredControls = if (full) controls else controls.take(1)
         var warning = false
         var rejection: DpiControlGate.Round? = null
-        repeat(if (full) 2 else 1) {
+        repeat(if (full) 3 else 1) {
             checkNetwork()
             var engineError = ""
             val result = withEngine(engines, args, onError = { engineError = it }) { engine, port ->
@@ -429,7 +432,7 @@ class DpiSearch(private val context: Context) {
             "$host — " + reasons.joinToString("; ").ifBlank { "нет повторного подтверждения" }
         }
         val summary = if (full && DpiEvidence.isYoutube(targets)) {
-            "Сайт: ${if (assessment.websiteOk) "OK" else "не подтверждён"} · CDN HTTPS: " +
+            "Сайт: ${if (assessment.websiteOk) "OK" else "не подтверждён"} · API HTTPS: ${if (assessment.apiOk) "OK" else "нет"} · CDN HTTPS: " +
                 (if (assessment.mediaOk) "ответ получен (не видео)" else "не подтверждён") +
                 if (!assessment.noRegression) " · потеря ранее доступного узла" else ""
         } else if (full && !assessment.noRegression) "потеря ранее доступного узла" else ""
@@ -442,7 +445,8 @@ class DpiSearch(private val context: Context) {
         return StrategyScore(line, assessment.passed.size, measuredTargets.size, if (successMs.isEmpty()) 0 else successMs.average().toLong(),
             assessment.controlsOk && rejection == null, full, controlFailed + failed, notes.joinToString(". "),
             assessment.qualified && rejection == null, rounds.size, assessment.websiteOk, assessment.mediaOk,
-            controlUncertain = rejection?.uncertain == true, targetChecked = measuredHosts.size)
+            controlUncertain = rejection?.uncertain == true, targetChecked = measuredHosts.size,
+            apiOk = assessment.apiOk, worstRate = assessment.worstRate)
     }
 
     private fun <T> withEngine(engines: ConcurrentLinkedQueue<DpiEngine>, extra: List<String>, onError: (String) -> Unit = {}, block: (DpiEngine, Int) -> T): T? {
@@ -465,10 +469,10 @@ class DpiSearch(private val context: Context) {
 
     private fun save(list: List<StrategyScore>, network: String, sites: List<String>, configKey: String) {
         val arr = JSONArray()
-        list.take(30).forEach { s ->
+        list.take(7).forEach { s ->
             arr.put(JSONObject().put("line", s.line).put("ok", s.ok).put("total", s.total).put("ms", s.avgMs).put("control", s.controlOk).put("full", s.full)
                 .put("failed", JSONArray(s.failed)).put("note", s.note).put("qualified", s.qualified).put("rounds", s.rounds)
-                .put("websiteOk", s.websiteOk).put("mediaOk", s.mediaOk).put("targetChecked",s.targetChecked))
+                .put("websiteOk", s.websiteOk).put("mediaOk", s.mediaOk).put("targetChecked",s.targetChecked).put("apiOk",s.apiOk).put("worstRate",s.worstRate))
         }
         context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().putString("results", arr.toString()).putLong("resultsAt", System.currentTimeMillis())
             .putString("resultsNetwork", network).putString("resultsConfigKey", configKey).putString("searchSites", sites.joinToString(" ")).apply()
@@ -481,7 +485,7 @@ class DpiSearch(private val context: Context) {
                 val o = a.getJSONObject(i)
                 StrategyScore(o.getString("line"), o.getInt("ok"), o.getInt("total"), o.optLong("ms"), o.optBoolean("control", false), o.optBoolean("full"),
                     o.optJSONArray("failed")?.let { f -> (0 until f.length()).map { f.getString(it) } } ?: emptyList(),
-                    o.optString("note"), o.optBoolean("qualified", false), o.optInt("rounds", 0), o.optBoolean("websiteOk"), o.optBoolean("mediaOk"), targetChecked = o.optInt("targetChecked",o.getInt("total")))
+                    o.optString("note"), o.optBoolean("qualified", false), o.optInt("rounds", 0), o.optBoolean("websiteOk"), o.optBoolean("mediaOk"), targetChecked = o.optInt("targetChecked",o.getInt("total")), apiOk=o.optBoolean("apiOk"), worstRate=o.optDouble("worstRate",0.0))
             }
         } catch (e: Exception) { emptyList() }
 

@@ -15,7 +15,7 @@ class App : Application() {
         super.onCreate()
         // Dedicated browser and router processes must not initialize the main app’s services.
         val process = Application.getProcessName()
-        if (process.substringAfterLast(':') in setOf("i2pcore", "webbrowser", "torbrowser", "i2pbrowser")) return
+        if (process.substringAfterLast(':') in setOf("i2pcore", "webbrowser", "torbrowser", "i2pbrowser", "dpivideo")) return
         ms.contour.scope.core.TaskCenter.initialize(this)
         ms.contour.scope.vpn.session.VpnSessionManager.staleRepair = { VpnStateRecovery.recoverIfStale(it) }
         ms.contour.scope.vpn.CrashLog.install(this)

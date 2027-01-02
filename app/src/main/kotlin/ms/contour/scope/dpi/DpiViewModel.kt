@@ -207,6 +207,67 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         applyCandidate(candidate(score.line), startAfter = current)
     }
 
+    private data class VideoPending(val token: String,val key: String,val network:String,val cfgKey:String)
+    private var videoPending:VideoPending?=null
+    var videoTesting by mutableStateOf(false); private set
+    var videoReceipts by mutableStateOf(DpiVideoAwards.read(app));private set
+
+    fun videoReceiptsFor(scores:List<StrategyScore>):Map<String,DpiVideoReceipt> {
+        val network=DpiControlGate.network(app)
+        if(network.isBlank())return emptyMap()
+        val config=DpiEvidence.configKey(cfg)
+        val now=System.currentTimeMillis()
+        return scores.mapNotNull { score ->
+            videoReceipts[DpiVideoAwards.key(network,config,score.line)]?.takeIf { it.fresh(now) }?.let { score.line to it }
+        }.toMap()
+    }
+    /** Start a separate visible test only after a fresh all-control check. No
+     * selected profile, running engine or saved route is changed. */
+    fun testVideo(score:StrategyScore, launchTest:(Intent)->Unit) {
+        if(videoTesting || searching || applyingStrategy || !DpiScoring.recommendable(score))return
+        val selected=cfg.copy(line=score.line,useSimple=false)
+        val cfgKey=DpiEvidence.configKey(selected)
+        val network=DpiControlGate.network(app)
+        if(network.isBlank()) { note="Для видео-теста нужна физическая сеть самого Контура.";return }
+        val revision=lifecycleRevision
+        videoTesting=true
+        note="Проверяю контрольные сайты перед видео-тестом…"
+        viewModelScope.launch {
+            try {
+                val result=withContext(Dispatchers.IO) { DpiControlGate.verify(app,selected,force=true) }
+                if(!result.ok || !DpiControlGate.verified(app,selected) || network!=DpiControlGate.network(app) ||
+                    cfgKey!=DpiEvidence.configKey(cfg) || revision!=lifecycleRevision) {
+                    note=if(!result.ok)result.message else "Сеть или настройки изменились — повторите проверку"
+                    videoTesting=false;return@launch
+                }
+                val token=java.util.UUID.randomUUID().toString()
+                videoPending=VideoPending(token,DpiVideoAwards.key(network,cfgKey,score.line),network,cfgKey)
+                note=""
+                launchTest(Intent(app,DpiVideoTestActivity::class.java)
+                    .putExtra(DpiVideoTestActivity.EXTRA_TOKEN,token)
+                    .putExtra(DpiVideoTestActivity.EXTRA_NETWORK,network)
+                    .putExtra(DpiVideoTestActivity.EXTRA_LINE,score.line)
+                    .putStringArrayListExtra(DpiVideoTestActivity.EXTRA_ARGS,ArrayList(selected.args(0).drop(2))))
+            } catch (e:kotlinx.coroutines.CancellationException) { videoTesting=false;throw e }
+            catch (_:Exception) { videoPending=null;videoTesting=false;note="Не удалось открыть изолированный видео-тест." }
+        }
+    }
+    fun videoResult(data:Intent?) {
+        val pending=videoPending
+        videoPending=null;videoTesting=false
+        if(pending==null || data==null || data.getStringExtra(DpiVideoTestActivity.EXTRA_TOKEN)!=pending.token)return
+        if(DpiControlGate.network(app)!=pending.network || DpiEvidence.configKey(cfg)!=pending.cfgKey) {
+            note="Сеть или настройки изменились. Видео-тест отброшен.";return
+        }
+        val receipt=DpiVideoReceipt(data.getIntExtra("clips",-1),data.getIntExtra("stable",-1),
+            data.getLongExtra("bytes",-1),data.getLongExtra("played",-1),System.currentTimeMillis())
+        if(!receipt.valid) { note="Достоверное видео-подтверждение не получено.";return }
+        DpiVideoAwards.save(app,pending.key,receipt)
+        videoReceipts=DpiVideoAwards.read(app)
+        note=if(receipt.clips>0) "Видео: ${receipt.clips}/2 подтверждено, стабильно ${receipt.stable}/2"
+            else "Видео не подтверждено; медаль за видео не присвоена."
+    }
+
     fun applyPreset(p: DpiPresets.Preset) = applyLine(p.line)
 
     /** Constructor and command line stay available; only a passing candidate is applied. */
@@ -270,7 +331,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun startSearch(autoApply: Boolean) {
-        if (searching || applyingStrategy) return
+        if (searching || applyingStrategy || videoTesting) return
         val sites = (DpiSites.domainsOf(groups) + DpiSites.parse(custom)).distinct()
         val strategies = if (ownStrategies) try { DpiStrategyImport.parse(strategyDraft).lines }
             catch (e: IllegalArgumentException) { note = "Свой список: " + e.message; return }
@@ -284,7 +345,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                 task.progress(if(p.total > 0) p.done.toFloat()/p.total else -1f,p.phase.ifBlank { p.message })
             } }
             try {
-                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = true, settings = cfg,
+                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 7, cfg.sni, compareAllSites = true, settings = cfg,
                     preExcluded = if (ownStrategies) 0 else DpiStrategies.excludedCount))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
                 cfg = cfg.copy(searchSites = DpiStore.load(app).searchSites)

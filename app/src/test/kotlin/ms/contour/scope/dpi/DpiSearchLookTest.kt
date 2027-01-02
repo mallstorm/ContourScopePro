@@ -39,6 +39,21 @@ class DpiSearchLookTest {
         } finally { activity.pause().stop().destroy() }
     }
 
+    @Test fun medalDistinguishesNetworkFromRealVideo() {
+        val activity=Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        val award=mutableStateOf(1)
+        try {
+            activity.get().setContent { AppTheme { Column {
+                DpiAwardBadge(award.value,if(award.value==3)DpiVideoReceipt(2,2,600_000,24_000,System.currentTimeMillis()) else null,1)
+            } } }
+            compose.onNodeWithText("🥉 Сеть · 3 прогона").assertExists()
+            compose.onNodeWithText("🥇 Видео · 2/2 стабильно").assertDoesNotExist()
+            compose.runOnIdle { award.value=3 }
+            compose.onNodeWithText("🥇 Видео · 2/2 стабильно").assertExists()
+            compose.onNodeWithText("Плеер: 24 с",substring=true).assertExists()
+        } finally { activity.pause().stop().destroy() }
+    }
+
     @Test fun liveRejectionShowsActualCauseWithoutApplyEvenWhenNoStrategyPasses() {
         val p = mutableStateOf(SearchProgress(running=true,phase="Быстрый прогон",done=0,total=100))
         val row = mutableStateOf<StrategyScore?>(null)

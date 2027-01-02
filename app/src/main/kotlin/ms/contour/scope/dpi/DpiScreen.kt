@@ -269,16 +269,24 @@ private fun SearchTab(vm: DpiViewModel) {
     }
     val historical = !progress.running && !progress.finished && results.isEmpty() && vm.saved.isNotEmpty()
     val rawShown = if (historical) vm.saved else results
-    val shown = rawShown.filter(DpiScoring::recommendable)
-    val excluded = rawShown.size - shown.size
+    val accepted = rawShown.filter(DpiScoring::recommendable)
+    val excluded = rawShown.size - accepted.size
     val currentEvidence = progress.verified && progress.network.isNotEmpty() &&
         progress.network == DpiSearch.networkKey(context) && progress.configKey == DpiEvidence.configKey(vm.cfg) &&
         !DpiSearch.vpnActive(context) && !progress.ownVpn
+    val freshSearch = !historical && progress.finished && System.currentTimeMillis()-progress.finishedAt in 0L..6*60*60*1000L && progress.network.isNotBlank() &&
+        progress.network == DpiSearch.networkKey(context) && progress.configKey == DpiEvidence.configKey(vm.cfg)
+    val youtubeSelected = "youtube" in vm.groups
+    val receipts=if(youtubeSelected)vm.videoReceiptsFor(accepted) else emptyMap()
+    val shown = DpiVideoAwards.top(accepted, { receipts[it.line] }, freshSearch)
+    val videoLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        vm.videoResult(if(r.resultCode==Activity.RESULT_OK)r.data else null)
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             SoftCard {
                 Text("Подбор стратегии", style = MaterialTheme.typography.titleMedium)
-                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. До семи отдельных процессов одновременно, с ограничением числа сетевых запросов. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). Подбор идёт по обычной сети. Если VPN перехватывает сам Контур, его нужно остановить.",
+                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. До семи отдельных процессов одновременно, с ограничением числа сетевых запросов. Лучшие проходят три прогона: сайт, API, HTTPS CDN и обычные сайты. Отдельный видео-тест подтверждает реальное воспроизведение двух роликов. Подбор идёт по обычной сети. Если VPN перехватывает сам Контур, его нужно остановить.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 if (vm.cfg.mode == "proxy") Text("Сейчас выбран SOCKS5: YouTube-приложение само его не использует. Для него настройте DPI VPN или маршрутизацию.", style = MaterialTheme.typography.bodySmall, color = tones.warn, modifier = Modifier.padding(bottom = 6.dp))
                 if (vm.cfg.mode != "vpn_only" || vm.cfg.apps != setOf("com.google.android.youtube")) {
@@ -310,7 +318,7 @@ private fun SearchTab(vm: DpiViewModel) {
                 SwitchLine("Автоматически применить и включить", "Только лучшая полностью проверенная стратегия текущей сети", vm.autoApply) { if (!vm.searching) vm.changeAutoApply(it) }
                 if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 Button(onClick = { if (vm.searching) vm.stopSearch() else vm.startSearch(vm.autoApply) },
-                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !vm.applyingStrategy) {
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !vm.applyingStrategy && !vm.videoTesting) {
                     Text(if (vm.searching) "Остановить подбор" else "Подобрать стратегию")
                 }
                 OutlinedButton(onClick = { vm.runHealth() }, modifier = Modifier.fillMaxWidth(),
@@ -342,13 +350,20 @@ private fun SearchTab(vm: DpiViewModel) {
             Text("Исключено из результатов: $excluded. Стратегии с провалом контроля или конфликтом разрезов не применяются.",
                 style = MaterialTheme.typography.bodySmall, color = tones.warn)
         }
-        if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Результаты подбора") }
-        items(shown.take(30), key = { it.line + it.full }) { s ->
+        if (shown.isNotEmpty()) item {
+            SectionTitle(if (historical) "Топ-7 (архив)" else "Топ-7 · лучшие стратегии")
+            Text("Приоритет — реальные видео-проверки и повторяемость, затем число узлов и скорость. Архив не подтверждает текущую сеть.",
+                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(shown, key = { it.line + it.full }) { s ->
+            val receipt=receipts[s.line]
+            val award=DpiVideoAwards.rank(s,receipt,freshSearch)
             SoftCard {
+                DpiAwardBadge(award,receipt,shown.indexOf(s)+1)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${s.ok} / ${s.total}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), color = if (s.rate >= 0.8 && s.controlOk) tones.good else if (s.rate > 0) tones.warn else tones.bad)
                     if (s.avgMs > 0) Text("${s.avgMs} мс", style = MaterialTheme.typography.bodySmall)
-                    if (s.qualified) Pill("2 прогона", tones.good, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
+                    if (s.qualified) Pill("${s.rounds} прогона", tones.good, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
                     else if (!s.full) Pill("1 контроль", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
                     if (!s.controlOk) Pill("контроль не пройден", tones.bad, tones.badSoft, Modifier.padding(start = 8.dp))
                 }
@@ -356,25 +371,41 @@ private fun SearchTab(vm: DpiViewModel) {
                 if (s.note.isNotBlank()) Text(s.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (s.failed.isNotEmpty()) Text("Не подтверждены:\n" + s.failed.take(4).joinToString("\n") + if (s.failed.size > 4) "\n…" else "", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    Button({ vm.applyResult(s) }, enabled = !vm.searching && !vm.applyingStrategy && s.controlOk) { Text(if (s.qualified && currentEvidence && !historical) { if (vm.cfg.isVpn) "Применить и включить VPN" else "Применить и запустить SOCKS5" } else "Проверить и применить") }
+                    Button({ vm.applyResult(s) }, enabled = !vm.searching && !vm.applyingStrategy && !vm.videoTesting && s.controlOk) { Text(if (s.qualified && currentEvidence && !historical) { if (vm.cfg.isVpn) "Применить и включить VPN" else "Применить и запустить SOCKS5" } else "Проверить и применить") }
                     OutlinedButton({ copyText(context, s.line) }) { Text("Копировать") }
                 }
+                if(youtubeSelected) OutlinedButton(onClick={vm.testVideo(s){videoLauncher.launch(it)}},
+                    enabled=!vm.searching && !vm.applyingStrategy && !vm.videoTesting,
+                    modifier=Modifier.fillMaxWidth()) { Text(if(vm.videoTesting) "Видео-тест выполняется…" else "Проверить два ролика") }
             }
         }
         if (rejected.isNotEmpty()) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f)) { SectionTitle("Отсеяно: ${rejected.size}") }
-                    if (rejected.size > 6) TextButton({ showAllRejected = !showAllRejected }) {
-                        Text(if (showAllRejected) "Последние 6" else "Все проверки")
+                    if (shown.isNotEmpty() || rejected.size > 6) TextButton({ showAllRejected = !showAllRejected }) {
+                        Text(if (showAllRejected) "Свернуть" else "Все проверки")
                     }
                 }
             }
-            items(if (showAllRejected) rejected else rejected.take(6), key = { "rejected:" + it.line }) { score ->
+            items(if (showAllRejected) rejected else if(shown.isEmpty())rejected.take(6) else emptyList(), key = { "rejected:" + it.line }) { score ->
                 DpiRejectedCheck(score)
             }
         }
     }
+}
+
+@Composable
+internal fun DpiAwardBadge(award:Int,receipt:DpiVideoReceipt?,rank:Int) {
+    val label=when(award) {
+        3 -> "🥇 Видео · 2/2 стабильно"
+        2 -> "🥈 Видео · ${receipt?.clips ?: 0}/2"
+        1 -> "🥉 Сеть · 3 прогона"
+        else -> "№ $rank · кандидат"
+    }
+    Pill(label,if(award>0)tones.good else MaterialTheme.colorScheme.onSurfaceVariant,MaterialTheme.colorScheme.surfaceContainerHigh)
+    if(receipt!=null && receipt.clips>0) Text("Плеер: ${receipt.playedMs/1000} с · CDN: ${receipt.bytes/1024} КБ · стабильно ${receipt.stable}/2",
+        style=MaterialTheme.typography.bodySmall)
 }
 
 @Composable
