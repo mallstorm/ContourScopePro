@@ -7,12 +7,26 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentLinkedDeque
 
+/** Keep a reservation until its own engine stops. The OS socket is released
+ * for the native listener to bind, but another worker cannot claim its port. */
+internal class DpiPortPool(private val allocate: () -> Int) {
+    private val held = mutableSetOf<Int>()
+    @Synchronized fun free(): Int {
+        repeat(128) { val p=allocate(); if (p !in held) return p }
+        error("Нет свободного локального порта")
+    }
+    @Synchronized fun acquire(): Int = free().also { held.add(it) }
+    @Synchronized fun release(port: Int) { held.remove(port) }
+    @Synchronized fun reserved(port: Int) = port in held
+}
+
 /**
  * Один процесс ciadpi (byedpi) — локальный SOCKS5-сервер с обходом DPI. Отдельный процесс даёт изоляцию от сбоев
  * и позволяет подбирать стратегии параллельно на разных портах.
  */
 class DpiEngine(private val context: Context) {
     @Volatile private var process: Process? = null
+    private var isolatedPort: Int? = null
     @Volatile var port: Int = 0
         private set
     private val tail = ConcurrentLinkedDeque<String>()
@@ -25,7 +39,7 @@ class DpiEngine(private val context: Context) {
         private set
 
     /** Запускает процесс и ждёт, пока порт начнёт принимать соединения. Возвращает null при успехе или текст ошибки. */
-    fun start(args: List<String>, readyTimeoutMs: Int = 3000, telemetry: Boolean = false): String? {
+    @Synchronized fun start(args: List<String>, readyTimeoutMs: Int = 3000, telemetry: Boolean = false): String? {
         stop()
         val binary = binary(context) ?: return "Не найден исполняемый файл byedpi (libciadpi_exec.so). Поддерживается только arm64."
         val p = try {
@@ -70,13 +84,37 @@ class DpiEngine(private val context: Context) {
         return "byedpi не открыл порт $port за ${readyTimeoutMs / 1000} с"
     }
 
-    fun stop() {
-        val p = process ?: return
-        process = null
-        try { p.destroy() } catch (_: Exception) { }
+    /** Dedicated temporary listener; reservations survive the whole probe.
+     * No worker can accidentally test another strategy on its port. */
+    @Synchronized fun startIsolated(extra: List<String>, readyTimeoutMs: Int = 2500): String? {
+        stop()
+        val leased = try { temporaryPorts.acquire() } catch (e: Exception) { return e.message ?: "Нет свободного порта" }
+        var success = false
         try {
-            if (!p.waitFor(800, java.util.concurrent.TimeUnit.MILLISECONDS)) p.destroyForcibly()
-        } catch (_: Exception) { try { p.destroyForcibly() } catch (_: Exception) { } }
+            val err = start(listOf("-i127.0.0.1","-p$leased") + extra, readyTimeoutMs)
+            if (err == null) { isolatedPort = leased; success = true }
+            return err
+        } finally {
+            if (!success) { try { stop() } finally { temporaryPorts.release(leased) } }
+        }
+    }
+
+    @Synchronized fun stop() {
+        val leased = isolatedPort
+        isolatedPort = null
+        val p = process
+        process = null
+        try {
+            if (p != null) {
+                try { p.destroy() } catch (_: Exception) { }
+                try {
+                    if (!p.waitFor(800, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                        p.destroyForcibly()
+                        p.waitFor(800, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    }
+                } catch (_: Exception) { try { p.destroyForcibly() } catch (_: Exception) { } }
+            }
+        } finally { leased?.let(temporaryPorts::release) }
     }
 
     /** Ждёт завершения процесса (для надзора). */
@@ -90,9 +128,14 @@ class DpiEngine(private val context: Context) {
 
         fun available(context: Context) = binary(context) != null
 
-        /** Свободный локальный порт. */
-        fun freePort(): Int = ServerSocket(0, 1, java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).use { it.localPort }
+        private val temporaryPorts = DpiPortPool {
+            ServerSocket(0, 1, java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).use { it.localPort }
+        }
+        /** Свободный локальный порт, исключая зарезервированные временные движки. */
+        fun freePort(): Int = temporaryPorts.free()
 
-        fun portFree(port: Int): Boolean = try { ServerSocket(port, 1, java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).use { true } } catch (_: Exception) { false }
+        fun portFree(port: Int): Boolean = !temporaryPorts.reserved(port) && try {
+            ServerSocket(port, 1, java.net.InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))).use { true }
+        } catch (_: Exception) { false }
     }
 }

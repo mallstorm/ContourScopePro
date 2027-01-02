@@ -21,6 +21,24 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DpiSearchLookTest {
     @get:Rule val compose = createEmptyComposeRule()
+    @Test fun startHasNoDuplicateSearchCardAndTopTabOpensSevenWorkerSlider() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
+        try {
+            val vm = androidx.lifecycle.ViewModelProvider(activity.get())[DpiViewModel::class.java]
+            vm.changeParallel(7f)
+            activity.get().setContent { AppTheme { DpiScreen(vm) } }
+            compose.onNodeWithText("Обход блокировок (DPI)").assertExists()
+            compose.onNodeWithText("Подбор стратегии").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Открыть подбор").assertDoesNotExist()
+            compose.onNodeWithText("Подбор",substring=false).assertExists().performClick()
+            compose.onNodeWithText("Подбор стратегии").assertExists()
+            compose.onNodeWithText("Параллельных стратегий: 7 из 7").assertExists()
+            compose.onAllNodes(SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.SetProgress))[0]
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(1f) }
+            compose.onNodeWithText("Параллельных стратегий: 1 из 7").assertExists()
+        } finally { activity.pause().stop().destroy() }
+    }
+
     @Test fun liveRejectionShowsActualCauseWithoutApplyEvenWhenNoStrategyPasses() {
         val p = mutableStateOf(SearchProgress(running=true,phase="Быстрый прогон",done=0,total=100))
         val row = mutableStateOf<StrategyScore?>(null)

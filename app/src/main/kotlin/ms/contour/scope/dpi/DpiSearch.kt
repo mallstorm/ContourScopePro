@@ -137,12 +137,30 @@ internal class DpiSearchLedger {
     )
 }
 
+/** Seven independent isolated strategies, with a separate bound on socket
+ * fan-out; mobile permits the requested workers rather than silently clamping
+ * to one. Both quick and full stages use the same bounded worker pool. */
+internal object DpiSearchConcurrency {
+    const val MAX_WORKERS = 7
+    fun workers(requested: Int) = requested.coerceIn(1,MAX_WORKERS)
+    fun probesPerWorker(requested: Int, mobile: Boolean): Int =
+        ((if (mobile) 7 else 14) / workers(requested)).coerceIn(1, if (mobile) 3 else 4)
+
+    suspend fun <T> forEach(items: List<T>, requested: Int, action: suspend (T) -> Unit) = coroutineScope {
+        val gate = Semaphore(workers(requested))
+        items.map { item -> async(Dispatchers.IO) {
+            gate.withPermit { if (isActive) action(item) }
+        } }.awaitAll()
+        Unit
+    }
+}
+
 /** Подбор стратегии: базовая проверка без обхода → быстрый прогон всех стратегий параллельно → полная проверка лучших. */
 class DpiSearch(private val context: Context) {
     class Config(
         val sites: List<String>,
         val strategies: List<String>,
-        val parallel: Int = 4,
+        val parallel: Int = DpiSearchConcurrency.MAX_WORKERS,
         val timeoutSec: Int = 5,
         val finalists: Int = 8,
         val sni: String = "google.com",
@@ -270,24 +288,19 @@ class DpiSearch(private val context: Context) {
             post { it.copy(preExcluded = excluded) }
             if (strategies.isEmpty()) { finish("Нет допустимых стратегий: исключены конфликтующие разрезы ($excluded)."); return@coroutineScope }
             val quick = ConcurrentLinkedQueue<StrategyScore>()
-            val effectiveParallel = if (mobile) 1 else config.parallel.coerceIn(1, 3)
+            val effectiveParallel = DpiSearchConcurrency.workers(config.parallel)
+            val probeParallel = DpiSearchConcurrency.probesPerWorker(effectiveParallel, mobile)
             post { it.copy(phase = "Быстрый прогон", done = 0, total = strategies.size,
                 preExcluded = excluded, message = "Стратегий: ${strategies.size}, исключено до сетевой проверки: $excluded, параллельно: $effectiveParallel" +
-                    (if (mobile) " (мобильная сеть: последовательный запуск)" else "") + "\n$baseMsg") }
-            val gate = Semaphore(effectiveParallel)
-            strategies.map { line ->
-                async(Dispatchers.IO) {
-                    gate.withPermit {
-                        if (!isActive) return@withPermit
-                        checkNetwork()
-                        val score = evaluate(engines, line, quickSites, targets, controlHosts, good, timeoutMs, settings, mobile, full = false, checkNetwork = ::checkNetwork)
-                        checkNetwork()
-                        quick += score
-                        post { it.copy(done = it.done + 1) }
-                        publish(score)
-                    }
-                }
-            }.awaitAll()
+                    " · запросов на стратегию: $probeParallel\n$baseMsg") }
+            DpiSearchConcurrency.forEach(strategies, effectiveParallel) { line ->
+                checkNetwork()
+                val score = evaluate(engines, line, quickSites, targets, controlHosts, good, timeoutMs, settings, probeParallel, full = false, checkNetwork = ::checkNetwork)
+                checkNetwork()
+                quick += score
+                post { it.copy(done = it.done + 1) }
+                publish(score)
+            }
 
             // Full verification uses two independent rounds on all selected named
             // targets and baseline-good controls. Extend to the next batch if
@@ -300,20 +313,15 @@ class DpiSearch(private val context: Context) {
                 checkNetwork()
                 post { it.copy(phase = "Два полных прогона", done = fullResults.size, total = fullResults.size + batch.size,
                     message = "Проверяю все ${targets.size} узлов и контрольные сайты повторно.\n$baseMsg") }
-                batch.map { candidate ->
-                    async(Dispatchers.IO) {
-                        gate.withPermit {
-                            if (!isActive) return@withPermit
-                            checkNetwork()
-                            val score = evaluate(engines, candidate.line, targets, targets, controlHosts,
-                                good, timeoutMs, settings, mobile, full = true, checkNetwork = ::checkNetwork)
-                            checkNetwork()
-                            fullResults += score
-                            post { it.copy(done = it.done + 1) }
-                            publish(score)
-                        }
-                    }
-                }.awaitAll()
+                DpiSearchConcurrency.forEach(batch, effectiveParallel) { candidate ->
+                    checkNetwork()
+                    val score = evaluate(engines, candidate.line, targets, targets, controlHosts,
+                        good, timeoutMs, settings, probeParallel, full = true, checkNetwork = ::checkNetwork)
+                    checkNetwork()
+                    fullResults += score
+                    post { it.copy(done = it.done + 1) }
+                    publish(score)
+                }
                 if (fullResults.any { it.qualified }) break
             }
             checkNetwork()
@@ -355,7 +363,7 @@ class DpiSearch(private val context: Context) {
 
     private fun evaluate(engines: ConcurrentLinkedQueue<DpiEngine>, line: String, sites: List<String>,
                          targets: List<String>, controls: List<String>, baselineGood: Set<String>,
-                         timeoutMs: Int, settings: DpiConfig, mobile: Boolean, full: Boolean, checkNetwork: () -> Unit): StrategyScore {
+                         timeoutMs: Int, settings: DpiConfig, probeParallel: Int, full: Boolean, checkNetwork: () -> Unit): StrategyScore {
         // Match the actual configuration incl. domain restriction and SNI, not
         // just the naked test string. The candidate itself replaces the draft.
         val args = settings.copy(line = line, useSimple = false).args(0).drop(2)
@@ -369,7 +377,7 @@ class DpiSearch(private val context: Context) {
                 // Every baseline-good control is checked FIRST. No target probes
                 // for a strategy that broke ordinary HTTPS on this network.
                 val round = DpiControlGate.controlFirst(controls, measuredTargets,
-                    probe = { hosts -> checkAll(hosts, port, timeoutMs, if (mobile) 3 else 4) },
+                    probe = { hosts -> checkAll(hosts, port, timeoutMs, probeParallel) },
                     invalid = { checkNetwork(); engine.splitOrderError })
                 rejected = round.error.orEmpty()
                 round.results
@@ -401,8 +409,8 @@ class DpiSearch(private val context: Context) {
         val engine = DpiEngine(context)
         engines += engine
         try {
-            val port = DpiEngine.freePort()
-            val err = engine.start(listOf("-i127.0.0.1", "-p$port") + extra, 2500)
+            val err = engine.startIsolated(extra, 2500)
+            val port = engine.port
             if (err != null) { onError(err); return null }
             val result = block(engine, port)
             if (engine.splitOrderError) { onError("Движок отменил разрезы: обратный порядок позиций"); return null }

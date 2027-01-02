@@ -34,7 +34,13 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putString("groups", groups.joinToString(",")).apply()
     }
     var custom by mutableStateOf("")
-    var parallel by mutableStateOf(1f)
+    var parallel by mutableStateOf(DpiSearchConcurrency.workers(
+        app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).getInt("parallel_workers", DpiSearchConcurrency.MAX_WORKERS)).toFloat()); private set
+    fun changeParallel(value: Float) {
+        if (searching) return
+        parallel = DpiSearchConcurrency.workers(kotlin.math.round(value).toInt()).toFloat()
+        app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE).edit().putInt("parallel_workers",parallel.toInt()).apply()
+    }
     var timeout by mutableStateOf(7f)
     var fullList by mutableStateOf(false)
     private val strategyPrefs = app.getSharedPreferences("dpi_ui", android.content.Context.MODE_PRIVATE)
@@ -257,7 +263,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val err = withContext(Dispatchers.IO) {
                 val e = DpiEngine(app)
-                try { e.start(DpiArgs.build(line, DpiEngine.freePort(), cfg.sni), 1500) } finally { e.stop() }
+                try { e.startIsolated(DpiArgs.build(line, 0, cfg.sni).drop(2), 1500) } finally { e.stop() }
             }
             if (revision == lifecycleRevision) note = err ?: "Ключи приняты byedpi. Доступ к сайтам проверяется при применении."
         }

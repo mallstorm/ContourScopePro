@@ -96,7 +96,7 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
             tabs.forEachIndexed { i, t -> MiniChip(t, tab == i) { tab = i } }
         }
         when (tab) {
-            0 -> RunTab(vm, state, onSearch = { tab = 1 }, onToggle = {
+            0 -> RunTab(vm, state, onToggle = {
                 vm.manualLifecycleAction()
                 if (state.phase == DpiPhase.STOPPED || state.phase == DpiPhase.ERROR) begin()
                 else DpiRuntime.stopService(context)
@@ -110,7 +110,7 @@ fun DpiScreen(vm: DpiViewModel = viewModel()) {
 }
 
 @Composable
-private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onToggle: () -> Unit) {
+private fun RunTab(vm: DpiViewModel, state: DpiState, onToggle: () -> Unit) {
     val context = LocalContext.current
     val cfg = vm.cfg
     val vpnSlot by ms.contour.scope.vpn.session.VpnSessionManager.state.collectAsState()
@@ -166,18 +166,6 @@ private fun RunTab(vm: DpiViewModel, state: DpiState, onSearch: () -> Unit, onTo
             if (vm.strategyDraftPending()) Text("Черновик стратегии: требуется применение с контролем", style = MaterialTheme.typography.bodySmall, color = tones.warn)
             if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 6.dp))
             if (DpiRuntimeFail.last.isNotBlank() && !running) Text("Сбой VPN: " + DpiRuntimeFail.last, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
-        }
-
-        // Подбор запускается только в одноимённой вкладке.
-        SoftCard(onClick = onSearch) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Подбор стратегии", style = MaterialTheme.typography.titleSmall)
-                    Text(if (vm.searching) "Подбор выполняется — открыть результаты" else "Проверка сервисов и автоматическая настройка",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Icon(Icons.Rounded.ChevronRight, "Открыть подбор")
-            }
         }
 
         // ───── профили ─────
@@ -290,7 +278,7 @@ private fun SearchTab(vm: DpiViewModel) {
         item {
             SoftCard {
                 Text("Подбор стратегии", style = MaterialTheme.typography.titleMedium)
-                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. На мобильной сети стратегии идут по одной. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). Подбор идёт по обычной сети. Если VPN перехватывает сам Контур, его нужно остановить.",
+                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. До семи отдельных процессов одновременно, с ограничением числа сетевых запросов. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). Подбор идёт по обычной сети. Если VPN перехватывает сам Контур, его нужно остановить.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 if (vm.cfg.mode == "proxy") Text("Сейчас выбран SOCKS5: YouTube-приложение само его не использует. Для него настройте DPI VPN или маршрутизацию.", style = MaterialTheme.typography.bodySmall, color = tones.warn, modifier = Modifier.padding(bottom = 6.dp))
                 if (vm.cfg.mode != "vpn_only" || vm.cfg.apps != setOf("com.google.android.youtube")) {
@@ -314,8 +302,9 @@ private fun SearchTab(vm: DpiViewModel) {
                         supportingText = { Text("До 256 строк. Подбор проверяет их, но не включает без подтверждения.") },
                         textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                 }
-                Text("Параллельно по Wi-Fi: ${vm.parallel.toInt()} (мобильная сеть: 1)", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
-                AppSlider(vm.parallel, { vm.parallel = it }, valueRange = 1f..3f, steps = 1, enabled = !vm.searching)
+                Text("Параллельных стратегий: ${vm.parallel.toInt()} из ${DpiSearchConcurrency.MAX_WORKERS}", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 8.dp))
+                AppSlider(vm.parallel, { vm.changeParallel(it) }, valueRange = 1f..DpiSearchConcurrency.MAX_WORKERS.toFloat(),
+                    steps = DpiSearchConcurrency.MAX_WORKERS - 2, enabled = !vm.searching)
                 Text("Время ожидания: ${vm.timeout.toInt()} с", style = MaterialTheme.typography.labelMedium)
                 AppSlider(vm.timeout, { vm.timeout = it }, valueRange = 3f..10f, steps = 6, enabled = !vm.searching)
                 SwitchLine("Автоматически применить и включить", "Только лучшая полностью проверенная стратегия текущей сети", vm.autoApply) { if (!vm.searching) vm.changeAutoApply(it) }

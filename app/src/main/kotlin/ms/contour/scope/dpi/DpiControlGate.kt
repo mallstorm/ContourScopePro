@@ -76,8 +76,8 @@ internal object DpiControlGate {
             val engine = DpiEngine(context)
             val pool = Executors.newFixedThreadPool(hosts.size.coerceAtLeast(1))
             return try {
-                val port = DpiEngine.freePort()
-                val start = engine.start(listOf("-i127.0.0.1", "-p$port") + args, 2500)
+                val start = engine.startIsolated(args, 2500)
+                val port = engine.port
                 if (start != null) { err = "Стратегия не запустилась: $start"; null }
                 else {
                     val requests = hosts.map { h -> pool.submit<DpiProbe.Result> { DpiProbe.https(h, port, 4000, 4096) } }
