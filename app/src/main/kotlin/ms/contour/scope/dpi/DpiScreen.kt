@@ -272,22 +272,25 @@ private fun SearchTab(vm: DpiViewModel) {
     val context = LocalContext.current
     val progress by vm.search.progress.collectAsState()
     val results by vm.search.results.collectAsState()
+    val checks by vm.search.checks.collectAsState()
+    var showAllRejected by remember(progress.running) { mutableStateOf(false) }
+    val rejected = checks.filterNot(DpiScoring::recommendable)
     val dpiState by DpiRuntime.state.collectAsState()
     val strategyImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) vm.importStrategies(uri)
     }
     val historical = !progress.running && !progress.finished && results.isEmpty() && vm.saved.isNotEmpty()
     val rawShown = if (historical) vm.saved else results
-    val shown = rawShown.filter { it.controlOk && it.ok > 0 && DpiStrategySafety.reason(it.line) == null }
+    val shown = rawShown.filter(DpiScoring::recommendable)
     val excluded = rawShown.size - shown.size
     val currentEvidence = progress.verified && progress.network.isNotEmpty() &&
         progress.network == DpiSearch.networkKey(context) && progress.configKey == DpiEvidence.configKey(vm.cfg) &&
-        !DpiSearch.vpnActive(context)
+        !DpiSearch.vpnActive(context) && !progress.ownVpn
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             SoftCard {
                 Text("Подбор стратегии", style = MaterialTheme.typography.titleMedium)
-                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. На мобильной сети стратегии идут по одной. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). VPN на время подбора выключен.",
+                Text("Проверка реальных имён через SOCKS5, без принудительного DoH IPv4. На мобильной сети стратегии идут по одной. Лучшие проходят два прогона, отдельно проверяются сайт и HTTPS CDN YouTube (не воспроизведение). Подбор идёт по обычной сети. Если VPN перехватывает сам Контур, его нужно остановить.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp, bottom = 8.dp))
                 if (vm.cfg.mode == "proxy") Text("Сейчас выбран SOCKS5: YouTube-приложение само его не использует. Для него настройте DPI VPN или маршрутизацию.", style = MaterialTheme.typography.bodySmall, color = tones.warn, modifier = Modifier.padding(bottom = 6.dp))
                 if (vm.cfg.mode != "vpn_only" || vm.cfg.apps != setOf("com.google.android.youtube")) {
@@ -316,16 +319,6 @@ private fun SearchTab(vm: DpiViewModel) {
                 Text("Время ожидания: ${vm.timeout.toInt()} с", style = MaterialTheme.typography.labelMedium)
                 AppSlider(vm.timeout, { vm.timeout = it }, valueRange = 3f..10f, steps = 6, enabled = !vm.searching)
                 SwitchLine("Автоматически применить и включить", "Только лучшая полностью проверенная стратегия текущей сети", vm.autoApply) { if (!vm.searching) vm.changeAutoApply(it) }
-                if (progress.running || progress.finished) {
-                    Text(if (progress.finished) { if (progress.verified) "Подбор завершён" else "Результат проверки" } else progress.phase,
-                        style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                    if (progress.running) {
-                        if (progress.total > 0) LinearProgressIndicator(progress = { progress.done.toFloat() / progress.total }, Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                        else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                    }
-                    if (progress.running && progress.total > 0) Text("${progress.done} / ${progress.total}", style = MaterialTheme.typography.bodySmall)
-                    if (progress.message.isNotBlank()) Text(progress.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
                 if (vm.note.isNotBlank()) Text(vm.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 Button(onClick = { if (vm.searching) vm.stopSearch() else vm.startSearch(vm.autoApply) },
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !vm.applyingStrategy) {
@@ -336,6 +329,11 @@ private fun SearchTab(vm: DpiViewModel) {
                     Text(if (vm.checking) "Проверяю…" else "Проверить активную стратегию")
                 }
             }
+        }
+        if (progress.running || progress.finished) item { DpiSearchStatus(progress) }
+        if (shown.isEmpty() && progress.checked > 0) item {
+            Text("Подходящих стратегий пока нет. Ниже показано, почему проверки не прошли. Неудачные стратегии не предлагаются к применению.",
+                style = MaterialTheme.typography.bodySmall, color = tones.warn)
         }
         if (vm.health.isNotEmpty()) item {
             SoftCard {
@@ -355,7 +353,7 @@ private fun SearchTab(vm: DpiViewModel) {
             Text("Исключено из результатов: $excluded. Стратегии с провалом контроля или конфликтом разрезов не применяются.",
                 style = MaterialTheme.typography.bodySmall, color = tones.warn)
         }
-        if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Результаты") }
+        if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Прошли контроль") }
         items(shown.take(30), key = { it.line + it.full }) { s ->
             SoftCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -374,6 +372,61 @@ private fun SearchTab(vm: DpiViewModel) {
                 }
             }
         }
+        if (rejected.isNotEmpty()) {
+            item {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { SectionTitle("Отсеяно: ${rejected.size}") }
+                    if (rejected.size > 6) TextButton({ showAllRejected = !showAllRejected }) {
+                        Text(if (showAllRejected) "Последние 6" else "Все проверки")
+                    }
+                }
+            }
+            items(if (showAllRejected) rejected else rejected.take(6), key = { "rejected:" + it.line }) { score ->
+                DpiRejectedCheck(score)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun DpiSearchStatus(progress: SearchProgress) {
+    SoftCard {
+        Text(if (progress.finished) {
+            if (progress.verified) "Подбор завершён" else "Результат проверки"
+        } else progress.phase, style = MaterialTheme.typography.titleSmall)
+        if (progress.running) {
+            if (progress.total > 0) LinearProgressIndicator(progress = { (progress.done.toFloat() / progress.total).coerceIn(0f, 1f) }, Modifier.fillMaxWidth().padding(vertical = 6.dp))
+            else LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 6.dp))
+            if (progress.total > 0) Text("${progress.done} / ${progress.total}", style = MaterialTheme.typography.bodySmall)
+        }
+        if (progress.checked > 0 || progress.preExcluded > 0) {
+            Text("Проверено: ${progress.checked} · Прошли: ${progress.accepted}", style = MaterialTheme.typography.titleSmall)
+            Text("Отказ контроля/запуска: ${progress.failedControl} · Нет результата: ${progress.noTarget}",
+                style = MaterialTheme.typography.bodySmall, color = tones.warn)
+            if (progress.preExcluded > 0) Text("Исключено до запуска: ${progress.preExcluded}", style = MaterialTheme.typography.bodySmall)
+        }
+        if (progress.ownVpn) Text("Текущий VPN не изменяется. Автозапуск выключен на время подбора.", style = MaterialTheme.typography.bodySmall)
+        if (progress.message.isNotBlank()) Text(progress.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (progress.baselineControls.isNotEmpty()) {
+            Text("Контроль без DPI", style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 6.dp))
+            progress.baselineControls.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+@Composable
+internal fun DpiRejectedCheck(score: StrategyScore) {
+    SoftCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (!score.controlOk) "Не прошла контроль / запуск" else "Не подтверждён доступ к целевым узлам",
+                style = MaterialTheme.typography.titleSmall, color = tones.warn, modifier = Modifier.weight(1f))
+            if (score.avgMs > 0) Text("${score.avgMs} мс", style = MaterialTheme.typography.bodySmall)
+        }
+        Text(score.line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
+            modifier = Modifier.padding(vertical = 4.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (score.note.isNotBlank()) Text(score.note, style = MaterialTheme.typography.bodySmall)
+        if (score.failed.isNotEmpty()) Text(score.failed.take(4).joinToString("\n"), style = MaterialTheme.typography.bodySmall)
+        Text("Не доступна для применения", style = MaterialTheme.typography.labelSmall, color = tones.warn)
     }
 }
 

@@ -190,14 +190,14 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     fun applyLine(line: String) = applyCandidate(candidate(line))
 
     fun applyResult(score: StrategyScore) {
-        if (!score.controlOk || DpiStrategySafety.reason(score.line) != null) {
+        if (!DpiScoring.recommendable(score)) {
             note = "Эта стратегия не прошла контроль. Применение запрещено."; return
         }
         val p = search.progress.value
         val current = p.verified && p.finished && !p.running && score.qualified && score.rounds >= 2 &&
             p.network.isNotEmpty() && p.network == DpiSearch.networkKey(app) &&
             p.configKey == DpiEvidence.configKey(cfg) &&
-            search.results.value.any { it.line == score.line && it.qualified } && !DpiSearch.vpnActive(app)
+            search.results.value.any { it.line == score.line && it.qualified } && !DpiSearch.vpnActive(app) && !p.ownVpn
         applyCandidate(candidate(score.line), startAfter = current)
     }
 
@@ -278,7 +278,7 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                 task.progress(if(p.total > 0) p.done.toFloat()/p.total else -1f,p.phase.ifBlank { p.message })
             } }
             try {
-                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = fullList || ownStrategies, settings = cfg,
+                search.run(DpiSearch.Config(sites, strategies, parallel.toInt(), timeout.toInt(), 8, cfg.sni, compareAllSites = true, settings = cfg,
                     preExcluded = if (ownStrategies) 0 else DpiStrategies.excludedCount))
                 saved = search.results.value.filter { it.full }.ifEmpty { DpiSearch.loadSaved(app) }
                 cfg = cfg.copy(searchSites = DpiStore.load(app).searchSites)
@@ -286,7 +286,8 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
                     val p = search.progress.value
                     val best = DpiScoring.bestForAuto(p, DpiSearch.networkKey(app), DpiSearch.vpnActive(app), search.results.value)
                     if (best != null && p.configKey == DpiEvidence.configKey(cfg)) { applyCandidateNow(candidate(best.line), startAfter = true) }
-                    else if (p.verified) note = "Сеть изменилась — автоматический запуск отменён"
+                    else if (p.verified) note = if (p.ownVpn) "Стратегии проверены. Автозапуск не заменяет текущий VPN."
+                    else "Сеть изменилась — автоматический запуск отменён"
                 }
                 val final = search.progress.value
                 if (final.verified) task.done("Подбор завершён; воспроизведение не проверялось")

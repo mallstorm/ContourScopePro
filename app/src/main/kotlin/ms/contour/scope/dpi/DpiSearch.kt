@@ -19,6 +19,9 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentLinkedQueue
+import ms.contour.scope.vpn.session.VpnSessionManager
+import ms.contour.scope.vpn.session.VpnPhase
+import ms.contour.scope.vpn.session.VpnSlot
 
 /** Результат проверки одной стратегии. */
 data class StrategyScore(
@@ -48,9 +51,17 @@ object DpiScoring {
 
     fun rank(list: List<StrategyScore>): List<StrategyScore> = list.sortedWith(comparator)
 
+    /** Diagnostic failures do not enter the recommendation list or archive. */
+    fun recommendable(score: StrategyScore): Boolean =
+        score.controlOk && score.ok > 0 && DpiStrategySafety.reason(score.line) == null
+
+    fun recommendations(scores: Collection<StrategyScore>): List<StrategyScore> =
+        rank(scores.filter(::recommendable))
+
+
     fun bestForAuto(progress: SearchProgress, network: String, vpnActive: Boolean, scores: List<StrategyScore>): StrategyScore? =
-        if (progress.verified && progress.finished && !progress.running && network.isNotEmpty() && progress.network == network && !vpnActive)
-            rank(scores).firstOrNull { it.qualified && it.full && it.controlOk && it.rounds >= 2 } else null
+        if (progress.verified && progress.finished && !progress.running && network.isNotEmpty() && progress.network == network && !vpnActive && !progress.ownVpn)
+            rank(scores).firstOrNull { recommendable(it) && it.qualified && it.full && it.rounds >= 2 } else null
 
     /** Сайты для проверки: только те, что не открылись без обхода (если заблокированных нет — все). */
     fun targetSites(all: List<String>, baselineFailed: Set<String>): List<String> {
@@ -85,7 +96,46 @@ data class SearchProgress(
     val verified: Boolean = false,
     val network: String = "",
     val configKey: String = "",
+    val checked: Int = 0,
+    val accepted: Int = 0,
+    val failedControl: Int = 0,
+    val noTarget: Int = 0,
+    val preExcluded: Int = 0,
+    val baselineControls: List<String> = emptyList(),
+    val ownVpn: Boolean = false,
 )
+
+/** Temporary byedpi children share Contour's UID. Only use the actual default
+ * physical network, never a guessed underlay while the process is tunneled.
+ * A stable Contour VPN may continue for other apps, but cannot be auto-replaced. */
+internal data class DpiScanPath(val network: String, val owner: String?, val request: Long, val phase: VpnPhase) {
+    val ownVpn get() = phase == VpnPhase.ACTIVE
+
+    companion object {
+        fun from(network: String, slot: VpnSlot): DpiScanPath? =
+            if (network.isBlank() || slot.phase !in setOf(VpnPhase.IDLE, VpnPhase.ERROR, VpnPhase.ACTIVE)) null
+            else if (slot.phase == VpnPhase.ACTIVE && slot.owner == null) null
+            else DpiScanPath(network, slot.owner?.name, slot.request, slot.phase)
+    }
+}
+
+/** Latest real outcome for each executed line (full result replaces quick).
+ * Static rejects are counted separately and never probed or added to history. */
+internal class DpiSearchLedger {
+    private val latest = linkedMapOf<String, StrategyScore>()
+    fun record(score: StrategyScore) {
+        latest.remove(score.line)
+        latest[score.line] = score
+    }
+    fun clear() = latest.clear()
+    fun snapshot(): List<StrategyScore> = latest.values.toList().asReversed()
+    fun progress(p: SearchProgress): SearchProgress = p.copy(
+        checked = latest.size,
+        accepted = latest.values.count(DpiScoring::recommendable),
+        failedControl = latest.values.count { !it.controlOk },
+        noTarget = latest.values.count { it.controlOk && !DpiScoring.recommendable(it) },
+    )
+}
 
 /** Подбор стратегии: базовая проверка без обхода → быстрый прогон всех стратегий параллельно → полная проверка лучших. */
 class DpiSearch(private val context: Context) {
@@ -108,9 +158,21 @@ class DpiSearch(private val context: Context) {
 
     private fun post(block: (SearchProgress) -> SearchProgress) { _progress.update(block) }
 
-    @Synchronized private fun publish(scores: Collection<StrategyScore>) { _results.value = DpiScoring.rank(scores.filter { it.controlOk && it.ok > 0 }) }
+    private val ledger = DpiSearchLedger()
+    private val _checks = MutableStateFlow<List<StrategyScore>>(emptyList())
+    val checks: StateFlow<List<StrategyScore>> = _checks.asStateFlow()
 
-    fun prepare() {
+    @Synchronized private fun publish(score: StrategyScore) {
+        ledger.record(score)
+        val rows = ledger.snapshot()
+        _checks.value = rows
+        _results.value = DpiScoring.recommendations(rows)
+        post(ledger::progress)
+    }
+
+    @Synchronized fun prepare() {
+        ledger.clear()
+        _checks.value = emptyList()
         _results.value = emptyList()
         _progress.value = SearchProgress(running = true, phase = "Подготовка", message = "Проверяю сеть и доступность движка.")
     }
@@ -123,21 +185,25 @@ class DpiSearch(private val context: Context) {
         prepare()
         // Preserve the archive, but never auto-apply earlier results after a new failed attempt.
         context.getSharedPreferences("dpi_bypass", Context.MODE_PRIVATE).edit().remove("resultsNetwork").remove("resultsConfigKey").apply()
-        val network = networkKey(context)
-        val blockedByVpn = vpnActive(context)
-        if (blockedByVpn) { post { SearchProgress(message = "Выключите VPN: проверка должна идти по обычной сети, иначе результат неверный.", finished = true) }; return@coroutineScope }
+        val path = scanPath(context)
+        if (path == null) {
+            val message = if (vpnActive(context)) "Подбор не запущен: текущий VPN перехватывает сеть Контура или меняет состояние. Остановите его и повторите."
+                else "Подбор не запущен: нет доступной обычной сети."
+            finish(message); return@coroutineScope
+        }
+        val network = path.network
         if (!DpiEngine.available(context)) { post { SearchProgress(message = "byedpi недоступен на этом устройстве (нужен arm64).", finished = true) }; return@coroutineScope }
         if (config.sites.isEmpty()) { post { SearchProgress(message = "Выберите сайты для проверки.", finished = true) }; return@coroutineScope }
-        if (network.isEmpty()) { post { SearchProgress(message = "Нет активной сети.", finished = true) }; return@coroutineScope }
         fun checkNetwork() {
-            if (vpnActive(context) || networkKey(context) != network)
-                throw NetworkChanged()
+            if (scanPath(context) != path) throw NetworkChanged()
         }
         val settings = config.settings ?: DpiStore.load(context)
         val configKey = DpiEvidence.configKey(settings)
         val mobile = isCellular(context)
         post { SearchProgress(running = true, phase = "Проверка без обхода",
-            message = "Проверяю реальные имена через обычный локальный SOCKS5, без принудительного адреса DoH.", network = network, configKey = configKey) }
+            message = "Проверяю реальные имена через обычный локальный SOCKS5, без принудительного адреса DoH." +
+                if (path.ownVpn) " VPN других приложений не изменяется." else "", network = network, configKey = configKey,
+            ownVpn = path.ownVpn) }
         val timeoutMs = config.timeoutSec * 1000
         val engines = ConcurrentLinkedQueue<DpiEngine>()
         var baseMsg = ""
@@ -145,21 +211,35 @@ class DpiSearch(private val context: Context) {
             // Match the runtime SOCKS CONNECT by NAME. A fixed DoH A-record may
             // select a different CDN/DC or break cellular IPv6/NAT64. It is not
             // evidence for the actual named path used after selecting a strategy.
-            val all = (config.sites + DpiSites.control).distinct()
+            val targets = config.sites.distinct()
             var engineError = ""
             val base = withContext(Dispatchers.IO) {
                 withEngine(engines, emptyList(), onError = { engineError = it }) { _, port ->
-                    checkAll(all, port, timeoutMs, if (mobile) 3 else 5)
+                    val ordinary = checkAll(DpiSites.control, port, timeoutMs, 3)
+                    checkNetwork()
+                    post { it.copy(baselineControls = DpiSites.control.map { host ->
+                        "$host — " + (ordinary.firstOrNull { r -> r.host == host }?.reason ?: "нет ответа")
+                    }) }
+                    if (ordinary.none { it.ok }) ordinary
+                    else {
+                        post { it.copy(phase = "Проверка целевых узлов без обхода",
+                            message = "Контроль обычной сети получен. Проверяю ${targets.size} целевых узлов перед подбором.") }
+                        ordinary + checkAll(targets.filterNot { it in DpiSites.control }, port, timeoutMs, if (mobile) 3 else 5)
+                    }
                 }
             }
             if (base == null) { finish("Не удалось запустить проверочный byedpi: $engineError"); return@coroutineScope }
             checkNetwork()
+            val controlResults = DpiSites.control.map { host ->
+                val result = base.firstOrNull { it.host == host }
+                "$host — " + (result?.reason ?: "нет ответа")
+            }
             val controls = base.filter { it.host in DpiSites.control && it.ok }.map { it.host }
+            post { it.copy(baselineControls = controlResults) }
             if (controls.isEmpty()) {
-                finish("Контрольные сайты недоступны на текущей сети. Подбор не может подтвердить обход.")
+                finish("Подбор не запущен: контрольные сайты недоступны даже без DPI. Ни одна стратегия ещё не проверена.")
                 return@coroutineScope
             }
-            val targets = config.sites.distinct()
             val good = base.filter { it.host in targets && DpiEvidence.meetsCriterion(it) }.map { it.host }.toSet()
             val blocked = base.filter { it.host in targets && it.transportFailed }
             val denied = base.filter { it.host in targets && !it.ok && it.httpReachable }
@@ -187,11 +267,12 @@ class DpiSearch(private val context: Context) {
             val quickSites = DpiEvidence.quickSites(targets, 6)
             val strategies = DpiStrategySafety.usable(config.strategies)
             val excluded = config.preExcluded + config.strategies.distinct().size - strategies.size
+            post { it.copy(preExcluded = excluded) }
             if (strategies.isEmpty()) { finish("Нет допустимых стратегий: исключены конфликтующие разрезы ($excluded)."); return@coroutineScope }
             val quick = ConcurrentLinkedQueue<StrategyScore>()
             val effectiveParallel = if (mobile) 1 else config.parallel.coerceIn(1, 3)
             post { it.copy(phase = "Быстрый прогон", done = 0, total = strategies.size,
-                message = "Стратегий: ${strategies.size}, исключено до сетевой проверки: $excluded, параллельно: $effectiveParallel" +
+                preExcluded = excluded, message = "Стратегий: ${strategies.size}, исключено до сетевой проверки: $excluded, параллельно: $effectiveParallel" +
                     (if (mobile) " (мобильная сеть: последовательный запуск)" else "") + "\n$baseMsg") }
             val gate = Semaphore(effectiveParallel)
             strategies.map { line ->
@@ -203,7 +284,7 @@ class DpiSearch(private val context: Context) {
                         checkNetwork()
                         quick += score
                         post { it.copy(done = it.done + 1) }
-                        publish(quick)
+                        publish(score)
                     }
                 }
             }.awaitAll()
@@ -212,7 +293,6 @@ class DpiSearch(private val context: Context) {
             // targets and baseline-good controls. Extend to the next batch if
             // the first finalists cannot confirm the website/CDN or preserve control.
             checkNetwork()
-            publish(quick)
             val candidates = DpiScoring.rank(quick.toList()).filter { it.ok > 0 && it.controlOk }
                 .take(config.finalists.coerceIn(1, 12) * 3)
             val fullResults = ConcurrentLinkedQueue<StrategyScore>()
@@ -230,26 +310,28 @@ class DpiSearch(private val context: Context) {
                             checkNetwork()
                             fullResults += score
                             post { it.copy(done = it.done + 1) }
-                            publish(quick.filter { q -> fullResults.none { it.line == q.line } } + fullResults)
+                            publish(score)
                         }
                     }
                 }.awaitAll()
                 if (fullResults.any { it.qualified }) break
             }
             checkNetwork()
-            val rejected = (fullResults.toList() + quick.filter { q -> fullResults.none { it.line == q.line } }).count { !it.controlOk }
-            val ranked = DpiScoring.rank(fullResults.filter { it.controlOk && it.ok > 0 }) +
-                DpiScoring.rank(quick.filter { q -> q.controlOk && q.ok > 0 && fullResults.none { it.line == q.line } })
+            val rejected = _progress.value.failedControl
+            val ranked = DpiScoring.recommendations(fullResults) +
+                DpiScoring.recommendations(quick.filter { q -> fullResults.none { it.line == q.line } })
             _results.value = ranked
             val best = ranked.firstOrNull { it.qualified }
-            save(ranked, network, targets, configKey)
+            // A search with no recommendation must not erase the previous archive.
+            // Its network/config receipt was already invalidated on start.
+            if (ranked.isNotEmpty()) save(ranked, network, targets, configKey)
             post { it.copy(running = false, finished = true, verified = best != null,
                 message = if (best == null) "Подтверждённой стратегии нет. Отсеяно по контролю/запуску: $rejected; до сетевой проверки: $excluded. Частичные результаты требуют повторного контроля.\n$baseMsg"
                           else "Подтверждено в двух прогонах: ${best.ok} из ${best.total}. Отсеяно по контролю/запуску: $rejected. " +
                               "Проверен локальный SOCKS5; фактическое воспроизведение YouTube в приложении ещё нужно подтвердить.") }
         } catch (_: NetworkChanged) {
             _results.value = emptyList()
-            post { it.copy(running = false, finished = true, verified = false, message = "Сеть или VPN изменились. Подбор остановлен; начните заново.") }
+            post { it.copy(running = false, finished = true, verified = false, message = "Сеть или VPN изменились. Подбор остановлен; начните заново. Показанные проверки не действуют для новой сети.") }
         } catch (e: CancellationException) {
             _results.value = emptyList()
             post { it.copy(running = false, finished = true, verified = false, message = "Остановлено") }
@@ -295,7 +377,8 @@ class DpiSearch(private val context: Context) {
                 note = engineError.ifBlank { "процесс не запустился или строка не принята" })
             checkNetwork()
             if (rejected.isNotBlank()) return StrategyScore(line, 0, measuredTargets.size, 0, false, full,
-                note = rejected, rounds = rounds.size + 1)
+                failed = result.filter { it.host in controls && !it.ok }.map { "${it.host} — ${it.reason}" },
+                note = rejected + ". Целевые узлы не проверялись в этом прогоне.", rounds = rounds.size + 1)
             rounds += result
         }
         val assessment = DpiEvidence.assess(measuredTargets, controls, baselineGood, rounds, full)
@@ -361,6 +444,9 @@ class DpiSearch(private val context: Context) {
                 DpiEvidence.configKey(settings) == prefs.getString("resultsConfigKey", "") &&
                 System.currentTimeMillis() - prefs.getLong("resultsAt", 0L) in 0L..86_400_000L) loadSaved(context).filter { it.controlOk && it.qualified && it.rounds >= 2 && DpiStrategySafety.reason(it.line) == null } else emptyList()
         }
+
+        private fun scanPath(context: Context): DpiScanPath? =
+            DpiScanPath.from(DpiControlGate.network(context), VpnSessionManager.state.value)
 
         fun networkKey(context: Context): String = try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
