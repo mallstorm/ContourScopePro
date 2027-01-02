@@ -342,14 +342,14 @@ private fun SearchTab(vm: DpiViewModel) {
             Text("Исключено из результатов: $excluded. Стратегии с провалом контроля или конфликтом разрезов не применяются.",
                 style = MaterialTheme.typography.bodySmall, color = tones.warn)
         }
-        if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Прошли контроль") }
+        if (shown.isNotEmpty()) item { SectionTitle(if (historical) "Предыдущие результаты (архив)" else "Результаты подбора") }
         items(shown.take(30), key = { it.line + it.full }) { s ->
             SoftCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${s.ok} / ${s.total}", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), color = if (s.rate >= 0.8 && s.controlOk) tones.good else if (s.rate > 0) tones.warn else tones.bad)
                     if (s.avgMs > 0) Text("${s.avgMs} мс", style = MaterialTheme.typography.bodySmall)
                     if (s.qualified) Pill("2 прогона", tones.good, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
-                    else if (!s.full) Pill("быстро", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
+                    else if (!s.full) Pill("1 контроль", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceContainerHigh, Modifier.padding(start = 8.dp))
                     if (!s.controlOk) Pill("контроль не пройден", tones.bad, tones.badSoft, Modifier.padding(start = 8.dp))
                 }
                 Text(s.line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(vertical = 6.dp), maxLines = 4, overflow = TextOverflow.Ellipsis)
@@ -407,12 +407,15 @@ internal fun DpiSearchStatus(progress: SearchProgress) {
 internal fun DpiRejectedCheck(score: StrategyScore) {
     SoftCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (!score.controlOk) "Не прошла контроль / запуск" else "Не подтверждён доступ к целевым узлам",
+            Text(if (score.controlUncertain) "Контроль не подтверждён — повторная проверка"
+                else if (!score.controlOk) "Не прошла контроль / запуск" else "Не подтверждён доступ к целевым узлам",
                 style = MaterialTheme.typography.titleSmall, color = tones.warn, modifier = Modifier.weight(1f))
             if (score.avgMs > 0) Text("${score.avgMs} мс", style = MaterialTheme.typography.bodySmall)
         }
         Text(score.line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace,
             modifier = Modifier.padding(vertical = 4.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
+        Text(if (score.targetChecked > 0) "Целевые узлы: ${score.ok} / ${score.total}"
+            else "Целевые узлы не проверялись", style = MaterialTheme.typography.bodySmall)
         if (score.note.isNotBlank()) Text(score.note, style = MaterialTheme.typography.bodySmall)
         if (score.failed.isNotEmpty()) Text(score.failed.take(4).joinToString("\n"), style = MaterialTheme.typography.bodySmall)
         Text("Не доступна для применения", style = MaterialTheme.typography.labelSmall, color = tones.warn)

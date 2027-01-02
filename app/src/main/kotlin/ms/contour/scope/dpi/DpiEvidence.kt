@@ -77,7 +77,7 @@ object DpiEvidence {
     // Configuration identity covers changes that alter tested process arguments or the
     // intended path. No actual user settings or network identifiers are written to logs.
     fun configKey(config: DpiConfig): String {
-        val parts = listOf("control-first-v2", config.mode, config.apps.sorted().joinToString("\u001f"),
+        val parts = listOf("comparison-v3", config.mode, config.apps.sorted().joinToString("\u001f"),
             config.sni, config.hostsOnly.toString(), DpiSites.parse(config.hosts).sorted().joinToString("\u001f"),
             config.dns, config.dnsAuto.toString(), config.tcpFallback.toString(), config.ipv6.toString(), config.chainXray.toString())
         return java.security.MessageDigest.getInstance("SHA-256")

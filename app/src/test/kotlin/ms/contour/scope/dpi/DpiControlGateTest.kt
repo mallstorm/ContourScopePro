@@ -40,7 +40,7 @@ class DpiControlGateTest {
         assertFalse(round.results.any { it.host in target })
     }
 
-    @Test fun backwardsNativeLogAlsoSkipsTargetProbes() {
+    @Test fun stoppedVerificationProcessAlsoSkipsTargetProbes() {
         val requests = mutableListOf<List<String>>()
         val round = DpiControlGate.controlFirst(ordinary, target, { hosts ->
             requests += hosts; hosts.map(::ok)

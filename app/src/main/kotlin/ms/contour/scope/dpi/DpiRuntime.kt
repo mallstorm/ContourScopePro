@@ -239,7 +239,7 @@ object DpiRuntime {
                 val probe = (DpiEvidence.quickSites(sites, 6) + sites.filter(DpiEvidence::isMediaEdge)).distinct()
                 val results = probe.map { DpiProbe.https(it, wanted, 6000) }
                 val controlHosts = DpiControlGate.verifiedControls(app, cfg).ifEmpty { DpiSites.control }
-                val controlResults = controlHosts.map { DpiProbe.https(it, wanted, 6000) }
+                val controlResults = controlHosts.map { DpiProbe.https(it, wanted, DpiControlGate.TIMEOUT_MS, DpiControlGate.READ_LIMIT) }
                 val opened = results.count(DpiEvidence::meetsCriterion)
                 val evidence = DpiEvidence.assess(probe, controlHosts, emptySet(), listOf(results + controlResults), false)
                 val coreOk = if (DpiEvidence.isYoutube(sites)) evidence.websiteOk && evidence.mediaOk else opened * 2 >= probe.size

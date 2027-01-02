@@ -98,4 +98,4 @@ assert "split cancel: pos=" in bad, bad
 good = once(["-s1+s", "-s3+s"], hello)
 assert "split cancel: pos=" not in good, good
 assert good.count("split: pos=") >= 2, good
-print("Native split position fixture: descending rejected; ordered SNI offsets forwarded identical ClientHello")
+print("Native split position fixture: descending split warned, but BOTH paths forwarded identical ClientHello and returned reply")
