@@ -53,10 +53,6 @@
             android:authorities="${applicationId}.browser.routes"
             android:exported="false"
             android:grantUriPermissions="false" />
-        <activity android:name=".dpi.DpiVideoTestActivity"
-            android:exported="false" android:process=":dpivideo"
-            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize"
-            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".anon.browser.WebBrowserActivity"
             android:exported="false"

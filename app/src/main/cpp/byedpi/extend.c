@@ -415,23 +415,6 @@ static int on_torst(struct poolhd *pool, struct eval *val)
 }
 
 
-static int on_fin(struct poolhd *pool, struct eval *val)
-{
-    bool is_client = val->flag != FLAG_CONN;
-    
-    if (is_client) {
-        val = val->pair;
-    }
-    if (!val || !(val->pair->mark && val->round_count <= 1)) {
-        return -1;
-    }
-    if (on_trigger(DETECT_TLS_ERR, pool, val, !is_client) == 0) {
-        return 0;
-    }
-    return -1;
-}
-
-
 int on_timeout(struct poolhd *pool, struct eval *val) {
     if (++val->to_count >= params.tls_to_count_lim) {
         return on_torst(pool, val);
@@ -625,6 +608,8 @@ int connect_hook(struct poolhd *pool, struct eval *val,
         LOG(LOG_S, "drop connection (addr=%s)\n", straddr(*dst).s);
         return -1;
     }
+    union sockaddr_u *bind_addr = dp->bind ? &dp->baddr : &params.baddr;
+    
     if (dp->out_type) {
         union sockaddr_u out_addr = dp->out_addr;
         
@@ -636,7 +621,7 @@ int connect_hook(struct poolhd *pool, struct eval *val,
             memcpy(&out_addr.in.sin_addr, &dst->in.sin_addr, 
                 sizeof(out_addr) - offsetof(union sockaddr_u, in.sin_addr));
         }
-        int e = create_conn(pool, val, &out_addr, 
+        int e = create_conn(pool, val, bind_addr, &out_addr, 
             dp->out_type == MODE_SOCKS5 ? &on_socks_conn : next);
         if (!e) {
             val->pair->after_conn_cb = next;
@@ -644,7 +629,7 @@ int connect_hook(struct poolhd *pool, struct eval *val,
         }
         return e;
     }
-    return create_conn(pool, val, dst, next);
+    return create_conn(pool, val, bind_addr, dst, next);
 }
 
 
@@ -690,8 +675,6 @@ static int handle_err(struct poolhd *pool, struct eval *val, int e)
         case EHOSTUNREACH:
             if (val->flag == FLAG_CONN)
                 return on_torst(pool, val);
-            else
-                return on_fin(pool, val);
     }
     return -1;
 }
@@ -745,7 +728,7 @@ ssize_t tcp_recv_hook(struct poolhd *pool,
     ssize_t n = recv(val->fd, buff->data, buff->size, 0);
     if (n < 1) {
         if (!n) {
-            return on_fin(pool, val);
+            return -1;
         }
         if (get_e() == EAGAIN) {
             return 0;

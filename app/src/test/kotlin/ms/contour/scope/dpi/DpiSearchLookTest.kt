@@ -39,18 +39,18 @@ class DpiSearchLookTest {
         } finally { activity.pause().stop().destroy() }
     }
 
-    @Test fun medalDistinguishesNetworkFromRealVideo() {
+    @Test fun rankBadgeShowsStabilityOnlyForCurrentQualifiedNetworkResult() {
         val activity=Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
-        val award=mutableStateOf(1)
+        val current=mutableStateOf(false)
+        val score=StrategyScore("-s1",8,10,90,true,true,qualified=true,rounds=3,worstRate=0.8)
         try {
             activity.get().setContent { AppTheme { Column {
-                DpiAwardBadge(award.value,if(award.value==3)DpiVideoReceipt(2,2,600_000,24_000,System.currentTimeMillis()) else null,1)
+                DpiRankBadge(score,1,current.value)
             } } }
-            compose.onNodeWithText("🥉 Сеть · 3 прогона").assertExists()
-            compose.onNodeWithText("🥇 Видео · 2/2 стабильно").assertDoesNotExist()
-            compose.runOnIdle { award.value=3 }
-            compose.onNodeWithText("🥇 Видео · 2/2 стабильно").assertExists()
-            compose.onNodeWithText("Плеер: 24 с",substring=true).assertExists()
+            compose.onNodeWithText("№ 1 · кандидат").assertExists()
+            compose.onNodeWithText("🥇 Лучшая · 3 прогона").assertDoesNotExist()
+            compose.runOnIdle { current.value=true }
+            compose.onNodeWithText("🥇 Лучшая · 3 прогона").assertExists()
         } finally { activity.pause().stop().destroy() }
     }
 

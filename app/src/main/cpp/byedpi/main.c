@@ -650,7 +650,7 @@ static struct desync_params *add_group(struct desync_params *prev)
         prev->next = dp;
     }
     dp->id = params.dp_n;
-    dp->bit = 1 << dp->id;
+    dp->bit = 1ULL << dp->id;
     dp->str = "";
     
     params.dp_n++;
@@ -830,8 +830,10 @@ int parse_args(int argc, char **argv)
             break;
             
         case 'I':
-            if (get_addr(optarg, &params.baddr) < 0)
+            if (get_addr(optarg, &dp->baddr) < 0)
                 invalid = 1;
+            else
+                dp->bind = 1;
             break;
             
         case 'b':

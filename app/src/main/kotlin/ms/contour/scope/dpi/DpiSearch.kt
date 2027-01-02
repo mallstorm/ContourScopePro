@@ -62,6 +62,16 @@ object DpiScoring {
     fun recommendations(scores: Collection<StrategyScore>): List<StrategyScore> =
         rank(scores.filter(::recommendable))
 
+    /** Keep the operator's shortlist compact. A repeatable full result always
+     * precedes a quick-only candidate; no playback score is inferred. */
+    fun stable(score:StrategyScore):Boolean =
+        recommendable(score) && score.full && score.qualified && score.rounds>=3
+
+    fun topSeven(scores:Collection<StrategyScore>):List<StrategyScore> =
+        scores.filter(::recommendable).sortedWith(compareByDescending<StrategyScore> { stable(it) }
+            .thenByDescending { it.full && it.rounds>=3 }.then(comparator)).take(7)
+
+
     // Uncertain quick-control results may be rechecked as finalists, but never
     // recommended or auto-applied until all controls pass twice.
     fun finalist(score: StrategyScore): Boolean = score.ok > 0 &&
@@ -469,7 +479,7 @@ class DpiSearch(private val context: Context) {
 
     private fun save(list: List<StrategyScore>, network: String, sites: List<String>, configKey: String) {
         val arr = JSONArray()
-        list.take(7).forEach { s ->
+        DpiScoring.topSeven(list).forEach { s ->
             arr.put(JSONObject().put("line", s.line).put("ok", s.ok).put("total", s.total).put("ms", s.avgMs).put("control", s.controlOk).put("full", s.full)
                 .put("failed", JSONArray(s.failed)).put("note", s.note).put("qualified", s.qualified).put("rounds", s.rounds)
                 .put("websiteOk", s.websiteOk).put("mediaOk", s.mediaOk).put("targetChecked",s.targetChecked).put("apiOk",s.apiOk).put("worstRate",s.worstRate))

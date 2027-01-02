@@ -93,6 +93,19 @@ class DpiScoringTest {
         assertEquals(listOf("best", "fast", "slow", "quick8", "breaks"), ranked)
     }
 
+    @Test fun topSevenPrioritizesThreeRepeatableRoundsWithoutFabricatingPlayback() {
+        val slowStable=StrategyScore("-s1",8,10,700,true,true,qualified=true,rounds=3,worstRate=0.8)
+        val partial=StrategyScore("-s2",10,10,1,true,false,qualified=false,rounds=1,worstRate=1.0)
+        val rejected=StrategyScore("-s3",10,10,1,false,true,qualified=false,rounds=3,worstRate=1.0)
+        val remaining=(4..15).map { StrategyScore("-s$it",9,10,5,true,false,rounds=1,worstRate=0.9) }
+        val top=DpiScoring.topSeven(listOf(partial,rejected,slowStable)+remaining)
+        assertEquals(7,top.size)
+        assertEquals(slowStable,top.first())
+        assertFalse(top.contains(rejected))
+        assertTrue(DpiScoring.stable(slowStable))
+        assertFalse(DpiScoring.stable(partial))
+    }
+
     @Test fun targetSitesOnlyBlockedOrAll() {
         val all = listOf("a.com", "b.com", "c.com")
         assertEquals(listOf("b.com"), DpiScoring.targetSites(all, setOf("b.com", "zzz")))

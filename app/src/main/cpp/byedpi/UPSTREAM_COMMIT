@@ -1,3 +1,4 @@
-e2684772fbda45f2ff4fc220922a010370534216
-Источник: https://github.com/hufrea/byedpi (лицензия MIT, см. LICENSE). Локальная Android-поправка Contour: явный флаг --contour-block-udp443 (только UDP/443), guard короткой UDP SOCKS рамки. Остальные исходники закреплены на указанном коммите.
-Собирается задачей buildCiadpi из app/build.gradle.kts в исполняемый libciadpi_exec.so (запускается как отдельный процесс).
+306b65d4acb3d9b1bb253974867287fb677b13be
+Источник: https://github.com/hufrea/byedpi (MIT, см. LICENSE). Официальная ветка main, версия 0.17.3, коммит от 26.12.2026, на шесть коммитов позже предыдущего e2684772.
+Локальные Android-поправки Contour: явный флаг --contour-block-udp443 (только UDP/443, DNS не затрагивается), guard короткой UDP SOCKS рамки, неблокирующая агрегатная телеметрия передачи CONTOUR_TRAFFIC_V1. Исходники ядра не содержат тестера стратегий, WebView или видео-логики.
+Сборка: buildCiadpi в app/build.gradle.kts → libciadpi_exec.so, отдельный SOCKS процесс.
