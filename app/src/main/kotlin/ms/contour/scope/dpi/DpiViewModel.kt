@@ -210,9 +210,9 @@ class DpiViewModel(private val app: Application) : AndroidViewModel(app) {
     private data class VideoPending(val token: String,val key: String,val network:String,val cfgKey:String)
     private var videoPending:VideoPending?=null
     var videoTesting by mutableStateOf(false); private set
-    var videoReceipts by mutableStateOf(DpiVideoAwards.read(app));private set
+    private var videoReceipts by mutableStateOf(DpiVideoAwards.read(app));private set
 
-    fun videoReceiptsFor(scores:List<StrategyScore>):Map<String,DpiVideoReceipt> {
+    internal fun videoReceiptsFor(scores:List<StrategyScore>):Map<String,DpiVideoReceipt> {
         val network=DpiControlGate.network(app)
         if(network.isBlank())return emptyMap()
         val config=DpiEvidence.configKey(cfg)
